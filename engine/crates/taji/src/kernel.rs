@@ -13905,35 +13905,42 @@ mod sweep_written_tests {
         taji_pane_layout::persist::PaneKindRecord::Plugin("mine.pane".into())
     }
 
-    /// A boot keeping no Desk, stateless or a snapshot's, sweeps nothing (S1).
+    /// Only a quiet loop that keeps its Desks sweeps: not one with work
+    /// waiting, nor a boot keeping no Desk, stateless or a snapshot's (S1).
     #[test]
-    fn a_boot_that_keeps_no_desk_never_sweeps() {
+    fn a_quiet_loop_that_keeps_its_desks_alone_sweeps() {
         let now = taji_types::clock::system_now();
-        let (mut kept, _root) = keeping();
-        assert!(kept.app.sweep_written(now).is_some(), "a boot that does");
-        let mut stateless = app_fixture::app(Desks::empty());
-        assert!(stateless.app.sweep_written(now).is_none());
-        let snapshot = tempfile::tempdir().expect("a snapshot dir");
+        let (kept, _root) = keeping();
+        let stateless = app_fixture::app(Desks::empty());
+        let dir = tempfile::tempdir().expect("a snapshot dir");
         crate::tree::tests::tree()
-            .write(snapshot.path(), None)
+            .write(dir.path(), None)
             .expect("written");
-        let mut rig = app_fixture::app(Desks::empty());
-        assert!(rig.app.boot_snapshot(snapshot.path(), 800.0, 600.0));
-        assert!(rig.app.sweep_written(now).is_none());
+        let mut snapshot = app_fixture::app(Desks::empty());
+        assert!(snapshot.app.boot_snapshot(dir.path(), 800.0, 600.0));
+        for (boot, mut rig, sweeps) in [
+            ("one keeping its Desks", kept, true),
+            ("a stateless one", stateless, false),
+            ("a snapshot's", snapshot, false),
+        ] {
+            rig.app.asked.store(1, std::sync::atomic::Ordering::SeqCst);
+            assert!(rig.app.sweep_written(now).is_none(), "{boot}: work waits");
+            rig.app.asked.store(0, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(
+                rig.app.sweep_written(now).is_some(),
+                sweeps,
+                "{boot}: quiet"
+            );
+        }
     }
 
+    /// A plugin is named while an answer, a shelved layout, a running study or
+    /// a pending draft holds it: a draft its own pane staged, or one your agent
+    /// staged having read it (A3).
     #[test]
-    fn a_loop_with_work_waiting_does_not_sweep() {
-        let now = taji_types::clock::system_now();
-        let (mut rig, _root) = keeping();
-        rig.app.asked.store(1, std::sync::atomic::Ordering::SeqCst);
-        assert!(rig.app.sweep_written(now).is_none());
-        rig.app.asked.store(0, std::sync::atomic::Ordering::SeqCst);
-        assert!(rig.app.sweep_written(now).is_some());
-    }
-
-    #[test]
-    fn every_desks_answers_and_shelved_layouts_are_named() {
+    fn a_plugin_is_named_while_a_desk_a_study_or_a_draft_holds_it() {
+        use taji_types::testing::{HANG, until};
+        let _bound = crate::fake::bound_guard();
         let (mut rig, _root) = keeping();
         assert!(!rig.app.named().contains("mine"));
         let desk = rig.app.desks.all()[0].id;
@@ -13949,26 +13956,23 @@ mod sweep_written_tests {
             )
             .expect("an answer");
         assert!(rig.app.named().contains("mine.pane"), "an open answer");
+        let row = rig.app.desks.get_mut(desk).expect("the Desk");
+        row.answers.clear();
+        assert!(!rig.app.named().contains("mine"), "the answer ended");
 
-        let (mut rig, _root) = keeping();
-        let desk = rig.app.desks.all()[0].id;
-        let desk = rig.app.desks.get_mut(desk).expect("the Desk");
-        let mut shelf = taji_pane_layout::persist::capture_shelf(desk);
+        let row = rig.app.desks.get_mut(desk).expect("the Desk");
+        let mut shelf = taji_pane_layout::persist::capture_shelf(row);
         shelf.panes = vec![taji_pane_layout::persist::PaneRecord::of_kind(1, pane())];
-        desk.layouts.push(taji_pane_layout::persist::LayoutSlot {
+        row.layouts.push(taji_pane_layout::persist::LayoutSlot {
             id: 2,
             name: "shelved".into(),
             shelved: Some(shelf),
         });
         assert!(rig.app.named().contains("mine.pane"), "a shelved layout");
-    }
+        let row = rig.app.desks.get_mut(desk).expect("the Desk");
+        row.layouts.pop();
+        assert!(!rig.app.named().contains("mine"), "the layout gone");
 
-    /// A study names the plugin it reads while it runs, and not once it ended.
-    #[test]
-    fn a_running_study_is_named_until_it_ends() {
-        use taji_types::testing::{HANG, until};
-        let (mut rig, _root) = keeping();
-        let desk = rig.app.desks.all()[0].id;
         let mut setup = rig.app.setup(desk).expect("a kept Desk");
         let ((reads, read), (end, ended)) = (mpsc::channel(), mpsc::channel::<()>());
         setup.reads.bars = Box::new(move |_, _, _| {
@@ -13983,22 +13987,16 @@ mod sweep_written_tests {
         .expect("a spec");
         let _answer = rig.app.studies.start(setup, spec);
         read.recv_timeout(HANG).expect("it runs");
-        assert!(rig.app.named().contains("mine.level"), "running");
+        assert!(rig.app.named().contains("mine.level"), "a study running");
         drop(end);
         until("the study ends", || {
             let runs = rig.app.studies.list(desk, None).0;
             runs[0].state != crate::study::runs::RunState::Running
         });
-        assert!(!rig.app.named().contains("mine"), "ended");
-    }
+        assert!(!rig.app.named().contains("mine"), "the study ended");
 
-    /// A draft a plugin's pane staged, and one your agent staged having read it (A3).
-    #[test]
-    fn a_pending_draft_is_named() {
-        let _bound = crate::fake::bound_guard();
         let state = tempfile::tempdir().expect("a state dir");
         taji_trading::accounts::ensure_sim(state.path()).expect("the sim row");
-        let (mut rig, _root) = keeping();
         let tokio = rig.app.tokio_handle.clone();
         let (trading, _rx) = crate::trading::TradingState::seated_at(state.path(), &tokio);
         rig.app.trading = trading;
@@ -14025,7 +14023,7 @@ mod sweep_written_tests {
         );
         assert!(rig.app.named().contains("mine@1"), "read before the stage");
         (rig.app.agents).propose(model.account(), Vec::new(), None, false);
-        assert!(!rig.app.named().contains("mine"));
+        assert!(!rig.app.named().contains("mine"), "no longer read");
         draft.actor = taji_trading::Actor::Pane(taji_trading::PaneRef {
             plugin: "mine".into(),
             version: "1".into(),
@@ -15015,10 +15013,11 @@ mod lane_tests {
         }
     }
 
-    /// A click posted while a background event runs is answered before the
-    /// next one, not after the burst.
+    /// A click is answered before the loop's next piece of work: the next
+    /// background event, posted while one ran, and in a burst each of a turn's
+    /// reconcile, poll and persist.
     #[test]
-    fn a_click_mid_burst_is_answered_before_the_next_background_event() {
+    fn clicks_are_answered_before_the_loops_next_piece_of_work() {
         let mut rig = seated(7);
         rig.plug(vec![std::sync::Arc::new(Acts)]);
         let acts = crate::plugin::tests::slot(&rig.app.plugins, "acts");
@@ -15041,14 +15040,8 @@ mod lane_tests {
                 .expect("heard");
         }));
         assert!(rig.app.pass(&rig.events).is_none());
-        assert_eq!(order.try_recv(), Ok(Ok(200)));
-    }
+        assert_eq!(order.try_recv(), Ok(Ok(200)), "before the next event");
 
-    /// A turn serves a burst of clicks before each of its reconcile, its poll
-    /// and its persist.
-    #[test]
-    fn a_turn_serves_clicks_before_its_reconcile_its_poll_and_its_persist() {
-        let mut rig = seated(7);
         let answers: Vec<_> = (0..3 * USER_BURST).map(|_| post_read(&rig)).collect();
         rig.app.last_poll = Instant::now()
             .checked_sub(crate::persist_capture::POLL_INTERVAL)
@@ -16227,10 +16220,13 @@ mod lane_tests {
             (row["state"].clone(), row["sentence"].clone())
         }
 
-        /// The window's own write: the props it drew, one param moved, its numbers as a page prints them.
+        /// The window's own write: the props it drew, one param moved, the agent's `5.0` as a page prints it.
         fn slide(&mut self, param: &str, to: i64) {
             let mut props = self.props();
-            props["params"]["strike"]["default"] = serde_json::json!(5);
+            let strike = &mut props["params"]["strike"]["default"];
+            if *strike == serde_json::json!(5.0) {
+                *strike = serde_json::json!(5);
+            }
             props["params"][param]["default"] = serde_json::json!(to);
             let body = serde_json::json!({"pane": self.pane, "props": props});
             let (status, answer) = self.post(PAGE, "set_props", &body);
@@ -16244,11 +16240,12 @@ mod lane_tests {
         (*status, body["error"].as_str().unwrap_or(""), &body["now"])
     }
 
-    /// An agent's edit leaves what the trader moved elsewhere; over the moved
-    /// value it is refused once with that value, then taken. An answer and a
-    /// docked pane alike.
+    /// An agent's edit leaves what the trader moved elsewhere; over what they
+    /// moved it is refused once with what is there, then taken: one value, the
+    /// whole props, or a list an item goes in or out of. What the agent knew
+    /// goes with the pane's kind, the pane and the Desk.
     #[test]
-    fn set_props_keeps_what_the_trader_moved_and_tells_the_agent_once() {
+    fn set_props_tells_the_agent_once_what_the_trader_moved() {
         use serde_json::json;
         for provisional in [true, false] {
             let mut view = ViewPane::added(provisional);
@@ -16273,77 +16270,97 @@ mod lane_tests {
             assert_eq!(status, 200, "{answer}");
             both["params"]["days"]["default"] = json!(60);
             assert_eq!(view.props(), both);
+
+            assert_eq!(both["params"]["strike"]["default"], json!(5));
+            let (status, answer) =
+                view.edit(json!([{"op": "replace", "path": "/params/strike/default", "value": 7}]));
+            assert_eq!(
+                status, 200,
+                "`5` posted back for `5.0` is no move: {answer}"
+            );
+
+            let mut whole = view.props();
+            whole["title"] = json!("Mine");
+            view.slide("days", 45);
+            view.slide("days", 50);
+            let held = view.props();
+            let body = json!({"pane": view.pane, "props": whole});
+            let refused = view.post(AGENT, "set_props", &body);
+            assert_eq!(told(&refused), (409, "changed", &json!({"": held})));
+            let (status, answer) = view.post(AGENT, "set_props", &body);
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(view.props(), whole);
+            view.slide("days", 55);
+            assert_eq!(view.props()["title"], "Mine", "the window's own is taken");
+
+            // An insert or a remove moves the items after it, so the list is what is told.
+            let part = json!({"type": "slider", "param": "days", "label": "Again"});
+            let edits = [
+                json!({"op": "add", "path": "/root/children/0", "value": part}),
+                json!({"op": "add", "path": "/root/children/-", "value": part}),
+                json!({"op": "remove", "path": "/root/children/0"}),
+                json!({"op": "move", "from": "/root/children/0", "path": "/root/children/1"}),
+                json!({"op": "copy", "from": "/title", "path": "/root/children/2/label"}),
+            ];
+            for (n, edit) in edits.into_iter().enumerate() {
+                let mut props = view.props();
+                props["root"]["children"][2]["label"] = json!(format!("By hand {n}"));
+                let body = json!({"pane": view.pane, "props": props});
+                assert_eq!(view.post(PAGE, "set_props", &body).0, 200, "{edit}");
+                let now = json!({"/root/children": props["root"]["children"]});
+                let refused = view.edit(json!([edit]));
+                assert_eq!(told(&refused), (409, "changed", &now), "{edit}");
+                let (status, answer) = view.edit(json!([edit]));
+                assert_eq!(status, 200, "{edit}: {answer}");
+            }
+
+            assert_eq!(view.rig.app.agent_props.len(), 1);
+            if !provisional {
+                let body = json!({"pane_id": view.pane, "kind": "calendar"});
+                let (status, answer) = view.post(AGENT, "set_kind", &body);
+                assert_eq!(status, 200, "{answer}");
+                let body = json!({"pane": view.pane, "props": {"view": "today"}});
+                let (status, answer) = view.post(AGENT, "set_props", &body);
+                assert_eq!(status, 200, "its own set_kind is no hand's: {answer}");
+            }
+            let body = json!({"pane_id": view.pane});
+            let (status, answer) = view.post(PAGE, "close_pane", &body);
+            assert_eq!(status, 200, "{answer}");
+            assert!(view.rig.app.agent_props.is_empty(), "closed");
+
+            let (status, answer) = view.post(AGENT, "add_pane", &json!({"kind": "taji.view"}));
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(view.rig.app.agent_props.len(), 1);
+            let desk = view.desk;
+            view.rig.app.delete_desk(desk).expect("deleted");
+            assert!(view.rig.app.agent_props.is_empty(), "its Desk deleted");
         }
     }
 
-    /// A number the window posts back as a page prints it, `5` for `5.0`, is no
-    /// move of the trader's.
+    /// A body names the whole or the edits, never both or neither, and one
+    /// wrong edit takes none of the list: a path that is not there is named by
+    /// its first missing part with the names beside it, a range narrowed past
+    /// its value by its param, a failed `test` by its path on any token. `null`
+    /// is the whole of a pane not yet configured.
     #[test]
-    fn set_props_refuses_no_path_the_trader_left_alone() {
-        let mut view = ViewPane::added(true);
-        view.slide("days", 45);
-        let (status, answer) = view.edit(
-            serde_json::json!([{"op": "replace", "path": "/params/strike/default", "value": 7}]),
-        );
-        assert_eq!(status, 200, "{answer}");
-    }
-
-    /// The whole props from the agent would wipe the trader's move, so they are
-    /// refused once as an edit is; the window's are never.
-    #[test]
-    fn set_props_whole_from_the_agent_is_held_to_the_same_rule() {
-        use serde_json::json;
-        let mut view = ViewPane::added(true);
-        let mut whole = view.props();
-        whole["title"] = json!("Mine");
-        view.slide("days", 45);
-        view.slide("days", 50);
-        let held = view.props();
-        let body = json!({"pane": view.pane, "props": whole});
-        let refused = view.post(AGENT, "set_props", &body);
-        assert_eq!(told(&refused), (409, "changed", &json!({"": held})));
-        let (status, answer) = view.post(AGENT, "set_props", &body);
-        assert_eq!(status, 200, "{answer}");
-        assert_eq!(view.props(), whole);
-        view.slide("days", 55);
-        assert_eq!(view.props()["title"], "Mine");
-    }
-
-    /// An insert or a remove moves the items after it, so a move of the
-    /// trader's anywhere in the list refuses it, with the list; both paths of a
-    /// `move` are held.
-    #[test]
-    fn set_props_holds_an_insert_to_its_list_and_a_move_to_both_its_paths() {
-        use serde_json::json;
-        let part = json!({"type": "slider", "param": "days", "label": "Again"});
-        for edit in [
-            json!({"op": "add", "path": "/root/children/0", "value": part}),
-            json!({"op": "add", "path": "/root/children/-", "value": part}),
-            json!({"op": "remove", "path": "/root/children/0"}),
-            json!({"op": "move", "from": "/root/children/0", "path": "/root/children/1"}),
-            json!({"op": "copy", "from": "/title", "path": "/root/children/2/label"}),
-        ] {
-            let mut view = ViewPane::added(true);
-            let mut props = view.props();
-            props["root"]["children"][2]["label"] = json!("By hand");
-            let body = json!({"pane": view.pane, "props": props});
-            assert_eq!(view.post(PAGE, "set_props", &body).0, 200);
-            let now = json!({"/root/children": props["root"]["children"]});
-            let refused = view.edit(json!([edit]));
-            assert_eq!(told(&refused), (409, "changed", &now), "{edit}");
-            let (status, answer) = view.edit(json!([edit]));
-            assert_eq!(status, 200, "{edit}: {answer}");
-        }
-    }
-
-    /// One wrong edit takes none of the list: a path that is not there is named
-    /// by its first missing part with the names beside it, a range narrowed past
-    /// its value by its param, a failed `test` by its path on any token.
-    #[test]
-    fn set_props_takes_every_edit_or_none() {
+    fn set_props_takes_the_whole_or_every_edit_or_nothing() {
         use serde_json::json;
         let mut view = ViewPane::added(true);
         let before = view.props();
+        for body in [
+            json!({"pane": view.pane}),
+            json!({"pane": view.pane, "props": null, "edits": []}),
+            json!({"pane": view.pane, "edits": [{"op": "set", "path": "/title", "value": "x"}]}),
+            json!({"pane": view.pane, "edits": [{"op": "replace", "path": "title", "value": "x"}]}),
+        ] {
+            let (status, answer) = view.post(AGENT, "set_props", &body);
+            assert_eq!(
+                (status, answer["error"].as_str()),
+                (400, Some("bad_ask")),
+                "{body}"
+            );
+            assert_eq!(view.props(), before, "{body}");
+        }
         let title = json!({"op": "replace", "path": "/title", "value": "Half"});
         for (edit, words) in [
             (
@@ -16380,54 +16397,10 @@ mod lane_tests {
         let body = json!({"pane": view.pane, "edits": test});
         assert_eq!(view.post(PAGE, "set_props", &body).0, 409);
         assert_eq!(view.props(), before);
-    }
 
-    /// A body names the whole or the edits, never both or neither; `null` is
-    /// the whole of a pane not yet configured.
-    #[test]
-    fn set_props_takes_props_or_edits() {
-        use serde_json::json;
-        let mut view = ViewPane::added(true);
-        for body in [
-            json!({"pane": view.pane}),
-            json!({"pane": view.pane, "props": null, "edits": []}),
-            json!({"pane": view.pane, "edits": [{"op": "set", "path": "/title", "value": "x"}]}),
-            json!({"pane": view.pane, "edits": [{"op": "replace", "path": "title", "value": "x"}]}),
-        ] {
-            let (status, answer) = view.post(AGENT, "set_props", &body);
-            assert_eq!(
-                (status, answer["error"].as_str()),
-                (400, Some("bad_ask")),
-                "{body}"
-            );
-        }
         let body = json!({"pane": view.pane, "props": null});
         assert_eq!(view.post(AGENT, "set_props", &body).0, 200);
         assert_eq!(view.props(), serde_json::Value::Null);
-    }
-
-    /// What the agent knew of a pane goes with it, and with its kind.
-    #[test]
-    fn set_props_forgets_a_pane_that_closed_or_changed_kind() {
-        use serde_json::json;
-        for provisional in [true, false] {
-            let mut view = ViewPane::added(provisional);
-            assert_eq!(view.rig.app.agent_props.len(), 1);
-            let body = json!({"pane_id": view.pane});
-            let (status, answer) = view.post(PAGE, "close_pane", &body);
-            assert_eq!(status, 200, "{answer}");
-            assert!(view.rig.app.agent_props.is_empty());
-        }
-        let mut view = ViewPane::added(false);
-        let body = json!({"pane_id": view.pane, "kind": "calendar"});
-        let (status, answer) = view.post(AGENT, "set_kind", &body);
-        assert_eq!(status, 200, "{answer}");
-        let body = json!({"pane": view.pane, "props": {"view": "today"}});
-        let (status, answer) = view.post(AGENT, "set_props", &body);
-        assert_eq!(status, 200, "its own set_kind is no hand's: {answer}");
-        let desk = view.desk;
-        view.rig.app.delete_desk(desk).expect("deleted");
-        assert!(view.rig.app.agent_props.is_empty());
     }
 
     /// A view of a part this Taji has no word for, as a newer one keeps it.
@@ -16479,150 +16452,115 @@ mod lane_tests {
         }
     }
 
-    /// Docked, floating as an answer, or in a layout put away, a view this Taji
-    /// cannot read outlives a boot, a change elsewhere and a boot after it.
+    /// Wherever it is, a view this Taji cannot read outlives a boot, a change
+    /// elsewhere, a boot after it and its layout's copy as it was. The layout
+    /// read serves no props of it: its state and sentence say so and `unread`
+    /// why, and the pane beside it reads as it does. An edit has no props to
+    /// change and is refused with why; the whole props take its place, and it
+    /// reads.
     #[test]
-    fn a_view_this_taji_cannot_read_is_kept_as_it_was() {
+    fn a_view_this_taji_cannot_read_is_kept_and_said_until_drawn_whole() {
         use crate::wire::AppVerb;
-        let kept = [(false, false), (true, false), (false, true)].map(|(provisional, away)| {
+        use serde_json::{Value, json};
+        for place in ["docked", "an answer", "a popup", "put away"] {
             let root = tempfile::tempdir().expect("a desks root");
-            let mut view = ViewPane::added(provisional);
-            let (desk, pane) = (view.desk, view.pane);
+            let mut view = ViewPane::added(matches!(place, "an answer" | "a popup"));
+            let (desk, drawn) = (view.desk, view.props());
+            if place == "a popup" {
+                let body = json!({"pane_id": view.pane});
+                assert_eq!(view.post(PAGE, "close_pane", &body).0, 200);
+                let (status, opened) = view.post(PAGE, "popup", &json!({"kind": "taji.view"}));
+                assert_eq!(status, 200, "{opened}");
+                view.pane = serde_json::from_value(opened["pane_ids"][0].clone()).expect("an id");
+                let grid = (view.rig.app.desks.active()).and_then(|row| row.layout.as_grid());
+                assert_eq!(grid.and_then(PaneLayout::popup), Some(view.pane));
+            }
+            let pane = view.pane;
             view.seat(pane, newer());
-            let second = away.then(|| {
+            let second = (place == "put away").then(|| {
                 let app = &mut view.rig.app;
                 app.add_layout(desk, None).expect("a layout over it")
             });
             view.relaunch(root.path());
-            assert_eq!(view.on_disk(&newer()), 1, "as the newer Taji left it");
-            match second {
+            assert_eq!(view.on_disk(&newer()), 1, "{place}: as it was left");
+            if let Some(second) = second {
                 // Shown, then put away again.
-                Some(second) => {
-                    for id in [1, second] {
-                        (view.rig.app.wire_verb(AppVerb::LayoutPick { desk, id }))
-                            .expect("a layout of the Desk");
-                    }
+                for id in [1, second] {
+                    (view.rig.app.wire_verb(AppVerb::LayoutPick { desk, id }))
+                        .expect("a layout of the Desk");
                 }
-                None => {
-                    let body = serde_json::json!({"kind": "notes"});
-                    assert_eq!(view.post(PAGE, "add_pane", &body).0, 200);
-                }
+                view.relaunch(root.path());
+                assert_eq!(view.on_disk(&newer()), 1, "{place}: kept");
+                continue;
             }
-            view.relaunch(root.path());
-            view.on_disk(&newer())
-        });
-        assert_eq!(kept, [1, 1, 1], "docked, an answer, put away");
-    }
 
-    /// A layout's copy carries such a view as the layout has it.
-    #[test]
-    fn a_layouts_copy_carries_a_view_this_taji_cannot_read() {
-        let root = tempfile::tempdir().expect("a desks root");
-        let mut view = ViewPane::added(false);
-        view.seat(view.pane, newer());
-        view.relaunch(root.path());
-        view.rig
-            .app
-            .wire_verb(crate::wire::AppVerb::LayoutCopy {
-                desk: view.desk,
-                name: None,
-            })
-            .expect("a copy");
-        view.relaunch(root.path());
-        assert_eq!(view.on_disk(&newer()), 2);
-    }
-
-    /// The layout read serves no props of such a view, docked, floating or a
-    /// popup: its state and sentence say so and `unread` why, and the desk's
-    /// other panes read as they do.
-    #[test]
-    fn the_layout_read_says_which_view_this_taji_cannot_read() {
-        use serde_json::{Value, json};
-        let root = tempfile::tempdir().expect("a desks root");
-        let mut view = ViewPane::added(false);
-        let mut panes = vec![view.pane];
-        for (verb, body) in [
-            (
-                "add_pane",
-                json!({"kind": "taji.view", "provisional": true}),
-            ),
-            ("popup", json!({"kind": "taji.view"})),
-        ] {
-            let (status, added) = view.post(PAGE, verb, &body);
-            assert_eq!(status, 200, "{added}");
-            panes.push(serde_json::from_value(added["pane_ids"][0].clone()).expect("an id"));
-        }
-        for pane in &panes {
-            view.seat(*pane, newer());
-        }
-        view.relaunch(root.path());
-        for pane in panes {
             let row = view.row(pane);
             assert_eq!(
                 (&row["props"], &row["title"]),
                 (&Value::Null, &Value::Null),
-                "{row}"
+                "{place}: {row}"
             );
-            assert_eq!(row["state"], "unread", "{row}");
+            assert_eq!(row["state"], "unread", "{place}: {row}");
             let said = row["sentence"].as_str().expect("a sentence");
             assert!(
                 said.contains("cannot read this pane") && !said.contains("gauge"),
-                "{said}"
+                "{place}: {said}"
             );
             let why = row["unread"].as_str().expect("why");
             assert!(
                 why.starts_with("root.children[0]: unknown variant `gauge`"),
-                "{why}"
+                "{place}: {why}"
             );
-        }
-        let grid = view
-            .rig
-            .app
-            .desks
-            .active()
-            .and_then(|row| row.layout.as_grid());
-        let chart = grid.expect("a grid").pane_ids()[0];
-        let row = view.row(chart);
-        assert_eq!(
-            (&row["kind"], &row["unread"]),
-            (&json!("chart"), &Value::Null)
-        );
-        assert_ne!(row["state"], Value::Null, "judged beside it: {row}");
-    }
+            let grid = (view.rig.app.desks.active()).and_then(|row| row.layout.as_grid());
+            let chart = grid.expect("a grid").pane_ids()[0];
+            let row = view.row(chart);
+            assert_eq!(
+                (&row["kind"], &row["unread"]),
+                (&json!("chart"), &Value::Null)
+            );
+            assert_ne!(row["state"], Value::Null, "judged beside it: {row}");
 
-    /// An edit of such a view has no props to change and is refused with why;
-    /// the whole props take its place, and it reads.
-    #[test]
-    fn set_props_whole_draws_a_view_this_taji_cannot_read_again_and_an_edit_is_refused() {
-        use serde_json::{Value, json};
-        for provisional in [false, true] {
-            let root = tempfile::tempdir().expect("a desks root");
-            let mut view = ViewPane::added(provisional);
-            let (pane, drawn) = (view.pane, view.props());
-            view.seat(pane, newer());
-            view.relaunch(root.path());
             let (status, refused) =
                 view.edit(json!([{"op": "replace", "path": "/title", "value": "Mine"}]));
             assert_eq!(
                 (status, refused["error"].as_str()),
                 (400, Some("bad_props")),
-                "{refused}"
+                "{place}: {refused}"
             );
             let why = refused["reason"].as_str().expect("a reason");
             assert!(
                 why.contains("`gauge`") && why.contains("`props` whole"),
-                "{why}"
+                "{place}: {why}"
             );
-            assert_eq!(view.on_disk(&newer()), 1);
+            assert_eq!(
+                view.post(PAGE, "add_pane", &json!({"kind": "notes"})).0,
+                200
+            );
+            view.relaunch(root.path());
+            assert_eq!(view.on_disk(&newer()), 1, "{place}: kept");
 
             let body = json!({"pane": pane, "props": drawn});
             let (status, answer) = view.post(AGENT, "set_props", &body);
-            assert_eq!(status, 200, "{answer}");
+            assert_eq!(status, 200, "{place}: {answer}");
             let row = view.row(pane);
-            assert_eq!((&row["props"], &row["unread"]), (&drawn, &Value::Null));
-            assert_ne!(row["state"], "unread");
+            assert_eq!(
+                (&row["props"], &row["unread"]),
+                (&drawn, &Value::Null),
+                "{place}"
+            );
+            assert_ne!(row["state"], "unread", "{place}");
             view.relaunch(root.path());
-            assert_eq!((view.on_disk(&newer()), view.on_disk(&drawn)), (0, 1));
+            let kept = (view.on_disk(&newer()), view.on_disk(&drawn));
+            assert_eq!(kept, (0, 1), "{place}: drawn whole");
+
+            if place == "docked" {
+                view.seat(pane, newer());
+                view.relaunch(root.path());
+                let copy = AppVerb::LayoutCopy { desk, name: None };
+                view.rig.app.wire_verb(copy).expect("a copy");
+                view.relaunch(root.path());
+                assert_eq!(view.on_disk(&newer()), 2, "its layout's copy has it");
+            }
         }
     }
 
@@ -16634,9 +16572,10 @@ mod lane_tests {
 
     /// `add_pane` and an edit refuse a part that can never be answered at its
     /// node, in the words of its own read; one whose provider is missing and a
-    /// plugin's product are taken.
+    /// plugin's product are taken. A view an older build took keeps such a part:
+    /// the trader still moves its controls and the agent edits the rest.
     #[test]
-    fn a_view_of_data_that_can_never_exist_is_refused_at_its_node() {
+    fn a_part_that_can_never_be_answered_is_refused_at_its_node_unless_held() {
         use serde_json::json;
         let spy = json!({"symbols": "equity:SPY"});
         let added = |view: &mut ViewPane, part: &serde_json::Value| {
@@ -16649,6 +16588,8 @@ mod lane_tests {
         let edited = |view: &mut ViewPane, part: &serde_json::Value| {
             view.edit(json!([{"op": "add", "path": "/root/children/-", "value": part}]))
         };
+        let mut view = ViewPane::added(true);
+        let before = view.props();
         for (part, words) in [
             (tick("quote", &spy, "last"), "get/quote: not a data product"),
             (
@@ -16699,8 +16640,6 @@ mod lane_tests {
                 "SPY",
             ),
         ] {
-            let mut view = ViewPane::added(true);
-            let before = view.props();
             for (at, (status, body)) in [
                 ("root.children[0].children[0]: ", added(&mut view, &part)),
                 ("root.children[3]: ", edited(&mut view, &part)),
@@ -16713,7 +16652,7 @@ mod lane_tests {
                 let why = body["reason"].as_str().expect("a reason");
                 assert!(why.starts_with(at) && why.contains(words), "{part}: {why}");
             }
-            assert_eq!(view.props(), before);
+            assert_eq!(view.props(), before, "{part}");
         }
         for part in [
             tick(
@@ -16733,12 +16672,29 @@ mod lane_tests {
                 "size",
             ),
         ] {
-            let mut view = ViewPane::added(true);
             let (status, answer) = added(&mut view, &part);
             assert_eq!(status, 200, "{part}: {answer}");
             let (status, answer) = edited(&mut view, &part);
             assert_eq!(status, 200, "{part}: {answer}");
         }
+
+        let mut props = view.props();
+        props["root"]["children"][2]["value"]["product"] = json!("quote");
+        let body = json!({"pane": view.pane, "props": props});
+        assert_eq!(view.post(PAGE, "set_props", &body).0, 200, "one held");
+        view.slide("days", 45);
+        let label = json!({"op": "add", "path": "/root/children/1/label", "value": "Strike"});
+        let (status, answer) = view.edit(json!([label]));
+        assert_eq!(status, 200, "beside the one held: {answer}");
+        let part = tick("quotes", &spy, "price");
+        let edit = json!({"op": "replace", "path": "/root/children/1", "value": part});
+        let (status, body) = view.edit(json!([edit]));
+        assert_eq!((status, body["error"].as_str()), (400, Some("bad_props")));
+        let why = body["reason"].as_str().expect("a reason");
+        assert!(
+            why.starts_with("root.children[1]: get/quotes has no column price"),
+            "{why}"
+        );
     }
 
     /// A part over a product nobody holds and one no linked provider serves, each
@@ -16760,10 +16716,11 @@ mod lane_tests {
         ]
     }
 
-    /// `add_pane` of a view, an answer or docked, answers each part that has no
-    /// data, none where every one does, and the pane's own state agrees.
+    /// `add_pane`, `set_props`, `set_kind` and `popup` answer each part with no
+    /// data of the view the pane then holds, none where every one has it or no
+    /// view is held yet, and the pane's own state agrees.
     #[test]
-    fn add_pane_answers_each_part_of_a_view_with_no_data() {
+    fn each_verb_answers_the_parts_with_no_data_of_the_view_it_leaves() {
         use serde_json::json;
         let last = tick("quotes", &json!({"symbols": "equity:SPY"}), "last");
         let root = |children: &[&serde_json::Value]| json!({"root": {"type": "stack", "children": children}});
@@ -16772,10 +16729,56 @@ mod lane_tests {
             assert_eq!(added["short"], json!([]), "{added}");
             assert_eq!(view.said().0, "ready");
             for (part, mut lacks, state) in short_parts() {
-                let (mut view, added) = ViewPane::adding(provisional, &root(&[&last, &part]));
+                let said = (json!(state), lacks["detail"].clone());
                 lacks["node_id"] = json!("root.children[1]");
-                assert_eq!(added["short"], json!([lacks]), "{added}");
-                assert_eq!(view.said(), (json!(state), lacks["detail"].clone()));
+                let (mut view, added) = ViewPane::adding(provisional, &root(&[&last, &part]));
+                assert_eq!(added["short"], json!([lacks]), "add_pane: {added}");
+                assert_eq!(view.said(), said, "add_pane");
+
+                let (status, answer) =
+                    view.edit(json!([{"op": "remove", "path": "/root/children/1"}]));
+                assert_eq!((status, &answer["short"]), (200, &json!([])), "{answer}");
+                assert_eq!(view.said().0, "ready");
+                let (status, answer) =
+                    view.edit(json!([{"op": "add", "path": "/root/children/-", "value": part}]));
+                assert_eq!(
+                    (status, &answer["short"]),
+                    (200, &json!([lacks])),
+                    "set_props: {answer}"
+                );
+                assert_eq!(view.said(), said, "set_props");
+                if provisional {
+                    continue;
+                }
+
+                let turned = |view: &mut ViewPane, kind: &str| {
+                    let body = json!({"pane_id": view.pane, "kind": kind});
+                    view.post(AGENT, "set_kind", &body).1["short"].clone()
+                };
+                assert_eq!(turned(&mut view, "taji.view"), json!([lacks]), "set_kind");
+                assert_eq!(turned(&mut view, "calendar"), json!([]));
+                assert_eq!(turned(&mut view, "taji.view"), json!([]), "none held yet");
+
+                let popup = |view: &mut ViewPane| {
+                    let (status, answer) = view.post(AGENT, "popup", &json!({"kind": "taji.view"}));
+                    assert_eq!(status, 200, "{answer}");
+                    answer
+                };
+                let body = json!({"pane_id": view.pane});
+                assert_eq!(view.post(PAGE, "close_pane", &body).0, 200);
+                let opened = popup(&mut view);
+                assert_eq!(opened["short"], json!([]), "none held yet");
+                view.pane = serde_json::from_value(opened["pane_ids"][0].clone()).expect("an id");
+                lacks["node_id"] = json!("root");
+                let body = json!({"pane": view.pane, "props": {"root": part}});
+                let (status, answer) = view.post(AGENT, "set_props", &body);
+                assert_eq!(
+                    (status, &answer["short"]),
+                    (200, &json!([lacks])),
+                    "{answer}"
+                );
+                assert_eq!(popup(&mut view)["short"], json!([lacks]), "popup");
+                assert_eq!(view.said(), said, "popup");
             }
         }
     }
@@ -16807,93 +16810,6 @@ mod lane_tests {
             view.rig.seat_link(view.rig.state.path());
             assert_eq!(view.said(), said);
         }
-    }
-
-    /// `set_props` answers them of the view its edits made.
-    #[test]
-    fn set_props_answers_each_part_of_the_view_with_no_data() {
-        use serde_json::json;
-        for provisional in [true, false] {
-            for (part, mut lacks, state) in short_parts() {
-                let mut view = ViewPane::added(provisional);
-                let (status, answer) =
-                    view.edit(json!([{"op": "add", "path": "/root/children/-", "value": part}]));
-                lacks["node_id"] = json!("root.children[3]");
-                assert_eq!(
-                    (status, &answer["short"]),
-                    (200, &json!([lacks])),
-                    "{answer}"
-                );
-                assert_eq!(view.said(), (json!(state), lacks["detail"].clone()));
-                let (status, answer) =
-                    view.edit(json!([{"op": "remove", "path": "/root/children/3"}]));
-                assert_eq!((status, &answer["short"]), (200, &json!([])), "{answer}");
-                assert_eq!(view.said().0, "ready");
-            }
-        }
-    }
-
-    /// `set_kind` and `popup` answer them of the view the pane they name holds
-    /// already; one just made holds none yet.
-    #[test]
-    fn set_kind_and_popup_answer_the_parts_of_the_view_held() {
-        use serde_json::json;
-        let [(part, mut lacks, state), _] = short_parts();
-        lacks["node_id"] = json!("root");
-        let props = json!({"root": part});
-        let (mut view, _) = ViewPane::adding(false, &props);
-        let turned = |view: &mut ViewPane, kind: &str| {
-            let body = json!({"pane_id": view.pane, "kind": kind});
-            view.post(AGENT, "set_kind", &body).1["short"].clone()
-        };
-        assert_eq!(turned(&mut view, "taji.view"), json!([lacks]));
-        assert_eq!(turned(&mut view, "calendar"), json!([]));
-        assert_eq!(turned(&mut view, "taji.view"), json!([]));
-
-        let popup = |view: &mut ViewPane| {
-            let (status, answer) = view.post(AGENT, "popup", &json!({"kind": "taji.view"}));
-            assert_eq!(status, 200, "{answer}");
-            answer
-        };
-        let body = json!({"pane_id": view.pane});
-        assert_eq!(view.post(PAGE, "close_pane", &body).0, 200);
-        let opened = popup(&mut view);
-        assert_eq!(opened["short"], json!([]));
-        view.pane = serde_json::from_value(opened["pane_ids"][0].clone()).expect("an id");
-        let body = json!({"pane": view.pane, "props": props});
-        let (status, answer) = view.post(AGENT, "set_props", &body);
-        assert_eq!(
-            (status, &answer["short"]),
-            (200, &json!([lacks])),
-            "{answer}"
-        );
-        assert_eq!(popup(&mut view)["short"], json!([lacks]));
-        assert_eq!(view.said(), (json!(state), lacks["detail"].clone()));
-    }
-
-    /// A view an older build took keeps its part that can never be answered:
-    /// the trader still moves its controls and the agent still edits the rest.
-    #[test]
-    fn a_view_held_with_an_unanswerable_part_is_refused_only_for_another() {
-        use serde_json::json;
-        let mut view = ViewPane::added(true);
-        let mut props = view.props();
-        props["root"]["children"][2]["value"]["product"] = json!("quote");
-        let body = json!({"pane": view.pane, "props": props});
-        assert_eq!(view.post(PAGE, "set_props", &body).0, 200);
-        view.slide("days", 45);
-        let label = json!({"op": "add", "path": "/root/children/1/label", "value": "Strike"});
-        let (status, answer) = view.edit(json!([label]));
-        assert_eq!(status, 200, "{answer}");
-        let part = tick("quotes", &json!({"symbols": "equity:SPY"}), "price");
-        let edit = json!({"op": "replace", "path": "/root/children/1", "value": part});
-        let (status, body) = view.edit(json!([edit]));
-        assert_eq!((status, body["error"].as_str()), (400, Some("bad_props")));
-        let why = body["reason"].as_str().expect("a reason");
-        assert!(
-            why.starts_with("root.children[1]: get/quotes has no column price"),
-            "{why}"
-        );
     }
 
     /// The panes' kinds and the tree, to compare a refused verb's before and after.
@@ -20624,30 +20540,49 @@ schema = { type = "object" }
             .collect()
     }
 
-    /// `rig`'s Desks written under the root returned and restored by another
-    /// kernel.
+    /// `rig`'s Desks written under `root` and restored by another kernel.
     fn relaunched(
         mut rig: app_fixture::Rig,
         desk: DeskId,
-    ) -> (app_fixture::Rig, tempfile::TempDir) {
-        let root = tempfile::tempdir().expect("a desks root");
-        rig.app.desks_root = Some(root.path().to_path_buf());
+        root: &std::path::Path,
+    ) -> app_fixture::Rig {
+        rig.app.desks_root = Some(root.to_path_buf());
         let due = rig.app.last_persist + crate::persist_capture::PERSIST_INTERVAL;
         assert!(rig.app.persist_step(due));
         let mut next = app_fixture::app(Desks::empty());
-        let kept = crate::desks_dir::load(root.path());
+        let kept = crate::desks_dir::load(root);
         next.app.restore_desks(kept, Some(desk), 800.0, 600.0);
-        (next, root)
+        next
     }
 
-    /// `set_provider` takes a pane and an answer, by the path or by
-    /// `pane_id`: the layout is the one node changed, it serves the pin, no
-    /// bars load, and a relaunch keeps it. A provider not linked is 422, a pane
-    /// the Desk lacks 404, nothing kept of either; `null` leaves no view held.
+    /// `set_provider` takes a pane and an answer, by the path or by `pane_id`:
+    /// the layout is the one node changed, it serves the pin, no bars load, and
+    /// a relaunch keeps it. A provider not linked is 422, a pane the Desk lacks
+    /// 404, nothing kept of either; `null` leaves no view held. A pin whose
+    /// provider is linked no longer, as an unlink leaves one, is served and
+    /// outlives a refused verb, a link group left, another layout picked, a
+    /// change of kind and a relaunch, and ends with its pane or its answer.
     #[test]
-    fn set_provider_pins_a_pane_or_an_answer_over_a_relaunch() {
+    fn a_pin_outlives_all_but_its_clear_and_its_pane() {
         let (desks, id, [chart, filings, answer]) = with_an_answer();
         let mut rig = app_fixture::app(desks);
+        let root = tempfile::tempdir().expect("a desks root");
+        let viewed = |rig: &app_fixture::Rig, pane: u32| {
+            let held = &rig.app.desks.active().expect("the Desk").pane_views;
+            held.contains_key(&pane)
+        };
+        for pane in [filings, answer] {
+            let body = json!({ "pane_id": pane, "provider": "synthetic" });
+            let (status, said) = verb(&mut rig, id, "chart/set_provider", &body);
+            assert_eq!(
+                (status, &said["error"]),
+                (422, &json!("not_linked")),
+                "{said}"
+            );
+            assert!(!viewed(&rig, pane), "nothing kept of a refusal");
+        }
+        assert_eq!(pins(&mut rig, id), each(&[], "synthetic"));
+
         let layout = format!("desk/{id}/layout");
         let mut heard = rig.app.changes.subscribe();
         let by_path = format!("chart/{filings}/set_provider");
@@ -20700,19 +20635,74 @@ schema = { type = "object" }
 
         let pinned = each(&[chart, filings, answer], "edgar");
         assert_eq!(pins(&mut rig, id), pinned);
-        let (mut rig, _root) = relaunched(rig, id);
-        assert_eq!(pins(&mut rig, id), pinned);
+        let mut rig = relaunched(rig, id, root.path());
+        assert_eq!(pins(&mut rig, id), pinned, "relaunched");
 
         for pane in [filings, answer] {
             let body = json!({ "pane_id": pane, "provider": null });
             assert_eq!(verb(&mut rig, id, "chart/set_provider", &body).0, 200);
+            assert!(!viewed(&rig, pane), "cleared");
         }
-        let held = &rig.app.desks.active().expect("the Desk").pane_views;
-        assert!(
-            !held.contains_key(&filings) && !held.contains_key(&answer),
-            "{held:?}"
-        );
         assert_eq!(pins(&mut rig, id), each(&[chart], "edgar"));
+        let body = json!({ "pane_id": chart, "provider": null });
+        assert_eq!(verb(&mut rig, id, "chart/set_provider", &body).0, 200);
+
+        let gone = taji_brokerage::ProviderId::register("synthetic").expect("a provider id");
+        for pane in [filings, answer] {
+            let desk = rig.app.desks.active_mut().expect("a Desk");
+            desk.pane_views.entry(pane).or_default().provider = Some(gone);
+        }
+        let both = each(&[filings, answer], "synthetic");
+        assert_eq!(pins(&mut rig, id), both, "its provider linked no longer");
+        let body = json!({ "pane_id": filings, "provider": "synthetic" });
+        let (status, said) = verb(&mut rig, id, "chart/set_provider", &body);
+        assert_eq!(status, 422, "it is not linked here: {said}");
+        for link in [json!("leaf"), Value::Null] {
+            let body = json!({ "pane_id": filings, "link": link });
+            assert_eq!(verb(&mut rig, id, "layout/set_link", &body).0, 200);
+            assert_eq!(pins(&mut rig, id), both, "link {link}");
+        }
+
+        let first = (rig.app.desks.active())
+            .and_then(taji_pane_layout::Desk::active_layout)
+            .expect("its layout");
+        let (status, said) = verb(&mut rig, id, "layouts/add", &json!({}));
+        assert_eq!(status, 200, "{said}");
+        assert_eq!(
+            pins(&mut rig, id),
+            each(&[answer], "synthetic"),
+            "an answer is in no layout"
+        );
+        let (status, said) = verb(&mut rig, id, "layouts/pick", &json!({ "id": first }));
+        assert_eq!(status, 200, "{said}");
+        assert_eq!(pins(&mut rig, id), both, "back on the first layout");
+
+        while rig.commands.try_recv().is_ok() {}
+        for kind in ["chart", "filings"] {
+            let body = json!({ "pane_id": filings, "kind": kind });
+            let (status, said) = verb(&mut rig, id, "layout/set_kind", &body);
+            assert_eq!(status, 200, "{said}");
+            assert_eq!(pins(&mut rig, id), both, "as a {kind}");
+        }
+        let mut asked = None;
+        while let Ok(command) = rig.commands.try_recv() {
+            if let data::DataCommand::Subscribe { key, .. } = command {
+                asked = Some(key.provider);
+            }
+        }
+        assert_eq!(asked, Some(Some(gone)), "the new chart loads on it");
+
+        let mut rig = relaunched(rig, id, root.path());
+        assert_eq!(pins(&mut rig, id), both, "relaunched, linked no longer");
+
+        for pane in [filings, answer] {
+            let body = json!({ "pane_id": pane, "provider": "edgar" });
+            assert_eq!(verb(&mut rig, id, "chart/set_provider", &body).0, 200);
+            let body = json!({ "pane_id": pane });
+            let (status, said) = verb(&mut rig, id, "layout/close_pane", &body);
+            assert_eq!(status, 200, "{said}");
+            assert!(!viewed(&rig, pane), "closed");
+        }
     }
 
     /// The kinds that take a pin are those whose window half declares the
@@ -20774,98 +20764,6 @@ schema = { type = "object" }
         ] {
             let kind = Kind::Plugin(kind.into());
             assert!(!pinned(kind.clone(), props.clone()), "{kind:?} {props}");
-        }
-    }
-
-    /// An unlinked provider named on a pane that is no chart keeps nothing.
-    #[test]
-    fn set_provider_keeps_nothing_of_a_refusal_on_a_pane_that_is_no_chart() {
-        let (desks, id, [_, filings, answer]) = with_an_answer();
-        let mut rig = app_fixture::app(desks);
-        for pane in [filings, answer] {
-            let body = json!({ "pane_id": pane, "provider": "synthetic" });
-            let (status, said) = verb(&mut rig, id, "chart/set_provider", &body);
-            assert_eq!(
-                (status, &said["error"]),
-                (422, &json!("not_linked")),
-                "{said}"
-            );
-            let held = &rig.app.desks.active().expect("the Desk").pane_views;
-            assert!(!held.contains_key(&pane), "{held:?}");
-        }
-        assert_eq!(pins(&mut rig, id), each(&[], "synthetic"));
-    }
-
-    /// A pin on a provider not linked here, as an unlink leaves one, is served
-    /// and outlives a refused verb, a link group left, another layout picked, a
-    /// change of kind and a relaunch.
-    #[test]
-    fn a_pin_outlives_its_providers_link() {
-        let (mut desks, id, [_, filings, answer]) = with_an_answer();
-        let gone = taji_brokerage::ProviderId::register("synthetic").expect("a provider id");
-        for pane in [filings, answer] {
-            let desk = desks.active_mut().expect("a Desk");
-            desk.pane_views.entry(pane).or_default().provider = Some(gone);
-        }
-        let mut rig = app_fixture::app(desks);
-        let both = each(&[filings, answer], "synthetic");
-        assert_eq!(pins(&mut rig, id), both);
-
-        let body = json!({ "pane_id": filings, "provider": "synthetic" });
-        let (status, said) = verb(&mut rig, id, "chart/set_provider", &body);
-        assert_eq!(status, 422, "it is not linked here: {said}");
-        for link in [json!("leaf"), Value::Null] {
-            let body = json!({ "pane_id": filings, "link": link });
-            assert_eq!(verb(&mut rig, id, "layout/set_link", &body).0, 200);
-            assert_eq!(pins(&mut rig, id), both, "link {link}");
-        }
-
-        let first = (rig.app.desks.active())
-            .and_then(taji_pane_layout::Desk::active_layout)
-            .expect("its layout");
-        let (status, said) = verb(&mut rig, id, "layouts/add", &json!({}));
-        assert_eq!(status, 200, "{said}");
-        assert_eq!(
-            pins(&mut rig, id),
-            each(&[answer], "synthetic"),
-            "an answer is in no layout"
-        );
-        let (status, said) = verb(&mut rig, id, "layouts/pick", &json!({ "id": first }));
-        assert_eq!(status, 200, "{said}");
-        assert_eq!(pins(&mut rig, id), both, "back on the first layout");
-
-        while rig.commands.try_recv().is_ok() {}
-        for kind in ["chart", "filings"] {
-            let body = json!({ "pane_id": filings, "kind": kind });
-            let (status, said) = verb(&mut rig, id, "layout/set_kind", &body);
-            assert_eq!(status, 200, "{said}");
-            assert_eq!(pins(&mut rig, id), both, "as a {kind}");
-        }
-        let mut asked = None;
-        while let Ok(command) = rig.commands.try_recv() {
-            if let data::DataCommand::Subscribe { key, .. } = command {
-                asked = Some(key.provider);
-            }
-        }
-        assert_eq!(asked, Some(Some(gone)), "the new chart loads on it");
-
-        let (mut rig, _root) = relaunched(rig, id);
-        assert_eq!(pins(&mut rig, id), both);
-    }
-
-    /// A pin ends with its pane or its answer: no view of either is left.
-    #[test]
-    fn a_pin_ends_with_its_pane() {
-        let (desks, id, [_, filings, answer]) = with_an_answer();
-        let mut rig = app_fixture::app(desks);
-        for pane in [filings, answer] {
-            let body = json!({ "pane_id": pane, "provider": "edgar" });
-            assert_eq!(verb(&mut rig, id, "chart/set_provider", &body).0, 200);
-            let body = json!({ "pane_id": pane });
-            let (status, said) = verb(&mut rig, id, "layout/close_pane", &body);
-            assert_eq!(status, 200, "{said}");
-            let held = &rig.app.desks.active().expect("the Desk").pane_views;
-            assert!(!held.contains_key(&pane), "{held:?}");
         }
     }
 
@@ -24807,8 +24705,13 @@ mod request_tests {
             run.scope = taji_plugin::Scope::Agent;
             run.asked = by(A);
             let reply = self.rig.app.answer_wire(&run);
-            serve_through(&mut self.rig, "Asked");
-            let shown = *self.answers().last().expect("a view");
+            assert!(reply.pending.is_some(), "it runs off the loop");
+            self.level(Some(B), 150.0);
+            assert_eq!(self.rows().len(), 1, "it has opened nothing yet");
+            while self.answers().is_empty() {
+                serve_through(&mut self.rig, "Asked");
+            }
+            let shown = self.answers()[0];
             assert_eq!(self.kind(shown), "taji.table", "open as its table runs");
             (reply, shown)
         }
@@ -24838,11 +24741,14 @@ mod request_tests {
         }
     }
 
+    /// A view, two levels, an indicator and an interval are changes, an alert a
+    /// line; one Undo puts the five back and leaves the alert, one Redo puts
+    /// them again.
     #[test]
-    fn request_files_six_acts_as_five_changes_and_a_line() {
+    fn request_files_six_acts_as_five_changes_that_undo_and_redo_move() {
         let mut rig = Rig::new();
         let chart = rig.chart;
-        let (view, _) = rig.six_acts();
+        let (view, [low, high]) = rig.six_acts();
         let row = rig.row(A);
         assert_eq!(
             (&row["undo"], &row["redo"], &row["session"]),
@@ -24865,14 +24771,37 @@ mod request_tests {
             panes,
             [view, chart, chart, chart, chart].map(|id| json!(id))
         );
+
+        assert_eq!(rig.pressed(A, false), (json!(0), json!(5)));
+        assert_eq!((rig.price(low), rig.price(high)), (None, None));
+        assert_eq!(rig.shows(chart), "equity:AAPL 5m");
+        assert!(rig.record(chart).indicators.is_empty());
+        assert!(rig.answers().is_empty());
+        assert_eq!(rig.desk().watches.len(), 1, "the alert stands");
+        rig.nothing_left(A, false);
+
+        assert_eq!(rig.pressed(A, true), (json!(5), json!(0)));
+        assert_eq!(
+            (rig.price(low), rig.price(high)),
+            (Some(142.3), Some(151.0))
+        );
+        assert_eq!(rig.shows(chart), "equity:AAPL 1m");
+        assert_eq!(rig.record(chart).indicators.len(), 1);
+        assert_eq!(rig.answers(), [view]);
+        assert_eq!(stays(&rig.row(A)), ["Alert at 142.30"]);
+        rig.nothing_left(A, true);
     }
 
-    /// The trader's own edits, an act that moved nothing and a refused one make no row.
+    /// `agent/requests` holds a row for each of the last twenty requests that
+    /// changed something, framed as a hand moves what it left: the trader's own
+    /// edits, an act that moved nothing and a refused one make none. An act
+    /// answered later, a pane moved, rekinded or closed, and an answer a ninth
+    /// pushed out are lines of it, which no Undo takes back.
     #[test]
-    fn request_files_no_line_for_an_act_that_changed_nothing() {
+    fn request_rows_are_what_the_last_twenty_changed_framed_as_they_move() {
         let mut rig = Rig::new();
-        rig.level(None, 150.0);
         let chart = rig.chart;
+        rig.level(None, 150.0);
         rig.agent(A, "layout/focus_pane", json!({ "pane_id": chart }));
         rig.agent(
             A,
@@ -24885,117 +24814,132 @@ mod request_tests {
         assert!(status >= 400, "{refused}");
         let rows = rig.rows();
         assert!(rows.is_empty(), "{rows:?}");
-    }
 
-    /// The run answers later and opens its view by an ask of its own, which is
-    /// filed when it lands, past another request's act.
-    #[test]
-    fn request_files_a_playbooks_view_under_the_request_that_asked_it() {
-        let mut rig = Rig::new();
-        let root = tempfile::tempdir().expect("a desks root");
-        rig.rig.keep_at(root.path());
-        let recipe = json!({ "steps": [
-            { "table": { "universe": { "list": ["equity:AAPL"] }, "columns": ["last"] } }] });
-        let path = format!("/verb/desk/{}/playbooks/run", rig.desk);
-        let mut run = ask("POST", &path, &json!({ "recipe": recipe }));
-        run.scope = taji_plugin::Scope::Agent;
-        run.asked = by(A);
-        let reply = rig.rig.app.answer_wire(&run);
-        assert!(reply.pending.is_some(), "it runs off the loop");
-        rig.level(Some(B), 150.0);
-        assert_eq!(rig.rows().len(), 1, "it has opened nothing yet");
-        while rig.answers().is_empty() {
-            serve_through(&mut rig.rig, "Asked");
+        let mut heard = rig.rig.app.changes.subscribe();
+        let requests = "agent/requests".to_string();
+        let level = rig.level(Some(A), 150.0);
+        assert!(Rig::framed(&mut heard).contains(&requests), "filed");
+        rig.hand(&rig.on_chart("set_view"), json!({ "scale": "log" }));
+        rig.level(None, 160.0);
+        assert!(!Rig::framed(&mut heard).contains(&requests), "no row moved");
+        assert_eq!(rig.drag(None, level, 151.6).0, 200);
+        assert!(Rig::framed(&mut heard).contains(&requests), "dragged");
+        assert_eq!(rig.counts(A), (json!(0), json!(0)));
+
+        // What the connection posts once an act parked or answered later is a 2xx.
+        let mut line = ask("POST", crate::wire::STAYS, &Value::Null);
+        line.body = b"Ran a study".to_vec();
+        line.asked = by(B);
+        assert_eq!(rig.rig.app.answer_wire(&line).status, 200);
+        assert_eq!(stays(&rig.row(B)), ["Ran a study"]);
+        rig.nothing_left(B, false);
+
+        let third = Uuid::from_u128(3);
+        let notes = pane(&rig.hand("layout/add_pane", json!({ "kind": "notes" })));
+        let below = json!({ "pane_id": notes, "anchor_pane_id": chart, "position": "below" });
+        rig.agent(third, "layout/move_pane", below);
+        let kind = json!({ "pane_id": notes, "kind": "watchlist" });
+        rig.agent(third, "layout/set_kind", kind);
+        rig.agent(third, "layout/close_pane", json!({ "pane_id": notes }));
+        for _ in 0..taji_pane_layout::HELD {
+            let answer = json!({ "kind": "notes", "provisional": true });
+            rig.hand("layout/add_pane", answer);
         }
-        let ran = reply.settled();
-        assert_eq!(ran.status, 200, "{}", String::from_utf8_lossy(&ran.body));
-        let row = rig.row(A);
-        assert_eq!(told(&row).len(), 1, "{row}");
-        assert_eq!(row["changed"][0]["pane"], json!(rig.answers()[0]));
-        assert_eq!(rig.counts(B), (json!(1), json!(0)));
-        rig.pressed(A, false);
-        assert!(rig.answers().is_empty());
+        let row = rig.row(third);
+        assert!(told(&row).is_empty(), "{row}");
+        let lines = stays(&row);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines[0], "Moved a pane");
+        assert!(lines[1].starts_with("Changed the "), "{lines:?}");
+        assert!(lines[2].starts_with("Closed the "), "{lines:?}");
+        rig.agent(third, "layout/add_pane", view("Ninth"));
+        let row = rig.row(third);
+        assert_eq!(told(&row), [("Added “Ninth” view", "ours", "")]);
+        assert!(stays(&row)[3].starts_with("Closed the "), "{row}");
+
+        let kept = u128::try_from(crate::requests::KEPT).expect("a few");
+        for n in 1..=kept + 1 {
+            rig.level(Some(Uuid::from_u128(n)), 150.0);
+        }
+        let ids: Vec<Value> = rig.rows().iter().map(|row| row["id"].clone()).collect();
+        let last: Vec<Value> = (2..=kept + 1).map(|n| json!(Uuid::from_u128(n))).collect();
+        assert_eq!(ids, last, "oldest first, the first gone");
+        let (status, refused) = rig.press(A, false);
+        assert_eq!((status, word(&refused["error"])), (404, "not_found"));
+        assert_eq!(rig.pressed(B, false), (json!(0), json!(1)));
     }
 
+    /// A run answers later and opens its table's view by an ask of its own,
+    /// filed under the request that asked it past another's act. Its card takes
+    /// that view's pane and seat; the view docked, it opens beside it; closed or
+    /// undone, nowhere. One Undo takes back the run's one pane.
     #[test]
-    fn a_runs_card_takes_its_tables_pane_and_seat() {
-        let mut rig = Rig::new();
-        let root = tempfile::tempdir().expect("a desks root");
-        let (reply, shown) = rig.table_shown(root.path());
-        let notes = json!({ "kind": "notes", "provisional": true });
-        let other = pane(&rig.hand("layout/add_pane", notes));
-        let was = rig.desk().answers[0].clone();
-        let ran = rig.ended(reply);
-        assert_eq!(ran["view"], json!({ "pane": shown }), "{ran}");
-        assert_eq!(rig.answers(), [shown, other]);
-        assert_eq!(rig.kind(shown), "taji.card");
-        let card = rig.desk().answers[0].clone();
-        let of = json!({ "study": ran["studies"][0]["id"], "table": ran["tables"][0]["id"] });
-        assert_eq!(
-            (&card.props["study"], &card.props["table"]),
-            (&of["study"], &of["table"])
-        );
-        let seat = |one: &taji_pane_layout::Answer| {
-            (
-                one.at_utc,
-                one.last_focus_utc,
-                one.focus_seq,
-                one.chat.clone(),
-            )
-        };
-        assert_eq!(seat(&card), seat(&was), "the front one stays in front");
-    }
-
-    #[test]
-    fn a_runs_card_opens_beside_its_table_once_that_is_docked() {
-        let mut rig = Rig::new();
-        let root = tempfile::tempdir().expect("a desks root");
-        let (reply, shown) = rig.table_shown(root.path());
-        rig.hand("layout/keep", json!({ "pane": shown }));
-        let ran = rig.ended(reply);
-        let answers = rig.answers();
-        assert_eq!(answers.len(), 1, "{answers:?}");
-        assert_eq!(ran["view"], json!({ "pane": answers[0] }), "{ran}");
-        assert_eq!(rig.kind(answers[0]), "taji.card");
-        assert!(rig.docked().contains(&shown));
-        assert_eq!(rig.kind(shown), "taji.table");
-    }
-
-    #[test]
-    fn a_runs_card_opens_nothing_once_its_table_is_closed() {
-        let mut rig = Rig::new();
-        let root = tempfile::tempdir().expect("a desks root");
-        let (reply, shown) = rig.table_shown(root.path());
-        rig.hand("layout/close_pane", json!({ "pane_id": shown }));
-        let ran = rig.ended(reply);
-        assert_eq!(ran["view"], Value::Null, "{ran}");
-        assert!(rig.answers().is_empty());
-        let gaps = ran["gaps"].as_array().expect("gaps").iter();
-        assert!(
-            !gaps
-                .map(|gap| word(&gap["why"]))
-                .any(|why| why.starts_with("no view"))
-        );
-    }
-
-    /// Undone as its table or as its card, the request takes back its one pane.
-    #[test]
-    fn request_undo_takes_back_a_runs_one_pane() {
-        for early in [true, false] {
+    fn a_runs_card_opens_where_its_tables_view_is() {
+        for case in ["left open", "docked", "closed", "undone"] {
+            eprintln!("case: {case}");
             let mut rig = Rig::new();
             let root = tempfile::tempdir().expect("a desks root");
             let docked = rig.docked();
-            let (reply, _) = rig.table_shown(root.path());
-            if early {
-                rig.pressed(A, false);
-                rig.ended(reply);
-            } else {
-                rig.ended(reply);
-                assert_eq!(told(&rig.row(A)).len(), 1, "{}", rig.row(A));
-                assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
+            let (reply, shown) = rig.table_shown(root.path());
+            let notes = json!({ "kind": "notes", "provisional": true });
+            let other = pane(&rig.hand("layout/add_pane", notes));
+            let was = rig.desk().answers[0].clone();
+            match case {
+                "docked" => drop(rig.hand("layout/keep", json!({ "pane": shown }))),
+                "closed" => drop(rig.hand("layout/close_pane", json!({ "pane_id": shown }))),
+                "undone" => drop(rig.pressed(A, false)),
+                _ => {}
             }
-            assert!(rig.answers().is_empty(), "early {early}");
-            assert_eq!(rig.docked(), docked, "early {early}");
+            let ran = rig.ended(reply);
+            match case {
+                "left open" => {
+                    assert_eq!(ran["view"], json!({ "pane": shown }), "{ran}");
+                    assert_eq!(rig.answers(), [shown, other]);
+                    assert_eq!(rig.kind(shown), "taji.card");
+                    let card = rig.desk().answers[0].clone();
+                    let of = json!({ "study": ran["studies"][0]["id"], "table": ran["tables"][0]["id"] });
+                    assert_eq!(
+                        (&card.props["study"], &card.props["table"]),
+                        (&of["study"], &of["table"])
+                    );
+                    let seat = |one: &taji_pane_layout::Answer| {
+                        (
+                            one.at_utc,
+                            one.last_focus_utc,
+                            one.focus_seq,
+                            one.chat.clone(),
+                        )
+                    };
+                    assert_eq!(seat(&card), seat(&was), "the front one stays in front");
+                    let row = rig.row(A);
+                    assert_eq!(told(&row).len(), 1, "{row}");
+                    assert_eq!(row["changed"][0]["pane"], json!(shown));
+                    assert_eq!(rig.counts(B), (json!(1), json!(0)));
+                    assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
+                }
+                "docked" => {
+                    let answers = rig.answers();
+                    assert_eq!(answers.len(), 2, "{answers:?}");
+                    assert_eq!(answers[0], other);
+                    assert_eq!(ran["view"], json!({ "pane": answers[1] }), "{ran}");
+                    assert_eq!(rig.kind(answers[1]), "taji.card");
+                    assert!(rig.docked().contains(&shown));
+                    assert_eq!(rig.kind(shown), "taji.table");
+                    continue;
+                }
+                _ => {
+                    assert_eq!(ran["view"], Value::Null, "{case}: {ran}");
+                    let gaps = ran["gaps"].as_array().expect("gaps").iter();
+                    assert!(
+                        !gaps
+                            .map(|gap| word(&gap["why"]))
+                            .any(|why| why.starts_with("no view")),
+                        "{case}: {ran}"
+                    );
+                }
+            }
+            assert_eq!(rig.answers(), [other], "{case}");
+            assert_eq!(rig.docked(), docked, "{case}");
         }
     }
 
@@ -25024,95 +24968,23 @@ mod request_tests {
         assert!(word(&read["reason"]).ends_with(&why), "{read} for {why}");
     }
 
-    /// What the connection posts once an act parked or answered later is a 2xx.
+    /// Undo takes back a request's own part of a view and Redo puts it again,
+    /// in a view the trader made too: a slider the trader moved since, one the
+    /// request set or made included, goes with a view or a control the request
+    /// made and is else the trader's, and what another request changed or needs
+    /// is that one's. What this Taji could not read and the agent drew again is
+    /// there again, unread as it was.
     #[test]
-    fn request_files_the_line_of_an_act_answered_later() {
+    fn request_undo_takes_back_its_own_part_of_a_view_alone() {
         let mut rig = Rig::new();
-        let mut line = ask("POST", crate::wire::STAYS, &Value::Null);
-        line.body = b"Ran a study".to_vec();
-        line.asked = by(A);
-        assert_eq!(rig.rig.app.answer_wire(&line).status, 200);
-        assert_eq!(stays(&rig.row(A)), ["Ran a study"]);
-        rig.nothing_left(A, false);
-    }
+        let [c, d] = [3, 4].map(Uuid::from_u128);
+        let props = |rig: &Rig, shown| holds(rig.desk(), shown).expect("the view").1;
+        let label = "/root/children/1/label";
+        let width = json!({ "type": "number", "default": 5, "min": 1, "max": 9 });
+        let slider = json!({ "type": "slider", "param": "width" });
 
-    /// A pane moved, rekinded or closed, and an answer a ninth pushed out, are lines.
-    #[test]
-    fn request_files_a_pane_moved_rekinded_or_closed_as_a_line() {
-        let mut rig = Rig::new();
-        let chart = rig.chart;
-        let notes = pane(&rig.hand("layout/add_pane", json!({ "kind": "notes" })));
-        let below = json!({ "pane_id": notes, "anchor_pane_id": chart, "position": "below" });
-        rig.agent(A, "layout/move_pane", below);
-        let kind = json!({ "pane_id": notes, "kind": "watchlist" });
-        rig.agent(A, "layout/set_kind", kind);
-        rig.agent(A, "layout/close_pane", json!({ "pane_id": notes }));
-        for _ in 0..taji_pane_layout::HELD {
-            let answer = json!({ "kind": "notes", "provisional": true });
-            rig.hand("layout/add_pane", answer);
-        }
-        let row = rig.row(A);
-        assert!(told(&row).is_empty(), "{row}");
-        let lines = stays(&row);
-        assert_eq!(lines.len(), 3, "{lines:?}");
-        assert_eq!(lines[0], "Moved a pane");
-        assert!(lines[1].starts_with("Changed the "), "{lines:?}");
-        assert!(lines[2].starts_with("Closed the "), "{lines:?}");
-
-        rig.agent(A, "layout/add_pane", view("Ninth"));
-        let row = rig.row(A);
-        assert_eq!(told(&row), [("Added “Ninth” view", "ours", "")]);
-        assert!(stays(&row)[3].starts_with("Closed the "), "{row}");
-    }
-
-    /// `agent/requests` is framed as a hand moves what a request left, and not
-    /// for an edit that moves no row.
-    #[test]
-    fn request_files_and_frames_a_row_as_it_moves() {
-        let mut rig = Rig::new();
-        let mut heard = rig.rig.app.changes.subscribe();
-        let requests = "agent/requests".to_string();
-        let level = rig.level(Some(A), 150.0);
-        assert!(Rig::framed(&mut heard).contains(&requests), "filed");
-        rig.hand(&rig.on_chart("set_view"), json!({ "scale": "log" }));
-        rig.level(None, 160.0);
-        assert!(!Rig::framed(&mut heard).contains(&requests), "no row moved");
-        assert_eq!(rig.drag(None, level, 151.6).0, 200);
-        assert!(Rig::framed(&mut heard).contains(&requests), "dragged");
-        assert_eq!(rig.counts(A), (json!(0), json!(0)));
-    }
-
-    #[test]
-    fn request_undo_puts_back_and_redo_puts_again() {
-        let mut rig = Rig::new();
-        let chart = rig.chart;
-        let (view, [low, high]) = rig.six_acts();
-        assert_eq!(rig.pressed(A, false), (json!(0), json!(5)));
-        assert_eq!((rig.price(low), rig.price(high)), (None, None));
-        assert_eq!(rig.shows(chart), "equity:AAPL 5m");
-        assert!(rig.record(chart).indicators.is_empty());
-        assert!(rig.answers().is_empty());
-        assert_eq!(rig.desk().watches.len(), 1, "the alert stands");
-        rig.nothing_left(A, false);
-
-        assert_eq!(rig.pressed(A, true), (json!(5), json!(0)));
-        assert_eq!(
-            (rig.price(low), rig.price(high)),
-            (Some(142.3), Some(151.0))
-        );
-        assert_eq!(rig.shows(chart), "equity:AAPL 1m");
-        assert_eq!(rig.record(chart).indicators.len(), 1);
-        assert_eq!(rig.answers(), [view]);
-        assert_eq!(stays(&rig.row(A)), ["Alert at 142.30"]);
-        rig.nothing_left(A, true);
-    }
-
-    /// In a view the trader made too.
-    #[test]
-    fn request_undo_puts_a_views_props_back() {
-        let mut rig = Rig::new();
         let shown = pane(&rig.hand("layout/add_pane", view("Vol")));
-        let was = holds(rig.desk(), shown).expect("the view").1;
+        let was = props(&rig, shown);
         let edits = json!([{ "op": "replace", "path": "/params/days/default", "value": 60 }]);
         rig.agent(
             A,
@@ -25121,57 +24993,175 @@ mod request_tests {
         );
         assert_eq!(told(&rig.row(A)), [("Edited “Vol” view", "ours", "")]);
         assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
-        assert_eq!(holds(rig.desk(), shown).expect("the view").1, was);
+        assert_eq!(props(&rig, shown), was);
         assert_eq!(rig.pressed(A, true), (json!(1), json!(0)));
-        let now = holds(rig.desk(), shown).expect("the view").1;
-        assert_eq!(now["params"]["days"]["default"], json!(60));
-    }
+        assert_eq!(props(&rig, shown)["params"]["days"]["default"], json!(60));
 
-    /// What this Taji could not read and the agent drew again is there again,
-    /// unread as it was.
-    #[test]
-    fn request_undo_puts_back_a_view_this_taji_cannot_read() {
-        fn unread(rig: &mut Rig) -> Value {
-            let path = format!("/read/desk/{}/layout", rig.desk);
-            got(&mut rig.rig, &path).1["answers"][0]["unread"].clone()
-        }
-        for moved in [false, true] {
-            let mut rig = Rig::new();
+        // A slider it added and the trader moved.
+        let shown = pane(&rig.hand("layout/add_pane", view("Vol")));
+        let was = props(&rig, shown);
+        put(&mut rig, B, shown, "/params/width", &width);
+        put(&mut rig, B, shown, "/root/children/-", &slider);
+        slide(&mut rig, shown, "width", 7);
+        let moved = props(&rig, shown);
+        assert_eq!(rig.pressed(B, false), (json!(0), json!(1)));
+        assert_eq!(props(&rig, shown), was);
+        assert_eq!(rig.pressed(B, true), (json!(1), json!(0)));
+        assert_eq!(props(&rig, shown), moved);
+
+        // One request made the view, a later one renamed a part, the trader held its slider since.
+        let shown = pane(&rig.agent(c, "layout/add_pane", view("Vol")));
+        put(&mut rig, d, shown, label, &json!("Price"));
+        slide(&mut rig, shown, "days", 45);
+        assert_eq!(told(&rig.row(c)), [("“Vol” view", "stays", "changed")]);
+        assert_eq!(rig.pressed(d, false), (json!(0), json!(1)));
+        assert_eq!(says(&rig, shown), [json!("Vol"), json!(45), json!("Last")]);
+        slide(&mut rig, shown, "days", 50);
+        assert_eq!(rig.pressed(d, true), (json!(1), json!(0)));
+        assert_eq!(says(&rig, shown), [json!("Vol"), json!(50), json!("Price")]);
+        rig.pressed(d, false);
+        assert_eq!(rig.pressed(c, false), (json!(0), json!(1)));
+        assert!(!rig.answers().contains(&shown));
+
+        // A slider the request set too is the trader's once moved; so is one moved between two of its edits.
+        let [e, f] = [5, 6].map(Uuid::from_u128);
+        let shown = pane(&rig.hand("layout/add_pane", view("Vol")));
+        put(&mut rig, e, shown, "/params/days/default", &json!(60));
+        slide(&mut rig, shown, "days", 45);
+        assert_eq!(told(&rig.row(e)), [("“Vol” view", "stays", "changed")]);
+        rig.nothing_left(e, false);
+        put(&mut rig, e, shown, "/title", &json!("Vol now"));
+        slide(&mut rig, shown, "days", 50);
+        put(&mut rig, e, shown, label, &json!("Price"));
+        put(&mut rig, f, shown, "/params/days/max", &json!(80));
+        assert_eq!(rig.pressed(e, false), (json!(0), json!(1)));
+        assert_eq!(says(&rig, shown), [json!("Vol"), json!(50), json!("Last")]);
+        let held = props(&rig, shown);
+        assert_eq!(held["params"]["days"]["max"], json!(80), "another's");
+
+        // Another hand on the same part, or on one that needs what the request made, still ends it.
+        for (n, at, made, by, needs) in [
+            (7, "/title", json!("Vol now"), "/title", json!("Volatility")),
+            (9, "/params/width", width, "/root/children/-", slider),
+        ] {
+            let [first, second] = [n, n + 1].map(Uuid::from_u128);
             let shown = pane(&rig.hand("layout/add_pane", view("Vol")));
+            put(&mut rig, first, shown, at, &made);
+            assert_eq!(rig.counts(first), (json!(1), json!(0)), "{at}");
+            put(&mut rig, second, shown, by, &needs);
+            let held = props(&rig, shown);
+            assert_eq!(rig.row(first)["changed"][0]["why"], "changed", "{at}");
+            rig.nothing_left(first, false);
+            assert_eq!(props(&rig, shown), held, "{at}");
+        }
+
+        for (n, moved) in [(11, false), (12, true)] {
+            let request = Uuid::from_u128(n);
+            let shown = pane(&rig.hand("layout/add_pane", view("Vol")));
+            let unread = |rig: &mut Rig| {
+                let path = format!("/read/desk/{}/layout", rig.desk);
+                let layout = got(&mut rig.rig, &path).1;
+                let mut answers = layout["answers"].as_array().expect("answers").iter();
+                let row = answers.find(|row| row["pane_id"] == json!(shown));
+                row.expect("the view")["unread"].clone()
+            };
             let newer = json!({ "root": { "type": "gauge" } });
             let row = (rig.rig.app.desks.get_mut(rig.desk)).expect("the Desk");
             let (kind, drawn) = holds(row, shown).expect("the view");
             seat_props(row, shown, kind, newer.clone());
             let body = json!({ "pane": shown, "props": drawn });
-            rig.agent(A, "layout/set_props", body);
+            rig.agent(request, "layout/set_props", body);
             assert_eq!(unread(&mut rig), Value::Null);
             if moved {
                 slide(&mut rig, shown, "days", 60);
             }
-            assert_eq!(rig.pressed(A, false), (json!(0), json!(1)), "{moved}");
-            assert_eq!(rig.desk().answers[0].props, newer);
+            let left = rig.pressed(request, false);
+            assert_eq!(left, (json!(0), json!(1)), "moved {moved}");
+            let mut answers = rig.desk().answers.iter();
+            let answer = answers.find(|one| one.pane_id == shown);
+            assert_eq!(answer.expect("the view").props, newer);
             assert!(unread(&mut rig).is_string());
         }
     }
 
+    /// One Undo takes what is as the request left it and leaves, saying why,
+    /// what was changed since: a level moved or restyled, or one an alert
+    /// reads; an added chart drawn on; a view kept or read off a provider the
+    /// trader picked, which is part of it; a chart turned.
     #[test]
-    fn request_undo_leaves_a_level_the_trader_moved_or_restyled() {
-        for (moved, now) in [(true, json!("151.60")), (false, Value::Null)] {
-            let mut rig = Rig::new();
-            let [kept, gone] = [151.0, 142.3].map(|price| rig.level(Some(A), price));
-            if moved {
-                assert_eq!(rig.drag(None, kept, 151.6).0, 200);
-            } else {
-                let patch = json!({ "id": kept.0, "patch": { "style": style("#ff0000") } });
-                rig.hand(&rig.on_chart("update_annotation"), patch);
-            }
-            let row = rig.row(A);
-            assert_eq!(told(&row)[0], ("Level at 151.00", "stays", "changed"));
-            assert_eq!(row["changed"][0]["now"], now);
-            assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
-            assert_eq!(rig.price(kept), Some(if moved { 151.6 } else { 151.0 }));
-            assert_eq!(rig.price(gone), None);
-        }
+    fn request_undo_leaves_what_was_changed_or_is_read_since() {
+        let mut rig = Rig::new();
+        let chart = rig.chart;
+        let [moved, restyled, read, gone] =
+            [151.0, 152.0, 150.0, 142.3].map(|price| rig.level(Some(A), price));
+        let kept = pane(&rig.agent(A, "layout/add_pane", view("Kept")));
+        let below = json!({ "kind": "chart", "symbol": "equity:MSFT", "timeframe": "15m",
+            "anchor_pane_id": chart, "position": "below" });
+        let added = pane(&rig.agent(A, "layout/add_pane", below));
+        let picked = pane(&rig.agent(A, "layout/add_pane", view("Vol")));
+        assert_eq!(rig.counts(A), (json!(7), json!(0)));
+
+        assert_eq!(rig.drag(None, moved, 151.6).0, 200);
+        let patch = json!({ "id": restyled.0, "patch": { "style": style("#ff0000") } });
+        rig.hand(&rig.on_chart("update_annotation"), patch);
+        let watch: taji_pane_layout::Watch = serde_json::from_value(json!({
+            "id": Uuid::from_u128(77),
+            "symbol": "equity:AAPL",
+            "when": "crosses",
+            "drawing": read,
+            "shape": "horizontal_line",
+            "session": "regular",
+            "added_utc": 1,
+            "state": "active",
+        }))
+        .expect("an alert");
+        let desk = rig.desk;
+        let row = rig.rig.app.desks.get_mut(desk).expect("the Desk");
+        row.watches.push(watch);
+        rig.hand("layout/keep", json!({ "pane": kept }));
+        rig.hand(&format!("chart/{added}/add_annotation"), drawing(400.0));
+        let pin = json!({ "pane_id": picked, "provider": "edgar" });
+        rig.hand("chart/set_provider", pin);
+        rig.agent(
+            A,
+            &rig.on_chart("set_symbol"),
+            json!({ "symbol": "equity:MSFT" }),
+        );
+        rig.hand(&rig.on_chart("set_timeframe"), json!({ "timeframe": "1h" }));
+
+        let row = rig.row(A);
+        assert_eq!(
+            told(&row),
+            [
+                ("Level at 151.00", "stays", "changed"),
+                ("Level at 152.00", "stays", "changed"),
+                ("Level at 150.00", "stays", "alert"),
+                ("Drew a level at 142.30", "ours", ""),
+                ("“Kept” view", "stays", "changed"),
+                ("Chart of MSFT, 15m", "stays", "drawn"),
+                ("“Vol” view", "stays", "changed"),
+                ("Chart to MSFT, 5m", "stays", "changed"),
+            ]
+        );
+        let now: Value = (row["changed"].as_array().expect("its changes").iter())
+            .map(|one| one["now"].clone())
+            .collect();
+        let none = Value::Null;
+        assert_eq!(
+            now,
+            json!(["151.60", none, none, none, none, none, none, "1h"])
+        );
+
+        assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
+        assert_eq!(rig.price(gone), None);
+        rig.nothing_left(A, false);
+        assert_eq!(rig.price(moved), Some(151.6));
+        assert_eq!(rig.price(restyled), Some(152.0));
+        assert_eq!(rig.price(read), Some(150.0));
+        assert!(rig.docked().contains(&kept));
+        assert!(rig.docked().contains(&added));
+        assert_eq!(rig.answers(), [picked]);
+        assert_eq!(rig.shows(chart), "equity:MSFT 1h");
     }
 
     /// View `shown`'s title, its slider's value and its figure's label.
@@ -25192,102 +25182,6 @@ mod request_tests {
         let edits = json!([{ "op": "add", "path": at, "value": to }]);
         let body = json!({ "pane": shown, "edits": edits });
         rig.agent(asked, "layout/set_props", body);
-    }
-
-    #[test]
-    fn request_undo_closes_the_view_it_made_wherever_its_slider_is() {
-        let mut rig = Rig::new();
-        let shown = pane(&rig.agent(A, "layout/add_pane", view("Vol")));
-        slide(&mut rig, shown, "days", 45);
-        assert_eq!(told(&rig.row(A)), [("Added “Vol” view", "ours", "")]);
-        let was = holds(rig.desk(), shown).expect("the view").1;
-        assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
-        assert!(rig.answers().is_empty());
-        assert_eq!(rig.pressed(A, true), (json!(1), json!(0)));
-        assert_eq!(holds(rig.desk(), shown).expect("the view").1, was);
-    }
-
-    /// One request made the view, a later one renamed a part, the trader held its slider since.
-    #[test]
-    fn request_undo_of_an_edit_leaves_the_slider_the_trader_moved() {
-        let mut rig = Rig::new();
-        let shown = pane(&rig.agent(A, "layout/add_pane", view("Vol")));
-        let label = "/root/children/1/label";
-        put(&mut rig, B, shown, label, &json!("Price"));
-        slide(&mut rig, shown, "days", 45);
-        assert_eq!(told(&rig.row(A)), [("“Vol” view", "stays", "changed")]);
-        assert_eq!(rig.pressed(B, false), (json!(0), json!(1)));
-        assert_eq!(says(&rig, shown), [json!("Vol"), json!(45), json!("Last")]);
-        slide(&mut rig, shown, "days", 50);
-        assert_eq!(rig.pressed(B, true), (json!(1), json!(0)));
-        assert_eq!(says(&rig, shown), [json!("Vol"), json!(50), json!("Price")]);
-        rig.pressed(B, false);
-        assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
-        assert!(rig.answers().is_empty());
-    }
-
-    /// A slider the request set too is the trader's once moved; so is one moved
-    /// between two of its edits. What another request changed is that one's.
-    #[test]
-    fn request_undo_takes_back_all_but_the_slider_moved_since() {
-        let mut rig = Rig::new();
-        let shown = pane(&rig.hand("layout/add_pane", view("Vol")));
-        put(&mut rig, A, shown, "/params/days/default", &json!(60));
-        slide(&mut rig, shown, "days", 45);
-        assert_eq!(told(&rig.row(A)), [("“Vol” view", "stays", "changed")]);
-        rig.nothing_left(A, false);
-        put(&mut rig, A, shown, "/title", &json!("Vol now"));
-        slide(&mut rig, shown, "days", 50);
-        put(
-            &mut rig,
-            A,
-            shown,
-            "/root/children/1/label",
-            &json!("Price"),
-        );
-        put(&mut rig, B, shown, "/params/days/max", &json!(80));
-        assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
-        assert_eq!(says(&rig, shown), [json!("Vol"), json!(50), json!("Last")]);
-        let held = holds(rig.desk(), shown).expect("the view").1;
-        assert_eq!(held["params"]["days"]["max"], json!(80), "another's");
-    }
-
-    #[test]
-    fn request_undo_takes_back_a_slider_it_added_and_the_trader_moved() {
-        let mut rig = Rig::new();
-        let shown = pane(&rig.hand("layout/add_pane", view("Vol")));
-        let was = holds(rig.desk(), shown).expect("the view").1;
-        let width = json!({ "type": "number", "default": 5, "min": 1, "max": 9 });
-        put(&mut rig, A, shown, "/params/width", &width);
-        let slider = json!({ "type": "slider", "param": "width" });
-        put(&mut rig, A, shown, "/root/children/-", &slider);
-        slide(&mut rig, shown, "width", 7);
-        let moved = holds(rig.desk(), shown).expect("the view").1;
-        assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
-        assert_eq!(holds(rig.desk(), shown).expect("the view").1, was);
-        assert_eq!(rig.pressed(A, true), (json!(1), json!(0)));
-        assert_eq!(holds(rig.desk(), shown).expect("the view").1, moved);
-    }
-
-    /// Another hand on the same part, or on one that needs what the request made, still ends it.
-    #[test]
-    fn request_undo_leaves_a_part_of_a_view_another_changed_or_needs() {
-        let width = json!({ "type": "number", "default": 5, "min": 1, "max": 9 });
-        let slider = json!({ "type": "slider", "param": "width" });
-        for (at, made, by, needs) in [
-            ("/title", json!("Vol now"), "/title", json!("Volatility")),
-            ("/params/width", width, "/root/children/-", slider),
-        ] {
-            let mut rig = Rig::new();
-            let shown = pane(&rig.hand("layout/add_pane", view("Vol")));
-            put(&mut rig, A, shown, at, &made);
-            assert_eq!(rig.counts(A), (json!(1), json!(0)));
-            put(&mut rig, B, shown, by, &needs);
-            let held = holds(rig.desk(), shown).expect("the view").1;
-            assert_eq!(rig.row(A)["changed"][0]["why"], "changed");
-            rig.nothing_left(A, false);
-            assert_eq!(holds(rig.desk(), shown).expect("the view").1, held);
-        }
     }
 
     /// The place an edit names holds another part after an Undo, or after
@@ -25327,73 +25221,24 @@ mod request_tests {
         }
     }
 
+    /// What one press cannot take the next does once it can: a level a later
+    /// request moved, a pane in a layout or on a Desk not shown, where a drawing
+    /// goes from any, and what the request drew since.
     #[test]
-    fn request_undo_of_a_later_request_frees_the_first() {
-        let mut rig = Rig::new();
-        let level = rig.level(Some(A), 150.0);
-        assert_eq!(rig.drag(Some(B), level, 155.0).0, 200);
-        assert_eq!(told(&rig.row(A)), [("Level at 150.00", "stays", "changed")]);
-        rig.nothing_left(A, false);
-        assert_eq!(rig.pressed(B, false), (json!(0), json!(1)));
-        assert_eq!(rig.price(level), Some(150.0));
-        assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
-        assert_eq!(rig.price(level), None);
-    }
-
-    #[test]
-    fn request_undo_leaves_an_added_chart_the_trader_drew_on() {
-        let mut rig = Rig::new();
-        let chart = json!({ "kind": "chart", "symbol": "equity:MSFT", "timeframe": "15m" });
-        let added = pane(&rig.agent(A, "layout/add_pane", chart));
-        assert_eq!(rig.counts(A), (json!(1), json!(0)));
-        rig.hand(&format!("chart/{added}/add_annotation"), drawing(400.0));
-        let row = rig.row(A);
-        assert_eq!(told(&row), [("Chart of MSFT, 15m", "stays", "drawn")]);
-        rig.nothing_left(A, false);
-        assert!(rig.docked().contains(&added));
-    }
-
-    #[test]
-    fn request_undo_leaves_a_level_an_alert_reads() {
-        let mut rig = Rig::new();
-        let level = rig.level(Some(A), 150.0);
-        let watch: taji_pane_layout::Watch = serde_json::from_value(json!({
-            "id": Uuid::from_u128(77),
-            "symbol": "equity:AAPL",
-            "when": "crosses",
-            "drawing": level,
-            "shape": "horizontal_line",
-            "session": "regular",
-            "added_utc": 1,
-            "state": "active",
-        }))
-        .expect("an alert");
-        let desk = rig.desk;
-        let row = rig.rig.app.desks.get_mut(desk).expect("the Desk");
-        row.watches.push(watch);
-        assert_eq!(told(&rig.row(A)), [("Level at 150.00", "stays", "alert")]);
-        rig.nothing_left(A, false);
-        assert_eq!(rig.price(level), Some(150.0));
-    }
-
-    #[test]
-    fn request_undo_leaves_a_view_the_trader_kept() {
-        let mut rig = Rig::new();
-        let shown = pane(&rig.agent(A, "layout/add_pane", view("Vol")));
-        rig.hand("layout/keep", json!({ "pane": shown }));
-        assert_eq!(told(&rig.row(A)), [("“Vol” view", "stays", "changed")]);
-        rig.nothing_left(A, false);
-        assert!(rig.docked().contains(&shown));
-    }
-
-    /// A drawing is the Desk's, so it goes from any layout.
-    #[test]
-    fn request_undo_leaves_a_pane_in_a_layout_not_shown() {
+    fn request_undo_takes_what_it_left_once_it_can() {
         let mut rig = Rig::new();
         let added = pane(&rig.agent(A, "layout/add_pane", json!({ "kind": "book" })));
         let level = rig.level(Some(A), 150.0);
+        assert_eq!(rig.drag(Some(B), level, 155.0).0, 200);
+        assert_eq!(
+            told(&rig.row(A))[1],
+            ("Level at 150.00", "stays", "changed")
+        );
         let first = rig.desk().active_layout().expect("a layout");
         rig.hand("layouts/add", json!({}));
+        rig.nothing_left(A, false);
+        assert_eq!(rig.pressed(B, false), (json!(0), json!(1)));
+        assert_eq!(rig.price(level), Some(150.0));
         let row = rig.row(A);
         let states: Vec<_> = told(&row)
             .into_iter()
@@ -25402,189 +25247,138 @@ mod request_tests {
         assert_eq!(states, [("stays", "layout"), ("ours", "")]);
         assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
         assert_eq!(rig.price(level), None);
+
         rig.hand("layouts/pick", json!({ "id": first }));
         assert!(rig.docked().contains(&added), "put away, not closed");
         assert_eq!(rig.counts(A), (json!(1), json!(1)), "shown, it goes too");
-    }
-
-    #[test]
-    fn request_undo_leaves_a_chart_turned_since_by_hand_or_by_a_link() {
-        let mut rig = Rig::new();
-        let chart = rig.chart;
-        rig.agent(
-            A,
-            &rig.on_chart("set_symbol"),
-            json!({ "symbol": "equity:MSFT" }),
-        );
-        rig.hand(&rig.on_chart("set_timeframe"), json!({ "timeframe": "1h" }));
-        let row = rig.row(A);
-        assert_eq!(told(&row), [("Chart to MSFT, 5m", "stays", "changed")]);
-        assert_eq!(row["changed"][0]["now"], json!("1h"));
-        rig.nothing_left(A, false);
-        assert_eq!(rig.shows(chart), "equity:MSFT 1h");
-
-        let (mut rig, [first, second]) = linked();
-        let turn = |id: PaneId| format!("chart/{id}/set_symbol");
-        rig.agent(A, &turn(first), json!({ "symbol": "equity:MSFT" }));
-        rig.hand(&turn(second), json!({ "symbol": "equity:NVDA" }));
-        assert!(rig.shows(first).starts_with("equity:NVDA"), "its group's");
-        rig.nothing_left(A, false);
-    }
-
-    /// Two AAPL charts of one link group.
-    fn linked() -> (Rig, [PaneId; 2]) {
-        let mut rig = Rig::new();
-        let chart = json!({ "kind": "chart", "symbol": "equity:AAPL", "timeframe": "5m" });
-        let both = [rig.chart, pane(&rig.hand("layout/add_pane", chart))];
-        for id in both {
-            rig.hand("layout/set_link", json!({ "pane_id": id, "link": "rhomb" }));
-        }
-        (rig, both)
-    }
-
-    /// Both charts a linked turn moved are the request's, and go back with it.
-    #[test]
-    fn request_undo_turns_a_link_group_back() {
-        let (mut rig, [first, second]) = linked();
-        let turn = format!("chart/{first}/set_symbol");
-        rig.agent(A, &turn, json!({ "symbol": "equity:MSFT" }));
-        assert!(rig.shows(second).starts_with("equity:MSFT"), "its group's");
-        assert_eq!(rig.pressed(A, false), (json!(0), json!(2)));
-        assert_eq!(rig.shows(first), "equity:AAPL 5m");
-        assert_eq!(rig.shows(second), "equity:AAPL 5m");
-        assert_eq!(rig.pressed(A, true), (json!(2), json!(0)));
-        assert_eq!(rig.shows(second), "equity:MSFT 5m");
-    }
-
-    /// A chart linked or synced with it since the request is the trader's.
-    #[test]
-    fn request_undo_turns_its_chart_alone() {
-        for join in ["set_link", "set_sync"] {
-            let mut rig = Rig::new();
-            let chart = rig.chart;
-            let turn = [rig.on_chart("set_symbol"), rig.on_chart("set_timeframe")];
-            rig.hand(&turn[0], json!({ "symbol": "equity:TSLA" }));
-            let aapl = json!({ "kind": "chart", "symbol": "equity:AAPL", "timeframe": "15m" });
-            let beside = pane(&rig.hand("layout/add_pane", aapl));
-            rig.agent(A, &turn[0], json!({ "symbol": "equity:NVDA" }));
-            rig.agent(A, &turn[1], json!({ "timeframe": "1m" }));
-            for id in [chart, beside] {
-                let body = match join {
-                    "set_link" => json!({ "pane_id": id, "link": "rhomb" }),
-                    _ => json!({ "symbol": true, "interval": true }),
-                };
-                rig.hand(&format!("layout/{join}"), body);
-            }
-            for (redo, left) in [(false, "equity:TSLA 5m"), (true, "equity:NVDA 1m")] {
-                rig.pressed(A, redo);
-                let shown = (rig.shows(chart), rig.shows(beside));
-                let alone = (left.to_string(), "equity:AAPL 15m".to_string());
-                assert_eq!(shown, alone, "{join}, redo {redo}");
-            }
-        }
-    }
-
-    /// A linked turn moves its group's charts in the layouts not shown too, each the request's.
-    #[test]
-    fn request_undo_takes_a_linked_chart_of_another_layout_once_shown() {
-        let (mut rig, away) = linked();
-        let first = rig.desk().active_layout().expect("a layout");
-        rig.hand("layouts/add", json!({}));
-        let shown = rig.docked()[0];
-        let link = json!({ "pane_id": shown, "link": "rhomb" });
-        rig.hand("layout/set_link", link);
-        rig.agent(A, "chart/set_symbol", json!({ "symbol": "equity:MSFT" }));
-        let turned = "Chart to MSFT, 5m";
-        let left = (turned, "stays", "layout");
-        assert_eq!(told(&rig.row(A)), [left, left, (turned, "ours", "")]);
-        assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
-        assert_eq!(rig.shows(shown), "equity:AAPL 5m");
-        assert_eq!(away.map(|id| rig.shows(id)), ["equity:MSFT 5m"; 2]);
-        rig.hand("layouts/pick", json!({ "id": first }));
-        assert_eq!(rig.pressed(A, false), (json!(0), json!(2)));
-        assert_eq!(away.map(|id| rig.shows(id)), ["equity:AAPL 5m"; 2]);
-    }
-
-    /// Both are the chart's own, cleared by a turn away, or by one there and back.
-    #[test]
-    fn request_undo_puts_back_the_box_and_legs_its_turn_cleared() {
-        let spread = "spread:buy:1:AAPL270115C00335000,sell:1:AAPL270115C00340000";
-        for turns in [&["equity:NVDA"][..], &["equity:NVDA", spread]] {
-            let mut rig = Rig::new();
-            let chart = rig.chart;
-            let turn = rig.on_chart("set_symbol");
-            rig.hand(&turn, json!({ "symbol": spread }));
-            let picks = json!({ "style": "renko", "box": 2.5, "legs": true });
-            rig.hand(&rig.on_chart("set_view"), picks);
-            let was = (rig.shows(chart), rig.view(chart));
-            for symbol in turns {
-                rig.agent(A, &turn, json!({ "symbol": symbol }));
-            }
-            let left = (rig.shows(chart), rig.view(chart));
-            assert_eq!((left.1.box_size, left.1.legs), (None, false));
-            let load = |rig: &Rig| {
-                let chart = rig.desk().layout.as_grid()?.chart_pane(chart)?;
-                chart.pipeline_request_id()
-            };
-            let loaded = load(&rig);
-            assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
-            assert_eq!((rig.shows(chart), rig.view(chart)), was);
-            assert_eq!(load(&rig) == loaded, left.0 == was.0, "a turn alone loads");
-            assert_eq!(rig.pressed(A, true), (json!(1), json!(0)));
-            assert_eq!((rig.shows(chart), rig.view(chart)), left);
-        }
-    }
-
-    /// Later acts of a request count from what a press while it worked left.
-    #[test]
-    fn request_undo_while_the_agent_works_takes_what_is_there() {
-        let mut rig = Rig::new();
-        let first = rig.level(Some(A), 150.0);
-        assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
-        let second = rig.level(Some(A), 155.0);
-        assert_eq!(rig.counts(A), (json!(1), json!(1)));
-        assert_eq!(rig.pressed(A, false), (json!(0), json!(2)));
-        assert_eq!((rig.price(first), rig.price(second)), (None, None));
-    }
-
-    #[test]
-    fn request_undo_of_the_only_pane_leaves_the_desk_empty() {
-        let mut rig = Rig::new();
-        let chart = rig.chart;
-        rig.hand("layout/close_pane", json!({ "pane_id": chart }));
-        let msft = json!({ "kind": "chart", "symbol": "equity:MSFT", "timeframe": "15m" });
-        let added = pane(&rig.agent(A, "layout/add_pane", msft));
-        assert_eq!(rig.docked(), [added]);
-        assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
-        assert!(rig.docked().is_empty());
-        assert_eq!(rig.pressed(A, true), (json!(1), json!(0)));
-        assert_eq!(rig.docked(), [added]);
-        assert_eq!(rig.shows(added), "equity:MSFT 15m");
-    }
-
-    #[test]
-    fn request_undo_of_a_level_tells_the_agents_next_edit_so() {
-        let mut rig = Rig::new();
-        let level = rig.level(Some(A), 150.0);
-        rig.pressed(A, false);
         let (status, refused) = rig.drag(Some(A), level, 151.0);
         assert!(status >= 400, "{refused}");
         assert!(refused.to_string().contains("unknown_object"), "{refused}");
+        let second = rig.level(Some(A), 155.0);
+        assert_eq!(rig.counts(A), (json!(2), json!(1)), "drawn since the press");
+
+        let empty = PaneLayout::create();
+        (rig.rig.app.desks.add_below_active(empty)).expect("another Desk, shown");
+        assert_eq!(rig.pressed(A, false), (json!(1), json!(2)));
+        assert_eq!((rig.price(level), rig.price(second)), (None, None));
+        let (status, refused) = rig.press(A, false);
+        assert_eq!(
+            (status, word(&refused["error"]), word(&refused["reason"])),
+            (
+                409,
+                "not_active",
+                "what is left is on the desk “Untitled desk”: open it first"
+            )
+        );
+        assert!(rig.docked().contains(&added));
+        let desk = rig.desk;
+        rig.rig.app.desks.set_active(desk).expect("a held Desk");
+        assert_eq!(rig.pressed(A, false), (json!(0), json!(3)));
+        assert!(!rig.docked().contains(&added));
     }
 
+    /// Undo turns back each chart its request turned, its group's in a layout
+    /// not shown once that is, as it was: the box and legs a turn cleared are
+    /// the chart's own. A chart linked or synced with it since is the trader's,
+    /// and so is one turned since by its group.
     #[test]
-    fn request_undo_past_the_last_twenty_is_not_found() {
+    fn request_undo_turns_back_the_charts_its_request_turned_alone() {
         let mut rig = Rig::new();
-        let kept = u128::try_from(crate::requests::KEPT).expect("a few");
-        for n in 1..=kept + 1 {
-            rig.level(Some(Uuid::from_u128(n)), 150.0);
+        let chart = rig.chart;
+        let [c, d, e, f] = [3, 4, 5, 6].map(Uuid::from_u128);
+        let turn = [rig.on_chart("set_symbol"), rig.on_chart("set_timeframe")];
+        let spread = "spread:buy:1:AAPL270115C00335000,sell:1:AAPL270115C00340000";
+        rig.hand(&turn[0], json!({ "symbol": spread }));
+        let picks = json!({ "style": "renko", "box": 2.5, "legs": true });
+        rig.hand(&rig.on_chart("set_view"), picks);
+        let was = (rig.shows(chart), rig.view(chart));
+        let load = |rig: &Rig| {
+            let chart = rig.desk().layout.as_grid()?.chart_pane(chart)?;
+            chart.pipeline_request_id()
+        };
+        // Away, or there and back.
+        for (request, turns) in [(A, &["equity:NVDA"][..]), (B, &["equity:NVDA", spread][..])] {
+            for symbol in turns {
+                rig.agent(request, &turn[0], json!({ "symbol": symbol }));
+            }
+            let left = (rig.shows(chart), rig.view(chart));
+            assert_eq!((left.1.box_size, left.1.legs), (None, false));
+            let loaded = load(&rig);
+            assert_eq!(rig.pressed(request, false), (json!(0), json!(1)));
+            assert_eq!((rig.shows(chart), rig.view(chart)), was);
+            assert_eq!(load(&rig) == loaded, left.0 == was.0, "a turn alone loads");
+            assert_eq!(rig.pressed(request, true), (json!(1), json!(0)));
+            assert_eq!((rig.shows(chart), rig.view(chart)), left);
+            rig.pressed(request, false);
         }
-        let ids: Vec<Value> = rig.rows().iter().map(|row| row["id"].clone()).collect();
-        let last: Vec<Value> = (2..=kept + 1).map(|n| json!(Uuid::from_u128(n))).collect();
-        assert_eq!(ids, last, "oldest first, the first gone");
-        let (status, refused) = rig.press(A, false);
-        assert_eq!((status, word(&refused["error"])), (404, "not_found"));
-        assert_eq!(rig.pressed(B, false), (json!(0), json!(1)));
+
+        rig.hand(&turn[0], json!({ "symbol": "equity:TSLA" }));
+        let aapl = json!({ "kind": "chart", "symbol": "equity:AAPL", "timeframe": "15m" });
+        let beside = pane(&rig.hand("layout/add_pane", aapl));
+        let both = [chart, beside];
+        rig.agent(c, &turn[0], json!({ "symbol": "equity:NVDA" }));
+        rig.agent(c, &turn[1], json!({ "timeframe": "1m" }));
+        let link = |rig: &mut Rig, id: PaneId, link: Value| {
+            rig.hand("layout/set_link", json!({ "pane_id": id, "link": link }));
+        };
+        for join in ["set_sync", "set_link"] {
+            let synced = join == "set_sync";
+            let sync = json!({ "symbol": synced, "interval": synced });
+            rig.hand("layout/set_sync", sync);
+            if !synced {
+                for id in both {
+                    link(&mut rig, id, json!("rhomb"));
+                }
+            }
+            for (redo, left) in [(false, "equity:TSLA 5m"), (true, "equity:NVDA 1m")] {
+                rig.pressed(c, redo);
+                let shown = both.map(|id| rig.shows(id));
+                assert_eq!(shown, [left, "equity:AAPL 15m"], "{join}, redo {redo}");
+            }
+        }
+
+        // One group of two AAPL charts.
+        for id in both {
+            link(&mut rig, id, Value::Null);
+        }
+        for id in both {
+            let aapl = json!({ "symbol": "equity:AAPL" });
+            rig.hand(&format!("chart/{id}/set_symbol"), aapl);
+            let five = json!({ "timeframe": "5m" });
+            rig.hand(&format!("chart/{id}/set_timeframe"), five);
+        }
+        for id in both {
+            link(&mut rig, id, json!("rhomb"));
+        }
+        rig.agent(d, &turn[0], json!({ "symbol": "equity:MSFT" }));
+        assert!(rig.shows(beside).starts_with("equity:MSFT"), "its group's");
+        assert_eq!(rig.pressed(d, false), (json!(0), json!(2)));
+        assert_eq!(both.map(|id| rig.shows(id)), ["equity:AAPL 5m"; 2]);
+        assert_eq!(rig.pressed(d, true), (json!(2), json!(0)));
+        assert_eq!(rig.shows(beside), "equity:MSFT 5m");
+        rig.pressed(d, false);
+
+        // Its charts in the layouts not shown turn too.
+        let first = rig.desk().active_layout().expect("a layout");
+        rig.hand("layouts/add", json!({}));
+        let shown = rig.docked()[0];
+        link(&mut rig, shown, json!("rhomb"));
+        rig.agent(e, "chart/set_symbol", json!({ "symbol": "equity:MSFT" }));
+        let turned = "Chart to MSFT, 5m";
+        let left = (turned, "stays", "layout");
+        assert_eq!(told(&rig.row(e)), [left, left, (turned, "ours", "")]);
+        assert_eq!(rig.pressed(e, false), (json!(0), json!(1)));
+        assert_eq!(rig.shows(shown), "equity:AAPL 5m");
+        assert_eq!(both.map(|id| rig.shows(id)), ["equity:MSFT 5m"; 2]);
+        rig.hand("layouts/pick", json!({ "id": first }));
+        assert_eq!(rig.pressed(e, false), (json!(0), json!(2)));
+        assert_eq!(both.map(|id| rig.shows(id)), ["equity:AAPL 5m"; 2]);
+
+        rig.agent(f, &turn[0], json!({ "symbol": "equity:MSFT" }));
+        let nvda = json!({ "symbol": "equity:NVDA" });
+        rig.hand(&format!("chart/{beside}/set_symbol"), nvda);
+        assert!(rig.shows(chart).starts_with("equity:NVDA"), "its group's");
+        rig.nothing_left(f, false);
     }
 
     /// ⌘Z after Undo steps back into what it took, newest first; Undo skips
@@ -25616,132 +25410,90 @@ mod request_tests {
         assert_eq!((&step["act"], rig.price(own)), (&Value::Null, None));
     }
 
-    /// Whole, with its indicator, where it was; else where `add_pane` puts
-    /// one. ⌘Z has no step on it.
+    /// A pane the request opened goes whole, the Desk's only one leaving it
+    /// empty, and Redo puts it back as it was left, with its indicator, its
+    /// view, its provider and a slider the trader moved: where it was, a popup
+    /// as one, else where `add_pane` puts one, an answer past the eighth in the
+    /// place of the one focused longest ago. ⌘Z has no step on it.
     #[test]
-    fn request_undo_redo_puts_a_docked_chart_back_in_its_place() {
+    fn request_undo_and_redo_give_a_pane_back_as_it_was_left() {
         let mut rig = Rig::new();
-        let first = rig.chart;
-        let msft = json!({ "kind": "chart", "symbol": "equity:MSFT", "timeframe": "15m",
-            "anchor_pane_id": first, "position": "above" });
-        let added = pane(&rig.agent(A, "layout/add_pane", msft));
-        let sma = json!({ "definition": "sma", "params": { "period": 20 } });
-        rig.agent(A, &format!("chart/{added}/add_indicator"), sma);
-        assert_eq!(rig.counts(A), (json!(1), json!(0)), "part of the pane");
-        let root = |rig: &Rig| crate::requests::tree(rig.desk()).map(|tree| tree.root.clone());
-        let (placed, record) = (root(&rig), rig.record(added));
-        assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
+        let [c, d] = [3, 4].map(Uuid::from_u128);
+        let chart = rig.chart;
+        rig.hand("layout/close_pane", json!({ "pane_id": chart }));
+        let mut msft = json!({ "kind": "chart", "symbol": "equity:MSFT", "timeframe": "15m" });
+        let first = pane(&rig.agent(A, "layout/add_pane", msft.clone()));
         assert_eq!(rig.docked(), [first]);
+        assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
+        assert!(rig.docked().is_empty(), "it was the only one");
         assert_eq!(rig.pressed(A, true), (json!(1), json!(0)));
+        assert_eq!(rig.docked(), [first]);
+        assert_eq!(rig.shows(first), "equity:MSFT 15m");
+
+        msft["anchor_pane_id"] = json!(first);
+        msft["position"] = json!("above");
+        let added = pane(&rig.agent(B, "layout/add_pane", msft));
+        let sma = json!({ "definition": "sma", "params": { "period": 20 } });
+        rig.agent(B, &format!("chart/{added}/add_indicator"), sma);
+        let picks = json!({ "style": "renko", "box": 2.0, "scale": "log" });
+        rig.agent(B, &format!("chart/{added}/set_view"), picks);
+        assert_eq!(rig.counts(B), (json!(1), json!(0)), "part of the pane");
+        let root = |rig: &Rig| crate::requests::tree(rig.desk()).map(|tree| tree.root.clone());
+        let (placed, record, left) = (root(&rig), rig.record(added), rig.view(added));
+        assert_eq!(record.indicators.len(), 2, "its volume and the average");
+        assert_eq!(left.box_size, Some(2.0));
+        assert_eq!(rig.pressed(B, false), (json!(0), json!(1)));
+        assert_eq!(rig.docked(), [first]);
+        assert_eq!(rig.pressed(B, true), (json!(1), json!(0)));
         assert_eq!(root(&rig), placed);
         assert_eq!(rig.record(added).indicators, record.indicators);
+        assert_eq!(rig.view(added), left);
         let step = rig.hand("chart/undo", json!({}));
         assert_eq!(step["act"], Value::Null, "{step}");
 
-        assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
+        let popped = pane(&rig.agent(c, "layout/popup", json!({ "kind": "notes" })));
+        let popup = |rig: &Rig| rig.desk().layout.as_grid().and_then(PaneLayout::popup);
+        assert_eq!(popup(&rig), Some(popped));
+        assert_eq!(rig.pressed(c, false), (json!(0), json!(1)));
+        assert_eq!(popup(&rig), None);
+        assert_eq!(rig.pressed(c, true), (json!(1), json!(0)));
+        assert_eq!(popup(&rig), Some(popped));
+        rig.pressed(c, false);
+
+        assert_eq!(rig.pressed(B, false), (json!(0), json!(1)));
         let notes = pane(&rig.hand("layout/add_pane", json!({ "kind": "notes" })));
-        assert_eq!(rig.pressed(A, true), (json!(1), json!(0)));
+        assert_eq!(rig.pressed(B, true), (json!(1), json!(0)));
         let mut docked = rig.docked();
         docked.sort_unstable();
         let mut all = [first, notes, added];
         all.sort_unstable();
-        assert_eq!(docked, all);
-    }
+        assert_eq!(docked, all, "its place gone");
 
-    /// With the view the request left it.
-    #[test]
-    fn request_undo_redo_puts_a_docked_charts_view_back() {
-        let mut rig = Rig::new();
-        let msft = json!({ "kind": "chart", "symbol": "equity:MSFT", "timeframe": "15m" });
-        let added = pane(&rig.agent(A, "layout/add_pane", msft));
-        let picks = json!({ "style": "renko", "box": 2.0, "scale": "log" });
-        rig.agent(A, &format!("chart/{added}/set_view"), picks);
-        let left = rig.view(added);
-        assert_eq!(left.box_size, Some(2.0));
-        assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
-        assert_eq!(rig.pressed(A, true), (json!(1), json!(0)));
-        assert_eq!(rig.view(added), left);
-    }
+        let shown = pane(&rig.agent(d, "layout/add_pane", view("Vol")));
+        let pin = json!({ "pane_id": shown, "provider": "edgar" });
+        rig.agent(d, "chart/set_provider", pin);
+        slide(&mut rig, shown, "days", 45);
+        assert_eq!(told(&rig.row(d)), [("Added “Vol” view", "ours", "")]);
+        let was = holds(rig.desk(), shown).expect("the view").1;
+        assert_eq!(rig.pressed(d, false), (json!(0), json!(1)));
+        assert!(rig.answers().is_empty());
+        assert_eq!(rig.pressed(d, true), (json!(1), json!(0)));
+        assert_eq!(holds(rig.desk(), shown).expect("the view").1, was);
+        let provider = rig.view(shown).provider.expect("its provider");
+        assert_eq!(provider.wire(), "edgar");
 
-    #[test]
-    fn request_undo_redo_puts_a_popup_back_as_one() {
-        let mut rig = Rig::new();
-        let popped = pane(&rig.agent(A, "layout/popup", json!({ "kind": "notes" })));
-        let popup = |rig: &Rig| rig.desk().layout.as_grid().and_then(PaneLayout::popup);
-        assert_eq!(popup(&rig), Some(popped));
-        assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
-        assert_eq!(popup(&rig), None);
-        assert_eq!(rig.pressed(A, true), (json!(1), json!(0)));
-        assert_eq!(popup(&rig), Some(popped));
-    }
-
-    /// It takes the place of the answer focused longest ago, as a new one does.
-    #[test]
-    fn request_undo_redo_of_an_answer_ends_one_when_every_place_is_taken() {
-        let mut rig = Rig::new();
-        let shown = pane(&rig.agent(A, "layout/add_pane", view("Vol")));
-        rig.pressed(A, false);
+        rig.pressed(d, false);
         let notes = json!({ "kind": "notes", "provisional": true });
         let mut held = [(); taji_pane_layout::HELD]
             .map(|()| pane(&rig.hand("layout/add_pane", notes.clone())));
         rig.hand("layout/focus_pane", json!({ "pane_id": held[0] }));
-        assert_eq!(rig.pressed(A, true), (json!(1), json!(0)));
+        assert_eq!(rig.pressed(d, true), (json!(1), json!(0)));
         held[1] = shown;
         let (mut answers, mut left) = (rig.answers(), held);
         answers.sort_unstable();
         left.sort_unstable();
-        assert_eq!(answers, left);
+        assert_eq!(answers, left, "every place taken");
         assert_eq!(rig.desk().shown(), Some(shown));
-    }
-
-    /// The provider an answer reads is part of it, as a docked pane's is.
-    #[test]
-    fn request_undo_leaves_an_answer_whose_provider_the_trader_picked() {
-        let mut rig = Rig::new();
-        let shown = pane(&rig.agent(A, "layout/add_pane", view("Vol")));
-        let pin = json!({ "pane_id": shown, "provider": "edgar" });
-        rig.hand("chart/set_provider", pin);
-        assert_eq!(told(&rig.row(A)), [("“Vol” view", "stays", "changed")]);
-        rig.nothing_left(A, false);
-        assert_eq!(rig.answers(), [shown]);
-    }
-
-    #[test]
-    fn request_undo_redo_opens_an_answer_on_the_provider_the_request_picked() {
-        let mut rig = Rig::new();
-        let shown = pane(&rig.agent(A, "layout/add_pane", view("Vol")));
-        let pin = json!({ "pane_id": shown, "provider": "edgar" });
-        rig.agent(A, "chart/set_provider", pin);
-        assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
-        assert_eq!(rig.pressed(A, true), (json!(1), json!(0)));
-        let provider = rig.view(shown).provider.expect("its provider");
-        assert_eq!(provider.wire(), "edgar");
-    }
-
-    /// A pane goes only from the active Desk, as by hand; the rest goes from any.
-    #[test]
-    fn request_undo_on_a_desk_not_shown_waits_for_its_panes() {
-        let mut rig = Rig::new();
-        let added = pane(&rig.agent(A, "layout/add_pane", json!({ "kind": "book" })));
-        let level = rig.level(Some(A), 150.0);
-        let empty = PaneLayout::create();
-        (rig.rig.app.desks.add_below_active(empty)).expect("another Desk, shown");
-        assert_eq!(rig.pressed(A, false), (json!(1), json!(1)));
-        assert_eq!(rig.price(level), None);
-        let (status, refused) = rig.press(A, false);
-        assert_eq!(
-            (status, word(&refused["error"]), word(&refused["reason"])),
-            (
-                409,
-                "not_active",
-                "what is left is on the desk “Untitled desk”: open it first"
-            )
-        );
-        assert!(rig.docked().contains(&added));
-        let desk = rig.desk;
-        rig.rig.app.desks.set_active(desk).expect("a held Desk");
-        assert_eq!(rig.pressed(A, false), (json!(0), json!(2)));
-        assert!(!rig.docked().contains(&added));
     }
 }
 
@@ -25822,8 +25574,12 @@ mod heavy_draft_tests {
         assert_eq!(reply.status, 200);
     }
 
+    /// A draft revised is shown in the answer already open, and lives while an
+    /// answer on any Desk shows it: it goes with its last one closed, deleted
+    /// with its Desk, pushed out by a ninth or swept, and once its Keep is no
+    /// longer being checked; dismissed by its route, its answers end with it.
     #[test]
-    fn a_redraft_is_shown_in_the_answer_already_open() {
+    fn a_draft_lives_while_an_answer_shows_it() {
         let (mut rig, desk, plugins) = rig();
         let first = open(&mut rig, desk, "mine.pane", &Value::Null);
         let other = open(&mut rig, desk, "notes", &Value::Null);
@@ -25833,12 +25589,7 @@ mod heavy_draft_tests {
         let held = rig.app.desks.get_mut(desk).expect("the Desk");
         assert_eq!(held.answers.len(), 2);
         assert_eq!(held.shown().map(u64::from), Some(first));
-    }
 
-    #[test]
-    fn a_draft_is_dismissed_with_the_last_answer_showing_it() {
-        let (mut rig, desk, plugins) = rig();
-        let first = open(&mut rig, desk, "mine.pane", &Value::Null);
         let elsewhere = rig
             .app
             .desks
@@ -25853,6 +25604,7 @@ mod heavy_draft_tests {
 
         draft(&plugins);
         open(&mut rig, desk, "mine.pane", &Value::Null);
+        // `other` is held too, and goes first.
         for _ in 0..taji_pane_layout::answers::HELD {
             assert!(floats(&plugins));
             open(&mut rig, desk, "notes", &Value::Null);
@@ -25866,41 +25618,35 @@ mod heavy_draft_tests {
         }
         rig.app.sweep_answers();
         assert!(!floats(&plugins), "swept");
-    }
 
-    /// Only Keep docks a draft: its code goes with its last answer, and a docked pane would lose it.
-    #[test]
-    fn a_draft_is_docked_by_keep_alone() {
-        let (mut rig, desk, plugins) = rig();
+        // Closed while its Keep is checked: a Keep refused leaves it for the next sweep.
+        draft(&plugins);
         let first = open(&mut rig, desk, "mine.pane", &Value::Null);
-        let docked = (rig.app.desks.get_mut(desk))
-            .and_then(|row| row.layout.as_grid())
-            .and_then(|grid| grid.panes_iter().map(|(id, _)| id).next())
-            .expect("a pane");
-        for (verb, body) in [
-            ("add_pane", json!({ "kind": "mine.pane" })),
-            ("popup", json!({ "kind": "mine.pane" })),
-            (
-                "set_kind",
-                json!({ "pane_id": docked, "kind": "mine.pane" }),
-            ),
-        ] {
-            let path = format!("/verb/desk/{desk}/layout/{verb}");
-            let reply = rig.answer(&ask("POST", &path, &body)).settled();
-            let said = String::from_utf8_lossy(&reply.body).into_owned();
-            assert_eq!(reply.status, 409, "{verb}: {said}");
-            assert!(said.contains("mine is a draft: Keep"), "{verb}: {said}");
-        }
-        assert!(floats(&plugins));
+        let keeping = plugins.installed.try_busy("mine").expect("free");
         close(&mut rig, desk, first);
-        assert!(!floats(&plugins));
+        rig.app.sweep_answers();
+        assert!(floats(&plugins), "its Keep runs");
+        drop(keeping);
+        rig.app.sweep_answers();
+        assert!(!floats(&plugins), "its Keep refused");
+
+        draft(&plugins);
+        open(&mut rig, desk, "mine.pane", &Value::Null);
+        let notes = open(&mut rig, desk, "notes", &Value::Null);
+        let reply = (rig.answer(&ask("POST", "/verb/plugins/mine/dismiss", &json!({})))).settled();
+        assert_eq!(reply.status, 200);
+        assert!(!floats(&plugins), "dismissed");
+        let answers = &rig.app.desks.get_mut(desk).expect("the Desk").answers;
+        let ids: Vec<u64> = answers.iter().map(|a| a.pane_id.into()).collect();
+        assert_eq!(ids, [notes]);
     }
 
-    /// Asked before a draft's Keep writes: each refusal the Keep would answer, nothing changed by it.
+    /// Only Keep docks a draft: its code goes with its last answer, and a docked
+    /// pane would lose it. Asked before its Keep writes, each refusal the Keep
+    /// would answer is answered, nothing changed by it.
     #[test]
-    fn a_keep_is_refused_before_it_docks_as_it_would_be_docking() {
+    fn a_draft_is_docked_by_keep_alone_refused_before_it_docks() {
         let (mut rig, desk, plugins) = rig();
-        let draft = open(&mut rig, desk, "mine.pane", &Value::Null);
         let asked = |rig: &mut app_fixture::Rig, verb: &str, body: &Value| {
             let path = format!("/verb/desk/{desk}/layout/{verb}");
             let reply = rig.answer(&ask("POST", &path, body)).settled();
@@ -25917,6 +25663,23 @@ mod heavy_draft_tests {
             let (tree, _) = docked(&rig);
             u64::from(tree.expect("a tree").focused)
         };
+        let first = open(&mut rig, desk, "mine.pane", &Value::Null);
+        for (verb, body) in [
+            ("add_pane", json!({ "kind": "mine.pane" })),
+            ("popup", json!({ "kind": "mine.pane" })),
+            ("set_kind", json!({ "pane_id": chart, "kind": "mine.pane" })),
+        ] {
+            let (status, said) = asked(&mut rig, verb, &body);
+            assert_eq!(status, 409, "{verb}: {said}");
+            let said = said.to_string();
+            assert!(said.contains("mine is a draft: Keep"), "{verb}: {said}");
+        }
+        assert!(floats(&plugins));
+        close(&mut rig, desk, first);
+        assert!(!floats(&plugins));
+
+        draft(&plugins);
+        let answer = open(&mut rig, desk, "mine.pane", &Value::Null);
         // Right of the chart, each halving the last: 12, 6, then 3 lines wide.
         let mut last = chart;
         for _ in 0..3 {
@@ -25929,11 +25692,11 @@ mod heavy_draft_tests {
         for (body, refused) in [
             (json!({ "pane": 999 }), (404, "pane")),
             (
-                json!({ "pane": draft, "anchor_pane_id": 999 }),
+                json!({ "pane": answer, "anchor_pane_id": 999 }),
                 (404, "unknown_pane"),
             ),
             (
-                json!({ "pane": draft, "anchor_pane_id": last }),
+                json!({ "pane": answer, "anchor_pane_id": last }),
                 (409, "no_room"),
             ),
         ] {
@@ -25945,7 +25708,7 @@ mod heavy_draft_tests {
             }
         }
 
-        let fits = json!({ "pane": draft, "anchor_pane_id": chart, "position": "left" });
+        let fits = json!({ "pane": answer, "anchor_pane_id": chart, "position": "left" });
         let elsewhere = rig
             .app
             .desks
@@ -25963,20 +25726,6 @@ mod heavy_draft_tests {
         let (status, said) = asked(&mut rig, "keep", &fits);
         assert_eq!(status, 200, "{said}");
         assert_eq!(docked(&rig).1, before.1 - 1);
-    }
-
-    /// Dismissed by its route, its answers end with it on every Desk.
-    #[test]
-    fn a_dismissed_draft_takes_its_answers() {
-        let (mut rig, desk, plugins) = rig();
-        open(&mut rig, desk, "mine.pane", &Value::Null);
-        let notes = open(&mut rig, desk, "notes", &Value::Null);
-        let reply = (rig.answer(&ask("POST", "/verb/plugins/mine/dismiss", &json!({})))).settled();
-        assert_eq!(reply.status, 200);
-        assert!(!floats(&plugins));
-        let answers = &rig.app.desks.get_mut(desk).expect("the Desk").answers;
-        let ids: Vec<u64> = answers.iter().map(|a| a.pane_id.into()).collect();
-        assert_eq!(ids, [notes]);
     }
 
     const REQUEST: uuid::Uuid = uuid::Uuid::from_u128(1);
@@ -26000,59 +25749,42 @@ mod heavy_draft_tests {
         (undone.status, row)
     }
 
-    /// Its code is in no value Undo compares: revised since, by another request or an outside client, it stays.
+    /// One press on the request that drew a draft's view, then alone revised it,
+    /// closes the view and dismisses the draft, with no Redo. Its code is in no
+    /// value Undo compares: revised since by another request or an outside
+    /// client, it stays.
     #[test]
-    fn request_undo_leaves_a_draft_revised_since() {
+    fn request_undo_dismisses_a_draft_its_request_alone_revised() {
         let other = uuid::Uuid::from_u128(2);
-        for since in [Some(other), None] {
+        for since in [Some(other), None, Some(REQUEST)] {
+            eprintln!("case: revised by {since:?}");
             let (mut rig, desk, plugins) = rig();
             drawn(&mut rig, desk, Some(REQUEST));
             draft(&plugins);
             drawn(&mut rig, desk, since);
-            let (status, refused) = undo(&mut rig);
-            assert_eq!((status, &refused["error"]), (409, &json!("changed")));
-            assert!(floats(&plugins));
+            assert!(floats(&plugins), "{since:?}");
+            let (status, row) = undo(&mut rig);
+            if since == Some(REQUEST) {
+                assert_eq!(status, 200, "{row}");
+                assert_eq!(
+                    row["stays"],
+                    json!([]),
+                    "its own revision is the view it drew"
+                );
+                assert_eq!((&row["undo"], &row["redo"]), (&json!(0), &json!(0)));
+                assert!(!floats(&plugins));
+                let held = rig.app.desks.get_mut(desk).expect("the Desk");
+                assert!(held.answers.is_empty());
+                continue;
+            }
+            assert_eq!((status, &row["error"]), (409, &json!("changed")));
+            assert!(floats(&plugins), "{since:?}");
             let (_, rows) = app_fixture::got(&mut rig, "/read/agent/requests");
             let said = json!([{ "text": "Revised a draft view" }]);
             let revised = (rows["rows"].as_array().expect("its rows").iter())
                 .find(|row| row["id"] == json!(other));
             assert_eq!(revised.map(|row| &row["stays"]), since.map(|_| &said));
         }
-    }
-
-    /// One press on the request that drew it, then revised it, closes the view and dismisses its draft, with no Redo.
-    #[test]
-    fn request_undo_of_a_drafts_view_dismisses_the_draft() {
-        let (mut rig, desk, plugins) = rig();
-        drawn(&mut rig, desk, Some(REQUEST));
-        draft(&plugins);
-        drawn(&mut rig, desk, Some(REQUEST));
-        assert!(floats(&plugins));
-        let (status, row) = undo(&mut rig);
-        assert_eq!(status, 200, "{row}");
-        assert_eq!(
-            row["stays"],
-            json!([]),
-            "its own revision is the view it drew"
-        );
-        assert_eq!((&row["undo"], &row["redo"]), (&json!(0), &json!(0)));
-        assert!(!floats(&plugins));
-        let held = rig.app.desks.get_mut(desk).expect("the Desk");
-        assert!(held.answers.is_empty());
-    }
-
-    /// Its last answer closed while its Keep is checked: a Keep refused leaves it for the next sweep.
-    #[test]
-    fn a_draft_ended_during_its_keep_is_dismissed_after_it() {
-        let (mut rig, desk, plugins) = rig();
-        let first = open(&mut rig, desk, "mine.pane", &Value::Null);
-        let keeping = plugins.installed.try_busy("mine").expect("free");
-        close(&mut rig, desk, first);
-        rig.app.sweep_answers();
-        assert!(floats(&plugins), "its Keep runs");
-        drop(keeping);
-        rig.app.sweep_answers();
-        assert!(!floats(&plugins));
     }
 
     /// The next boot removed the draft, so the answer that showed it is not restored; a written plugin's is.

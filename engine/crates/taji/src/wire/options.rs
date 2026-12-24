@@ -1079,9 +1079,10 @@ mod tests {
 
     /// A payoff naming a provider is priced off one read of that provider's
     /// chain on the legs' expiry, never the legs read another may answer; with
-    /// none it is that legs read.
+    /// none it is that legs read. A leg that chain quotes no bid and ask is 409
+    /// `no_source`, and legs of two expiries 400 before any read.
     #[test]
-    fn a_payoff_reads_the_provider_it_names() {
+    fn a_payoff_reads_the_provider_it_names_and_refuses_what_its_chain_cannot_price() {
         let _vendors = super::super::fixture::composed();
         let plane = Pinned::default();
         let tail = format!("payoff?symbols=spread:{SPY_PUT_VERTICAL}");
@@ -1112,14 +1113,7 @@ mod tests {
             (&json!("tradestation"), &json!("-0.5")),
             "{body}"
         );
-    }
 
-    /// A provider's chain quoting a leg no bid and ask is 409 `no_source`, and
-    /// legs of two expiries 400 before any read.
-    #[test]
-    fn a_payoff_off_a_chain_refuses_what_it_cannot_price() {
-        let _vendors = super::super::fixture::composed();
-        let plane = Pinned::default();
         let (status, body) = asked(
             &plane,
             "payoff?symbols=spread:buy:1:SPY261023P00505000&provider=yahoo",

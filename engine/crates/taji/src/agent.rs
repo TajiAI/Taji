@@ -13196,102 +13196,88 @@ esac; done"#,
         }
     }
 
+    /// Each prompt or steer the adapter behind `log` heard: its text, then each desk it tells the
+    /// agent its chat moved to.
+    #[cfg(unix)]
+    fn told_of_a_move(log: &Path) -> Vec<String> {
+        (heard(log).lines())
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter_map(|sent| {
+                let blocks = sent["params"]["prompt"].as_array()?.clone();
+                let desks = (blocks.iter())
+                    .filter_map(|one| {
+                        one["resource"]["uri"]
+                            .as_str()?
+                            .strip_prefix("taji://desk/")
+                    })
+                    .map(|desk| format!(" > {desk}"));
+                Some(blocks[0]["text"].as_str()?.to_string() + &desks.collect::<String>())
+            })
+            .collect()
+    }
+
+    /// The question that runs next carries the move, once: not one withdrawn, and not a steer the
+    /// agent never takes.
     #[cfg(unix)]
     #[test]
-    fn a_moved_chat_is_told_its_desk_once_with_its_next_question() {
+    fn a_moved_chat_is_told_its_desk_once_with_the_question_that_runs_next() {
         let (agent, log) = answering();
         let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        let told = |desk: &str| {
-            let one = format!(r#""uri":"taji://desk/{desk}""#);
-            heard(&log).matches(&one).count()
+        let moved = |desk: &str, to: &str| {
+            let moved = agent.move_chat(asked!({ "desk": desk, "session": s1, "to": to }));
+            assert_eq!(moved.status, 200, "{desk} to {to}");
+        };
+        let queued = |text: &str| {
+            let queued =
+                body(&agent.prompt(asked!({ "session": s1, "text": text, "when": "next" })));
+            assert_eq!(queued["queued"], true, "{queued}");
+            queued
         };
         turn(&agent, &s1, "one");
-        assert_eq!((told("d1"), told("d2")), (0, 0));
-        let moved = agent.move_chat(asked!({ "desk": "d1", "session": s1, "to": "d2" }));
-        assert_eq!(moved.status, 200);
+        assert_eq!(told_of_a_move(&log), ["one"], "not moved");
+
+        moved("d1", "d2");
         turn(&agent, &s1, "two");
         turn(&agent, &s1, "three");
-        assert_eq!((told("d1"), told("d2")), (0, 1), "{}", heard(&log));
+        assert_eq!(told_of_a_move(&log)[1..], ["two > d2", "three"]);
         assert!(
             heard(&log).contains("is now under `desk/d2/`"),
             "{}",
             heard(&log)
         );
-    }
 
-    /// Each prompt or steer the adapter behind `log` heard, by its text and whether it
-    /// tells the agent of a move to `d2`.
-    #[cfg(unix)]
-    fn told_of_d2(log: &Path) -> Vec<(String, bool)> {
-        (heard(log).lines())
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter_map(|sent| {
-                let blocks = sent["params"]["prompt"].as_array()?.clone();
-                let told = (blocks.iter()).any(|one| one["resource"]["uri"] == "taji://desk/d2");
-                Some((blocks[0]["text"].as_str()?.to_string(), told))
-            })
-            .collect()
-    }
+        hold(&agent, &s1, "hold");
+        moved("d2", "d3");
+        let never = queued("never");
+        let id = never["id"].as_str().unwrap();
+        let unqueued = agent.unqueue(asked!({ "session": s1, "id": id }));
+        assert_eq!(unqueued.status, 200);
+        turn(&agent, &s1, "end");
+        turn(&agent, &s1, "after");
+        let want = ["hold", "end > d3", "after"];
+        assert_eq!(told_of_a_move(&log)[3..], want, "one unqueued");
 
-    #[cfg(unix)]
-    #[test]
-    fn a_queued_question_withdrawn_leaves_the_move_for_the_next() {
-        for stop in [false, true] {
-            let (agent, log) = answering();
-            let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-            hold(&agent, &s1, "hold");
-            let moved = agent.move_chat(asked!({ "desk": "d1", "session": s1, "to": "d2" }));
-            assert_eq!(moved.status, 200);
-            let queued =
-                body(&agent.prompt(asked!({ "session": s1, "text": "never", "when": "next" })));
-            assert_eq!(queued["queued"], true, "{queued}");
-            if stop {
-                let cancelled = body(&agent.cancel(asked!({ "session": s1 })));
-                assert_eq!(cancelled["queued"][0]["mentions"], json!([]));
-                idle(&agent, &s1);
-            } else {
-                let id = queued["id"].as_str().unwrap();
-                let unqueued = agent.unqueue(asked!({ "session": s1, "id": id }));
-                assert_eq!(unqueued.status, 200);
-            }
-            turn(&agent, &s1, "end");
-            turn(&agent, &s1, "after");
-            let want = [("hold", false), ("end", true), ("after", false)];
-            assert_eq!(
-                told_of_d2(&log),
-                want.map(|(text, told)| (text.to_string(), told)),
-                "stop {stop}"
-            );
-        }
-    }
+        hold(&agent, &s1, "hold");
+        moved("d3", "d4");
+        queued("never");
+        let cancelled = body(&agent.cancel(asked!({ "session": s1 })));
+        assert_eq!(cancelled["queued"][0]["mentions"], json!([]));
+        idle(&agent, &s1);
+        turn(&agent, &s1, "end");
+        turn(&agent, &s1, "after");
+        let want = ["hold", "end > d4", "after"];
+        assert_eq!(told_of_a_move(&log)[6..], want, "one cancelled");
 
-    /// A steer the agent never takes tells it nothing, so the queued question run next carries the move.
-    #[cfg(unix)]
-    #[test]
-    fn a_question_queued_before_a_move_tells_of_it_when_it_runs() {
-        let (agent, log) = answering();
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
         hold(&agent, &s1, "hold");
         for text in ["one", "two"] {
-            let queued =
-                body(&agent.prompt(asked!({ "session": s1, "text": text, "when": "next" })));
-            assert_eq!(queued["queued"], true, "{queued}");
+            queued(text);
         }
-        let moved = agent.move_chat(asked!({ "desk": "d1", "session": s1, "to": "d2" }));
-        assert_eq!(moved.status, 200);
+        moved("d4", "d5");
         std::thread::scope(|scope| {
             let steering = scope.spawn(|| agent.prompt(asked!({ "session": s1, "text": "mute" })));
             idle(&agent, &s1);
-            let want = [
-                ("hold", false),
-                ("mute", true),
-                ("one", true),
-                ("two", false),
-            ];
-            assert_eq!(
-                told_of_d2(&log),
-                want.map(|(text, told)| (text.to_string(), told))
-            );
+            let want = ["hold", "mute > d5", "one > d5", "two"];
+            assert_eq!(told_of_a_move(&log)[9..], want, "queued before the move");
             // The adapter's quit answers the steer, so the scope ends.
             agent.stop();
             steering.join().unwrap();
@@ -13696,12 +13682,23 @@ esac; done"#,
     }
 
     /// A steer is the running request's, its own frame naming none; a queued message, asked so or a
-    /// refused steer, is a request of its own once its turn starts.
+    /// refused steer, is a request of its own once its turn starts. An act that lands once its turn has
+    /// ended, or was stopped, is still that turn's.
     #[cfg(unix)]
     #[test]
-    fn request_id_stays_through_a_steer_and_a_queued_message_gets_its_own() {
+    fn request_id_is_the_last_turns_a_steers_too_and_a_queued_message_gets_its_own() {
         let (agent, _) = answering();
         let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
+        assert_eq!(agent.request_of(&s1), None, "nothing asked yet");
+        assert_eq!(agent.request_of("nope"), None);
+        let framed = || -> Vec<(Value, Value)> {
+            (kept_of(&agent, &s1, "prompt").into_iter())
+                .map(|prompt| (prompt["text"].clone(), prompt["request"].clone()))
+                .collect()
+        };
+        turn(&agent, &s1, "hi");
+        assert_eq!(json!(agent.request_of(&s1)), framed()[0].1, "its turn over");
+
         hold(&agent, &s1, "hold");
         let first = agent.request_of(&s1).expect("a turn runs");
         for (text, when) in [("also this", "now"), ("refuse me", "now"), ("one", "next")] {
@@ -13709,12 +13706,9 @@ esac; done"#,
             assert_eq!(agent.request_of(&s1), Some(first), "{text}");
         }
         turn(&agent, &s1, "end");
-        let framed: Vec<(Value, Value)> = kept_of(&agent, &s1, "prompt")
-            .into_iter()
-            .map(|prompt| (prompt["text"].clone(), prompt["request"].clone()))
-            .collect();
+        let kept = framed();
         let id = |text: &str| {
-            let (_, id) = framed.iter().find(|(one, _)| one == text).expect("framed");
+            let (_, id) = kept.iter().find(|(one, _)| one == text).expect("framed");
             id.clone()
         };
         assert_eq!(id("hold"), json!(first));
@@ -13725,29 +13719,19 @@ esac; done"#,
         );
         let last = agent.request_of(&s1).expect("a turn ran");
         assert_eq!(id("one"), json!(last));
-        let own: HashSet<String> = ["hold", "refuse me", "one"]
+        let own: HashSet<String> = ["hi", "hold", "refuse me", "one"]
             .iter()
             .map(|text| id(text).as_str().expect("an id").to_string())
             .collect();
-        assert_eq!(own.len(), 3, "{framed:?}");
-    }
+        assert_eq!(own.len(), 4, "{kept:?}");
 
-    /// An act that lands once its turn has ended, or was stopped, is still that turn's.
-    #[cfg(unix)]
-    #[test]
-    fn request_id_of_a_late_act_is_the_last_turns() {
-        let (agent, _) = answering();
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        assert_eq!(agent.request_of(&s1), None, "nothing asked yet");
-        assert_eq!(agent.request_of("nope"), None);
-        let framed = |at: usize| kept_of(&agent, &s1, "prompt")[at]["request"].clone();
-        turn(&agent, &s1, "hi");
-        assert_eq!(json!(agent.request_of(&s1)), framed(0));
         hold(&agent, &s1, "hold");
         assert_eq!(agent.cancel(asked!({ "session": s1 })).status, 200);
         idle(&agent, &s1);
-        assert_eq!(json!(agent.request_of(&s1)), framed(1));
-        assert_ne!(framed(0), framed(1));
+        let stopped = framed().last().expect("framed").clone();
+        assert_eq!(stopped.0, "hold");
+        assert_eq!(json!(agent.request_of(&s1)), stopped.1, "its turn stopped");
+        assert_ne!(stopped.1, id("one"));
     }
 
     /// A turn's end waits on no answer of the adapter's to a steer: one never answered holds no `done`.
@@ -14685,45 +14669,44 @@ read l; echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","c
         assert_eq!(body(&agent.stop()), json!({ "stopped": true }));
     }
 
+    /// The window closing mid-turn, then on a card, leaves the turn to its end and the card to be
+    /// answered when it opens again; closing with none running stops the agent.
     #[cfg(unix)]
     #[test]
-    fn a_stop_mid_turn_leaves_the_turn_to_its_end_and_one_after_it_stops_the_agent() {
-        let (agent, _) = answering();
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        hold(&agent, &s1, "hold");
-        assert_eq!(body(&agent.stop()), json!({ "stopped": false }));
-        assert!(running(&agent));
-        turn(&agent, &s1, "end");
-        assert_eq!(
-            kept_of(&agent, &s1, "done"),
-            [json!({ "stopReason": "end_turn" })]
-        );
-        assert_eq!(body(&agent.stop()), json!({ "stopped": true }));
-        assert!(!running(&agent));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_card_open_as_the_window_closes_is_answered_when_it_opens_again() {
+    fn a_stop_leaves_a_turn_to_its_end_and_an_open_card_to_its_answer_and_one_after_stops_the_agent()
+     {
         let agent = Agent::new(tempfile::tempdir().unwrap().keep(), 0);
-        let log = agent.state.join("heard");
+        let (log, go) = (agent.state.join("heard"), agent.state.join("go"));
+        // Reads on at the end: with its stdout closed the adapter would read dead before the last stop.
         adapter(
             &agent,
             &format!(
                 r#"{MODE_NEW}
+read l; while [ ! -e '{go}' ]; do sleep 0.02; done
+echo '{{"jsonrpc":"2.0","id":3,"result":{{"stopReason":"end_turn"}}}}'
 read l; echo '{{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"c1","_meta":{{"claudeCode":{{"toolName":"Bash"}}}}}},"options":[{{"optionId":"allow-once","name":"Yes","kind":"allow_once"}},{{"optionId":"reject","name":"No","kind":"reject_once"}}]}}}}'
-read l; printf '%s\n' "$l" >> '{}'
-echo '{{"jsonrpc":"2.0","id":3,"result":{{"stopReason":"end_turn"}}}}'"#,
-                log.display()
+read l; printf '%s\n' "$l" >> '{log}'
+echo '{{"jsonrpc":"2.0","id":4,"result":{{"stopReason":"end_turn"}}}}'
+while read -r l; do :; done"#,
+                go = go.display(),
+                log = log.display(),
             ),
         );
         let opening = json!({ "agent": "claude", "desk": "d1" });
         let s1 = started(&agent, &opening);
+        ask(&agent, &s1, "hold");
+        assert_eq!(body(&agent.stop()), json!({ "stopped": false }), "a turn");
+        assert!(running(&agent));
+        std::fs::write(&go, "").unwrap();
+        idle(&agent, &s1);
+        let end = json!({ "stopReason": "end_turn" });
+        assert_eq!(kept_of(&agent, &s1, "done"), std::slice::from_ref(&end));
+
         ask(&agent, &s1, "ls");
         until("the card is framed", || {
             !kept_of(&agent, &s1, "permission").is_empty()
         });
-        assert_eq!(body(&agent.stop()), json!({ "stopped": false }));
+        assert_eq!(body(&agent.stop()), json!({ "stopped": false }), "a card");
         assert_eq!(started(&agent, &opening), s1);
         let card = &kept_of(&agent, &s1, "permission")[0];
         assert!(kept_of(&agent, &s1, "answered").is_empty());
@@ -14736,10 +14719,11 @@ echo '{{"jsonrpc":"2.0","id":3,"result":{{"stopReason":"end_turn"}}}}'"#,
             "{}",
             heard(&log)
         );
-        assert_eq!(
-            kept_of(&agent, &s1, "done"),
-            [json!({ "stopReason": "end_turn" })]
-        );
+        assert_eq!(kept_of(&agent, &s1, "done"), [end.clone(), end]);
+
+        assert!(running(&agent));
+        assert_eq!(body(&agent.stop()), json!({ "stopped": true }));
+        assert!(!running(&agent));
     }
 
     #[cfg(unix)]

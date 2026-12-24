@@ -496,79 +496,79 @@ fn a_read_of_one_expiry_leaves_the_rest_of_its_day_in_the_row() {
     assert_the_whole_day(&priced[1]);
 }
 
-/// A minute's batch may bring the strikes near the spot alone. The day begins with the chain at every
-/// strike, read once, so the far ones count all day; the next day begins with its own.
+/// A minute's batch may bring the strikes near the spot alone, which are no levels. A day begins with
+/// the chain at every strike, read once those near the spot are quoted, and by each batch until most of
+/// it is, so the far ones count all day; the next day begins with its own.
 #[test]
-fn a_live_day_counts_every_strike_though_each_batch_brings_the_near_ones() {
+fn a_live_day_begins_with_its_whole_chain_once_quoted_and_says_why_until_then() {
     let [whole, near] = a_whole_read_then_one_expiry();
-    let (mut day, reads) = (Day::default(), RefCell::new(0));
-    let mut minute = |t: i64| {
-        let mut rows = near.clone();
-        rows.iter_mut().for_each(|c| c.snapshot_dt = t * US);
-        let read = || {
-            *reads.borrow_mut() += 1;
-            Ok(batch(whole.clone(), t, None))
-        };
-        let priced = price_batch(&mut day, batch(rows, t, None), read, &gamma()).unwrap();
-        (levels(&priced.expect("a priced batch")), *reads.borrow())
-    };
-    let (first, read) = minute(TEN + 3_600);
-    assert_eq!((first.call_wall, read), (Some(price(6100.0)), 1));
-    let (next, read) = minute(TEN + 3_660);
-    assert_eq!((next.call_wall, read), (Some(price(6100.0)), 1));
-    let (tomorrow, read) = minute(TEN + 86_400);
-    assert_eq!((tomorrow.call_wall, read), (Some(price(6100.0)), 2));
-}
-
-/// Read before its options are quoted, a chain is no row for the rest of the day: the whole of it is read
-/// once the strikes near the spot are quoted, and again until most of it is.
-#[test]
-fn a_live_day_opened_overnight_reads_the_whole_chain_once_it_is_quoted() {
-    let [whole, near] = a_whole_read_then_one_expiry();
-    let unquoted = |rows: &[Chain]| {
+    let stamped = |t: i64, rows: &[Chain]| {
         let mut rows = rows.to_vec();
+        rows.iter_mut().for_each(|c| c.snapshot_dt = t * US);
+        rows
+    };
+    let unquoted = |mut rows: Vec<Chain>| {
         rows.iter_mut().for_each(|c| c.iv = None);
         rows
     };
     let (mut day, reads) = (Day::default(), RefCell::new(0));
-    let mut minute = |t: i64, near: Vec<Chain>, whole: Vec<Chain>| {
-        let at = |mut rows: Vec<Chain>| {
-            rows.iter_mut().for_each(|c| c.snapshot_dt = t * US);
-            batch(rows, t, None)
-        };
+    let mut minute = |t: i64, near: Vec<Chain>, whole: Result<Vec<Chain>, Refusal>| {
         let read = || {
             *reads.borrow_mut() += 1;
-            Ok(at(whole))
+            whole.map(|rows| batch(rows, t, None))
         };
-        let priced = price_batch(&mut day, at(near), read, &gamma()).unwrap();
-        let wall = priced.map(|p| levels(&p).call_wall);
-        (wall, *reads.borrow(), day.unpriced())
+        let priced = price_batch(&mut day, batch(near, t, None), read, &gamma());
+        (priced, *reads.borrow(), day.unpriced())
     };
-    let night = TEN - 36_000;
-    assert_eq!(minute(night, vec![], vec![]), (None, 0, UNQUOTED));
-    let bare = minute(night + 60, unquoted(&near), unquoted(&whole));
-    assert_eq!(bare, (None, 0, UNQUOTED));
-    let opening = minute(TEN, near.clone(), unquoted(&whole));
-    assert_eq!(opening, (None, 1, UNQUOTED));
-    let wall = Some(Some(price(6100.0)));
-    let (drawn, read, _) = minute(TEN + 60, near.clone(), whole.clone());
-    assert_eq!((drawn, read), (wall, 2));
-    let (drawn, read, _) = minute(TEN + 120, near, whole);
-    assert_eq!((drawn, read), (wall, 2));
-}
+    let wall = |priced: Result<Option<Priced>, Refusal>| {
+        let priced = priced.unwrap();
+        priced.map(|p| levels(&p).call_wall)
+    };
 
-/// The strikes near the spot alone are no levels: a refused read of the rest is the batch's refusal, and
-/// the next batch asks again.
-#[test]
-fn a_live_day_whose_whole_chain_is_refused_draws_nothing_and_asks_again() {
-    let [whole, near] = a_whole_read_then_one_expiry();
-    let (mut day, t) = (Day::default(), TEN + 3_600);
-    let busy = || Err(Refusal::new(429, "busy", "the source is busy"));
-    let r = price_batch(&mut day, batch(near.clone(), t, None), busy, &gamma()).map(|_| ());
-    assert_eq!(r.unwrap_err().status, 429);
-    let read = || Ok(batch(whole, t, None));
-    let priced = price_batch(&mut day, batch(near, t, None), read, &gamma()).unwrap();
-    assert_the_whole_day(&priced.expect("a priced batch"));
+    let night = TEN - 36_000;
+    let (priced, read, why) = minute(night, vec![], Ok(vec![]));
+    assert_eq!((wall(priced), read, why), (None, 0, UNQUOTED), "no option");
+    let t = night + 60;
+    let bare = |rows: &[Chain]| unquoted(stamped(t, rows));
+    let (priced, read, why) = minute(t, bare(&near), Ok(bare(&whole)));
+    assert_eq!((wall(priced), read, why), (None, 0, UNQUOTED), "overnight");
+
+    let far = unquoted(stamped(TEN, &whole));
+    let (priced, read, why) = minute(TEN, stamped(TEN, &near), Ok(far));
+    assert_eq!((wall(priced), read, why), (None, 1, UNQUOTED), "the open");
+
+    let t = TEN + 3_600;
+    let busy = Refusal::new(429, "busy", "the source is busy");
+    let (refused, read, _) = minute(t, near.clone(), Err(busy));
+    let refused = refused.map(|_| ()).unwrap_err();
+    assert_eq!((refused.status, read), (429, 2));
+    let (priced, read, _) = minute(t, near.clone(), Ok(whole.clone()));
+    assert_the_whole_day(&priced.unwrap().expect("a priced batch"));
+    assert_eq!(read, 3, "asked again");
+
+    let drawn = Some(Some(price(6100.0)));
+    let t = TEN + 3_660;
+    let (priced, read, _) = minute(t, stamped(t, &near), Ok(whole.clone()));
+    assert_eq!((wall(priced), read), (drawn, 3), "the next minute");
+    let t = TEN + 86_400;
+    let (priced, read, _) = minute(t, stamped(t, &near), Ok(whole.clone()));
+    assert_eq!((wall(priced), read), (drawn, 4), "the next day");
+    let t = TEN + 2 * 86_400;
+    let (priced, read, _) = minute(t, stamped(t, &near), Ok(stamped(t, &whole)));
+    assert_eq!(
+        (wall(priced), read),
+        (drawn, 5),
+        "a chain as new as its batch"
+    );
+
+    // A source may list a long chain with no open interest on most of it.
+    let mut listed = whole;
+    let bare = |c: &mut Chain| (c.open_interest, c.iv) = (None, None);
+    listed.iter_mut().for_each(bare);
+    let t = TEN + 3 * 86_400;
+    let (priced, read, why) = minute(t, stamped(t, &near), Ok(listed));
+    assert_eq!((wall(priced), read, why), (None, 6, UNSTATED));
+    plain(UNSTATED);
 }
 
 /// A batch may hold several snapshots of its day.
@@ -754,7 +754,8 @@ fn plain(sentence: &str) {
 }
 
 /// A new install: every session day lacks a chain, each shut one answers empty, and the span
-/// reaches today, so the chain read now is its row, though it lands after `to`.
+/// reaches today, so the chain read now is its row, though it lands after `to`. One no contract of
+/// which is quoted is no row, and one only a priced source serves is unread.
 #[test]
 fn a_history_through_today_of_no_held_day_is_the_chain_now() {
     let fixture = fixture();
@@ -791,6 +792,14 @@ fn a_history_through_today_of_no_held_day_is_the_chain_now() {
             .collect::<Vec<_>>(),
         [(snapshot, Some(900))]
     );
+
+    let bare = || Ok(batch(Vec::new(), to, Some(price(100.0))));
+    let unpriced = read_now((to, to), false, bare, &gamma()).unwrap();
+    assert!(unpriced.is_none());
+    plain(UNQUOTED);
+    let priced = || Err(Refusal::new(409, "fetch_first", "fetch the span first"));
+    let r = read_now((to, to), false, priced, &gamma()).map(|_| ());
+    assert_eq!(r.unwrap_err().error, "not_held");
 }
 
 /// Overnight a stock's options have no quotes but for a few far contracts, whose exposure alone is not
@@ -808,23 +817,6 @@ fn a_chain_with_less_than_half_its_open_interest_quoted_is_no_row() {
     assert!(!priced(&rows), "2,999 of 5,999");
 }
 
-/// A source may list a long chain with no open interest on most of it.
-#[test]
-fn a_chain_mostly_without_open_interest_is_no_row_and_the_chart_says_why() {
-    let [whole, near] = a_whole_read_then_one_expiry();
-    let mut listed = whole;
-    listed
-        .iter_mut()
-        .for_each(|c| (c.open_interest, c.iv) = (None, None));
-    let mut day = Day::default();
-    let t = TEN + 3_600;
-    let read = || Ok(batch(listed, t, None));
-    let priced = price_batch(&mut day, batch(near, t, None), read, &gamma()).unwrap();
-    assert!(priced.is_none());
-    assert_eq!(day.unpriced(), UNSTATED);
-    plain(UNSTATED);
-}
-
 /// An expired contract has no quote and no exposure: it is not counted against those that do.
 #[test]
 fn a_chain_after_an_expiry_is_priced_by_what_still_trades() {
@@ -834,20 +826,6 @@ fn a_chain_after_an_expiry_is_priced_by_what_still_trades() {
     }
     let priced = first_batch(&batch(rows, TEN, None), &gamma()).expect("a priced batch");
     assert_eq!(levels(&priced).call_wall, Some(price(6100.0)));
-}
-
-/// A chain now no contract of which is quoted has no row, and one only a priced source serves is unread.
-#[test]
-fn a_chain_now_that_prices_nothing_is_no_row() {
-    let t = et(Date::constant(2026, 12, 8), 3);
-    let bare = || Ok(batch(Vec::new(), t, Some(price(100.0))));
-    assert!(read_now((t, t), false, bare, &gamma()).unwrap().is_none());
-    plain(UNQUOTED);
-    let priced = || Err(Refusal::new(409, "fetch_first", "fetch the span first"));
-    let r = read_now((t, t), false, priced, &gamma())
-        .map(|_| ())
-        .unwrap_err();
-    assert_eq!(r.error, "not_held");
 }
 
 #[test]

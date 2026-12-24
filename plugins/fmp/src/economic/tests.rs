@@ -27,7 +27,17 @@ async fn events(rows: Value, countries: &[&str]) -> Vec<Event> {
 }
 
 #[tokio::test]
-async fn an_event_is_its_name_its_period_and_its_figures_in_ones() {
+async fn an_event_is_its_name_period_and_figures_in_ones_of_the_countries_asked() {
+    // U-6 has no period beside the unemployment rate's: another series, dropped.
+    // A decision has none and is alone, and so is another country's rate.
+    let rate = |event, country, figure| {
+        row(
+            event,
+            country,
+            json!("%"),
+            [json!(4), json!(4), json!(figure)],
+        )
+    };
     let got = events(
         json!([
             row(
@@ -66,6 +76,10 @@ async fn an_event_is_its_name_its_period_and_its_figures_in_ones() {
                 json!("%"),
                 [json!(1), json!(null), json!(2)]
             ),
+            rate("Unemployment Rate", "US", 7.9),
+            rate("Unemployment Rate (Nov)", "US", 4.1),
+            rate("Unemployment Rate", "CA", 6.2),
+            rate("Fed Interest Rate Decision", "US", 3.75),
         ]),
         &[],
     )
@@ -81,7 +95,7 @@ async fn an_event_is_its_name_its_period_and_its_figures_in_ones() {
             e.measure,
         )
     };
-    let row = |name: &str, country: &str, period: &str, figures: &str, measure| {
+    let read = |name: &str, country: &str, period: &str, figures: &str, measure| {
         (
             name.to_string(),
             country.to_string(),
@@ -94,59 +108,31 @@ async fn an_event_is_its_name_its_period_and_its_figures_in_ones() {
     assert_eq!(
         got.iter().map(of).collect::<Vec<_>>(),
         [
-            row(
+            read(
                 "Non Farm Payrolls",
                 "US",
                 "Nov",
                 "120000 150500 -6000",
                 level
             ),
-            row(
+            read(
                 "Balance of Trade",
                 "GB",
                 "Q3",
                 "-61200000000  -60000000000",
                 level
             ),
-            row("Initial Jobless Claims", "US", "Dec/12", "220000  ", level),
-            row("Inflation Rate MoM", "US", "Nov", "0.3 0.25 0.2", percent),
-            row("Services PMI", "US", "Dec", "51.1  52.4", None),
-            row("Full Year GDP Growth (2025)", "DE", "", "1  2", percent),
+            read("Initial Jobless Claims", "US", "Dec/12", "220000  ", level),
+            read("Inflation Rate MoM", "US", "Nov", "0.3 0.25 0.2", percent),
+            read("Services PMI", "US", "Dec", "51.1  52.4", None),
+            read("Full Year GDP Growth (2025)", "DE", "", "1  2", percent),
+            read("Unemployment Rate", "US", "Nov", "4 4 4.1", percent),
+            read("Unemployment Rate", "CA", "", "4 4 6.2", percent),
+            read("Fed Interest Rate Decision", "US", "", "4 4 3.75", percent),
         ]
     );
     assert!(got.iter().all(|event| event.time == AT));
-}
 
-/// U-6 has no period beside the unemployment rate's; a decision has none and
-/// is alone, and so is another country's rate.
-#[tokio::test]
-async fn an_undated_row_beside_a_dated_one_of_its_name_is_another_series() {
-    let rate = |event, country, figure| {
-        row(
-            event,
-            country,
-            json!("%"),
-            [json!(4), json!(4), json!(figure)],
-        )
-    };
-    let got = events(
-        json!([
-            rate("Unemployment Rate", "US", 7.9),
-            rate("Unemployment Rate (Nov)", "US", 4.1),
-            rate("Unemployment Rate", "CA", 6.2),
-            rate("Fed Interest Rate Decision", "US", 3.75),
-        ]),
-        &[],
-    )
-    .await;
-    let figures: Vec<_> = (got.iter())
-        .filter_map(|event| event.actual.as_deref())
-        .collect();
-    assert_eq!(figures, ["4.1", "6.2", "3.75"]);
-}
-
-#[tokio::test]
-async fn the_countries_asked_are_kept_by_their_iso_codes() {
     let of = |country| {
         row(
             "Retail Sales MoM (Nov)",
@@ -158,12 +144,21 @@ async fn the_countries_asked_are_kept_by_their_iso_codes() {
     let rows = json!([of("US"), of("UK"), of("JP")]);
     let got = events(rows, &["GB", "JP"]).await;
     let countries: Vec<_> = got.iter().map(|event| event.country.as_str()).collect();
-    assert_eq!(countries, ["GB", "JP"]);
+    assert_eq!(countries, ["GB", "JP"], "by their ISO codes");
 }
 
+/// An ask for release dates or a series' vintages is another role's.
 #[tokio::test]
-async fn a_calendar_off_the_plan_is_refused_and_asked_once() {
+async fn an_ask_but_for_the_calendar_is_no_source_unsent_and_one_off_the_plan_is_asked_once() {
     let (server, client) = answering(text(402, RESTRICTED_BODY)).await;
+    let day = "2026-12-14".parse().expect("a date");
+    let refused = answer(&client, &releases::dates_ask(day, day)).await;
+    assert!(
+        matches!(refused, Err(VendorError::NoSource(_))),
+        "{refused:?}"
+    );
+    assert_eq!(sent(&server).await, 0);
+
     for _ in 0..2 {
         let refused = answer(&client, &asked(&[])).await;
         assert!(
@@ -172,17 +167,4 @@ async fn a_calendar_off_the_plan_is_refused_and_asked_once() {
         );
     }
     assert_eq!(sent(&server).await, 1);
-}
-
-/// An ask for release dates or a series' vintages is another role's.
-#[tokio::test]
-async fn an_ask_for_anything_but_the_calendar_is_no_source_unsent() {
-    let (server, client) = answering(text(200, "[]")).await;
-    let day = "2026-12-14".parse().expect("a date");
-    let refused = answer(&client, &releases::dates_ask(day, day)).await;
-    assert!(
-        matches!(refused, Err(VendorError::NoSource(_))),
-        "{refused:?}"
-    );
-    assert_eq!(sent(&server).await, 0);
 }

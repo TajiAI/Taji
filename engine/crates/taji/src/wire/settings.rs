@@ -1131,20 +1131,6 @@ mod tests {
         );
     }
 
-    /// A refused set takes back its own value alone.
-    #[test]
-    fn a_key_the_kernel_moved_since_a_refused_set_stays() {
-        let dir = tempfile::tempdir().unwrap();
-        let settings = Settings::load(dir.path());
-        let moved = |value| settings.write("ui.display_tz", json!(value)).ok().unwrap();
-        let set = moved("Asia/Tokyo");
-        let kept = moved("Europe/London");
-        settings.put_back("ui.display_tz", set);
-        assert_eq!(settings.read().0["ui.display_tz"], "Europe/London");
-        settings.put_back("ui.display_tz", kept);
-        assert_eq!(settings.read().0["ui.display_tz"], "Asia/Tokyo");
-    }
-
     /// The one install in this binary: every other test's tempdir is another
     /// path, so it reads its own file.
     #[test]
@@ -1371,7 +1357,8 @@ mod tests {
 
     /// A set the disk refuses changes nothing: `io`, no frame, the old value
     /// served and on disk, the refused one never written after. The disk well
-    /// again, the next set lands.
+    /// again, the next set lands. What is taken back is the refused value alone:
+    /// a key the kernel moved since stays.
     #[test]
     fn a_set_the_disk_refuses_is_refused_and_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -1411,6 +1398,14 @@ mod tests {
         std::fs::remove_dir(&blocker).expect("the blocker goes");
         assert_eq!(set("taji.dock.edge", json!("top")).status, 200);
         assert_eq!(on_disk(), json!({"taji.dock.edge": "top"}));
+
+        let moved = |value| settings.write("ui.display_tz", json!(value)).ok().unwrap();
+        let set = moved("Asia/Tokyo");
+        let kept = moved("Europe/London");
+        settings.put_back("ui.display_tz", set);
+        assert_eq!(settings.read().0["ui.display_tz"], "Europe/London");
+        settings.put_back("ui.display_tz", kept);
+        assert_eq!(settings.read().0["ui.display_tz"], "Asia/Tokyo");
     }
 
     #[test]

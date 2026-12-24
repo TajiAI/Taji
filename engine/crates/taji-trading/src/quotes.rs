@@ -1214,121 +1214,156 @@ mod tests {
 
     /// The provider's day in session and after it: its three figures as stated,
     /// a missing one worked out on its base, never on Taji's, and the
-    /// extended-hours change Taji's own throughout.
+    /// extended-hours change Taji's own throughout. A base stated alone carries
+    /// no date: past `S`'s own it may be `S`'s close, so Taji's stands, or none.
     #[test]
-    fn a_stated_day_wins_and_shares_one_base() {
+    fn a_stated_day_wins_on_one_base_and_a_base_alone_on_its_sessions_date_only() {
         let day = |prev_close: Option<&str>, change: Option<&str>, pct: Option<&str>| StatedDay {
             prev_close: prev_close.map(d),
             change: change.map(d),
             change_pct: pct.map(d),
         };
-        let post = at("2026-10-21T21:00:00Z");
-        let held = equity("2026-10-21", Some("102"), Some("104"));
-        let last = Some((d("105"), post.as_second()));
-        let served = |stated| {
-            let f = stated_figures(&held, stated, last, post);
-            assert_eq!(
-                (f.session_close, f.session_change),
-                (Some(d("104")), Some(d("1")))
-            );
-            (f.prev_close, f.change, f.change_pct)
-        };
-        let whole = day(Some("100"), Some("4.01"), Some("4.0"));
-        assert_eq!(
-            served(whole),
-            (whole.prev_close, whole.change, whole.change_pct)
-        );
-        assert_eq!(
-            served(day(Some("100"), Some("5"), None)),
-            (Some(d("100")), Some(d("5")), Some(d("5")))
-        );
-        let tajis = (Some(d("102")), Some(d("2")), Some(d("1.9608")));
-        assert_eq!(served(StatedDay::default()), tajis);
-        assert_eq!(
-            served(day(Some("104"), None, None)),
-            tajis,
-            "a base alone past the close may be that close"
-        );
-        assert_eq!(
-            served(day(None, Some("5"), Some("5"))),
-            tajis,
-            "a change off an unnamed base joins no other"
-        );
-
-        let rth = at("2026-10-21T15:00:00Z");
-        let open = equity("2026-10-21", Some("102"), None);
-        let f = stated_figures(
-            &open,
-            day(Some("100"), None, None),
-            Some((d("101"), rth.as_second())),
-            rth,
-        );
-        assert_eq!(f.change, Some(d("1")), "in session the last less that base");
-    }
-
-    /// A base stated alone carries no date: past `S`'s own it may be `S`'s
-    /// close, so Taji's stands, or none; one stated with its change is as stated.
-    #[test]
-    fn a_base_stated_alone_stands_on_its_sessions_date_only() {
-        let alone = StatedDay {
-            prev_close: Some(d("200")),
-            ..StatedDay::default()
-        };
-        let served = |held: &Day, stated, last: &str, now: &str| {
-            let now = at(now);
-            let f = stated_figures(held, stated, Some((d(last), now.as_second())), now);
-            (f.prev_close, f.change, f.change_pct)
-        };
-        let held = equity("2026-10-21", Some("198"), Some("200"));
-        let pre = "2026-10-22T12:00:00Z";
-        let tajis = (Some(d("198")), Some(d("2")), Some(d("1.0101")));
-        assert_eq!(served(&held, alone, "203", pre), tajis, "08:00 New York");
-        assert_eq!(
-            served(
-                &held,
-                StatedDay {
-                    change_pct: Some(d("0")),
-                    ..alone
-                },
-                "203",
-                pre
-            ),
-            tajis,
-            "a percent alone names no change"
-        );
-        let whole = StatedDay {
-            change: Some(d("3")),
-            change_pct: Some(d("1.5")),
-            ..alone
-        };
-        assert_eq!(
-            served(&held, whole, "203", pre),
-            (whole.prev_close, whole.change, whole.change_pct)
-        );
-        let unread = equity("2026-10-21", None, Some("200"));
-        assert_eq!(served(&unread, alone, "203", pre), (None, None, None));
-
-        let open = equity("2026-10-22", Some("198"), None);
-        assert_eq!(
-            served(&open, alone, "203", "2026-10-22T15:00:00Z"),
-            (Some(d("200")), Some(d("3")), Some(d("1.5"))),
-            "in session"
-        );
-        let friday = equity("2026-10-23", Some("198"), Some("200"));
-        assert_eq!(
-            served(&friday, alone, "203", "2026-10-24T15:00:00Z"),
-            tajis,
-            "Saturday"
-        );
+        let base = |prev_close| day(Some(prev_close), None, None);
+        let (post, pre) = ("2026-10-21T21:00:00Z", "2026-10-22T12:00:00Z");
+        let ended = || equity("2026-10-21", Some("102"), Some("104"));
+        let night = || equity("2026-10-21", Some("198"), Some("200"));
+        let evening = "2026-10-25T02:00:00Z";
         let coin = Day {
             prev_close: Some(d("198")),
-            ..Day::of(&it("crypto:BTC/USD"), at("2026-10-25T02:00:00Z"))
+            ..Day::of(&it("crypto:BTC/USD"), at(evening))
         };
-        assert_eq!(
-            served(&coin, alone, "203", "2026-10-25T02:00:00Z").0,
-            Some(d("200")),
-            "a coin's date is UTC's, its evening before in New York"
-        );
+        let tajis = [Some("102"), Some("2"), Some("1.9608")];
+        let nights = [Some("198"), Some("2"), Some("1.0101")];
+        let based = [Some("200"), Some("3"), Some("1.5")];
+        // The session's close and the last's move since it.
+        let (after, off) = (Some(("104", "1")), Some(("200", "3")));
+        for (case, held, stated, last, now, want, extended) in [
+            (
+                "a whole day",
+                ended(),
+                day(Some("100"), Some("4.01"), Some("4.0")),
+                "105",
+                post,
+                [Some("100"), Some("4.01"), Some("4.0")],
+                after,
+            ),
+            (
+                "no percent",
+                ended(),
+                day(Some("100"), Some("5"), None),
+                "105",
+                post,
+                [Some("100"), Some("5"), Some("5")],
+                after,
+            ),
+            (
+                "nothing",
+                ended(),
+                StatedDay::default(),
+                "105",
+                post,
+                tajis,
+                after,
+            ),
+            (
+                "a base alone past the close may be that close",
+                ended(),
+                base("104"),
+                "105",
+                post,
+                tajis,
+                after,
+            ),
+            (
+                "a change off an unnamed base joins no other",
+                ended(),
+                day(None, Some("5"), Some("5")),
+                "105",
+                post,
+                tajis,
+                after,
+            ),
+            (
+                "in session the last less that base",
+                equity("2026-10-21", Some("102"), None),
+                base("100"),
+                "101",
+                "2026-10-21T15:00:00Z",
+                [Some("100"), Some("1"), Some("1")],
+                None,
+            ),
+            (
+                "a base alone at 08:00 New York",
+                night(),
+                base("200"),
+                "203",
+                pre,
+                nights,
+                off,
+            ),
+            (
+                "a percent alone names no change",
+                night(),
+                day(Some("200"), None, Some("0")),
+                "203",
+                pre,
+                nights,
+                off,
+            ),
+            (
+                "a whole day at 08:00 New York",
+                night(),
+                day(Some("200"), Some("3"), Some("1.5")),
+                "203",
+                pre,
+                based,
+                off,
+            ),
+            (
+                "a base alone where Taji has none",
+                equity("2026-10-21", None, Some("200")),
+                base("200"),
+                "203",
+                pre,
+                [None; 3],
+                off,
+            ),
+            (
+                "a base alone in session",
+                equity("2026-10-22", Some("198"), None),
+                base("200"),
+                "203",
+                "2026-10-22T15:00:00Z",
+                based,
+                None,
+            ),
+            (
+                "a base alone on Saturday",
+                equity("2026-10-23", Some("198"), Some("200")),
+                base("200"),
+                "203",
+                "2026-10-24T15:00:00Z",
+                nights,
+                off,
+            ),
+            (
+                "a coin's date is UTC's, its evening before in New York",
+                coin,
+                base("200"),
+                "203",
+                evening,
+                based,
+                None,
+            ),
+        ] {
+            let now = at(now);
+            let f = stated_figures(&held, stated, Some((d(last), now.as_second())), now);
+            let figures = [f.prev_close, f.change, f.change_pct];
+            assert_eq!(figures, want.map(|n| n.map(d)), "{case}");
+            let since = f.session_close.zip(f.session_change);
+            let extended = extended.map(|(close, change)| (d(close), d(change)));
+            assert_eq!(since, extended, "{case}");
+        }
     }
 
     /// ES's previous close is its previous trade date's daily close.

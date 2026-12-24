@@ -58,7 +58,13 @@ async fn serving<const N: usize>(
 
 /// The paths and queries `server` heard, sorted: two routes are asked at once.
 async fn heard(server: &MockServer) -> Vec<String> {
+    heard_since(server, 0).await
+}
+
+/// [`heard`], past the first `before`.
+async fn heard_since(server: &MockServer, before: usize) -> Vec<String> {
     let mut heard: Vec<String> = (server.received_requests().await.unwrap().iter())
+        .skip(before)
         .map(|got| {
             let query = got.url.query().unwrap_or_default();
             format!("{}?{query}", got.url.path().trim_start_matches("/stable/"))
@@ -108,7 +114,7 @@ fn estimated(mut row: Value) -> Vec<estimates::Row> {
 }
 
 #[test]
-fn a_periods_lines_are_a_row_each_and_one_all_zeros_is_none() {
+fn a_periods_lines_are_a_row_each_a_zero_is_not_stated_and_a_line_of_them_is_none() {
     let rows = estimated(period("2027-12-31"));
     let line = |line, [low, mean, high]: [&str; 3], analysts| estimates::Row {
         symbol: "ZZZ.B".into(),
@@ -132,10 +138,7 @@ fn a_periods_lines_are_a_row_each_and_one_all_zeros_is_none() {
     assert!(consensus::to_batch(&rows).is_ok());
     let filled = rows.iter().flat_map(Filled::filled);
     assert_fills(&FACTS, EQUITY, DataProduct::Estimates, filled);
-}
 
-#[test]
-fn a_lone_zero_is_a_figure_not_stated_and_only_two_lines_count_analysts() {
     let mut stated = period("2027-12-31");
     for (field, value) in [
         ("netIncomeAvg", 100),
@@ -162,7 +165,7 @@ fn a_lone_zero_is_a_figure_not_stated_and_only_two_lines_count_analysts() {
 }
 
 #[tokio::test]
-async fn a_period_asks_one_route_and_none_asks_both() {
+async fn a_period_asks_one_route_and_none_asks_both_where_eithers_refusal_is_the_asks() {
     let (annual, quarterly) = ("annual&limit=30", "quarter&limit=120");
     for (words, routes, periods) in [
         (
@@ -192,10 +195,7 @@ async fn a_period_asks_one_route_and_none_asks_both() {
         let routes: Vec<_> = routes.iter().map(asked).collect();
         assert_eq!(heard(&server).await, routes);
     }
-}
 
-#[tokio::test]
-async fn either_periods_refusal_is_the_estimates_and_the_route_off_the_plan_ends_them() {
     let server = MockServer::start().await;
     Mock::given(query_param("period", "quarter"))
         .respond_with(text(402, "Premium Query Parameter: 'period'"))
@@ -213,22 +213,56 @@ async fn either_periods_refusal_is_the_estimates_and_the_route_off_the_plan_ends
 
     let (_server, c) = answering(text(402, RESTRICTED_BODY)).await;
     let got = answer(&c, &annual).await;
-    assert!(matches!(got, Err(VendorError::PlanRefused(_))), "{got:?}");
+    assert!(
+        matches!(got, Err(VendorError::PlanRefused(_))),
+        "the route off the plan ends the product: {got:?}"
+    );
 }
 
 #[tokio::test]
-async fn a_stock_no_analyst_follows_is_no_source() {
-    for rows in [
-        json!([]),
-        json!([{"symbol": "ZZZ-B", "date": "2027-12-31"}]),
+async fn an_ask_of_no_stock_or_another_word_is_unsent_and_of_what_fmp_lacks_no_source_naming_it() {
+    let (server, none) = answering(ok(&json!([]))).await;
+    for asked in [
+        ask(DataProduct::Estimates, None, &[]),
+        ask(DataProduct::Transcripts, None, &[]),
+        of_zzz(DataProduct::Estimates, &[("period", "ttm")]),
+        of_zzz(DataProduct::Transcripts, &[("call", "Q3")]),
     ] {
-        let (_server, c) = answering(ok(&rows)).await;
-        let got = answer(&c, &of_zzz(DataProduct::Estimates, &[])).await;
-        assert!(no_source(&got, "no estimates of equity:ZZZ.B"), "{got:?}");
+        let got = answer(&none, &asked).await;
+        assert!(matches!(got, Err(VendorError::Ask(_))), "{got:?}");
     }
-    let (_server, c) = answering(ok(&json!([]))).await;
-    let got = answer(&c, &of_zzz(DataProduct::Ratings, &[])).await;
-    assert!(no_source(&got, "no ratings of equity:ZZZ.B"), "{got:?}");
+    assert_eq!(sent(&server).await, 0);
+
+    // A period of no line and a call of no text.
+    let (_server, blank) = serving([
+        (
+            "analyst-estimates",
+            ok(&json!([{"symbol": "ZZZ-B", "date": "2027-12-31"}])),
+        ),
+        (
+            "earning-call-transcript",
+            ok(
+                &json!([{"symbol": "ZZZ-B", "period": "Q3", "year": 2026, "date": "2026-10-29",
+                         "content": ""}]),
+            ),
+        ),
+    ])
+    .await;
+    let estimates = of_zzz(DataProduct::Estimates, &[]);
+    let call = of_zzz(DataProduct::Transcripts, &[("call", "2026Q3")]);
+    let ratings = of_zzz(DataProduct::Ratings, &[]);
+    let calls = of_zzz(DataProduct::Transcripts, &[]);
+    for (case, c, asked, said) in [
+        ("empty", &none, &estimates, "no estimates of equity:ZZZ.B"),
+        ("blank", &blank, &estimates, "no estimates of equity:ZZZ.B"),
+        ("empty", &none, &ratings, "no ratings of equity:ZZZ.B"),
+        ("empty", &none, &call, "no 2026Q3 call of ZZZ.B"),
+        ("blank", &blank, &call, "no 2026Q3 call of ZZZ.B"),
+        ("empty", &none, &calls, "no transcripts of equity:ZZZ.B"),
+    ] {
+        let got = answer(c, asked).await;
+        assert!(no_source(&got, said), "{said}, of {case}: {got:?}");
+    }
 }
 
 fn grade(day: &str, firm: &str) -> Value {
@@ -264,9 +298,10 @@ async fn rated(ask: &Unit, grades: Value, targets: Value) -> Vec<ratings::Row> {
 }
 
 #[tokio::test]
-async fn a_firms_one_grade_and_one_target_of_a_day_are_one_action() {
+async fn a_rating_is_a_firms_one_grade_and_target_of_a_day_joined_and_read_as_fmp_means_them() {
+    let of_stock = of_zzz(DataProduct::Ratings, &[]);
     let rows = rated(
-        &of_zzz(DataProduct::Ratings, &[]),
+        &of_stock,
         json!([grade("2026-12-15", "Zed Research")]),
         json!([target("2026-12-15T09:30:00.000Z", "Zed Research")]),
     )
@@ -291,12 +326,10 @@ async fn a_firms_one_grade_and_one_target_of_a_day_are_one_action() {
     );
     assert!(acts::to_batch(&rows).is_ok());
     assert_fills(&FACTS, EQUITY, DataProduct::Ratings, rows[0].filled());
-}
 
-#[tokio::test]
-async fn another_day_another_firm_or_a_second_target_is_not_joined() {
+    // Another day, another firm, a second target.
     let rows = rated(
-        &of_zzz(DataProduct::Ratings, &[]),
+        &of_stock,
         json!([
             grade("2026-12-16", "Zed Research"),
             grade("2026-12-15", "Example Bank"),
@@ -324,19 +357,51 @@ async fn another_day_another_firm_or_a_second_target_is_not_joined() {
             ("Twice & Co", at("2026-12-14", "16:00:00"), false),
             ("Twice & Co", at("2026-12-14", "09:30:00"), false),
         ],
-        "newest first"
+        "none of them joined, newest first"
     );
     assert!(
         rows.iter()
             .all(|row| row.action.is_some() != row.target_to.is_some())
     );
+
+    for (word, read) in [
+        ("upgrade", Some(RatingAction::Upgrade)),
+        ("Upgrade", Some(RatingAction::Upgrade)),
+        ("downgrade", Some(RatingAction::Downgrade)),
+        ("initialise", Some(RatingAction::Initiate)),
+        ("maintain", Some(RatingAction::Maintain)),
+        ("Reiterate", Some(RatingAction::Reiterate)),
+        ("hold", None),
+        ("target", None),
+    ] {
+        assert_eq!(action(word), read, "{word}");
+    }
+
+    // The target is the split-adjusted one; a price before the split is none.
+    for (adjusted, posted, target_to, price_then) in [
+        (30, 43, "30", None),
+        (60, 43, "60", dec("43")),
+        (0, 43, "60", dec("43")),
+        (60, 0, "60", None),
+    ] {
+        let mut raw = target("2026-12-15T09:30:00.000Z", "Zed Research");
+        raw["priceTarget"] = 60.into();
+        raw["adjPriceTarget"] = adjusted.into();
+        raw["priceWhenPosted"] = posted.into();
+        let rows = rated(&of_stock, json!([]), json!([raw])).await;
+        assert_eq!(
+            (rows[0].target_to, rows[0].price_then),
+            (dec(target_to), price_then),
+            "{adjusted} {posted}"
+        );
+    }
 }
 
 /// A grade states its day alone, so a read at a past instant, of a span or not,
 /// leaves out that day's: the target it would join stays, known at its own
 /// instant, and an older action takes its place under a `limit`.
 #[tokio::test]
-async fn a_past_read_holds_the_actions_known_by_then() {
+async fn a_past_read_holds_the_actions_known_by_then_and_todays_grade_is_known_once_read() {
     let of = |firm: &str, graded, targeted| (firm.to_string(), graded, targeted);
     let older = of("Example Bank", true, false);
     let apart = vec![of("Zed Research", false, true), older.clone()];
@@ -373,10 +438,7 @@ async fn a_past_read_holds_the_actions_known_by_then() {
             .collect();
         assert_eq!(rows, held, "{from:?} to {to}");
     }
-}
 
-#[test]
-fn todays_grade_is_known_once_read() {
     let today = actions(
         vec![grade("2026-12-21", "Zed Research")],
         Vec::new(),
@@ -384,22 +446,32 @@ fn todays_grade_is_known_once_read() {
         (NOON, NOON),
     );
     let rows = ratings_rows(&json!({ "rows": today }), NOON);
-    assert_eq!(rows[0].knowable_utc, NOON);
+    assert_eq!(rows[0].knowable_utc, NOON, "today's");
 }
 
 #[tokio::test]
-async fn the_markets_latest_are_us_stocks_known_at_their_new_york_instants() {
-    let ask = ask(DataProduct::Ratings, None, &[]);
-    let rows = rated(
-        &ask,
-        json!([
-            told("ZZZ-B", "2026-12-11T10:00:00.000Z", "Zed Research"),
-            told("ZZZ.L", "2026-12-11T09:45:00.000Z", "Zed Research"),
-        ]),
-        json!([target("2026-12-11T09:30:00.000Z", "Zed Research")]),
-    )
+async fn the_markets_latest_are_a_limits_worth_of_us_stocks_known_at_their_new_york_instants() {
+    let grades = json!([
+        told("ZZZ-B", "2026-12-11T10:00:00.000Z", "Zed Research"),
+        told("ZZZ.L", "2026-12-11T09:45:00.000Z", "Zed Research"),
+        told("ZZZ-B", "2026-12-10T10:00:00.000Z", "Example Bank"),
+    ]);
+    let targets = json!([target("2026-12-11T09:30:00.000Z", "Zed Research")]);
+    let (server, c) = serving([
+        ("grades", ok(&grades)),
+        ("grades-latest-news", ok(&grades)),
+        ("price-target-news", ok(&targets)),
+        ("price-target-latest-news", ok(&targets)),
+    ])
     .await;
-    assert_eq!(rows.len(), 1, "a foreign listing is none");
+    let latest = ask(DataProduct::Ratings, None, &[]);
+    let rows = ratings_rows(&answer(&c, &latest).await.unwrap(), NOON);
+    let firms: Vec<_> = rows.iter().map(|row| row.firm.as_str()).collect();
+    assert_eq!(
+        firms,
+        ["Zed Research", "Example Bank"],
+        "a foreign listing is none"
+    );
     let row = &rows[0];
     assert_eq!((row.symbol.as_str(), row.date), ("ZZZ.B", on("2026-12-11")));
     assert_eq!(
@@ -408,52 +480,55 @@ async fn the_markets_latest_are_us_stocks_known_at_their_new_york_instants() {
         "the later of the two, in New York for all its Z"
     );
     assert_eq!((row.action, &row.grade_from), (None, &None));
+    let alone = &rows[1];
+    assert_eq!(alone.price_then, dec("20.5"));
+    assert_eq!(alone.url.as_deref(), Some("https://zed.example/grade"));
 
-    let alone = json!([told("ZZZ-B", "2026-12-11T10:00:00.000Z", "Zed Research")]);
-    let rows = rated(&ask, alone, json!([])).await;
-    assert_eq!(rows[0].price_then, dec("20.5"));
-    assert_eq!(rows[0].url.as_deref(), Some("https://zed.example/grade"));
-}
+    let routes = [
+        "grades-latest-news?page=0&limit=100",
+        "price-target-latest-news?page=0&limit=100",
+    ];
+    assert_eq!(heard(&server).await, routes);
 
-#[test]
-fn an_action_word_is_read_in_any_case_and_an_unsure_one_is_none() {
-    for (word, read) in [
-        ("upgrade", Some(RatingAction::Upgrade)),
-        ("Upgrade", Some(RatingAction::Upgrade)),
-        ("downgrade", Some(RatingAction::Downgrade)),
-        ("initialise", Some(RatingAction::Initiate)),
-        ("maintain", Some(RatingAction::Maintain)),
-        ("Reiterate", Some(RatingAction::Reiterate)),
-        ("hold", None),
-        ("target", None),
+    for (item, limit, routes) in [
+        (
+            None,
+            7,
+            [
+                "grades-latest-news?page=0&limit=7",
+                "price-target-latest-news?page=0&limit=7",
+            ],
+        ),
+        (
+            None,
+            5_000,
+            [
+                "grades-latest-news?page=0&limit=250",
+                "price-target-latest-news?page=0&limit=250",
+            ],
+        ),
+        // A stock's are not sized by it.
+        (
+            Some("equity:ZZZ.B"),
+            7,
+            [
+                "grades?symbol=ZZZ-B",
+                "price-target-news?symbol=ZZZ-B&page=0&limit=250",
+            ],
+        ),
     ] {
-        assert_eq!(action(word), read, "{word}");
+        let before = sent(&server).await;
+        let asked = Unit {
+            limit: Some(limit),
+            ..ask(DataProduct::Ratings, item, &[])
+        };
+        answer(&c, &asked).await.unwrap();
+        assert_eq!(heard_since(&server, before).await, routes);
     }
 }
 
 #[tokio::test]
-async fn a_target_is_the_split_adjusted_one_and_a_price_before_the_split_is_none() {
-    for (adjusted, posted, target_to, price_then) in [
-        (30, 43, "30", None),
-        (60, 43, "60", dec("43")),
-        (0, 43, "60", dec("43")),
-        (60, 0, "60", None),
-    ] {
-        let mut raw = target("2026-12-15T09:30:00.000Z", "Zed Research");
-        raw["priceTarget"] = 60.into();
-        raw["adjPriceTarget"] = adjusted.into();
-        raw["priceWhenPosted"] = posted.into();
-        let rows = rated(&of_zzz(DataProduct::Ratings, &[]), json!([]), json!([raw])).await;
-        assert_eq!(
-            (rows[0].target_to, rows[0].price_then),
-            (dec(target_to), price_then),
-            "{adjusted} {posted}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn a_span_keeps_its_days_and_pages_targets_back_to_its_start() {
+async fn a_span_keeps_its_days_and_targets_page_back_to_its_start_or_say_how_far_they_go() {
     let server = MockServer::start().await;
     for (page, stamp) in [
         ("0", "2026-12-17T09:30:00.000Z"),
@@ -483,11 +558,8 @@ async fn a_span_keeps_its_days_and_pages_targets_back_to_its_start() {
     let rows = ratings_rows(&answer(&client(&server), &asked).await.unwrap(), NOON);
     let kept: Vec<_> = rows.iter().map(|row| row.date).collect();
     assert_eq!(kept, [on("2026-12-15"), on("2026-12-10")]);
-}
 
-/// Five full pages of targets that stop short of the span's start say so.
-#[tokio::test]
-async fn targets_short_of_the_span_say_how_far_back_they_go() {
+    // Five full pages that stop short of the span's start.
     let full = vec![target("2026-12-17T09:30:00.000Z", "Zed Research"); PAGE as usize];
     let (_server, c) = serving([
         ("grades", ok(&json!([grade("2026-12-01", "Example Bank")]))),
@@ -505,61 +577,10 @@ async fn targets_short_of_the_span_say_how_far_back_they_go() {
     assert!(body.get("error").is_none(), "the latest is all it asks");
 }
 
+/// What the plan has is served without what it lacks, a `limit` it names
+/// learned; any other failure of either route is the ask's.
 #[tokio::test]
-async fn a_limit_sizes_the_markets_latest_and_not_a_stocks() {
-    for (item, limit, routes) in [
-        (
-            None,
-            None,
-            [
-                "grades-latest-news?page=0&limit=100",
-                "price-target-latest-news?page=0&limit=100",
-            ],
-        ),
-        (
-            None,
-            Some(7),
-            [
-                "grades-latest-news?page=0&limit=7",
-                "price-target-latest-news?page=0&limit=7",
-            ],
-        ),
-        (
-            None,
-            Some(5_000),
-            [
-                "grades-latest-news?page=0&limit=250",
-                "price-target-latest-news?page=0&limit=250",
-            ],
-        ),
-        (
-            Some("equity:ZZZ.B"),
-            Some(7),
-            [
-                "grades?symbol=ZZZ-B",
-                "price-target-news?symbol=ZZZ-B&page=0&limit=250",
-            ],
-        ),
-    ] {
-        let (server, c) = answering(ok(&json!([told(
-            "ZZZ-B",
-            "2026-12-18T10:00:00.000Z",
-            "Zed Research"
-        )])))
-        .await;
-        let asked = Unit {
-            limit,
-            ..ask(DataProduct::Ratings, item, &[])
-        };
-        answer(&c, &asked).await.unwrap();
-        assert_eq!(heard(&server).await, routes);
-    }
-}
-
-/// What the plan has is served without what it lacks; any other failure of
-/// either is the ask's.
-#[tokio::test]
-async fn one_route_off_the_plan_leaves_the_others_ratings() {
+async fn one_route_off_the_plan_or_a_limit_past_it_leaves_the_ratings_it_has() {
     let grades = || ok(&json!([grade("2026-12-15", "Zed Research")]));
     let targets = || ok(&json!([target("2026-12-15T09:30:00.000Z", "Zed Research")]));
     let gated = || text(402, RESTRICTED_BODY);
@@ -590,11 +611,7 @@ async fn one_route_off_the_plan_leaves_the_others_ratings() {
             "{got:?}"
         );
     }
-}
 
-/// The free plan: `limit` learned, the page kept.
-#[tokio::test]
-async fn a_plans_limit_of_targets_is_learned() {
     let (server, c) = serving([("grades", ok(&json!([])))]).await;
     Mock::given(query_param("limit", "5"))
         .respond_with(ok(&json!([target(
@@ -607,20 +624,25 @@ async fn a_plans_limit_of_targets_is_learned() {
         .respond_with(past_limit(5))
         .mount(&server)
         .await;
-    let body = answer(&c, &of_zzz(DataProduct::Ratings, &[])).await;
-    assert_eq!(ratings_rows(&body.unwrap(), NOON).len(), 1);
+    let learned = rows(answer(&c, &asked).await);
+    assert_eq!(learned.len(), 1, "the page at the plan's limit is kept");
 }
 
+/// `PlanRefused` would have the hub end the list of calls too.
 #[tokio::test]
-async fn a_stocks_calls_are_a_row_each_newest_first_without_text() {
-    let (server, c) = answering(ok(&json!([
+async fn a_stocks_calls_are_listed_newest_first_and_still_are_once_a_calls_text_is_off_the_plan() {
+    let dates = json!([
         {"quarter": 2, "fiscalYear": 2026, "date": "2026-07-30"},
         {"quarter": 3, "fiscalYear": 2026, "date": "2026-10-29"},
         {"quarter": 1, "fiscalYear": "2026", "date": "2026-04-30"},
-    ])))
+    ]);
+    let (server, c) = serving([
+        ("earning-call-transcript", text(402, RESTRICTED_BODY)),
+        ("earning-call-transcript-dates", ok(&dates)),
+    ])
     .await;
-    let asked = of_zzz(DataProduct::Transcripts, &[]);
-    let rows = transcripts_rows(&answer(&c, &asked).await.unwrap(), NOON);
+    let list = of_zzz(DataProduct::Transcripts, &[]);
+    let rows = transcripts_rows(&answer(&c, &list).await.unwrap(), NOON);
     assert_eq!(
         rows[0],
         transcripts::Row {
@@ -638,6 +660,12 @@ async fn a_stocks_calls_are_a_row_each_newest_first_without_text() {
     assert_eq!(calls, [3, 2, 1].map(|quarter| (Some(2026), Some(quarter))));
     let route = "earning-call-transcript-dates?symbol=ZZZ-B";
     assert_eq!(heard(&server).await, [route]);
+
+    let asked = of_zzz(DataProduct::Transcripts, &[("call", "2026Q3")]);
+    let got = answer(&c, &asked).await;
+    assert!(no_source(&got, RESTRICTED_BODY), "{got:?}");
+    let still = answer(&c, &list).await;
+    assert_eq!(still.unwrap()["rows"].as_array().map(Vec::len), Some(3));
 }
 
 const CALL: &str = "Zed Corp third quarter call.\nOperator: Good day, and welcome.\nas a reminder: this call is recorded.\nPat Q. Sample: Thank you.\n\nWe sold more widgets.\nC.J. Example: One question.\nThe widget line grew. In short: it did well.\nOperator: Goodbye.";
@@ -693,10 +721,8 @@ async fn a_call_is_a_row_for_each_speakers_turn_in_order() {
     assert!(calls::to_batch(&rows).is_ok());
     let filled = rows.iter().flat_map(Filled::filled);
     assert_fills(&FACTS, EQUITY, DataProduct::Transcripts, filled);
-}
 
-#[test]
-fn a_speaker_is_a_short_capitalised_name_and_no_sentence() {
+    // A speaker is a short capitalised name, and no sentence.
     let long = format!("P{}", "a".repeat(NAME));
     for (name, speaks_) in [
         ("Operator", true),
@@ -724,52 +750,4 @@ fn a_speaker_is_a_short_capitalised_name_and_no_sentence() {
     ] {
         assert_eq!(speaks(name), speaks_, "{name}");
     }
-}
-
-#[tokio::test]
-async fn a_quarter_with_no_call_is_no_source_naming_it() {
-    for rows in [
-        json!([]),
-        json!([{"symbol": "ZZZ-B", "period": "Q3", "year": 2026, "date": "2026-10-29",
-                "content": ""}]),
-    ] {
-        let (_server, c) = answering(ok(&rows)).await;
-        let asked = of_zzz(DataProduct::Transcripts, &[("call", "2026Q3")]);
-        let got = answer(&c, &asked).await;
-        assert!(no_source(&got, "no 2026Q3 call of ZZZ.B"), "{got:?}");
-    }
-    let (_server, c) = answering(ok(&json!([]))).await;
-    let got = answer(&c, &of_zzz(DataProduct::Transcripts, &[])).await;
-    assert!(no_source(&got, "no transcripts of equity:ZZZ.B"), "{got:?}");
-}
-
-/// `PlanRefused` would have the hub end the list of calls too.
-#[tokio::test]
-async fn a_calls_text_off_the_plan_leaves_the_list_on() {
-    let dates = json!([{"quarter": 3, "fiscalYear": 2026, "date": "2026-10-29"}]);
-    let (_server, c) = serving([
-        ("earning-call-transcript", text(402, RESTRICTED_BODY)),
-        ("earning-call-transcript-dates", ok(&dates)),
-    ])
-    .await;
-    let asked = of_zzz(DataProduct::Transcripts, &[("call", "2026Q3")]);
-    let got = answer(&c, &asked).await;
-    assert!(no_source(&got, RESTRICTED_BODY), "{got:?}");
-    let list = answer(&c, &of_zzz(DataProduct::Transcripts, &[])).await;
-    assert_eq!(list.unwrap()["rows"].as_array().map(Vec::len), Some(1));
-}
-
-#[tokio::test]
-async fn an_ask_of_no_stock_or_another_word_is_unsent() {
-    let (server, c) = answering(ok(&json!([]))).await;
-    for asked in [
-        ask(DataProduct::Estimates, None, &[]),
-        ask(DataProduct::Transcripts, None, &[]),
-        of_zzz(DataProduct::Estimates, &[("period", "ttm")]),
-        of_zzz(DataProduct::Transcripts, &[("call", "Q3")]),
-    ] {
-        let got = answer(&c, &asked).await;
-        assert!(matches!(got, Err(VendorError::Ask(_))), "{got:?}");
-    }
-    assert_eq!(sent(&server).await, 0);
 }

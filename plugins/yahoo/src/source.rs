@@ -4536,30 +4536,12 @@ pub(crate) mod tests {
         );
     }
 
-    /// `regularMarketPreviousClose` can be a session older than the change
-    /// beside it (`$SPX`, `$VIX` and `$RUT` after the close of 2026-12-22).
-    #[test]
-    fn a_quotes_previous_close_is_what_its_change_is_from() {
-        let stated = |change| {
-            let got = crate::Quote {
-                last: Some(98.0),
-                time: Some(1_793_062_146),
-                price_hint: Some(2),
-                prev_close: Some(90.0),
-                change,
-                ..crate::Quote::default()
-            };
-            let (quote, _) = quote_pair("$SPX", InstrumentClass::Index, &got, 5);
-            quote.and_then(|q| q.day).and_then(|day| day.prev_close)
-        };
-        assert_eq!(stated(Some(-2.004)), Some(Decimal::from(100)));
-        assert_eq!(stated(None), Some(Decimal::from(90)));
-    }
-
     /// A quote's day is Yahoo's `regularMarket*` one, its prices at the
-    /// symbol's decimals, beside a book or none; a future's is unstated, and a
-    /// coin's, its change over 24 hours, read as the day's: a watchlist opened
-    /// it up and streamed it down.
+    /// symbol's decimals, beside a book or none, its previous close the one its
+    /// change is from: `regularMarketPreviousClose` can be a session older than
+    /// it (`$SPX`, `$VIX` and `$RUT` after the close of 2026-12-22). A future's
+    /// is unstated, and a coin's, its change over 24 hours, read as the day's: a
+    /// watchlist opened it up and streamed it down.
     #[test]
     fn a_quotes_day_is_its_regular_markets() {
         let got = crate::Quote {
@@ -4590,6 +4572,19 @@ pub(crate) mod tests {
             let (quote, last) = quote_pair(symbol, class, &got, 5);
             assert!(quote.is_none(), "{symbol}'s day is unread");
             assert!(last.is_some(), "{symbol}'s last stands");
+        }
+        for (change, want) in [(Some(-2.004), whole(100)), (None, whole(90))] {
+            let older = crate::Quote {
+                last: Some(98.0),
+                time: Some(1_793_062_146),
+                price_hint: Some(2),
+                prev_close: Some(90.0),
+                change,
+                ..crate::Quote::default()
+            };
+            let (quote, _) = quote_pair("$SPX", index, &older, 5);
+            let stated = quote.and_then(|q| q.day).and_then(|day| day.prev_close);
+            assert_eq!(stated, want, "off a change of {change:?}");
         }
         let book = crate::Quote {
             bid: Some(101.5),

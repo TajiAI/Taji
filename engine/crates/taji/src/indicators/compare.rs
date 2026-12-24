@@ -462,107 +462,69 @@ mod tests {
             .collect()
     }
 
-    /// Computed `a` against computed `b`, one bar a value.
-    fn against(a: &[f64], b: &[f64], tol: Option<f64>) -> IndicatorCompared {
-        let (a, b) = (Column::computed(a.to_vec()), Column::computed(b.to_vec()));
-        compare(&opens(a.values.len() as i64), &a, &b, tol)
+    fn computed(values: &[f64]) -> Column {
+        Column::computed(values.to_vec())
+    }
+
+    /// `a` against `b`, one bar a value.
+    fn against(a: &Column, b: &Column, tol: Option<f64>) -> IndicatorCompared {
+        compare(&opens(a.values.len() as i64), a, b, tol)
     }
 
     #[test]
-    fn equal_sides_agree_on_every_bar() {
-        assert_eq!(
-            against(&[1.0, 2.0, 0.0], &[1.0, 2.0, 0.0], None),
-            IndicatorCompared {
-                compared: 3,
-                same: 3,
-                differ: Vec::new(),
-                differing: 0,
-                only_a: 0,
-                only_b: 0,
-                from: MONDAY,
-            }
-        );
-    }
-
-    #[test]
-    fn one_bar_apart_is_the_one_listed() {
-        let got = against(&[1.0, 2.0, 3.0], &[1.0, 2.5, 3.0], None);
-        assert_eq!((got.compared, got.same, got.differing), (3, 2, 1));
-        assert_eq!(
-            got.differ,
-            [DifferingBar {
-                at: MONDAY + 60,
-                a: 2.0,
-                b: 2.5
-            }]
-        );
-    }
-
-    #[test]
-    fn a_bar_one_side_lacks_is_that_sides_alone_and_one_both_lack_is_no_ones() {
+    fn a_bar_counts_once_on_the_sides_that_have_it_and_the_newest_apart_are_listed() {
         let (none, inf) = (f64::NAN, f64::INFINITY);
-        let got = against(
-            &[none, 1.0, 1.0, none, inf],
-            &[none, none, 1.0, 1.0, 1.0],
-            None,
-        );
-        assert_eq!(
-            (got.compared, got.same, got.only_a, got.only_b),
-            (1, 1, 1, 2)
-        );
-    }
+        let apart = |bar: i64, a: f64, b: f64| DifferingBar {
+            at: MONDAY + bar * 60,
+            a,
+            b,
+        };
+        for (case, a, b, [compared, same, differing, only_a, only_b], differ) in [
+            (
+                "equal",
+                &[1.0, 2.0, 0.0][..],
+                &[1.0, 2.0, 0.0][..],
+                [3, 3, 0, 0, 0],
+                Vec::new(),
+            ),
+            (
+                "one bar apart",
+                &[1.0, 2.0, 3.0],
+                &[1.0, 2.5, 3.0],
+                [3, 2, 1, 0, 0],
+                vec![apart(1, 2.0, 2.5)],
+            ),
+            (
+                "a bar one side lacks is that side's alone, one both lack no one's",
+                &[none, 1.0, 1.0, none, inf],
+                &[none, none, 1.0, 1.0, 1.0],
+                [1, 1, 0, 1, 2],
+                Vec::new(),
+            ),
+            (
+                "sixty apart, the newest fifty listed, newest first",
+                &[1.0; 60],
+                &[2.0; 60],
+                [60, 0, 60, 0, 0],
+                (10..60).rev().map(|bar| apart(bar, 1.0, 2.0)).collect(),
+            ),
+        ] {
+            assert_eq!(
+                against(&computed(a), &computed(b), None),
+                IndicatorCompared {
+                    compared,
+                    same,
+                    differ,
+                    differing,
+                    only_a,
+                    only_b,
+                    from: MONDAY,
+                },
+                "{case}"
+            );
+        }
 
-    #[test]
-    fn two_computed_values_agree_to_a_billionth_of_the_larger() {
-        let got = against(&[1e6, 1e6], &[1e6 + 0.000_9, 1e6 + 0.001_1], None);
-        assert_eq!((got.same, got.differing), (1, 1));
-        let got = against(&[1.0, 1.0], &[1.5, 1.75], Some(0.5));
-        assert_eq!((got.same, got.differing), (1, 1));
-        assert_eq!(against(&[1.0], &[1.0 + 1e-12], Some(0.0)).same, 0);
-    }
-
-    /// On how many bars computed `a` agrees with `b` given, one bar a value.
-    fn same(a: &[f64], b: &[&str]) -> usize {
-        let opens = opens(b.len() as i64);
-        let rows: Vec<(i64, &str)> = opens.iter().copied().zip(b.iter().copied()).collect();
-        let b = Column::given(&given(&rows), &opens, false).unwrap();
-        compare(&opens, &Column::computed(a.to_vec()), &b, None).same
-    }
-
-    #[test]
-    fn a_given_side_agrees_to_half_its_finest_last_digit() {
-        assert_eq!(same(&[31.404], &["31.40"]), 1);
-        assert_eq!(same(&[31.405], &["31.40"]), 1);
-        assert_eq!(same(&[31.406], &["31.40"]), 0);
-        assert_eq!(same(&[31.44], &["31.4"]), 1);
-        assert_eq!(same(&[49.6], &["50"]), 1);
-        assert_eq!(same(&[49.6], &["50.0"]), 0);
-        assert_eq!(same(&[31.404], &["-31.40"]), 0);
-    }
-
-    #[test]
-    fn a_number_that_lost_its_trailing_zero_is_held_to_the_digits_beside_it() {
-        assert_eq!(same(&[31.404, 31.42], &["31.4", "31.42"]), 2);
-        assert_eq!(same(&[31.44, 31.42], &["31.4", "31.42"]), 1);
-    }
-
-    #[test]
-    fn a_value_given_at_full_float_precision_agrees_to_a_billionth() {
-        let third = 100.0 / 3.0;
-        assert_eq!(same(&[third], &["33.33333333433333"]), 1);
-        assert_eq!(same(&[third], &["33.33333343333333"]), 0);
-    }
-
-    #[test]
-    fn two_given_sides_agree_to_the_coarser_ones_slack() {
-        let side = |value| Column::given(&given(&[(MONDAY, value)]), &[MONDAY], false).unwrap();
-        let same = |a, b| compare(&[MONDAY], &side(a), &side(b), None).same;
-        assert_eq!((same("31.4", "31.44"), same("31.44", "31.4")), (1, 1));
-        assert_eq!(same("31.40", "31.44"), 0);
-    }
-
-    #[test]
-    fn a_given_value_is_matched_by_open_and_a_daily_one_by_date() {
+        // A given value is matched by its bar's open, on a daily bar by date.
         let bars = [MONDAY, MONDAY + DAY];
         let values = given(&[(MONDAY + DAY + 57_600, "2"), (MONDAY - 1, "1")]);
         let daily = Column::given(&values, &bars, true).unwrap();
@@ -573,12 +535,75 @@ mod tests {
         assert!(Column::given(&twice, &bars, true).is_err());
     }
 
+    /// The coarser side's last digit, where both sides are given.
     #[test]
-    fn the_newest_fifty_that_differ_are_listed_newest_first() {
-        let got = against(&[1.0; 60], &[2.0; 60], None);
-        assert_eq!((got.differing, got.differ.len()), (60, LISTED));
-        assert_eq!(got.differ[0].at, MONDAY + 59 * 60);
-        assert_eq!(got.differ[LISTED - 1].at, MONDAY + 10 * 60);
+    fn values_agree_to_a_billionth_of_the_larger_or_half_the_finest_digit_given() {
+        let digits = |values: &[&str]| {
+            let opens = opens(values.len() as i64);
+            let rows: Vec<(i64, &str)> =
+                opens.iter().copied().zip(values.iter().copied()).collect();
+            Column::given(&given(&rows), &opens, false).unwrap()
+        };
+        let third = 100.0 / 3.0;
+        for (a, b, tol, agreed) in [
+            (
+                computed(&[1e6, 1e6]),
+                computed(&[1e6 + 0.000_9, 1e6 + 0.001_1]),
+                None,
+                (1, 1),
+            ),
+            (
+                computed(&[1.0, 1.0]),
+                computed(&[1.5, 1.75]),
+                Some(0.5),
+                (1, 1),
+            ),
+            (
+                computed(&[1.0]),
+                computed(&[1.0 + 1e-12]),
+                Some(0.0),
+                (0, 1),
+            ),
+            (computed(&[31.404]), digits(&["31.40"]), None, (1, 0)),
+            (computed(&[31.405]), digits(&["31.40"]), None, (1, 0)),
+            (computed(&[31.406]), digits(&["31.40"]), None, (0, 1)),
+            (computed(&[31.44]), digits(&["31.4"]), None, (1, 0)),
+            (computed(&[49.6]), digits(&["50"]), None, (1, 0)),
+            (computed(&[49.6]), digits(&["50.0"]), None, (0, 1)),
+            (computed(&[31.404]), digits(&["-31.40"]), None, (0, 1)),
+            // A number that lost its trailing zero is held to the digits beside it.
+            (
+                computed(&[31.404, 31.42]),
+                digits(&["31.4", "31.42"]),
+                None,
+                (2, 0),
+            ),
+            (
+                computed(&[31.44, 31.42]),
+                digits(&["31.4", "31.42"]),
+                None,
+                (1, 1),
+            ),
+            // Full float precision: a billionth is the wider.
+            (
+                computed(&[third]),
+                digits(&["33.33333333433333"]),
+                None,
+                (1, 0),
+            ),
+            (
+                computed(&[third]),
+                digits(&["33.33333343333333"]),
+                None,
+                (0, 1),
+            ),
+            (digits(&["31.4"]), digits(&["31.44"]), None, (1, 0)),
+            (digits(&["31.44"]), digits(&["31.4"]), None, (1, 0)),
+            (digits(&["31.40"]), digits(&["31.44"]), None, (0, 1)),
+        ] {
+            let got = against(&a, &b, tol);
+            assert_eq!((got.same, got.differing), agreed, "{a:?}, {b:?}, {tol:?}");
+        }
     }
 
     /// Sixty weekday bars, bar `i` closing at 100 + `i`: an `sma` of 20 is
@@ -660,53 +685,53 @@ mod tests {
     }
 
     #[test]
-    fn an_indicator_agrees_with_itself_from_the_first_bar_held() {
-        let (status, body) = asked(&sma(20), &sma(20));
-        assert_eq!(status, 200, "{body}");
-        assert_eq!(counts(&body), [41, 41, 0, 0, 0]);
-        assert_eq!(
-            (&body["from"], &body["differ"]),
-            (&json!(MONDAY), &json!([]))
-        );
-        // Its only plot needs no name.
-        let wma = json!({"definition": "wma", "params": {"period": 3}});
-        assert_eq!(asked(&wma, &wma).0, 200);
-    }
-
-    #[test]
-    fn a_length_one_apart_differs_on_every_bar_both_draw() {
-        let (status, body) = asked(&sma(20), &sma(21));
-        assert_eq!(status, 200, "{body}");
-        assert_eq!(counts(&body), [40, 0, 40, 1, 0]);
-        assert_eq!(body["differ"][0]["at"], json!(daily()[59].time));
-    }
-
-    #[test]
-    fn a_bar_still_forming_is_not_read() {
-        // 15:00Z on the last bar's Friday: its session closes at 20:00Z.
-        let (status, body) = asked_at(&sma(20), &sma(20), daily()[59].time + 15 * 3_600);
-        assert_eq!(status, 200, "{body}");
-        assert_eq!(counts(&body), [40, 40, 0, 0, 0]);
-    }
-
-    #[test]
-    fn the_one_wrong_value_given_is_the_one_listed() {
+    fn an_indicator_is_compared_on_each_closed_bar_it_is_drawn_on() {
         let bars = daily();
+        let last = bars[59].time;
         let values: Vec<Value> = (19..60)
             .map(|i| {
                 let value = 90.5 + i as f64 + if i == 30 { 1.0 } else { 0.0 };
                 json!({"at": bars[i].time + 57_600, "value": format!("{value:.2}")})
             })
             .collect();
-        let (status, body) = asked(&sma(20), &json!({ "values": values }));
-        assert_eq!(status, 200, "{body}");
-        assert_eq!(counts(&body), [41, 40, 1, 0, 0]);
-        let differ = &body["differ"][0];
-        assert_eq!(
-            (&differ["at"], &differ["b"]),
-            (&json!(bars[30].time), &json!(121.5)),
-            "{body}"
-        );
+        for (case, b, now, of, listed) in [
+            ("itself", sma(20), last + 2 * DAY, [41, 41, 0, 0, 0], vec![]),
+            // 15:00Z on the last bar's Friday: its session closes at 20:00Z.
+            (
+                "itself, the last bar still forming",
+                sma(20),
+                last + 15 * 3_600,
+                [40, 40, 0, 0, 0],
+                vec![],
+            ),
+            (
+                "a length one apart",
+                sma(21),
+                last + 2 * DAY,
+                [40, 0, 40, 1, 0],
+                vec![("at", json!(last))],
+            ),
+            (
+                "values given, one of them wrong",
+                json!({ "values": values }),
+                last + 2 * DAY,
+                [41, 40, 1, 0, 0],
+                vec![("at", json!(bars[30].time)), ("b", json!(121.5))],
+            ),
+        ] {
+            let (status, body) = asked_at(&sma(20), &b, now);
+            assert_eq!(status, 200, "{case}: {body}");
+            assert_eq!(counts(&body), of, "{case}");
+            assert_eq!(body["from"], json!(MONDAY), "{case}");
+            let differ = body["differ"].as_array().expect("a list");
+            assert_eq!(differ.len() as u64, of[2], "{case}: {body}");
+            for (member, value) in listed {
+                assert_eq!(differ[0][member], value, "{case}: {body}");
+            }
+        }
+        // Its only plot needs no name.
+        let wma = json!({"definition": "wma", "params": {"period": 3}});
+        assert_eq!(asked(&wma, &wma).0, 200);
     }
 
     #[test]
@@ -741,10 +766,8 @@ mod tests {
             let reason = body["reason"].as_str().unwrap_or_default();
             assert!(reason.contains(says), "{body}");
         }
-    }
 
-    #[test]
-    fn a_side_takes_no_member_of_the_other_kind() {
+        // A member of the other kind, or of none, is refused as the ask is read.
         for (side, member) in [
             (json!({"values": [], "plot": "sma"}), "`plot`"),
             (json!({"definition": "sma", "extra": 1}), "`extra`"),

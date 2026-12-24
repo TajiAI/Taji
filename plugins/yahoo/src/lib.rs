@@ -1390,18 +1390,20 @@ class yfinance:
 "#;
 
     /// An estimate is its period's end and each figure's `raw` in its own
-    /// currency, the first four periods alone; a blank figure is none.
+    /// currency, the first four periods alone, a blank figure none; a rating is
+    /// at its row's UTC instant, a blank grade none; neither is a refusal for a
+    /// symbol nobody covers.
     #[tokio::test]
     #[ignore = "runs Python: python_gate.sh"]
-    async fn an_estimate_is_the_trends_raw_figures() {
+    async fn an_estimate_is_the_trends_raw_figures_and_a_rating_at_its_utc_instant() {
         let client = faked_with(FAKE_COVERED);
-        let read = async |symbol: &str| {
+        let estimates = async |symbol: &str| {
             (client
                 .one::<Vec<Estimate>>("estimates", vec![symbol.into()])
                 .await)
                 .expect("a trend")
         };
-        let got = read("SYNA").await;
+        let got = estimates("SYNA").await;
         let periods: Vec<_> = got.iter().filter_map(|e| e.period.as_deref()).collect();
         assert_eq!(periods, ["0q", "+1q", "0y", "+1y"]);
         let of = |mean: f64, currency: &str| Consensus {
@@ -1417,15 +1419,9 @@ class yfinance:
             (&of(2.5, "USD"), &of(500.0, "JPY"))
         );
         assert_eq!((&got[1].end, &got[1].eps), (&None, &Consensus::default()));
-        assert!(read("NONE").await.is_empty());
-    }
+        assert!(estimates("NONE").await.is_empty());
 
-    /// A rating is at its row's UTC instant, a blank grade none.
-    #[tokio::test]
-    #[ignore = "runs Python: python_gate.sh"]
-    async fn a_rating_is_at_its_utc_instant() {
-        let client = faked_with(FAKE_COVERED);
-        let read = async |symbol: &str| {
+        let ratings = async |symbol: &str| {
             (client
                 .one::<Vec<Rated>>("ratings", vec![symbol.into()])
                 .await)
@@ -1441,8 +1437,8 @@ class yfinance:
             prior_target: Some(0.0),
         };
         let at = 1_790_904_600;
-        assert_eq!(read("SYNA").await, [Rated { at, change }]);
-        assert!(read("NONE").await.is_empty());
+        assert_eq!(ratings("SYNA").await, [Rated { at, change }]);
+        assert!(ratings("NONE").await.is_empty());
     }
 
     /// A client whose `yahoo.py` calls [`FAKE`] for yfinance.

@@ -690,33 +690,29 @@ mod tests {
     }
 
     /// The read itself takes the person's order: Yahoo, last in the build's,
-    /// names the stock once they list it first.
+    /// names the stock once they list it first, and is skipped as off, not as
+    /// one never linked, once they switch it off.
     #[test]
-    fn a_details_read_is_led_by_the_persons_order() {
+    fn a_details_read_is_led_by_the_persons_order_and_says_a_listed_one_is_off() {
         let rt = tokio::runtime::Runtime::new().expect("a runtime");
-        for (led, name) in [(false, "Apple Inc."), (true, "Yahoo's")] {
-            let dir = tempfile::tempdir().expect("a state dir");
-            let hub = massive_and_yahoo(&rt, dir.path(), led);
+        let read = |hub: &Hub, class, symbol: &str| {
             let now = taji_types::clock::now().as_second();
-            let ask = asked(InstrumentClass::Equity, "AAPL");
-            let batch = rt.block_on(hub.details(&ask, None, now)).expect("details");
-            assert_eq!(text_at(&batch, "name").as_deref(), Some(name));
-        }
-    }
+            rt.block_on(hub.details(&asked(class, symbol), None, now))
+        };
+        let name = |hub: &Hub| {
+            let batch = read(hub, InstrumentClass::Equity, "AAPL").expect("details");
+            text_at(&batch, "name")
+        };
+        let dirs = [(); 2].map(|()| tempfile::tempdir().expect("a state dir"));
+        let unlisted = massive_and_yahoo(&rt, dirs[0].path(), false);
+        let hub = massive_and_yahoo(&rt, dirs[1].path(), true);
+        assert_eq!(name(&unlisted).as_deref(), Some("Apple Inc."));
+        assert_eq!(name(&hub).as_deref(), Some("Yahoo's"));
 
-    /// A provider the person listed and switched off is skipped as off, not as
-    /// one never linked.
-    #[test]
-    fn a_listed_provider_switched_off_is_skipped_as_off() {
-        let rt = tokio::runtime::Runtime::new().expect("a runtime");
-        let dir = tempfile::tempdir().expect("a state dir");
-        let hub = massive_and_yahoo(&rt, dir.path(), true);
         let yahoo = taji_yahoo::provider();
         hub.data_off(vec![yahoo]);
-        let now = taji_types::clock::now().as_second();
-        let ask = asked(InstrumentClass::Index, "$SPX");
-        let read = rt.block_on(hub.details(&ask, None, now));
-        let Err(ProductRefusal::NotServed { skipped, .. }) = read else {
+        let index = read(&hub, InstrumentClass::Index, "$SPX");
+        let Err(ProductRefusal::NotServed { skipped, .. }) = index else {
             panic!("no source answers the index");
         };
         let said: Vec<_> = skipped.iter().filter(|(p, _)| *p == yahoo).collect();

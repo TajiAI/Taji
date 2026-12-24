@@ -332,8 +332,11 @@ mod tests {
 
     /// While one write is out the caller goes on: the newest bytes of each
     /// file wait, a read sees them, and the bytes between are never written.
+    /// A forgotten directory's write in flight is waited out and its others
+    /// are dropped, one handed over during that wait too; what lies elsewhere
+    /// is still written.
     #[test]
-    fn the_newest_bytes_of_a_file_are_written_and_read_before_they_land() {
+    fn while_a_write_is_out_the_newest_bytes_wait_and_a_forgotten_directorys_are_dropped() {
         let disk = gated(NEVER);
         disk.put("a", "1");
         assert_eq!(disk.asked(), wrote("a", "1"));
@@ -354,52 +357,7 @@ mod tests {
             "3"
         );
         assert_eq!(disk.read("deep/b"), "x");
-    }
 
-    /// A refused write is tried again once the retry time is up, nothing else
-    /// handed over, and is kept, read and said until it lands.
-    #[test]
-    fn a_refused_file_is_kept_and_tried_again() {
-        let disk = gated(Duration::from_millis(1));
-        let path = disk.dir.path().join("a");
-        let refused = || disk.writer.of(&path, |file| file.refused.clone()).flatten();
-        disk.put("a", "1");
-        assert_eq!(disk.asked(), wrote("a", "1"));
-        disk.lands(false);
-        assert_eq!(disk.asked(), wrote("a", "1"), "tried again");
-        assert_eq!(refused().as_deref(), Some("full"), "not yet taken");
-        assert_eq!(disk.read("a"), "1");
-        disk.lands(true);
-        disk.writer.flush();
-        assert_eq!(refused(), None);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "1");
-    }
-
-    /// A file handed over has a refused one tried with it, before its retry.
-    #[test]
-    fn a_refused_file_is_tried_with_the_next_one_handed_over() {
-        let disk = gated(NEVER);
-        let path = disk.dir.path().join("a");
-        disk.put("a", "1");
-        assert_eq!(disk.asked(), wrote("a", "1"));
-        disk.lands(false);
-        until("the refusal", || {
-            disk.writer.of(&path, |file| !file.due) == Some(true)
-        });
-        disk.put("b", "x");
-        assert_eq!(disk.asked(), wrote("a", "1"));
-        disk.lands(true);
-        assert_eq!(disk.asked(), wrote("b", "x"));
-        disk.lands(true);
-        disk.writer.flush();
-    }
-
-    /// A forgotten directory's write in flight is waited out and its others
-    /// are dropped, one handed over during that wait too; what lies elsewhere
-    /// is still written.
-    #[test]
-    fn a_forgotten_directory_takes_no_more_writes() {
-        let disk = gated(NEVER);
         disk.put("gone/a", "1");
         assert_eq!(disk.asked(), wrote("gone/a", "1"));
         for file in ["gone/a", "gone/b", "kept"] {
@@ -419,5 +377,40 @@ mod tests {
         disk.lands(true);
         disk.writer.flush();
         assert!(disk.asked.try_recv().is_err(), "nothing more under it");
+    }
+
+    /// A refused write is kept, read and said until it lands: tried again once
+    /// the retry time is up, nothing else handed over, or before then with the
+    /// next file handed over.
+    #[test]
+    fn a_refused_file_is_kept_and_tried_again_in_time_or_with_the_next_one() {
+        let disk = gated(Duration::from_millis(1));
+        let path = disk.dir.path().join("a");
+        let refused = || disk.writer.of(&path, |file| file.refused.clone()).flatten();
+        disk.put("a", "1");
+        assert_eq!(disk.asked(), wrote("a", "1"));
+        disk.lands(false);
+        assert_eq!(disk.asked(), wrote("a", "1"), "tried again");
+        assert_eq!(refused().as_deref(), Some("full"), "not yet taken");
+        assert_eq!(disk.read("a"), "1");
+        disk.lands(true);
+        disk.writer.flush();
+        assert_eq!(refused(), None);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "1");
+
+        let disk = gated(NEVER);
+        let path = disk.dir.path().join("a");
+        disk.put("a", "1");
+        assert_eq!(disk.asked(), wrote("a", "1"));
+        disk.lands(false);
+        until("the refusal", || {
+            disk.writer.of(&path, |file| !file.due) == Some(true)
+        });
+        disk.put("b", "x");
+        assert_eq!(disk.asked(), wrote("a", "1"), "with the next one");
+        disk.lands(true);
+        assert_eq!(disk.asked(), wrote("b", "x"));
+        disk.lands(true);
+        disk.writer.flush();
     }
 }

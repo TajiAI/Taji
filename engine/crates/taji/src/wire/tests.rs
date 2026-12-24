@@ -1222,15 +1222,28 @@ fn keeping_wire(
     wire_with(state, agents, || false, answer, changes, small, plugins).0
 }
 
-/// A draft's Keep the Desk has no room for is refused before its files are
-/// written, so nothing is stored; with room it is written, then docked.
+/// A draft's Keep stores its files, so it refuses the plain page token 403
+/// `hand`, however its Desk is spelled, and one the Desk has no room for is
+/// refused before they are written; with room it is written, then docked. A
+/// Keep that stores nothing takes any token.
 #[test]
-fn a_drafts_keep_with_no_room_writes_nothing() {
+fn a_drafts_keep_refuses_the_plain_page_and_a_full_desk_before_it_writes() {
     let dir = tempfile::tempdir().unwrap();
-    let (heard, full) = (Arc::default(), Arc::new(Mutex::new(true)));
+    let (heard, full) = (Arc::default(), Arc::default());
     let addr = keeping_wire(dir.path(), &heard, &full);
     let layout = format!("/verb/desk/{DRAFT_DESK}/layout");
     let keep = format!("{layout}/keep");
+    for path in [keep.clone(), keep.replace('-', "")] {
+        let (status, body) = post_as(addr, "test-page", &path, r#"{"pane": 7}"#);
+        assert_eq!(
+            (status, &json(&body)["error"]),
+            (403, &json!("hand")),
+            "{path}: {body}"
+        );
+    }
+    assert!(heard.lock().unwrap().is_empty(), "the app was asked no act");
+
+    *full.lock().unwrap() = true;
     let (status, body) = post(addr, &keep, r#"{"pane": 7}"#);
     assert_eq!(
         (status, &json(&body)["error"]),
@@ -1250,27 +1263,10 @@ fn a_drafts_keep_with_no_room_writes_nothing() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(
         *heard.lock().unwrap(),
-        [asked, "/verb/plugins/mine/write".into(), keep]
+        [asked, "/verb/plugins/mine/write".into(), keep.clone()]
     );
-}
 
-/// The Keep that stores a draft refuses the plain page token 403 `hand`,
-/// however its Desk is spelled; one that stores nothing does not.
-#[test]
-fn a_drafts_keep_refuses_the_plain_page_alone() {
-    let dir = tempfile::tempdir().unwrap();
-    let (heard, full) = (Arc::default(), Arc::default());
-    let addr = keeping_wire(dir.path(), &heard, &full);
-    let keep = format!("/verb/desk/{DRAFT_DESK}/layout/keep");
-    for path in [keep.clone(), keep.replace('-', "")] {
-        let (status, body) = post_as(addr, "test-page", &path, r#"{"pane": 7}"#);
-        assert_eq!(
-            (status, &json(&body)["error"]),
-            (403, &json!("hand")),
-            "{path}: {body}"
-        );
-    }
-    assert!(heard.lock().unwrap().is_empty(), "the app was asked no act");
+    heard.lock().unwrap().clear();
     let (status, body) = post_as(addr, "test-page", &keep, r#"{"pane": 8}"#);
     assert_eq!(status, 200, "{body}");
     assert_eq!(*heard.lock().unwrap(), std::slice::from_ref(&keep));

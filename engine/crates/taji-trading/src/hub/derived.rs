@@ -1363,120 +1363,112 @@ mod tests {
         }
     }
 
-    /// `line`'s rows of `period` as `(value, provider)`.
-    fn whose(rows: &[Row], line: Line, period: Period) -> Vec<(Decimal, &str)> {
+    /// `line`'s rows of `period`, or of every one, as `(symbol, value, provider)`.
+    fn whose(rows: &[Row], line: Line, period: Option<Period>) -> Vec<(&str, Decimal, &str)> {
         rows.iter()
-            .filter(|r| r.line == Some(line) && r.period == Some(period))
-            .map(|r| (r.value.unwrap(), r.provider.as_deref().unwrap()))
+            .filter(|r| r.line == Some(line) && (period.is_none() || r.period == period))
+            .map(|r| {
+                let provider = r.provider.as_deref().unwrap();
+                (r.symbol.as_str(), r.value.unwrap(), provider)
+            })
             .collect()
     }
 
-    /// With none stated, every row added is Taji's by name: the fallbacks, the
-    /// `ttm` sums, the margins and the ratios; the vendor's rows keep its.
+    /// What the vendor states stands under its name: a ratio, at whatever
+    /// period, leaves Taji's of that symbol out. Every row added is Taji's by
+    /// name: the fallbacks, the `ttm` sums, the margins and the ratios. A
+    /// stated `ttm` and a summed one are one period, whatever fiscal quarter
+    /// the vendor labels it, so a margin reads both.
     #[test]
-    fn a_figure_taji_works_out_names_taji() {
-        let rows: Vec<Row> = valued().into_iter().map(stated).collect();
-        let given = rows.len();
-        let all = fundamentals(rows, &HashMap::new(), &unsplit());
-        let (kept, made) = all.split_at(given);
-        assert!(kept.iter().all(|r| r.provider.as_deref() == Some("vendor")));
-        assert!(made.iter().all(|r| r.provider.as_deref() == Some(TAJI)));
-        assert_eq!(
-            whose(&all, Line::ReturnOnEquity, Period::Ttm),
-            [(d("38"), TAJI)]
-        );
-        assert_eq!(
-            whose(&all, Line::Pe, Period::Snapshot),
-            [(d("105.2632"), TAJI)]
-        );
-        let target = stated(Row {
-            kind: Some(FundamentalKind::Analyst),
+    fn a_stated_figure_stands_and_one_taji_works_out_names_taji() {
+        use FundamentalKind::{Analyst, Income, Ratios};
+        let target = Row {
+            kind: Some(Analyst),
             ..row(Line::TargetPrice, Period::Snapshot, None, "250", 2)
-        });
-        let lasts = HashMap::from([("AAPL".to_string(), d("200"))]);
-        let all = fundamentals(vec![target], &lasts, &HashMap::new());
-        assert_eq!(
-            whose(&all, Line::TargetPrice, Period::Snapshot),
-            [(d("250"), "vendor")]
-        );
-        assert_eq!(
-            whose(&all, Line::TargetUpside, Period::Snapshot),
-            [(d("25"), TAJI)]
-        );
-    }
-
-    /// A ratio the vendor states, at whatever period, leaves Taji's out; one
-    /// it does not, and another symbol's, is Taji's.
-    #[test]
-    fn a_stated_ratio_leaves_tajis_out() {
-        let ratio = |symbol: &str, line, value| {
-            stated(Row {
-                symbol: symbol.into(),
-                kind: Some(FundamentalKind::Ratios),
-                ..row(line, Period::Snapshot, on(2025, 10, 24), value, 70)
-            })
         };
-        let mut rows: Vec<Row> = valued().into_iter().map(stated).collect();
-        rows.push(ratio("AAPL", Line::Pe, "99"));
-        rows.push(ratio("AAPL", Line::ReturnOnEquity, "41"));
-        rows.push(ratio("MSFT", Line::Pb, "7"));
-        let all = fundamentals(rows, &HashMap::new(), &unsplit());
-        let of = |line| -> Vec<(&str, Decimal, &str)> {
-            all.iter()
-                .filter(|r| r.kind == Some(FundamentalKind::Ratios) && r.line == Some(line))
-                .map(|r| {
-                    (
-                        r.symbol.as_str(),
-                        r.value.unwrap(),
-                        r.provider.as_deref().unwrap(),
-                    )
-                })
-                .collect()
+        let ratio = |symbol: &str, line, value| Row {
+            symbol: symbol.into(),
+            kind: Some(Ratios),
+            ..row(line, Period::Snapshot, on(2025, 10, 24), value, 70)
         };
-        assert_eq!(of(Line::Pe), [("AAPL", d("99"), "vendor")]);
-        assert_eq!(of(Line::ReturnOnEquity), [("AAPL", d("41"), "vendor")]);
-        assert_eq!(
-            of(Line::Pb),
-            [("MSFT", d("7"), "vendor"), ("AAPL", d("40"), TAJI)]
-        );
-    }
-
-    /// A vendor's `ttm` revenue stands over the four quarters' sum; a line it
-    /// states none of is summed, and the two are one period, whatever fiscal
-    /// quarter the vendor labels it, so a margin reads both.
-    #[test]
-    fn a_stated_ttm_stands_and_shares_its_period_with_a_summed_line() {
-        use FundamentalKind::Income;
-        let mut rows = Vec::new();
+        let mut rated = valued();
+        rated.extend([
+            ratio("AAPL", Line::Pe, "99"),
+            ratio("AAPL", Line::ReturnOnEquity, "41"),
+            ratio("MSFT", Line::Pb, "7"),
+        ]);
+        let mut quarters = Vec::new();
         for quarter in 1..=4 {
             for (line, value) in [(Line::Revenue, "100"), (Line::OperatingIncome, "30")] {
-                rows.push(stated(stmt(
-                    Income,
-                    Period::Quarterly,
-                    (2025, quarter),
-                    line,
-                    value,
-                    10,
-                )));
+                let fiscal = (2025, quarter);
+                quarters.push(stmt(Income, Period::Quarterly, fiscal, line, value, 10));
             }
         }
-        rows.push(stated(Row {
+        quarters.push(Row {
             fiscal_quarter: None,
             ..stmt(Income, Period::Ttm, (2025, 4), Line::Revenue, "480", 11)
-        }));
-        let all = fundamentals(rows, &HashMap::new(), &HashMap::new());
-        assert_eq!(
-            whose(&all, Line::Revenue, Period::Ttm),
-            [(d("480"), "vendor")]
-        );
-        assert_eq!(
-            whose(&all, Line::OperatingIncome, Period::Ttm),
-            [(d("120"), TAJI)]
-        );
-        assert_eq!(
-            whose(&all, Line::OperatingMargin, Period::Ttm),
-            [(d("25"), TAJI)]
-        );
+        });
+        let (year, snapshot, any) = (Some(Period::Ttm), Some(Period::Snapshot), None);
+        let at_200 = HashMap::from([("AAPL".to_string(), d("200"))]);
+        for (case, rows, lasts, closes, want) in [
+            (
+                "no ratio stated",
+                valued(),
+                HashMap::new(),
+                unsplit(),
+                vec![
+                    (Line::ReturnOnEquity, year, vec![("AAPL", "38", TAJI)]),
+                    (Line::Pe, snapshot, vec![("AAPL", "105.2632", TAJI)]),
+                ],
+            ),
+            (
+                "a target alone",
+                vec![target],
+                at_200,
+                HashMap::new(),
+                vec![
+                    (Line::TargetPrice, snapshot, vec![("AAPL", "250", "vendor")]),
+                    (Line::TargetUpside, snapshot, vec![("AAPL", "25", TAJI)]),
+                ],
+            ),
+            (
+                "ratios stated",
+                rated,
+                HashMap::new(),
+                unsplit(),
+                vec![
+                    (Line::Pe, any, vec![("AAPL", "99", "vendor")]),
+                    (Line::ReturnOnEquity, any, vec![("AAPL", "41", "vendor")]),
+                    (
+                        Line::Pb,
+                        any,
+                        vec![("MSFT", "7", "vendor"), ("AAPL", "40", TAJI)],
+                    ),
+                ],
+            ),
+            (
+                "a ttm stated beside four quarters",
+                quarters,
+                HashMap::new(),
+                HashMap::new(),
+                vec![
+                    (Line::Revenue, year, vec![("AAPL", "480", "vendor")]),
+                    (Line::OperatingIncome, year, vec![("AAPL", "120", TAJI)]),
+                    (Line::OperatingMargin, year, vec![("AAPL", "25", TAJI)]),
+                ],
+            ),
+        ] {
+            let rows: Vec<Row> = rows.into_iter().map(stated).collect();
+            let given = rows.len();
+            let all = fundamentals(rows, &lasts, &closes);
+            for (line, period, want) in want {
+                let want: Vec<_> = (want.into_iter()).map(|(s, v, by)| (s, d(v), by)).collect();
+                assert_eq!(whose(&all, line, period), want, "{case}: {line:?}");
+            }
+            let by = |rows: &[Row], who| rows.iter().all(|r| r.provider.as_deref() == Some(who));
+            let (kept, made) = all.split_at(given);
+            assert!(by(kept, "vendor") && by(made, TAJI), "{case}: {all:?}");
+        }
     }
 
     /// A stated margin is no second one, and four quarters' margins are no

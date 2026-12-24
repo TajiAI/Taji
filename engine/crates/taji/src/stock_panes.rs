@@ -2284,9 +2284,10 @@ mod tests {
         PropsWrite::Edits(serde_json::from_value(edits).expect("a JSON Patch"))
     }
 
-    /// The first part missing is the one named, as the edits before it left the props.
+    /// The first part missing is the one named, as the edits before it left the
+    /// props; each copy of the whole into itself doubles it.
     #[test]
-    fn set_props_names_the_first_part_of_a_path_that_is_not_there() {
+    fn set_props_refuses_a_path_that_is_not_there_and_props_larger_than_a_whole_write_sends() {
         let held = view(json!({"type": "stack", "children": []}));
         for (edit, words) in [
             (
@@ -2322,12 +2323,25 @@ mod tests {
             whole.over("chart", &Value::Null),
             Err(Unwritten::Refused(Refused::NoProps))
         );
+
+        let long = json!({"type": "section", "title": "x".repeat(1 << 16), "children": []});
+        let held = view(json!({"type": "stack", "children": [long]}));
+        let copy = json!({"op": "copy", "from": "/root", "path": "/root/children/-"});
+        let copies = |n: usize| edits(vec![copy.clone(); n].into());
+        assert!(copies(3).over(VIEW, &held).is_ok());
+        let words = "the edits would make the props larger than 16 MiB: write or copy less";
+        assert_eq!(
+            copies(9).over(VIEW, &held),
+            Err(Unwritten::Refused(Refused::Bad(words.into())))
+        );
     }
 
     /// Told once, whatever became of the place: gone, new, or in a part the
-    /// agent never saw, which it is told whole.
+    /// agent never saw, which it is told whole. Neighbours share values, so a
+    /// place in a list is the part there, told with its list where it is
+    /// another. A table's sort, all a hand sets in a part, makes it no other.
     #[test]
-    fn set_props_tells_each_place_once() {
+    fn set_props_tells_each_place_once_and_one_in_a_list_by_the_part_that_was_there() {
         let held = json!({"a": 60, "new": {"x": {"y": 1}}, "list": [1, 2]});
         let known = json!({"a": 60.0, "gone": 1, "list": [1]});
         for (path, now) in [
@@ -2344,13 +2358,7 @@ mod tests {
             assert_eq!(Value::Object(unseen(&mut known, &held, &places)), now);
             assert!(unseen(&mut known, &held, &places).is_empty(), "{path}");
         }
-    }
 
-    /// Neighbours share values, so a place in a list is the part there, told
-    /// with its list where it is another. A table's sort, all a hand sets in a
-    /// part, makes it no other.
-    #[test]
-    fn set_props_in_a_list_stands_on_the_part_that_was_there() {
         let quoted =
             json!({"product": "quotes", "words": {"symbols": "equity:SPY"}, "column": "last"});
         let stat = |label: &str| json!({"type": "stat", "label": label, "value": quoted});
@@ -2395,21 +2403,6 @@ mod tests {
         }
     }
 
-    /// Each copy of the whole into itself doubles it.
-    #[test]
-    fn set_props_makes_no_props_larger_than_a_whole_write_sends() {
-        let long = json!({"type": "section", "title": "x".repeat(1 << 16), "children": []});
-        let held = view(json!({"type": "stack", "children": [long]}));
-        let copy = json!({"op": "copy", "from": "/root", "path": "/root/children/-"});
-        let copies = |n: usize| edits(vec![copy.clone(); n].into());
-        assert!(copies(3).over(VIEW, &held).is_ok());
-        let words = "the edits would make the props larger than 16 MiB: write or copy less";
-        assert_eq!(
-            copies(9).over(VIEW, &held),
-            Err(Unwritten::Refused(Refused::Bad(words.into())))
-        );
-    }
-
     fn bad(kind: &str, props: Value) -> String {
         match check(kind, &props) {
             Err(Refused::Bad(why)) => why,
@@ -2422,10 +2415,14 @@ mod tests {
     fn stored_props_read_or_say_why() {
         let card = PaneKindRecord::Plugin(CARD.into());
         let newer = PaneKindRecord::Plugin("taji.gauge".into());
+        // An older build took a view of no such product: boot still loads it.
+        let unanswered = stat(&json!({"product": "quote", "column": "last"}));
+        assert!(answerable(VIEW, &unanswered, &Value::Null).is_err());
         for (kind, props) in [
             (&card, json!({"study": "s1"})),
             (&PaneKindRecord::Calendar, json!({"view": "today"})),
             (&newer, Value::Null),
+            (&PaneKindRecord::Plugin(VIEW.into()), unanswered),
         ] {
             assert_eq!(unread(kind, &props), None, "{props}");
         }
@@ -2892,17 +2889,6 @@ mod tests {
                 {"type": "stat", "label": "Flow", "value": {"product": "acme.flow", "column": "net"}}]}})
     }
 
-    #[test]
-    fn a_view_takes_the_reference_specs() {
-        for props in [gamma(), earnings(), valuation(), condor(), like_this()] {
-            assert_eq!(check(VIEW, &props), Ok(()), "{props}");
-            assert_eq!(answerable(VIEW, &props, &Value::Null), Ok(()), "{props}");
-            let view = ViewProps::deserialize(&props).expect("a view");
-            let again = serde_json::to_value(&view).expect("renders");
-            assert_eq!(ViewProps::deserialize(&again).ok(), Some(view), "{props}");
-        }
-    }
-
     /// `root` alone, over one param of each type.
     fn view(root: Value) -> Value {
         json!({"params": {
@@ -2916,24 +2902,6 @@ mod tests {
 
     fn stat(value: &Value) -> Value {
         view(json!({"type": "stat", "label": "x", "value": value}))
-    }
-
-    #[test]
-    fn an_options_part_is_refused_a_word_its_read_refuses() {
-        let source = |words: Value| json!({"product": "options/surface", "words": words});
-        let one = |words| view(json!({"type": "smile", "source": source(words)}));
-        assert_eq!(
-            bad(
-                VIEW,
-                one(json!({"symbols": "equity:SPY", "expiry": "2027-01-15"}))
-            ),
-            "root: read/options/surface takes symbols, provider, expiries, dte_to, strikes; not expiry"
-        );
-        check(
-            VIEW,
-            &one(json!({"symbols": "equity:SPY", "expiries": "2027-01-15"})),
-        )
-        .unwrap();
     }
 
     /// Every root the frame floor denies a written pane, a view is denied, in
@@ -3001,23 +2969,10 @@ mod tests {
         );
     }
 
+    /// `Revenue $bn` is money; `$n` is the view's own param, which only a word
+    /// and its control read, a strike's inside an option's symbol.
     #[test]
-    fn a_strike_param_sits_inside_an_options_symbol() {
-        let number = |n: u32| json!({"type": "number", "default": n});
-        let props: ViewProps = serde_json::from_value(json!({
-            "params": {"lp": number(345), "l": number(1), "lp1": number(360)},
-            "root": {"type": "stack", "children": []},
-        }))
-        .unwrap();
-        let word = "TSLA270115P00$lp000,TSLA270115P00$lp1000,index:$SPX";
-        assert_eq!(
-            props.substituted(word).unwrap(),
-            "TSLA270115P00345000,TSLA270115P00360000,index:$SPX"
-        );
-    }
-
-    #[test]
-    fn a_view_names_only_params_it_declares_each_by_its_control() {
+    fn a_view_names_only_params_it_declares_in_a_word_or_by_its_control_and_never_in_text() {
         let words = |word: &str| {
             stat(&json!({"product": "bars", "words": {"symbols": word}, "column": "c"}))
         };
@@ -3094,85 +3049,19 @@ mod tests {
                 format!("params.sym: {item} is no item, as equity:SPY")
             );
         }
-    }
 
-    #[test]
-    fn a_view_takes_its_four_actions_alone() {
-        let act = |action: Value| view(json!({"type": "card", "children": [], "action": action}));
-        for action in [
-            json!({"type": "set_param", "param": "n", "value": 3}),
-            json!({"type": "set_param", "param": "pick", "value": "b"}),
-            json!({"type": "set_param", "param": "on", "value": false}),
-            json!({"type": "set_param", "param": "sym", "value": "index:$SPX"}),
-            json!({"type": "set_symbol", "symbol": "equity:SPY"}),
-            json!({"type": "set_symbol", "symbol": "$sym"}),
-            json!({"type": "ask_draft", "text": "Why under $5?"}),
-            json!({"type": "stage_draft", "symbol": "equity:SPY", "side": "sell", "qty": "$n", "price": "12.50"}),
-            json!({"type": "stage_draft", "symbol": "$sym", "side": "buy"}),
-        ] {
-            assert_eq!(check(VIEW, &act(action.clone())), Ok(()), "{action}");
-        }
-        for action in [
-            json!({"type": "place_order", "symbol": "equity:SPY", "side": "buy"}),
-            json!({"type": "open_url", "url": "https://x.test"}),
-            json!({"type": "ask", "text": "x"}),
-            json!({"type": "set_param", "param": "gone", "value": 3}),
-            json!({"type": "set_param", "param": "n", "value": 11}),
-            json!({"type": "set_param", "param": "n", "value": "$n + 1"}),
-            json!({"type": "set_param", "param": "pick", "value": "c"}),
-            json!({"type": "set_param", "param": "sym", "value": "AMD"}),
-            json!({"type": "set_symbol", "symbol": "SPY"}),
-            json!({"type": "set_symbol", "symbol": "$pick"}),
-            json!({"type": "set_symbol", "symbol": "$n"}),
-            json!({"type": "set_symbol", "symbol": {"column": "symbol"}}),
-            json!({"type": "ask_draft", "text": " "}),
-            json!({"type": "ask_draft", "text": "x", "send": true}),
-            json!({"type": "stage_draft", "symbol": "equity:SPY", "side": "buy", "live": true}),
-            json!({"type": "stage_draft", "symbol": "equity:SPY", "side": "buy", "qty": "-1"}),
-            json!({"type": "stage_draft", "symbol": "equity:SPY", "side": "buy", "qty": "$pick"}),
-        ] {
-            bad(VIEW, act(action));
-        }
-    }
+        let number = |n: u32| json!({"type": "number", "default": n});
+        let props: ViewProps = serde_json::from_value(json!({
+            "params": {"lp": number(345), "l": number(1), "lp1": number(360)},
+            "root": {"type": "stack", "children": []},
+        }))
+        .unwrap();
+        let word = "TSLA270115P00$lp000,TSLA270115P00$lp1000,index:$SPX";
+        assert_eq!(
+            props.substituted(word).unwrap(),
+            "TSLA270115P00345000,TSLA270115P00360000,index:$SPX"
+        );
 
-    #[test]
-    fn a_view_holds_no_unknown_field_node_markup_or_expression() {
-        let quote = json!({"product": "quotes", "column": "last"});
-        for root in [
-            json!({"type": "html", "html": "<b>x</b>"}),
-            json!({"type": "stack"}),
-            json!({"children": []}),
-            json!({"type": "stack", "children": [], "style": "x"}),
-            json!({"type": "stack", "children": [{"type": "script"}]}),
-            json!({"type": "grid", "columns": 0, "children": []}),
-            json!({"type": "grid", "columns": 13, "children": []}),
-            json!({"type": "card", "title": "<img src=x onerror=y>", "children": []}),
-            json!({"type": "section", "title": "</p>", "children": []}),
-            json!({"type": "section", "title": "${n}", "children": []}),
-            json!({"type": "section", "title": "At $n", "children": []}),
-            json!({"type": "stat", "label": "x", "value": 42}),
-            json!({"type": "stat", "label": "x", "value": "a + b"}),
-            json!({"type": "stat", "label": "x", "value": {"expr": "a + b"}}),
-            json!({"type": "stat", "label": "x", "value": {"column": "last"}}),
-            json!({"type": "table", "source": {"table": "t1"}}),
-            json!({"type": "paths", "source": {"product": "bars"}, "columns": []}),
-            json!({"type": "profile", "source": {"product": "p.q"}, "columns": ["a", "b", "c"]}),
-            json!({"type": "levels", "price": quote, "levels": []}),
-            json!({"type": "repeat", "source": {"product": "movers"},
-                   "template": {"type": "tick", "value": {"words": {"symbols": "x"}, "column": "last"}}}),
-        ] {
-            bad(VIEW, view(root));
-        }
-        let root = json!({"type": "section", "title": "DTE < 7", "children": []});
-        assert_eq!(check(VIEW, &view(root.clone())), Ok(()));
-        bad(VIEW, json!({"root": root, "script": "x"}));
-        bad(VIEW, json!({"root": root, "title": "<script>"}));
-        bad(VIEW, json!({}));
-    }
-
-    /// `Revenue $bn` is money; `$n` is the view's own param, which only a word and a `text` read.
-    #[test]
-    fn printed_text_holds_any_dollar_word_but_a_param_the_view_declares() {
         let quote = json!({"product": "quotes", "column": "last"});
         let source = json!({"product": "bars"});
         let printed = |text: &str| {
@@ -3220,9 +3109,90 @@ mod tests {
         }
     }
 
-    /// Props off the schema, or a part no view holds, are refused at the innermost node that is, however deep.
     #[test]
-    fn a_misfit_is_named_by_its_node() {
+    fn a_view_takes_the_reference_specs_and_its_four_actions_and_nothing_off_its_schema() {
+        for props in [gamma(), earnings(), valuation(), condor(), like_this()] {
+            assert_eq!(check(VIEW, &props), Ok(()), "{props}");
+            assert_eq!(answerable(VIEW, &props, &Value::Null), Ok(()), "{props}");
+            let view = ViewProps::deserialize(&props).expect("a view");
+            let again = serde_json::to_value(&view).expect("renders");
+            assert_eq!(ViewProps::deserialize(&again).ok(), Some(view), "{props}");
+        }
+
+        let act = |action: Value| view(json!({"type": "card", "children": [], "action": action}));
+        for action in [
+            json!({"type": "set_param", "param": "n", "value": 3}),
+            json!({"type": "set_param", "param": "pick", "value": "b"}),
+            json!({"type": "set_param", "param": "on", "value": false}),
+            json!({"type": "set_param", "param": "sym", "value": "index:$SPX"}),
+            json!({"type": "set_symbol", "symbol": "equity:SPY"}),
+            json!({"type": "set_symbol", "symbol": "$sym"}),
+            json!({"type": "ask_draft", "text": "Why under $5?"}),
+            json!({"type": "stage_draft", "symbol": "equity:SPY", "side": "sell", "qty": "$n", "price": "12.50"}),
+            json!({"type": "stage_draft", "symbol": "$sym", "side": "buy"}),
+        ] {
+            assert_eq!(check(VIEW, &act(action.clone())), Ok(()), "{action}");
+        }
+        for action in [
+            json!({"type": "place_order", "symbol": "equity:SPY", "side": "buy"}),
+            json!({"type": "open_url", "url": "https://x.test"}),
+            json!({"type": "ask", "text": "x"}),
+            json!({"type": "set_param", "param": "gone", "value": 3}),
+            json!({"type": "set_param", "param": "n", "value": 11}),
+            json!({"type": "set_param", "param": "n", "value": "$n + 1"}),
+            json!({"type": "set_param", "param": "pick", "value": "c"}),
+            json!({"type": "set_param", "param": "sym", "value": "AMD"}),
+            json!({"type": "set_symbol", "symbol": "SPY"}),
+            json!({"type": "set_symbol", "symbol": "$pick"}),
+            json!({"type": "set_symbol", "symbol": "$n"}),
+            json!({"type": "set_symbol", "symbol": {"column": "symbol"}}),
+            json!({"type": "ask_draft", "text": " "}),
+            json!({"type": "ask_draft", "text": "x", "send": true}),
+            json!({"type": "stage_draft", "symbol": "equity:SPY", "side": "buy", "live": true}),
+            json!({"type": "stage_draft", "symbol": "equity:SPY", "side": "buy", "qty": "-1"}),
+            json!({"type": "stage_draft", "symbol": "equity:SPY", "side": "buy", "qty": "$pick"}),
+        ] {
+            bad(VIEW, act(action));
+        }
+
+        let quote = json!({"product": "quotes", "column": "last"});
+        for root in [
+            json!({"type": "html", "html": "<b>x</b>"}),
+            json!({"type": "stack"}),
+            json!({"children": []}),
+            json!({"type": "stack", "children": [], "style": "x"}),
+            json!({"type": "stack", "children": [{"type": "script"}]}),
+            json!({"type": "grid", "columns": 0, "children": []}),
+            json!({"type": "grid", "columns": 13, "children": []}),
+            json!({"type": "card", "title": "<img src=x onerror=y>", "children": []}),
+            json!({"type": "section", "title": "</p>", "children": []}),
+            json!({"type": "section", "title": "${n}", "children": []}),
+            json!({"type": "section", "title": "At $n", "children": []}),
+            json!({"type": "stat", "label": "x", "value": 42}),
+            json!({"type": "stat", "label": "x", "value": "a + b"}),
+            json!({"type": "stat", "label": "x", "value": {"expr": "a + b"}}),
+            json!({"type": "stat", "label": "x", "value": {"column": "last"}}),
+            json!({"type": "table", "source": {"table": "t1"}}),
+            json!({"type": "paths", "source": {"product": "bars"}, "columns": []}),
+            json!({"type": "profile", "source": {"product": "p.q"}, "columns": ["a", "b", "c"]}),
+            json!({"type": "levels", "price": quote, "levels": []}),
+            json!({"type": "repeat", "source": {"product": "movers"},
+                   "template": {"type": "tick", "value": {"words": {"symbols": "x"}, "column": "last"}}}),
+        ] {
+            bad(VIEW, view(root));
+        }
+        let root = json!({"type": "section", "title": "DTE < 7", "children": []});
+        assert_eq!(check(VIEW, &view(root.clone())), Ok(()));
+        bad(VIEW, json!({"root": root, "script": "x"}));
+        bad(VIEW, json!({"root": root, "title": "<script>"}));
+        bad(VIEW, json!({}));
+    }
+
+    /// Props off the schema, or a part no view holds, are refused at the
+    /// innermost node that is, however deep, and an options part a word its read
+    /// refuses.
+    #[test]
+    fn a_refusal_names_the_node_and_what_it_misfits() {
         let deep = |part: Value| {
             view(json!({"type": "stack", "children": [
                 {"type": "section", "title": "x", "children": []},
@@ -3320,15 +3290,21 @@ mod tests {
             assert_eq!(check(VIEW, &deep(candles("bars", levels))), Ok(()));
         }
         assert_eq!(bad(VIEW, json!({"title": "x"})), "missing field `root`");
-    }
 
-    /// An older build took a view of no such product: boot still loads it.
-    #[test]
-    fn a_stored_view_that_can_never_be_answered_is_loaded() {
-        let kind = PaneKindRecord::Plugin(VIEW.into());
-        let props = stat(&json!({"product": "quote", "column": "last"}));
-        assert!(answerable(VIEW, &props, &Value::Null).is_err());
-        assert_eq!(unread(&kind, &props), None);
+        let source = |words: Value| json!({"product": "options/surface", "words": words});
+        let one = |words| view(json!({"type": "smile", "source": source(words)}));
+        assert_eq!(
+            bad(
+                VIEW,
+                one(json!({"symbols": "equity:SPY", "expiry": "2027-01-15"}))
+            ),
+            "root: read/options/surface takes symbols, provider, expiries, dte_to, strikes; not expiry"
+        );
+        check(
+            VIEW,
+            &one(json!({"symbols": "equity:SPY", "expiries": "2027-01-15"})),
+        )
+        .unwrap();
     }
 
     /// An Undo of a request's edits beside a table the trader sorted since: in

@@ -355,40 +355,7 @@ pub(crate) mod heavy_tests {
     #[test]
     fn a_draft_floats_with_no_record_and_its_dismiss_leaves_nothing() {
         let rig = Rig::new();
-        let one = draft(&rig, drafted("<p>one</p>")).unwrap_or_else(|r| {
-            panic!("{}", String::from_utf8_lossy(&r.body));
-        });
-        assert_eq!(one.kind, "mine.pane");
-        assert!(one.pane_ids.is_empty());
-        let (code, m) = rig.registry.ui("mine").expect("seated");
-        assert!(rig.registry.pane_kind("mine.pane"));
-        assert_eq!(m.grants.reads, ["quotes"]);
-        assert!(code.join(".pane/plugin.js").is_file());
-        assert!(code.join(".pane/pane.css").is_file());
-        assert!(lock(&rig.installed.records).get("mine").is_none());
-        assert!(!rig.state().join("plugins.json").exists());
-
-        let first = left(&rig);
-        draft(&rig, drafted("<p>two</p>")).expect("drafted again");
-        let again = left(&rig);
-        assert_eq!(again.len(), 1, "{again:?}");
-        assert_ne!(first, again, "a draft takes the last one's place");
-        let (_, redrawn) = rig.registry.ui("mine").expect("seated");
-        assert_ne!(
-            m.version, redrawn.version,
-            "the row the window seats by moves"
-        );
-
-        rig.installed.dismiss("mine").expect("dismissed");
-        assert!(rig.registry.ui("mine").is_none());
-        assert!(!rig.state().join("plugins/mine").exists());
-        assert_eq!(rig.installed.dismiss("mine").unwrap_err().status, 404);
-    }
-
-    #[test]
-    fn a_draft_that_does_not_bundle_is_422_and_leaves_nothing() {
-        let rig = Rig::new();
-        let refused = draft(&rig, drafted("<p>one</q>")).expect_err("refused");
+        let refused = draft(&rig, drafted("<p>one</q>")).expect_err("it does not bundle");
         let body: serde_json::Value = serde_json::from_slice(&refused.body).unwrap();
         assert_eq!(
             (refused.status, &body["error"]),
@@ -398,12 +365,48 @@ pub(crate) mod heavy_tests {
         assert_eq!(body["report"]["diagnostics"][0]["file"], "ui/plugin.tsx");
         assert!(rig.registry.ui("mine").is_none());
         assert!(!rig.state().join("plugins/mine").exists());
-    }
 
-    /// A plugin of the user's own is no draft, whatever its directory is called.
-    #[test]
-    fn a_plugin_in_a_directory_named_as_a_checks_is_not_dismissed() {
-        let rig = Rig::new();
+        let one = draft(&rig, drafted("<p>one</p>")).unwrap_or_else(|r| {
+            panic!("{}", String::from_utf8_lossy(&r.body));
+        });
+        assert_eq!(one.kind, "mine.pane");
+        assert!(one.pane_ids.is_empty());
+        let (code, m) = rig.registry.ui("mine").expect("seated");
+        assert!(rig.registry.pane_kind("mine.pane"));
+        assert_eq!(m.grants.reads, ["quotes"]);
+        assert!(!m.ui.as_ref().expect("its [ui]").trades);
+        assert!(code.join(".pane/plugin.js").is_file());
+        assert!(code.join(".pane/pane.css").is_file());
+        assert!(lock(&rig.installed.records).get("mine").is_none());
+        assert!(!rig.state().join("plugins.json").exists());
+
+        let first = left(&rig);
+        let trading = TsxPane {
+            trades: true,
+            ..drafted("<p>two</p>")
+        };
+        draft(&rig, trading).expect("drafted again");
+        let again = left(&rig);
+        assert_eq!(again.len(), 1, "{again:?}");
+        assert_ne!(first, again, "a draft takes the last one's place");
+        let (_, redrawn) = rig.registry.ui("mine").expect("seated");
+        assert!(redrawn.ui.as_ref().expect("its [ui]").trades);
+        assert_ne!(
+            m.version, redrawn.version,
+            "the row the window seats by moves"
+        );
+
+        let keeping = rig.installed.try_busy("mine").expect("free");
+        let refused = rig.installed.dismiss("mine").unwrap_err();
+        assert_eq!(refused.status, 409, "its keep is being checked");
+        assert!(rig.registry.draft("mine").is_some());
+        drop(keeping);
+        rig.installed.dismiss("mine").expect("dismissed");
+        assert!(rig.registry.ui("mine").is_none());
+        assert!(!rig.state().join("plugins/mine").exists());
+        assert_eq!(rig.installed.dismiss("mine").unwrap_err().status, 404);
+
+        // A plugin of the user's own is no draft, whatever its directory is called.
         let own = tempfile::tempdir().expect("a plugins root");
         let at = own.path().join("check-prices");
         let (files, m) = (rig.installed)
@@ -424,41 +427,6 @@ pub(crate) mod heavy_tests {
         assert!(!super::floats(&rig.registry));
         assert_eq!(rig.installed.dismiss("mine").unwrap_err().status, 404);
         assert!(at.join("ui/plugin.tsx").is_file());
-    }
-
-    #[test]
-    fn a_draft_whose_keep_is_being_checked_is_not_dismissed() {
-        let rig = Rig::new();
-        draft(&rig, drafted("<p>one</p>")).expect("drafted");
-        let keeping = rig.installed.try_busy("mine").expect("free");
-        assert_eq!(rig.installed.dismiss("mine").unwrap_err().status, 409);
-        assert!(rig.registry.draft("mine").is_some());
-        drop(keeping);
-        rig.installed.dismiss("mine").expect("dismissed");
-    }
-
-    #[test]
-    fn a_draft_trades_where_it_says_so() {
-        let rig = Rig::new();
-        for trades in [false, true] {
-            let ask = TsxPane {
-                trades,
-                ..drafted("<p>one</p>")
-            };
-            draft(&rig, ask).expect("drafted");
-            let (_, m) = rig.registry.ui("mine").expect("seated");
-            assert_eq!(m.ui.expect("its [ui]").trades, trades);
-        }
-    }
-
-    #[test]
-    fn a_written_plugins_id_takes_no_draft() {
-        let rig = Rig::new();
-        let files = crate::written::tests::heavy_routes::plugin("mine", "");
-        crate::written::tests::heavy_routes::stored(&rig, "mine", files);
-        let refused = draft(&rig, drafted("<p>one</p>")).expect_err("refused");
-        assert_eq!(refused.status, 409);
-        assert!(left(&rig).iter().all(|name| !name.starts_with("check-")));
     }
 
     /// Keep's write past its check: the draft's files, stored with its bundle
@@ -486,6 +454,17 @@ pub(crate) mod heavy_tests {
         assert!(rig.registry.draft("mine").is_none());
         assert!(!floating.exists(), "the draft's directory is removed");
         assert_eq!(left(&rig), ["1"]);
+
+        let refused = draft(&rig, drafted("<p>two</p>")).expect_err("a written plugin's id");
+        let body: serde_json::Value = serde_json::from_slice(&refused.body).unwrap();
+        assert_eq!(
+            (refused.status, &body["error"]),
+            (409, &"manifest".into()),
+            "{body}"
+        );
+        let why = body["reason"].as_str().unwrap_or_default();
+        assert!(why.contains("is a written plugin's"), "{body}");
+        assert_eq!(left(&rig), ["1"], "nothing of the draft is left");
     }
 
     /// Keep's write: the draft's files checked whole and stored `@1`, which

@@ -2482,67 +2482,87 @@ mod tests {
         )
     }
 
-    /// The spine states a `ttm` of a line whose fourth quarter Yahoo fills: it
-    /// stands, never summed again over the filled run.
+    /// A stated line stands over the one Taji works out, a `ttm` and a gross
+    /// profit alike: EDGAR's `ttm` over a run whose fourth quarter Yahoo fills,
+    /// and Yahoo's over Taji's off EDGAR's own quarters, which stand.
     #[test]
-    fn a_spines_stated_ttm_stands_over_a_filled_quarter() {
-        let edgar = [
-            quarters(Line::OperatingIncome, &[(1, 11), (2, 12), (3, 13)]),
-            quarters(Line::Revenue, &[(4, 130)]),
-            vec![year(Line::OperatingIncome, 77)],
+    fn a_stated_line_stands_over_tajis() {
+        use Line::{CostOfRevenue, GrossProfit, OperatingIncome, Revenue};
+        let filed = [
+            quarters(Revenue, &[(1, 100), (2, 110), (3, 120), (4, 130)]),
+            quarters(CostOfRevenue, &[(4, -50)]),
         ]
         .concat();
-        let rows = joined(&edgar, &quarters(Line::OperatingIncome, &[(4, 14)]));
-        let filled = (
-            day("2025-12-31"),
-            Decimal::from(14),
-            "yahoo".to_string(),
-            Some(4),
-        );
-        assert!(on(&rows, Line::OperatingIncome).contains(&filled));
-        assert_eq!(
-            ttm_of(&rows, Line::OperatingIncome),
-            [(day("2025-12-31"), Decimal::from(77), Some("edgar".into()))]
-        );
-    }
-
-    /// Yahoo states what Taji worked out off EDGAR's quarters, a `ttm` and a
-    /// gross profit: Yahoo's is the one row served; EDGAR's own stand.
-    #[test]
-    fn a_candidates_stated_line_replaces_tajis() {
-        let edgar = [
-            quarters(Line::Revenue, &[(1, 100), (2, 110), (3, 120), (4, 130)]),
-            quarters(Line::CostOfRevenue, &[(4, -50)]),
+        let spine = [
+            quarters(OperatingIncome, &[(1, 11), (2, 12), (3, 13)]),
+            quarters(Revenue, &[(4, 130)]),
+            vec![year(OperatingIncome, 77)],
         ]
         .concat();
-        let alone = joined(&edgar, &[]);
-        assert_eq!(
-            ttm_of(&alone, Line::Revenue),
-            [(day("2025-12-31"), Decimal::from(460), Some("taji".into()))]
-        );
-        let gross = |v: i64, whose: &str| {
+        let stated = [
+            quarters(Revenue, &[(4, 999)]),
+            quarters(GrossProfit, &[(4, 81)]),
+            vec![year(Revenue, 470)],
+        ]
+        .concat();
+        for (case, edgar, yahoo, (line, value, whose), lists) in [
             (
+                "EDGAR's over a filled quarter",
+                &spine,
+                quarters(OperatingIncome, &[(4, 14)]),
+                (OperatingIncome, 77, "edgar"),
+                vec![(
+                    OperatingIncome,
+                    vec![
+                        (1, 11, "edgar"),
+                        (2, 12, "edgar"),
+                        (3, 13, "edgar"),
+                        (4, 14, "yahoo"),
+                    ],
+                )],
+            ),
+            (
+                "none stated",
+                &filed,
+                Vec::new(),
+                (Revenue, 460, "taji"),
+                vec![(GrossProfit, vec![(4, 80, "taji")])],
+            ),
+            (
+                "Yahoo's over Taji's",
+                &filed,
+                stated,
+                (Revenue, 470, "yahoo"),
+                vec![
+                    (GrossProfit, vec![(4, 81, "yahoo")]),
+                    (
+                        Revenue,
+                        vec![
+                            (1, 100, "edgar"),
+                            (2, 110, "edgar"),
+                            (3, 120, "edgar"),
+                            (4, 130, "edgar"),
+                        ],
+                    ),
+                ],
+            ),
+        ] {
+            let rows = joined(edgar, &yahoo);
+            let ttm = (
                 day("2025-12-31"),
-                Decimal::from(v),
-                whose.to_string(),
-                Some(4),
-            )
-        };
-        assert_eq!(on(&alone, Line::GrossProfit), [gross(80, "taji")]);
-
-        let yahoo = [
-            quarters(Line::Revenue, &[(4, 999)]),
-            quarters(Line::GrossProfit, &[(4, 81)]),
-            vec![year(Line::Revenue, 470)],
-        ]
-        .concat();
-        let rows = joined(&edgar, &yahoo);
-        assert_eq!(
-            ttm_of(&rows, Line::Revenue),
-            [(day("2025-12-31"), Decimal::from(470), Some("yahoo".into()))]
-        );
-        assert_eq!(on(&rows, Line::GrossProfit), [gross(81, "yahoo")]);
-        assert_eq!(on(&rows, Line::Revenue)[3], gross(130, "edgar"));
+                Decimal::from(value),
+                Some(whose.to_string()),
+            );
+            assert_eq!(ttm_of(&rows, line), [ttm], "{case}");
+            for (line, held) in lists {
+                let row = |(q, v, whose): (i64, i64, &str)| {
+                    let (_, end, ..) = quarters(line, &[(q, v)])[0];
+                    (day(end), Decimal::from(v), whose.to_string(), Some(q))
+                };
+                let held: Vec<_> = held.into_iter().map(row).collect();
+                assert_eq!(on(&rows, line), held, "{case}: {line:?}");
+            }
+        }
     }
 
     /// A joined run with a quarter missing has no `ttm`: never a sum of three.

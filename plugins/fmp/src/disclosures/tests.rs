@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use chrono::NaiveDate;
 use taji_brokerage::reference::{
     executive_comp as pays, insider_trades as lines, political_trades as trades,
@@ -57,7 +55,13 @@ async fn mount(server: &MockServer, route: &str, answer: ResponseTemplate) {
 
 /// The paths and queries `server` heard, sorted: two routes are asked at once.
 async fn heard(server: &MockServer) -> Vec<String> {
+    heard_since(server, 0).await
+}
+
+/// [`heard`], past the first `before`.
+async fn heard_since(server: &MockServer, before: usize) -> Vec<String> {
     let mut heard: Vec<String> = (server.received_requests().await.unwrap().iter())
+        .skip(before)
         .map(|got| {
             let query = got.url.query().map_or(String::new(), |q| format!("?{q}"));
             format!("{}{query}", got.url.path().trim_start_matches("/stable/"))
@@ -109,7 +113,7 @@ fn insider_of(row: Value) -> insider_trades::Row {
 }
 
 #[test]
-fn a_line_of_a_filing_fills_every_column_fmp_states() {
+fn a_line_with_an_accession_is_a_row_of_every_column_read_as_fmp_means_it() {
     let row = insider_of(trade(1, "2026-12-02"));
     assert_eq!(
         row,
@@ -146,20 +150,22 @@ fn a_line_of_a_filing_fills_every_column_fmp_states() {
     );
     assert!(lines::to_batch(std::slice::from_ref(&row)).is_ok());
     assert_fills(&FACTS, EQUITY, DataProduct::InsiderTrades, row.filled());
-}
 
-#[test]
-fn only_a_disposal_is_negative() {
-    let bought = insider_of(with("acquisitionOrDisposition", json!("A")));
-    assert_eq!((bought.shares, bought.value), (dec("100"), dec("1250")));
-    assert_eq!(bought.pct_holdings_change, dec("50"));
-    let given = insider_of(with("price", json!(0)));
-    assert_eq!((given.price, given.value), (None, None), "0 is no price");
-    assert_eq!(given.shares, dec("-100"));
-}
+    let body = json!({"symbol": "ZZZ.B", "rows": [trade(2, "2026-12-21"), trade(1, "2026-12-18")]});
+    let known: Vec<i64> = (insider_rows(&body, NOON).iter())
+        .map(|row| row.knowable_utc)
+        .collect();
+    assert_eq!(
+        known,
+        [NOON, ended("2026-12-18")],
+        "a filing of today is known when seen"
+    );
 
-#[test]
-fn an_owners_words_are_its_flags_and_its_title_is_the_rest() {
+    for url in [json!(""), json!("https://filings.example/7/"), Value::Null] {
+        let body = json!({"symbol": null, "rows": [with("url", url.clone())]});
+        assert!(insider_rows(&body, NOON).is_empty(), "no accession: {url}");
+    }
+
     // The words, then the role, and whether a director, officer or 10% owner.
     for (stated, role, flags) in [
         (
@@ -197,10 +203,8 @@ fn an_owners_words_are_its_flags_and_its_title_is_the_rest() {
         [unstated.director, unstated.officer, unstated.ten_percent],
         [None; 3]
     );
-}
 
-#[test]
-fn a_code_is_the_types_first_letter_and_an_empty_type_has_none() {
+    // A code is the type's first letter.
     for (stated, code, kind) in [
         ("P-Purchase", "P", "buy"),
         ("M-Exempt", "M", "exercise"),
@@ -211,113 +215,104 @@ fn a_code_is_the_types_first_letter_and_an_empty_type_has_none() {
         assert_eq!(
             (row.code.as_str(), row.kind.as_deref()),
             (code, Some(kind)),
-            "{stated}"
+            "type {stated:?}"
         );
     }
-}
-
-#[test]
-fn a_holding_is_direct_indirect_or_unstated() {
     for (stated, direct) in [("D", Some(true)), ("I", Some(false)), ("", None)] {
         let row = insider_of(with("directOrIndirect", json!(stated)));
-        assert_eq!(row.direct, direct, "{stated}");
+        assert_eq!(row.direct, direct, "holding {stated:?}");
     }
+
+    let bought = insider_of(with("acquisitionOrDisposition", json!("A")));
+    assert_eq!(
+        (bought.shares, bought.value),
+        (dec("100"), dec("1250")),
+        "only a disposal is negative"
+    );
+    assert_eq!(bought.pct_holdings_change, dec("50"));
+    let given = insider_of(with("price", json!(0)));
+    assert_eq!((given.price, given.value), (None, None), "0 is no price");
+    assert_eq!(given.shares, dec("-100"));
 }
 
-#[test]
-fn a_line_with_no_accession_is_no_row() {
-    let rows = [json!(""), json!("https://filings.example/7/"), Value::Null];
-    let rows = rows.map(|url| with("url", url));
-    let body = json!({"symbol": null, "rows": rows});
-    assert!(insider_rows(&body, NOON).is_empty());
-}
-
-#[test]
-fn a_filing_of_today_is_known_when_seen() {
-    let body = json!({"symbol": "ZZZ.B", "rows": [trade(2, "2026-12-21"), trade(1, "2026-12-18")]});
-    let known: Vec<i64> = (insider_rows(&body, NOON).iter())
-        .map(|row| row.knowable_utc)
-        .collect();
-    assert_eq!(known, [NOON, ended("2026-12-18")]);
-}
-
-/// A full page of one filing, then the rest of it and an older one.
 #[tokio::test]
-async fn a_stocks_lines_count_on_across_pages_and_a_short_page_is_the_last() {
-    let server = MockServer::start().await;
+async fn a_stocks_pages_go_to_a_short_one_or_the_spans_start_a_filings_lines_counting_on() {
     let full = vec![trade(2, "2026-12-02"); TRADES as usize];
-    let short = [
+    let short = vec![
         trade(2, "2026-12-02"),
         trade(1, "2026-12-01"),
         trade(1, "2026-12-01"),
     ];
-    for (page, rows) in [("0", json!(full)), ("1", json!(short))] {
-        Mock::given(path("/stable/insider-trading/search"))
-            .and(query_param("symbol", "ZZZ-B"))
-            .and(query_param("limit", "1000"))
-            .and(query_param("page", page))
-            .respond_with(ok(&rows))
-            .expect(1)
-            .mount(&server)
-            .await;
+    let mut spanning = vec![trade(5, "2026-12-15"); TRADES as usize];
+    spanning[0] = trade(6, "2026-12-16");
+    spanning[998] = trade(4, "2026-12-10");
+    spanning[999] = trade(3, "2026-12-09");
+    let year = vec![trade(2, "2025-12-21"), trade(1, "2025-12-20")];
+    // Each filing kept: its number, its day and how many lines of it.
+    for (case, pages, from, to, kept) in [
+        (
+            "a full page of one filing, then the rest of it and an older one",
+            vec![full, short],
+            None,
+            NOON,
+            vec![(2, "2026-12-02", 1001_i64), (1, "2026-12-01", 2)],
+        ),
+        (
+            // Both ends midnight in New York.
+            "the 10th to the 15th",
+            vec![spanning],
+            Some(ended("2026-12-09")),
+            ended("2026-12-15"),
+            vec![(5, "2026-12-15", 997), (4, "2026-12-10", 1)],
+        ),
+        (
+            "no from: a year back",
+            vec![year],
+            None,
+            NOON,
+            vec![(2, "2025-12-21", 1)],
+        ),
+    ] {
+        let server = MockServer::start().await;
+        for (page, rows) in pages.iter().enumerate() {
+            Mock::given(path("/stable/insider-trading/search"))
+                .and(query_param("symbol", "ZZZ-B"))
+                .and(query_param("limit", "1000"))
+                .and(query_param("page", page.to_string()))
+                .respond_with(ok(&json!(rows)))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let asked = Unit {
+            from,
+            to: Some(to),
+            ..ask(DataProduct::InsiderTrades, Some("equity:ZZZ.B"), &[])
+        };
+        let body = answer(&client(&server), &asked).await.unwrap();
+        assert_eq!(sent(&server).await, pages.len(), "{case}");
+        assert_eq!(body["symbol"], "ZZZ.B", "the kernel's summary is by it");
+        let lines: Vec<_> = (insider_rows(&body, NOON).into_iter())
+            .map(|row| (row.accession, row.filed, row.line))
+            .collect();
+        let want: Vec<_> = (kept.into_iter())
+            .flat_map(|(n, filed, count)| {
+                (1..=count).map(move |line| (format!("0000000007-26-{n:06}"), day(filed), line))
+            })
+            .collect();
+        assert_eq!(lines, want, "{case}");
     }
-    let asked = ask(DataProduct::InsiderTrades, Some("equity:ZZZ.B"), &[]);
-    let body = answer(&client(&server), &asked).await.unwrap();
-    assert_eq!(body["symbol"], "ZZZ.B", "the kernel's summary is by it");
-    let rows = insider_rows(&body, NOON);
-    let lines: Vec<_> = (rows[998..].iter())
-        .map(|row| (row.accession.as_str(), row.line))
-        .collect();
-    assert_eq!(
-        lines,
-        [
-            ("0000000007-26-000002", 999),
-            ("0000000007-26-000002", 1000),
-            ("0000000007-26-000002", 1001),
-            ("0000000007-26-000001", 1),
-            ("0000000007-26-000001", 2),
-        ]
-    );
-    assert_eq!(sent(&server).await, 2);
 }
 
 #[tokio::test]
-async fn pages_stop_at_the_spans_start_and_rows_keep_to_its_days() {
-    let mut rows = vec![trade(5, "2026-12-15"); TRADES as usize];
-    rows[0] = trade(6, "2026-12-16");
-    rows[998] = trade(4, "2026-12-10");
-    rows[999] = trade(3, "2026-12-09");
-    let (server, c) = answering(ok(&json!(rows))).await;
-    // Both ends midnight in New York: the 10th to the 15th.
-    let asked = Unit {
-        from: Some(ended("2026-12-09")),
-        to: Some(ended("2026-12-15")),
-        ..ask(DataProduct::InsiderTrades, Some("equity:ZZZ.B"), &[])
-    };
-    let body = answer(&c, &asked).await.unwrap();
-    assert_eq!(sent(&server).await, 1);
-    let days: BTreeSet<_> = (insider_rows(&body, NOON).iter())
-        .filter_map(|row| row.filed)
-        .collect();
-    assert_eq!(
-        days.into_iter().map(Some).collect::<Vec<_>>(),
-        [day("2026-12-10"), day("2026-12-15")]
-    );
-}
+async fn pages_end_at_five_or_at_one_the_plan_refuses_and_any_other_failure_is_the_asks() {
+    let full = json!([trade(1, "2026-12-01")]);
+    let (server, c) = answering(ok(&full)).await;
+    let got = c.paged("/stable/senate-latest", &[], 1, |_| false).await;
+    let (rows, more) = got.unwrap();
+    assert_eq!((rows.len(), more, sent(&server).await), (5, true, 5));
 
-#[tokio::test]
-async fn without_a_from_a_stocks_trades_go_back_a_year() {
-    let rows = json!([trade(2, "2025-12-21"), trade(1, "2025-12-20")]);
-    let (_server, c) = answering(ok(&rows)).await;
-    let asked = ask(DataProduct::InsiderTrades, Some("equity:ZZZ.B"), &[]);
-    let rows = insider_rows(&answer(&c, &asked).await.unwrap(), NOON);
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].filed, day("2025-12-21"));
-}
-
-/// The free plan: `limit` learned at page 0, page 1 refused, page 0 kept.
-#[tokio::test]
-async fn a_refused_second_page_keeps_the_first() {
+    // The free plan: `limit` learned at page 0, page 1 refused, page 0 kept.
     let server = MockServer::start().await;
     let first = json!([trade(2, "2026-12-02"), trade(1, "2026-12-01")]);
     Mock::given(query_param("page", "1"))
@@ -329,10 +324,9 @@ async fn a_refused_second_page_keeps_the_first() {
         .mount(&server)
         .await;
     mount(&server, "insider-trading/search", past_limit(2)).await;
-    let c = client(&server);
     let asked = ask(DataProduct::InsiderTrades, Some("equity:ZZZ.B"), &[]);
-    let body = answer(&c, &asked).await.unwrap();
-    assert_eq!(insider_rows(&body, NOON).len(), 2);
+    let body = answer(&client(&server), &asked).await.unwrap();
+    assert_eq!(insider_rows(&body, NOON).len(), 2, "the first page is kept");
     let search = |limit: u32, page: u32| {
         format!("insider-trading/search?symbol=ZZZ-B&page={page}&limit={limit}")
     };
@@ -340,15 +334,6 @@ async fn a_refused_second_page_keeps_the_first() {
         heard(&server).await,
         [search(1000, 0), search(2, 0), search(2, 1)]
     );
-}
-
-#[tokio::test]
-async fn pages_end_at_five_and_any_other_failure_is_the_asks() {
-    let full = json!([trade(1, "2026-12-01")]);
-    let (server, c) = answering(ok(&full)).await;
-    let got = c.paged("/stable/senate-latest", &[], 1, |_| false).await;
-    let (rows, more) = got.unwrap();
-    assert_eq!((rows.len(), more, sent(&server).await), (5, true, 5));
 
     let server = MockServer::start().await;
     Mock::given(query_param("page", "0"))
@@ -369,42 +354,19 @@ async fn pages_end_at_five_and_any_other_failure_is_the_asks() {
     assert!(matches!(got, Err(FmpError::NoSource(_))), "{got:?}");
 }
 
+/// `PlanRefused` has the hub end the product: pay has no route but the one,
+/// and each of the others does.
 #[tokio::test]
-async fn an_insider_is_read_by_cik_and_the_market_by_its_latest() {
-    let (server, c) = answering(ok(&json!([trade(1, "2026-12-02")]))).await;
-    for (words, limit) in [
-        (&[("insider", "42")][..], None),
-        (&[], None),
-        (&[], Some(7)),
-    ] {
-        let asked = Unit {
-            limit,
-            ..ask(DataProduct::InsiderTrades, None, words)
-        };
-        let body = answer(&c, &asked).await.unwrap();
-        assert!(body["symbol"].is_null(), "no one stock to sum up");
-        assert_eq!(
-            insider_rows(&body, NOON)[0].symbol.as_deref(),
-            Some("ZZZ.B")
-        );
-    }
-    let expected = [
-        "insider-trading/latest?limit=100",
-        "insider-trading/latest?limit=7",
-        "insider-trading/search?reportingCik=0000000042&page=0&limit=1000",
-    ];
-    assert_eq!(heard(&server).await, expected);
-    let unread = ask(DataProduct::InsiderTrades, None, &[("insider", "Pat")]);
-    let got = answer(&c, &unread).await;
-    assert!(matches!(got, Err(VendorError::Ask(_))), "{got:?}");
-    assert_eq!(sent(&server).await, 3, "unsent");
-}
-
-/// `PlanRefused` would have the hub end the product, the market's route too.
-#[tokio::test]
-async fn a_route_off_the_plan_is_no_source_and_the_markets_is_still_served() {
+async fn a_route_off_the_plan_ends_pay_and_is_no_source_of_a_product_with_another() {
     let server = MockServer::start().await;
-    for route in ["insider-trading/search", "senate-trades", "house-trades"] {
+    for route in [
+        "insider-trading/search",
+        "senate-trades",
+        "house-trades",
+        "sp500-constituent",
+        "etf/holdings",
+        "governance-executive-compensation",
+    ] {
         mount(&server, route, text(402, RESTRICTED_BODY)).await;
     }
     let trades = json!([trade(1, "2026-12-02")]);
@@ -414,15 +376,30 @@ async fn a_route_off_the_plan_is_no_source_and_the_markets_is_still_served() {
         mount(&server, route, ok(&disclosed)).await;
     }
     let c = client(&server);
-    for (product, rows) in [
-        (DataProduct::InsiderTrades, 1),
-        (DataProduct::PoliticalTrades, 2),
+    // The item off the plan, and how many rows of the market's are still served.
+    for (product, item, latest) in [
+        (DataProduct::InsiderTrades, "equity:ZZZ.B", Some(1)),
+        (DataProduct::PoliticalTrades, "equity:ZZZ.B", Some(2)),
+        (DataProduct::Constituents, "index:$SPX", None),
+        (DataProduct::Constituents, "equity:SIMF", None),
     ] {
-        let got = answer(&c, &ask(product, Some("equity:ZZZ.B"), &[])).await;
-        assert!(no_source(&got, RESTRICTED_BODY), "{got:?}");
-        let latest = answer(&c, &ask(product, None, &[])).await.unwrap();
-        assert_eq!(latest["rows"].as_array().unwrap().len(), rows);
+        let got = answer(&c, &ask(product, Some(item), &[])).await;
+        assert!(
+            no_source(&got, RESTRICTED_BODY),
+            "{product:?} {item}: {got:?}"
+        );
+        if let Some(rows) = latest {
+            let latest = answer(&c, &ask(product, None, &[])).await.unwrap();
+            assert_eq!(
+                latest["rows"].as_array().unwrap().len(),
+                rows,
+                "{product:?}"
+            );
+        }
     }
+    let pay = ask(DataProduct::ExecutiveComp, Some("equity:ZZZ.B"), &[]);
+    let got = answer(&c, &pay).await;
+    assert!(matches!(got, Err(VendorError::PlanRefused(_))), "{got:?}");
 }
 
 fn disclosure(disclosed: &str) -> Value {
@@ -434,7 +411,7 @@ fn disclosure(disclosed: &str) -> Value {
 }
 
 #[test]
-fn a_disclosed_trade_fills_every_column_fmp_states() {
+fn a_disclosed_trade_fills_every_column_its_amount_a_range_an_open_top_or_one_figure() {
     let mut stated = disclosure("2026-12-02");
     stated["chamber"] = "senate".into();
     let mut bare = disclosure("2026-12-21");
@@ -469,10 +446,7 @@ fn a_disclosed_trade_fills_every_column_fmp_states() {
     assert!(trades::to_batch(&rows).is_ok());
     let filled = rows.iter().flat_map(Filled::filled);
     assert_fills(&FACTS, EQUITY, DataProduct::PoliticalTrades, filled);
-}
 
-#[test]
-fn an_amount_is_a_range_an_open_top_or_one_figure() {
     for (stated, low, high) in [
         ("$1,001 - $15,000", dec("1001"), dec("15000")),
         ("Over $50,000,000", dec("50000000"), None),
@@ -487,7 +461,7 @@ fn an_amount_is_a_range_an_open_top_or_one_figure() {
 }
 
 #[tokio::test]
-async fn both_chambers_are_one_answer_newest_disclosure_first() {
+async fn both_chambers_are_one_answer_newest_disclosure_first_and_eithers_refusal_is_the_asks() {
     let server = MockServer::start().await;
     let senate = json!([
         disclosure("2026-12-16"),
@@ -516,10 +490,7 @@ async fn both_chambers_are_one_answer_newest_disclosure_first() {
             ("house", day("2026-12-13")),
         ]
     );
-}
 
-#[tokio::test]
-async fn either_chambers_refusal_is_the_asks() {
     for refused in ["senate-trades", "house-trades"] {
         let server = MockServer::start().await;
         mount(&server, refused, text(402, RESTRICTED_BODY)).await;
@@ -533,42 +504,99 @@ async fn either_chambers_refusal_is_the_asks() {
 }
 
 #[tokio::test]
-async fn a_member_is_asked_by_last_name_and_a_stock_over_a_member() {
+async fn trades_are_asked_by_the_stock_else_the_person_else_a_page_of_the_markets_latest() {
+    use DataProduct::{InsiderTrades, PoliticalTrades};
+    let (server, c) = answering(ok(&json!([trade(1, "2026-12-02")]))).await;
     let member = [("politician", "Avery B. Example")];
-    for (item, words, routes) in [
+    for (product, item, words, limit, routes) in [
         (
+            InsiderTrades,
             None,
-            &member[..],
-            [
+            &[("insider", "42")][..],
+            None,
+            &["insider-trading/search?reportingCik=0000000042&page=0&limit=1000"][..],
+        ),
+        (
+            InsiderTrades,
+            None,
+            &[],
+            None,
+            &["insider-trading/latest?limit=100"],
+        ),
+        (
+            InsiderTrades,
+            None,
+            &[],
+            Some(7),
+            &["insider-trading/latest?limit=7"],
+        ),
+        (
+            PoliticalTrades,
+            None,
+            &member,
+            None,
+            &[
                 "house-trades-by-name?name=Example",
                 "senate-trades-by-name?name=Example",
             ],
         ),
         (
+            PoliticalTrades,
             Some("equity:ZZZ.B"),
             &member,
-            ["house-trades?symbol=ZZZ-B", "senate-trades?symbol=ZZZ-B"],
+            None,
+            &["house-trades?symbol=ZZZ-B", "senate-trades?symbol=ZZZ-B"],
         ),
         (
+            PoliticalTrades,
             None,
             &[],
-            [
+            None,
+            &[
                 "house-latest?page=0&limit=100",
                 "senate-latest?page=0&limit=100",
             ],
         ),
+        // A page asked past what FMP answers whole would read as the last one.
+        (
+            PoliticalTrades,
+            None,
+            &[],
+            Some(5_000),
+            &[
+                "house-latest?page=0&limit=250",
+                "senate-latest?page=0&limit=250",
+            ],
+        ),
     ] {
-        let (server, c) = answering(ok(&json!([]))).await;
-        let asked = ask(DataProduct::PoliticalTrades, item, words);
-        answer(&c, &asked).await.unwrap();
-        assert_eq!(heard(&server).await, routes);
+        let before = sent(&server).await;
+        let asked = Unit {
+            limit,
+            ..ask(product, item, words)
+        };
+        let body = answer(&c, &asked).await.unwrap();
+        assert_eq!(heard_since(&server, before).await, routes);
+        let one = item.map(|_| "ZZZ.B");
+        assert_eq!(body["symbol"].as_str(), one, "one stock alone to sum up");
+        if product == InsiderTrades {
+            let rows = insider_rows(&body, NOON);
+            assert_eq!(rows[0].symbol.as_deref(), Some("ZZZ.B"), "{routes:?}");
+        }
     }
+
+    let before = sent(&server).await;
+    let unread = ask(InsiderTrades, None, &[("insider", "Pat")]);
+    let got = answer(&c, &unread).await;
+    assert!(matches!(got, Err(VendorError::Ask(_))), "{got:?}");
+    assert_eq!(sent(&server).await, before, "unsent");
 }
 
 /// Without a `from` the ask's `limit` is the latest page alone; with one, the
-/// pages go back to it.
+/// pages go back to it. Those that stop short of the span's start say how far
+/// back they go; a span before all of them is the next provider's, for an empty
+/// answer reads as none.
 #[tokio::test]
-async fn the_latest_disclosures_page_back_to_the_spans_start() {
+async fn the_latest_pages_go_back_to_the_spans_start_or_say_how_far_they_go() {
     let server = MockServer::start().await;
     for (page, date) in [("0", "2026-12-18"), ("1", "2026-12-10")] {
         Mock::given(query_param("page", page))
@@ -591,12 +619,7 @@ async fn the_latest_disclosures_page_back_to_the_spans_start() {
     let body = answer(&c, &since).await.unwrap();
     assert_eq!(sent(&server).await, 6);
     assert_eq!(body["rows"].as_array().unwrap().len(), 4);
-}
 
-/// Pages that stop short of the span's start say how far back they go; a span
-/// before all of them is the next provider's, for an empty answer reads as none.
-#[tokio::test]
-async fn latest_pages_short_of_the_span_say_so_and_before_it_are_no_source() {
     let server = MockServer::start().await;
     let filled = json!(vec![disclosure("2026-12-16"); 2]);
     for route in ["senate-latest", "house-latest"] {
@@ -631,20 +654,6 @@ async fn latest_pages_short_of_the_span_say_so_and_before_it_are_no_source() {
     }
 }
 
-/// A page asked past what FMP answers whole would read as the last one.
-#[tokio::test]
-async fn a_long_ask_of_the_latest_disclosures_goes_out_a_page_at_a_time() {
-    let (server, client) = answering(ok(&json!([]))).await;
-    let long = Unit {
-        limit: Some(5_000),
-        ..ask(DataProduct::PoliticalTrades, None, &[])
-    };
-    answer(&client, &long).await.unwrap();
-    for asked in heard(&server).await {
-        assert!(asked.ends_with("page=0&limit=250"), "{asked}");
-    }
-}
-
 fn pay(accepted: &str, name: &str) -> Value {
     json!({"cik": "0000000007", "symbol": "ZZZ-B", "companyName": "Zed Corp",
            "filingDate": accepted.get(..10), "acceptedDate": accepted, "nameAndPosition": name,
@@ -653,13 +662,45 @@ fn pay(accepted: &str, name: &str) -> Value {
            "link": "https://filings.example/7/000000000726000009/0000000007-26-000009-index.htm"})
 }
 
-#[test]
-fn a_years_pay_fills_every_column_and_a_zero_is_a_blank() {
-    let named = pay("2026-04-10 16:30:00", "Pat Q. Sample Chief Widget Officer");
+#[tokio::test]
+async fn pay_is_of_the_proxies_known_inside_the_span_every_column_filled_and_a_zero_a_blank() {
     let mut bonus = pay("2026-04-10 16:30:00", "Chief Widget Officer");
     bonus["bonus"] = 60.into();
-    let body = json!({"symbol": "ZZZ.B", "rows": [named, bonus]});
-    let rows = comp_rows(&body, NOON);
+    let rows = json!([
+        pay("2026-12-21 12:00:00", "Pat Sample"),
+        pay("2026-12-21 11:59:59", "Pat Sample"),
+        pay("2026-04-10 16:30:00", "Pat Q. Sample Chief Widget Officer"),
+        bonus,
+        pay("2021-12-21 12:00:00", "Pat Sample"),
+        pay("2021-12-21 11:59:59", "Pat Sample"),
+    ]);
+    let (server, c) = answering(ok(&rows)).await;
+    let five_years = ask(DataProduct::ExecutiveComp, Some("equity:ZZZ.B"), &[]);
+    let since = Unit {
+        from: Some(NOON - DAY),
+        ..five_years.clone()
+    };
+    let known = |body: &Value| -> Vec<String> {
+        (body["rows"].as_array().unwrap().iter())
+            .map(|row| row["acceptedDate"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let body = answer(&c, &since).await.unwrap();
+    assert_eq!(known(&body), ["2026-12-21 11:59:59"]);
+    let body = answer(&c, &five_years).await.unwrap();
+    assert_eq!(
+        known(&body),
+        [
+            "2026-12-21 11:59:59",
+            "2026-04-10 16:30:00",
+            "2026-04-10 16:30:00",
+            "2021-12-21 12:00:00",
+        ]
+    );
+    let route = "governance-executive-compensation?symbol=ZZZ-B";
+    assert_eq!(heard(&server).await, [route; 2]);
+
+    let rows = &comp_rows(&body, NOON)[1..3];
     assert_eq!(
         rows[0],
         executive_comp::Row {
@@ -685,101 +726,9 @@ fn a_years_pay_fills_every_column_and_a_zero_is_a_blank() {
         ("Chief Widget Officer", &None, dec("60")),
         "a cell naming no one is kept whole"
     );
-    assert!(pays::to_batch(&rows).is_ok());
+    assert!(pays::to_batch(rows).is_ok());
     let filled = rows.iter().flat_map(Filled::filled);
     assert_fills(&FACTS, EQUITY, DataProduct::ExecutiveComp, filled);
-}
-
-#[tokio::test]
-async fn pay_is_of_the_proxies_known_inside_the_span() {
-    let rows = json!([
-        pay("2026-12-21 12:00:00", "Pat Sample"),
-        pay("2026-12-21 11:59:59", "Pat Sample"),
-        pay("2021-12-21 12:00:00", "Pat Sample"),
-        pay("2021-12-21 11:59:59", "Pat Sample"),
-    ]);
-    let (server, c) = answering(ok(&rows)).await;
-    let five_years = ask(DataProduct::ExecutiveComp, Some("equity:ZZZ.B"), &[]);
-    let since = Unit {
-        from: Some(NOON - DAY),
-        ..five_years.clone()
-    };
-    for (asked, known) in [
-        (
-            five_years,
-            vec!["2026-12-21 11:59:59", "2021-12-21 12:00:00"],
-        ),
-        (since, vec!["2026-12-21 11:59:59"]),
-    ] {
-        let body = answer(&c, &asked).await.unwrap();
-        let got: Vec<_> = (body["rows"].as_array().unwrap().iter())
-            .map(|row| row["acceptedDate"].as_str().unwrap())
-            .collect();
-        assert_eq!(got, known);
-    }
-    let route = "governance-executive-compensation?symbol=ZZZ-B";
-    assert_eq!(heard(&server).await, [route; 2]);
-}
-
-#[tokio::test]
-async fn pay_off_the_plan_ends_its_product() {
-    let (_server, c) = answering(text(402, RESTRICTED_BODY)).await;
-    let asked = ask(DataProduct::ExecutiveComp, Some("equity:ZZZ.B"), &[]);
-    let got = answer(&c, &asked).await;
-    assert!(matches!(got, Err(VendorError::PlanRefused(_))), "{got:?}");
-}
-
-#[tokio::test]
-async fn each_index_is_its_own_route_and_a_member_is_spelled_as_taji_does() {
-    let rows = json!([
-        {"symbol": "BRK-B", "name": "Zed Holdings", "sector": "Widgets", "cik": "0000000007"},
-        {"symbol": "ZZZ", "name": "", "sector": ""},
-        {"symbol": "", "name": "No One"},
-    ]);
-    let (server, c) = answering(ok(&rows)).await;
-    let before = now();
-    for item in ["index:$DJI", "index:$NDX", "index:$SPX"] {
-        let asked = ask(DataProduct::Constituents, Some(item), &[]);
-        let body = answer(&c, &asked).await.unwrap();
-        let Rows::Constituents(rows) = (FACTS.rows)(DataProduct::Constituents, &body, 0) else {
-            panic!("not members");
-        };
-        let symbols: Vec<_> = rows.iter().map(|row| row.symbol.as_str()).collect();
-        assert_eq!(symbols, ["BRK.B", "ZZZ"]);
-        assert_eq!(rows[0].name.as_deref(), Some("Zed Holdings"));
-        assert!((before..=now()).contains(&rows[0].knowable_utc));
-        assert_fills(
-            &FACTS,
-            InstrumentClass::Index,
-            DataProduct::Constituents,
-            rows[0].filled(),
-        );
-    }
-    let routes = [
-        "dowjones-constituent",
-        "nasdaq-constituent",
-        "sp500-constituent",
-    ];
-    assert_eq!(heard(&server).await, routes);
-}
-
-#[tokio::test]
-async fn an_index_fmp_lists_no_members_of_is_no_source_unsent() {
-    let (server, c) = answering(ok(&json!([]))).await;
-    let asked = ask(DataProduct::Constituents, Some("index:$RUT"), &[]);
-    let got = answer(&c, &asked).await;
-    assert!(no_source(&got, "$SPX, $NDX, $DJI, not $RUT"), "{got:?}");
-    assert_eq!(sent(&server).await, 0);
-}
-
-#[tokio::test]
-async fn an_index_off_the_plan_leaves_the_others_on() {
-    let server = MockServer::start().await;
-    mount(&server, "sp500-constituent", text(402, RESTRICTED_BODY)).await;
-    let c = client(&server);
-    let asked = ask(DataProduct::Constituents, Some("index:$SPX"), &[]);
-    let got = answer(&c, &asked).await;
-    assert!(no_source(&got, RESTRICTED_BODY), "{got:?}");
 }
 
 /// A holding of `etf/holdings`, FMP's fields with made-up figures.
@@ -790,62 +739,83 @@ fn holding(asset: &str, name: &str, weight: f64) -> Value {
 }
 
 #[tokio::test]
-async fn a_funds_us_listed_holdings_are_its_members_and_cash_and_foreign_ones_are_not() {
-    let rows = json!([
+async fn an_indexs_or_a_funds_us_listed_are_its_members_and_one_of_none_is_no_source() {
+    let server = MockServer::start().await;
+    let listed = json!([
+        {"symbol": "BRK-B", "name": "Zed Holdings", "sector": "Widgets", "cik": "0000000007"},
+        {"symbol": "ZZZ", "name": "", "sector": ""},
+        {"symbol": "", "name": "No One"},
+    ]);
+    for index in [
+        "dowjones-constituent",
+        "nasdaq-constituent",
+        "sp500-constituent",
+    ] {
+        mount(&server, index, ok(&listed)).await;
+    }
+    let held = json!([
         holding("EXC-B", "Example Chips", 9.25),
         holding("", "US DOLLAR", 0.5),
         holding("EXA.L", "Example PLC", 3.0),
         holding("SMPL", "", 0.000005),
     ]);
-    let (server, c) = answering(ok(&rows)).await;
-    let before = now();
-    let asked = ask(DataProduct::Constituents, Some("equity:SIMF"), &[]);
-    let body = answer(&c, &asked).await.unwrap();
-    let Rows::Constituents(rows) = (FACTS.rows)(DataProduct::Constituents, &body, 0) else {
-        panic!("not members");
-    };
-    let read: Vec<_> = (rows.iter())
-        .map(|row| (row.symbol.as_str(), row.name.as_deref(), row.weight))
-        .collect();
-    assert_eq!(
-        read,
-        [
-            ("EXC.B", Some("Example Chips"), dec("9.25")),
-            ("SMPL", None, dec("0.000005")),
-        ]
-    );
-    assert!((before..=now()).contains(&rows[0].knowable_utc));
-    assert_fills(
-        &FACTS,
-        EQUITY,
-        DataProduct::Constituents,
-        rows.iter().flat_map(Filled::filled),
-    );
-    assert_eq!(heard(&server).await, ["etf/holdings?symbol=SIMF"]);
-}
-
-#[tokio::test]
-async fn a_stock_and_a_fund_of_none_listed_here_are_no_source() {
-    for rows in [
-        json!([]),
-        json!([
-            holding("", "EXAMPLE CORP 2031", 0.75),
-            holding("EXA.L", "Example PLC", 3.0)
-        ]),
+    let foreign = json!([
+        holding("", "EXAMPLE CORP 2031", 0.75),
+        holding("EXA.L", "Example PLC", 3.0)
+    ]);
+    for (fund, rows) in [
+        ("SIMF", &held),
+        // A stock's, and then a fund's of none.
+        ("ZZZ-B", &json!([])),
+        ("ZZZ-B", &foreign),
     ] {
-        let (_server, c) = answering(ok(&rows)).await;
-        let asked = ask(DataProduct::Constituents, Some("equity:ZZZ.B"), &[]);
-        let got = answer(&c, &asked).await;
-        assert!(no_source(&got, "no US-listed holding of ZZZ.B"), "{got:?}");
+        Mock::given(path("/stable/etf/holdings"))
+            .and(query_param("symbol", fund))
+            .respond_with(ok(rows))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
     }
-}
-
-#[tokio::test]
-async fn funds_off_the_plan_leave_indices_on() {
-    let server = MockServer::start().await;
-    mount(&server, "etf/holdings", text(402, RESTRICTED_BODY)).await;
     let c = client(&server);
-    let asked = ask(DataProduct::Constituents, Some("equity:SIMF"), &[]);
-    let got = answer(&c, &asked).await;
-    assert!(no_source(&got, RESTRICTED_BODY), "{got:?}");
+
+    let of_index = [("BRK.B", Some("Zed Holdings"), None), ("ZZZ", None, None)];
+    let of_fund = [
+        ("EXC.B", Some("Example Chips"), dec("9.25")),
+        ("SMPL", None, dec("0.000005")),
+    ];
+    let before = now();
+    for (item, route, members) in [
+        ("index:$DJI", "dowjones-constituent", &of_index),
+        ("index:$NDX", "nasdaq-constituent", &of_index),
+        ("index:$SPX", "sp500-constituent", &of_index),
+        ("equity:SIMF", "etf/holdings?symbol=SIMF", &of_fund),
+    ] {
+        let sent = sent(&server).await;
+        let asked = ask(DataProduct::Constituents, Some(item), &[]);
+        let body = answer(&c, &asked).await.unwrap();
+        assert_eq!(heard_since(&server, sent).await, [route]);
+        let Rows::Constituents(rows) = (FACTS.rows)(DataProduct::Constituents, &body, 0) else {
+            panic!("not members");
+        };
+        let read: Vec<_> = (rows.iter())
+            .map(|row| (row.symbol.as_str(), row.name.as_deref(), row.weight))
+            .collect();
+        assert_eq!(read, members, "{item}");
+        assert!((before..=now()).contains(&rows[0].knowable_utc), "{item}");
+        let filled = rows.iter().flat_map(Filled::filled);
+        assert_fills(&FACTS, asked.class, DataProduct::Constituents, filled);
+    }
+
+    let unlisted = ask(DataProduct::Constituents, Some("index:$RUT"), &[]);
+    let got = answer(&c, &unlisted).await;
+    assert!(no_source(&got, "$SPX, $NDX, $DJI, not $RUT"), "{got:?}");
+    assert_eq!(sent(&server).await, 4, "unsent");
+    let none = ask(DataProduct::Constituents, Some("equity:ZZZ.B"), &[]);
+    for case in ["no holding", "no US-listed one"] {
+        let got = answer(&c, &none).await;
+        assert!(
+            no_source(&got, "no US-listed holding of ZZZ.B"),
+            "{case}: {got:?}"
+        );
+    }
 }
