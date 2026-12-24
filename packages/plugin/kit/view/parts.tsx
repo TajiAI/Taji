@@ -132,10 +132,10 @@ const feedsOf = ({ feed = {}, rows }: RowsBody) => [...Object.values(feed), ...r
 /** `by`, and that an indicative feed's prices are not the market's. */
 const quotedBy = (by: string | null, feeds: unknown[]) => [by, feeds.includes("indicative") && INDICATIVE].filter(Boolean).join(" · ") || null;
 
-/** Who served `body`: its providers, else the plugin that computed it; `sum`, that Taji worked it out off what they served. */
+/** Who served `body`: its providers, else the plugin that computed it, and that they lack some of its bars; `sum`, that Taji worked it out off what they served. */
 function servedBy(body: RowsBody, sum: boolean) {
   const names = (sum ? providersOf(body).filter((one) => one !== TAJI) : providersOf(body)).map(providerName).join(", ") || (body.computed_by?.plugin ?? null);
-  return quotedBy(sum ? ["Worked out by Taji", names].filter(Boolean).join(" · ") : names, feedsOf(body));
+  return quotedBy([sum && "Worked out by Taji", names, body.gaps && "Some bars missing"].filter(Boolean).join(" · "), feedsOf(body));
 }
 
 /** When a row is from, UTC seconds: when it was known, else its own time. */
@@ -157,11 +157,12 @@ const latest = (times: number[]) => (times.length ? times.reduce((a, b) => Math.
 const oldest = (times: number[]) => (times.length ? times.reduce((a, b) => Math.min(a, b)) : null);
 const latestDelay = (delays: (Delay | null)[]) => delays.reduce((a, b) => (a && (!b || (a.delay_s ?? 0) >= (b.delay_s ?? 0)) ? a : b), null);
 
-/** How late `body` runs, by its rows' `delayed` or its feed; null where neither says so. */
+/** How late `body` runs, by its rows' `delayed` or its feed, or a read under its sum; null where none says so. */
 function delayOf(body: RowsBody): Delay | null {
   const providers = providersOf(body);
   const one = providers.length === 1 ? providers[0]! : null;
-  const fed = feedsOf(body).includes("delayed") ? { provider: one, delay_s: latest(Object.values(body.delay_s ?? {})) } : null;
+  const by = Object.values(body.delay_s ?? {});
+  const fed = by.length > 0 || feedsOf(body).includes("delayed") ? { provider: one, delay_s: latest(by.filter((late) => late !== null)) } : null;
   return latestDelay([fed, ...body.rows.map((row) => lateOf(row, one))]);
 }
 

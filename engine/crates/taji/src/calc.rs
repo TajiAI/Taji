@@ -28,6 +28,9 @@ const MAX_NESTED: usize = 32;
 /// `prev`'s furthest row back: the most rows a read serves a symbol.
 const MAX_BACK: usize = 10_000;
 const MAX_DIGITS: usize = 10;
+/// The most figures one ask works out, its steps by the rows it reads: at 24
+/// bytes each, 240 MB held.
+const MAX_FIGURES: usize = 10_000_000;
 
 /// A read as a sum names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,7 +140,7 @@ fn nameless() -> Why {
 
 /// Each row's item: empty for rows of no symbol at all, `None` for one that
 /// leaves its symbol null, a bare symbol where no asked item is spelled so.
-fn named(rows: Rows<'_>) -> Result<Vec<Option<String>>, Why> {
+pub fn named(rows: Rows<'_>) -> Result<Vec<Option<String>>, Why> {
     let n = rows.batch.num_rows();
     let text = |name: &str| (rows.batch.column_by_name(name)?).as_string_opt::<i32>();
     let (stated, symbols) = (text("item"), SYMBOLS.iter().find_map(|name| text(name)));
@@ -196,10 +199,6 @@ impl Unit {
             Self::Money(currency) => currency.code(),
         }
     }
-
-    fn money(self) -> bool {
-        matches!(self, Self::Of(Word::Usd) | Self::Money(_))
-    }
 }
 
 /// What a figure counts.
@@ -225,29 +224,34 @@ const PERCENT: Counts = Stated(Unit::Of(Word::Percent));
 const COUNT: Counts = Stated(Unit::Of(Word::Count));
 
 /// What `a * b` counts, and which side is a percent to divide by 100. The
-/// right side is the multiplier where either could be: `5000 * 1%` is 50 and
-/// `1% * 3` is 3%.
+/// multiplier is the same side whichever is written first: `0.5 * change_pct`
+/// is as `change_pct * 0.5`, half the percent.
 fn times(a: Counts, b: Counts) -> (Counts, bool, bool) {
-    let scales = |c| matches!(c, Plain | RATIO | PERCENT | COUNT | CONTRACTS);
-    match (a, b) {
-        (ByRow, _) | (_, ByRow) => (ByRow, false, false),
-        (PRICE, SHARES) | (SHARES, PRICE) => (USD, false, false),
-        _ if scales(b) => (a, false, b == PERCENT),
-        _ if scales(a) => (b, a == PERCENT, false),
-        _ => (Unstated, false, false),
+    let scales = |c| {
+        [Plain, RATIO, PERCENT, COUNT, CONTRACTS]
+            .iter()
+            .position(|held| *held == c)
+    };
+    match (scales(a), scales(b)) {
+        _ if a == ByRow || b == ByRow => (ByRow, false, false),
+        _ if [(PRICE, SHARES), (SHARES, PRICE)].contains(&(a, b)) => (USD, false, false),
+        (None, None) => (Unstated, false, false),
+        (Some(left), right) if right.is_none_or(|right| left < right) => (b, a == PERCENT, false),
+        _ => (a, false, b == PERCENT),
     }
 }
 
 /// What `a / b` counts, as [`times`]. A plain number divides as it multiplies:
-/// `x / 2` is `x * 0.5`.
+/// `x / 2` is `x * 0.5`. A price is dollars, so another money over shares has
+/// no unit, nor has one over a price.
 fn per(a: Counts, b: Counts) -> (Counts, bool, bool) {
     match (a, b) {
         (ByRow, _) | (_, ByRow) => (ByRow, false, false),
         (_, Plain) => (a, false, false),
         (Stated(x), Stated(y)) if x == y => (RATIO, false, false),
         (PERCENT, RATIO) | (RATIO, PERCENT) => (RATIO, a == PERCENT, b == PERCENT),
-        (Stated(money), PRICE) if money.money() => (SHARES, false, false),
-        (Stated(money), SHARES) if money.money() => (PRICE, false, false),
+        (USD, PRICE) => (SHARES, false, false),
+        (USD, SHARES) => (PRICE, false, false),
         _ => (Unstated, a == PERCENT, b == PERCENT),
     }
 }
@@ -642,6 +646,13 @@ impl Parser<'_> {
         let mut lead = part(self)?;
         while let Some((word, at)) = self.sign(signs) {
             lead = lead.max(part(self)?);
+            // `5000 * 1%` is 50: a percent written there is its hundredth.
+            if word == "*"
+                && let Some(Step { act, .. }) = self.steps.last_mut()
+                && let Act::Percent(value) = *act
+            {
+                *act = Act::Number(value / 100.0);
+            }
             self.push(Act::Two, word, at, from);
         }
         Ok(lead)
@@ -766,9 +777,24 @@ impl Parser<'_> {
         if self.eat("(") {
             return self.deeper(|p| p.called(&path, from));
         }
-        let lead = (self.sums.iter().find(|sum| sum.name == path)).map_or(0, |sum| sum.lead);
         self.at = from + len;
-        self.push(Act::Named(path), "", from, from);
+        let (lead, act) = match self.sums.iter().find(|sum| sum.name == path) {
+            // A name for a percent is that percent, `5000 * risk` too.
+            Some(Sum { steps, .. })
+                if matches!(
+                    steps[..],
+                    [Step {
+                        act: Act::Percent(_),
+                        ..
+                    }]
+                ) =>
+            {
+                (0, steps[0].act.clone())
+            }
+            Some(sum) => (sum.lead, Act::Named(path)),
+            None => (0, Act::Named(path)),
+        };
+        self.push(act, "", from, from);
         Ok(lead)
     }
 
@@ -1107,6 +1133,12 @@ impl<'a> Table<'a> {
                 grouped.of.push(group);
             }
         }
+        if self.read.product == "chains" {
+            let past = superseded(rows.batch);
+            for group in &mut grouped.groups {
+                group.rows.retain(|row| !past.contains(row));
+            }
+        }
         let schema = rows.batch.schema();
         let missing = schema.metadata().get("missing");
         let missing = missing.and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok());
@@ -1247,6 +1279,29 @@ impl<'a> Table<'a> {
             .collect();
         Ok((cells, test))
     }
+}
+
+/// The rows of a dated chain, every snapshot held of it, that a later snapshot
+/// of the same contract follows: a contract counts once, as it last stood.
+fn superseded(chain: &RecordBatch) -> BTreeSet<usize> {
+    let contracts = (chain.column_by_name("contract")).and_then(|c| c.as_string_opt::<i32>());
+    let taken = (chain.column_by_name("snapshot_dt"))
+        .and_then(|at| arrow::compute::cast(at, &DataType::Int64).ok());
+    let (Some(contracts), Some(taken)) = (contracts, taken) else {
+        return BTreeSet::new();
+    };
+    let taken = taken.as_primitive::<Int64Type>();
+    let mut newest = BTreeMap::<&str, usize>::new();
+    (0..chain.num_rows())
+        .filter_map(|row| {
+            let was = newest.insert(contracts.value(row), row)?;
+            if taken.value(was) <= taken.value(row) {
+                return Some(was);
+            }
+            newest.insert(contracts.value(row), was);
+            Some(row)
+        })
+        .collect()
 }
 
 /// `column`'s numbers, or its tests as 1 and 0.
@@ -1510,6 +1565,12 @@ impl Calc {
 
     /// Every sum over `own`'s rows, in order.
     fn work(&self, own: &Table<'_>, others: &[Table<'_>]) -> Result<Vec<Held>, String> {
+        let steps = (self.sums.iter()).map(|sum| sum.steps.len()).sum::<usize>();
+        let rows = own.len() + others.iter().map(Table::len).sum::<usize>();
+        if steps.saturating_mul(rows) > MAX_FIGURES {
+            let what = format!("{steps} steps over {rows} rows is too much for one ask");
+            return Err(self.refuse(self.sums[0].at, &what, "ask for fewer symbols or rows"));
+        }
         let mut done = Vec::<Held>::with_capacity(self.sums.len());
         for sum in &self.sums {
             let held = (self.worked(sum, own, others, &done))
@@ -2400,6 +2461,11 @@ mod tests {
         }
         let under = nvda("x = details[symbols=equity:NVDA&calc=beta = price(3)].beta");
         assert_eq!(figures(&under, "x"), [Some(3.0)]);
+        // A name for a percent multiplies as that percent does.
+        assert_eq!(
+            figures(&nvda("risk = 1%; x = 5000 * risk"), "x"),
+            [Some(50.0)]
+        );
     }
 
     #[test]
@@ -2447,6 +2513,15 @@ mod tests {
             ("contracts(2) * price(5)", 10.0, "price"),
             ("usd(5) * ratio(2)", 10.0, "usd"),
             ("usd(5) * count(1)", 5.0, "usd"),
+            ("2 * contracts(10)", 20.0, "contracts"),
+            ("0.5 * ratio(0.3)", 0.15, "ratio"),
+            // The same whichever is written first; a percent written after `*`
+            // is its hundredth, and any other one of a plain number a percent.
+            ("floor(contracts(5000) * 1%)", 50.0, "contracts"),
+            ("floor(1% * contracts(5000))", 50.0, "contracts"),
+            ("percent(2.5) * 0.5", 1.25, "percent"),
+            ("0.5 * percent(2.5)", 1.25, "percent"),
+            ("percent(2.5) - 2 * percent(2.5)", -2.5, "percent"),
             ("5000 * 1%", 50.0, ""),
             ("1% * 3", 3.0, "percent"),
             ("10% * 10%", 1.0, "percent"),
@@ -2589,6 +2664,11 @@ mod tests {
                 "details",
                 "x = high_52w + market_cap",
                 "x: details.high_52w counts price and details.market_cap counts usd at 14: + takes one unit",
+            ),
+            (
+                "details",
+                "x = price(5) + 2 * contracts(10)",
+                "x: price(5) counts price and 2 * contracts(10) counts contracts at 14: + takes one unit",
             ),
             (
                 "details",
@@ -2835,7 +2915,26 @@ mod tests {
             assert!(refused(&nest(33)).contains("32 levels at most"), "{open}");
         }
         // A long sum is no deep one.
-        assert!(Calc::parse(&format!("x = 1{}", " + 1".repeat(400))).is_ok());
+        let long = Calc::parse(&format!("x = 1{}", " + 1".repeat(400))).unwrap();
+
+        // Its steps by the rows it reads, before a figure is worked out.
+        let rows = |n: usize| {
+            let options = RecordBatchOptions::new().with_row_count(Some(n));
+            RecordBatch::try_new_with_options(Arc::new(Schema::empty()), Vec::new(), &options)
+        };
+        let over = |n: usize| {
+            let (batch, asked) = (rows(n).unwrap(), &[][..]);
+            let rows = Rows {
+                batch: &batch,
+                asked,
+            };
+            long.apply(&read("calc", &[]), rows, &[]).map(|_| ())
+        };
+        assert_eq!(over(10), Ok(()));
+        assert_eq!(
+            over(12_485).unwrap_err(),
+            "calc: 801 steps over 12485 rows is too much for one ask at 1: ask for fewer symbols or rows"
+        );
     }
 
     #[test]
@@ -3098,11 +3197,16 @@ mod tests {
         );
         let rows = got("details", "equity:NVDA", &sum("number(value) * 2")).unwrap();
         assert_eq!(figures(&rows, "x"), [Some(50.7)]);
-        // Money of its own still prices shares.
-        let rows = got("fundamentals", "equity:TM", "x = value / shares(3)").unwrap();
+        // A price is dollars, so yen a share are none.
+        let text = "x = value / shares(3); back = x * shares(3)";
+        let rows = got("fundamentals", "equity:TM", text).unwrap();
         assert_eq!(
-            (figures(&rows, "x")[0], unit(&rows, "x")),
-            (Some(3000.0), "price".into())
+            (
+                figures(&rows, "x")[0],
+                unit(&rows, "x"),
+                unit(&rows, "back")
+            ),
+            (Some(3000.0), String::new(), String::new())
         );
     }
 

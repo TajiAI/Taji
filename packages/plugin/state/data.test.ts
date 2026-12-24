@@ -251,9 +251,10 @@ test("rowsBodyOf reads provider metadata before source: one provider word, multi
   expect(of([["source", JSON.stringify({ "equity:SPY": "store" })]])).toBe("store");
 });
 
-/** `rows` of statistics as the kernel's Arrow, `missing` naming the symbols it refused. */
-const partly = (symbols: string[], missing: string[]) => {
+/** `rows` of statistics as the kernel's Arrow, `missing` naming the symbols it refused, `price` a sum's where `calc` says so. */
+const partly = (symbols: string[], missing: string[], calc = "") => {
   const rows = tableFromArrays({ symbol: symbols, price: Float64Array.from(symbols, () => 0.07) });
+  if (calc) rows.schema.fields[1]!.metadata.set("calc", calc);
   const meta = new Map([["missing", JSON.stringify(missing.map((symbol) => ({ symbol, status: 501, error: { error: "not_served", reason: `nobody states ${symbol}` } })))]]);
   return tableToIPC(new Table(new Schema(rows.schema.fields, meta), rows.batches));
 };
@@ -270,6 +271,8 @@ test("a partly served answer is its rows, `missing` only the symbols with none; 
   expect([body.rows.map((row) => row.symbol), body.missing]).toEqual([["NVDA"], [{ symbol: "equity:AMD", reason: "Nobody states equity:AMD" }]]);
   // An implied move off the chain beside the symbol's other statistics, which nobody states.
   expect(await readStatistics(partly(["NVDA", "equity:AMD"], ["equity:NVDA", "equity:AMD"]))).not.toHaveProperty("missing");
+  // Under a sum the row is there, and what it was worked out from is not.
+  expect((await readStatistics(partly(["NVDA", "AMD"], ["equity:AMD"], "quotes.last"))).missing).toEqual([{ symbol: "equity:AMD", reason: "Nobody states equity:AMD" }]);
   expect(await readStatistics(partly([], ["equity:AMD"])).catch((error) => error.status)).toBe(501);
 });
 

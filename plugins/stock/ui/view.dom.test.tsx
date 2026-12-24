@@ -1005,6 +1005,10 @@ test("a sum's column head says its formula, a served column's says none, and the
   expect(says(host, OFF_HIGH)).toEqual(["Off high"]);
   expect([...host.querySelectorAll("thead [data-tip]")].map((one) => [one.tagName, one.textContent])).toEqual([["BUTTON", "Off high"]]);
   expect(whose(host)).toEqual(["Worked out by Taji · Yahoo Finance, TradeStation · 12:59 PM"]);
+  // What a read under the sum warned of.
+  serve("details", PAIR, [{ symbol: "NVDA", knowable_utc: NOW - 60, off_high: -0.0525 }, { symbol: "AMD", knowable_utc: NOW - 60, off_high: null }], summed({ delay_s: { "equity:NVDA": 900 }, gaps: { "equity:NVDA": [{ from_utc: NOW - 7200, to_utc: NOW - 3600 }] }, missing: [{ symbol: "equity:AMD", reason: "Yahoo asks for a pause" }] }));
+  const warned = await mount(root({ type: "table", source: { product: "details", words: PAIR }, columns: [{ column: "off_high" }] }));
+  expect(whose(warned)).toEqual(["Worked out by Taji · Yahoo Finance, TradeStation · Some bars missing · 12:59 PM · 15 min late Not served: AMD"]);
 });
 
 test("a stat, its change, a tick and a repeated row's figure say how each is worked out, one with no answer too; a served figure keeps its own line", async () => {

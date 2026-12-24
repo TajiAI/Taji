@@ -11,7 +11,7 @@ import { said } from "@taji/kit/trade/refusal";
 import { socketGet } from "./get";
 import { NO_QUOTE, useStreamedQuote, type Quote } from "./quotes";
 import { Refused } from "./wire";
-import type { ArrowRow, DetailsRow, RowsBody } from "@taji/kit/state/rows";
+import { summed, type ArrowRow, type DetailsRow, type RowsBody } from "@taji/kit/state/rows";
 
 /** An answer's `missing` metadata: each symbol not served beside the served ones, with what it alone answers. */
 export function missingOf(table: Table): { symbol: string; status: number; error: unknown }[] {
@@ -350,9 +350,9 @@ function providerOf(meta: Map<string, string>): string | null {
   }
 }
 
-/** The symbols asked that no row is of: a row names its item, or the item's text alone. */
-function rowless(table: Table, rows: ArrowRow[]): NonNullable<RowsBody["missing"]> {
-  const held = new Set(rows.map((row) => row.symbol));
+/** The symbols asked that no row is of (a row names its item, or the item's text alone) and, under a `sum`, those another read of it was refused. */
+function rowless(table: Table, rows: ArrowRow[], sum: boolean): NonNullable<RowsBody["missing"]> {
+  const held = new Set(sum ? [] : rows.map((row) => row.symbol));
   return missingOf(table).flatMap(({ symbol, error }) => (held.has(symbol) || held.has(textOf(symbol)) ? [] : [{ symbol, reason: said(error) }]));
 }
 
@@ -373,10 +373,10 @@ export function rowsBodyOf(table: Table): RowsBody {
   const summary = meta.get("summary");
   const computedBy = meta.get("computed_by");
   const model = meta.get("model");
-  const missing = rowless(table, rows);
   const fields = factsOf(table);
-  const [feed, delay_s, follows] = [meta.get("feed"), meta.get("delay_s"), meta.get("follows")];
-  return { rows, provider: providerOf(meta), lapsed: meta.get("lapsed") ?? null, lost: Number(meta.get("lost") ?? 0), ...(computedBy === undefined ? {} : { computed_by: JSON.parse(computedBy) as { plugin: string; version: string } }), ...(model === undefined ? {} : { model }), ...(providers === undefined ? {} : { providers: JSON.parse(providers) as string[] }), ...(summary === undefined ? {} : { summary: JSON.parse(summary) }), ...(missing.length === 0 ? {} : { missing }), ...(Object.keys(fields).length === 0 ? {} : { fields }), ...(follows === undefined ? {} : { follows: JSON.parse(follows) as string[] }), ...(feed === undefined ? {} : { feed: JSON.parse(feed) as Record<string, string> }), ...(delay_s === undefined ? {} : { delay_s: JSON.parse(delay_s) as Record<string, number> }) };
+  const missing = rowless(table, rows, summed({ fields }));
+  const [feed, delay_s, gaps, follows] = ["feed", "delay_s", "gaps", "follows"].map((key) => meta.get(key));
+  return { rows, provider: providerOf(meta), lapsed: meta.get("lapsed") ?? null, lost: Number(meta.get("lost") ?? 0), ...(computedBy === undefined ? {} : { computed_by: JSON.parse(computedBy) as { plugin: string; version: string } }), ...(model === undefined ? {} : { model }), ...(providers === undefined ? {} : { providers: JSON.parse(providers) as string[] }), ...(summary === undefined ? {} : { summary: JSON.parse(summary) }), ...(missing.length === 0 ? {} : { missing }), ...(Object.keys(fields).length === 0 ? {} : { fields }), ...(follows === undefined ? {} : { follows: JSON.parse(follows) as string[] }), ...(feed === undefined ? {} : { feed: JSON.parse(feed) as Record<string, string> }), ...(delay_s === undefined ? {} : { delay_s: JSON.parse(delay_s) as Record<string, number | null> }), ...(gaps === undefined ? {} : { gaps: JSON.parse(gaps) as RowsBody["gaps"] }) };
 }
 
 // Every other product.

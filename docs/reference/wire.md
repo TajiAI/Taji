@@ -55,7 +55,7 @@ Every refusal is `{"error": <code>, "reason": <prose>}` plus the fields a row na
 
 ## Arrow answers
 
-The typed data products (the header's `GET /get/<word>` rows, one per product) answer 200 `application/vnd.apache.arrow.stream`: one IPC stream of one batch, an empty answer a zero-row batch. Prices, sizes and volumes are `Decimal128(38,10)`. Schema metadata carries `source` and `provider` per item, `summary`, `missing` beside served rows, `cursor` on a clamped page, read again as `GET /get/<product>?cursor=<id>`, and `follows`, a JSON list of the items whose quotes a sum read; `get/bars` adds `timeframe` and `adjustment`. `engine/crates/taji/scripts/wirearrow.py` is a pyarrow reader.
+The typed data products (the header's `GET /get/<word>` rows, one per product) answer 200 `application/vnd.apache.arrow.stream`: one IPC stream of one batch, an empty answer a zero-row batch. Prices, sizes and volumes are `Decimal128(38,10)`. Schema metadata carries `source` and `provider` per item, `summary`, `missing` beside served rows, `cursor` on a clamped page, read again as `GET /get/<product>?cursor=<id>`, and `follows`, a JSON list of the items whose price moves a read under a sum; `get/bars` adds `timeframe` and `adjustment`. `engine/crates/taji/scripts/wirearrow.py` is a pyarrow reader.
 
 ## Sums
 
@@ -77,9 +77,11 @@ curl -s -G -H "x-taji-token: $(cat "$TAJI_STATE_DIR/wire-token")" "http://127.0.
 | `sum avg stdev highest lowest first last count`, `prev(x)`, `prev(x, n)` | A function over one symbol's rows, or one bracketed read's column. `first`, `last` and `prev` follow time, and are refused on rows with no order in it (`details`, `quotes` now, `chains`, `screener`) |
 | `price() usd() shares() contracts() ratio() percent()` | What a plain number counts; `number()` drops a unit |
 
-Units are checked. The same unit adds to itself, and a plain number takes the unit beside it. A percent and a plain number under `+`, `-` or a comparison are refused with the fix (`write 1% or ratio(1)`), as are two different stated units, by name, and a column that states no unit beside one that does; a percent and a ratio are a ratio. A price by shares is money, and money over a price is shares.
+Units are checked. The same unit adds to itself, and a plain number takes the unit beside it. A percent and a plain number under `+`, `-` or a comparison are refused with the fix (`write 1% or ratio(1)`), as are two different stated units, by name, and a column that states no unit beside one that does; a percent and a ratio are a ratio. A weight counts the same on either side: `0.5 * change_pct` is a percent, as `change_pct * 0.5` is. A price is taken as dollars, one in another money (`forex:USD/JPY`) too: by shares it is `usd`, `usd` over shares is a price and over a price is shares, and any other money there has no unit.
 
-A null input makes a sum null, `count` aside, and so do a division by zero and an overflow: no zero stands in for a missing figure. A function over the rows of a page the hub cut (`cursor`) is refused, 422 `too_many_rows`, as is any sum on a list, a text or a date, and `calc` beside `cursor`, both 400. One ask holds at most 2,000 characters, 16 sums and 8 other reads, brackets two deep. It joins on the symbol alone and has no text, dates, loops or functions of your own: a [plugin's product](../plugins/written.md) does those.
+A function runs over the rows there are: `avg` of a symbol listed last week is of a week, whatever `limit` asked, so show `count` of the same read beside it where that matters. Of a dated chain, which holds every snapshot of the day, each contract counts once, as it last stood.
+
+A null input makes a sum null, `count` aside, and so do a division by zero and an overflow: no zero stands in for a missing figure. A function over the rows of a page the hub cut (`cursor`) is refused, 422 `too_many_rows`, as is any sum on a list, a text or a date, and `calc` beside `cursor`, both 400. One ask holds at most 2,000 characters, 16 sums and 8 other reads, brackets two deep, and works out at most 10,000,000 figures, its steps by the rows it reads. It joins on the symbol alone and has no text, dates, loops or functions of your own: a [plugin's product](../plugins/written.md) does those.
 
 A sum is judged before anything is read: 400 `bad_ask`, naming the sum and the character (`calc: off_high: high_52 is no column of details at 26: it has …`). Then each read inside it is made once, as if you had asked it alone:
 
@@ -89,7 +91,7 @@ A sum is judged before anything is read: 400 `bad_ask`, naming the sum and the c
 
 A process plugin may ask no sum (400, `calc is not a plugin's word`).
 
-A sum's field metadata holds `calc`, its formula as asked, and `unit` where it has one. `provider` names every provider of every read under it.
+A sum's field metadata holds `calc`, its formula as asked, and `unit` where it has one. `provider` names every provider of every read under it, and `missing`, `feed`, `delay_s` and `gaps` say by item what each of those reads was refused, how it was quoted, how many seconds late it runs and which bars it lacks.
 
 ## WebSocket feeds
 

@@ -9,14 +9,15 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use arrow::array::{RecordBatch, RecordBatchOptions};
-use arrow::datatypes::{Schema, SchemaRef};
+use arrow::array::{Array, AsArray, RecordBatch, RecordBatchOptions};
+use arrow::datatypes::{Int32Type, Schema, SchemaRef};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 use taji_brokerage::{DataProduct, InstrumentClass, ReadError, Subject, parse_item, parse_symbols};
 
 use super::data::{
-    ARROW, Words, asked_product, bad_ask, needs, not_a_product, read_refusal, with_metadata,
+    ARROW, DELAY_S, Words, asked_product, bad_ask, needs, not_a_product, read_refusal,
+    with_metadata,
 };
 use super::{Code, DataOrigin, Reply, Served};
 use crate::calc::{self, Calc, Read, Rows};
@@ -356,7 +357,7 @@ struct Made {
     asked: Vec<Subject>,
     /// Each read's `provider` by item, its own first.
     providers: serde_json::Map<String, Value>,
-    /// The items whose quotes a sum read.
+    /// The items whose price moves a read under a sum.
     follows: Vec<String>,
     /// Why the rows of a feed that ended are its last.
     lapsed: Option<String>,
@@ -413,8 +414,41 @@ impl Made {
         Ok(items)
     }
 
+    /// What its answer says is wrong with its rows, [`WARNS`], and by item how
+    /// many seconds late a row says it is, null where it does not say.
+    fn warns(&self) -> Vec<(&'static str, Value)> {
+        let schema = self.batch.schema();
+        let said = |key| Some((key, serde_json::from_str(schema.metadata().get(key)?).ok()?));
+        let mut warns = WARNS.into_iter().filter_map(said).collect::<Vec<_>>();
+        let column = |name: &str| self.batch.column_by_name(name);
+        let delayed = column("delayed").and_then(|c| c.as_boolean_opt());
+        if let (Some(delayed), Ok(names)) = (delayed, calc::named(self.rows())) {
+            let by = column(DELAY_S).and_then(|c| c.as_primitive_opt::<Int32Type>());
+            let late = (names.into_iter().zip(delayed).enumerate())
+                .filter(|(_, (_, delayed))| *delayed == Some(true))
+                .filter_map(|(row, (name, _))| {
+                    let by = by.filter(|by| by.is_valid(row)).map(|by| by.value(row));
+                    Some((name?, json!(by)))
+                })
+                .collect::<serde_json::Map<_, _>>();
+            if !late.is_empty() {
+                warns.push((DELAY_S, Value::Object(late)));
+            }
+        }
+        warns
+    }
+
     /// `other`, a read under this one's sums, named beside it.
     fn over(&mut self, other: Self) {
+        for (key, theirs) in other.warns() {
+            let ours = self.batch.schema();
+            let ours = ours
+                .metadata()
+                .get(key)
+                .and_then(|said| serde_json::from_str(said).ok());
+            let said = both(ours.unwrap_or_default(), theirs);
+            (self.batch.schema_metadata_mut()).insert(key.to_owned(), said.to_string());
+        }
         for (item, theirs) in other.providers {
             let mut all = Vec::new();
             for said in [self.providers.remove(&item), Some(theirs)]
@@ -526,7 +560,7 @@ impl Reading<'_> {
         })?;
         own.batch = worked(sums, asked, &own, &made)?;
         for ((read, _), mut other) in others.iter().zip(made) {
-            if quotes_now(read) {
+            if at.is_none() && moves(read) {
                 let items = other.asked.iter().map(ToString::to_string);
                 other.follows.extend(items.collect::<Vec<_>>());
             }
@@ -596,13 +630,46 @@ impl Reading<'_> {
     }
 }
 
-/// Whether `read` is a quote as it stands, which a window can follow.
-fn quotes_now(read: &Read) -> bool {
+/// Whether a price moves `read`'s answer, which a window then follows, as
+/// `moves` in `packages/kit/state/rows.ts`: a span that ends at an instant is
+/// past.
+fn moves(read: &Read) -> bool {
     let words = read.words.as_deref().unwrap_or_default();
-    read.product == DataProduct::Quotes.wire()
-        && !(words.iter()).any(|(word, value)| {
-            ["from", "to", "limit"].contains(&word.as_str()) && !value.is_empty()
-        })
+    let product = read.product.as_str();
+    (product.contains('.')
+        || ["bars", "chains", "quotes", "statistics", "trades"].contains(&product))
+        && !(words.iter())
+            .any(|(word, value)| ["to", "at"].contains(&word.as_str()) && !value.is_empty())
+}
+
+/// The metadata that says what is wrong with an answer's rows: the feed that
+/// quoted an item, how late it runs, the spans it lacks and the items refused.
+const WARNS: [&str; 4] = ["feed", DELAY_S, "gaps", "missing"];
+
+/// What two reads warn of, an item's together: the later delay, each entry once.
+fn both(ours: Value, theirs: Value) -> Value {
+    match (ours, theirs) {
+        (Value::Object(mut all), Value::Object(theirs)) => {
+            for (item, theirs) in theirs {
+                let ours = all.remove(&item).unwrap_or_default();
+                all.insert(item, both(ours, theirs));
+            }
+            Value::Object(all)
+        }
+        (Value::Array(mut all), Value::Array(theirs)) => {
+            for one in theirs {
+                if !all.contains(&one) {
+                    all.push(one);
+                }
+            }
+            Value::Array(all)
+        }
+        (Value::Number(ours), Value::Number(theirs)) if ours.as_i64() < theirs.as_i64() => {
+            Value::Number(theirs)
+        }
+        (Value::Null, theirs) => theirs,
+        (ours, _) => ours,
+    }
 }
 
 /// `calc` over `own`'s rows. A figure over the rows of a page the hub cut is
@@ -629,11 +696,14 @@ fn worked(calc: &Calc, asked: &Asked, own: &Made, others: &[Made]) -> Result<Rec
 
 #[cfg(test)]
 mod tests {
-    use arrow::array::AsArray;
     use arrow::datatypes::{DataType, Float64Type};
     use rust_decimal::Decimal;
+    use taji_brokerage::chain::ChainRow;
+    use taji_brokerage::read::ChainMeta;
     use taji_brokerage::reference::{constituents, details};
-    use taji_brokerage::{Answer, Get, Miss, Part, Policy, Rows as Held, Source};
+    use taji_brokerage::{
+        Answer, Get, Miss, Missing, Part, Policy, ProviderId, Rows as Held, Source,
+    };
     use taji_trading::hub::HistoryPlane;
     use taji_trading::hub::store::Store;
     use taji_types::OHLCV;
@@ -658,6 +728,9 @@ mod tests {
         refused: Option<DataProduct>,
         /// The product it cuts a page of.
         cut: Option<DataProduct>,
+        /// NVDA's quote runs 15 minutes late, its bars lack an hour and AMD's
+        /// quote is refused.
+        poor: bool,
     }
 
     #[async_trait::async_trait]
@@ -688,12 +761,7 @@ mod tests {
     impl Sheet {
         fn answer(self, ask: &Get) -> Result<Answer, ReadError> {
             if self.refused == Some(ask.product) {
-                return Err(ReadError::RateLimited {
-                    provider: taji_yahoo::provider(),
-                    rest_after: None,
-                    tried: Vec::new(),
-                    reason: "Yahoo asks for a pause".into(),
-                });
+                return Err(paused());
             }
             let at = ask.at.unwrap_or(NOW);
             if ask.product == DataProduct::Bars {
@@ -715,8 +783,37 @@ mod tests {
                 for part in &mut answer.parts {
                     part.clamped = self.cut == Some(DataProduct::Bars);
                     part.through_utc = Some(at);
+                    if let (true, Held::Batch(rows)) = (self.poor, &mut part.rows) {
+                        let hole = json!([{"from_utc": at - 7200, "to_utc": at - 3600}]);
+                        (rows.schema_metadata_mut()).insert("gaps".to_owned(), hole.to_string());
+                    }
                 }
                 return Ok(answer);
+            }
+            // One contract as two snapshots ten minutes apart held it.
+            if ask.product == DataProduct::Chains {
+                let snapshot = |item: &Subject, ago: i64, open: u64| {
+                    let contract = format!("{}270115C00400000", item.key());
+                    let mut row = ChainRow::listing(&item.key(), &contract).expect("a contract");
+                    row.open_interest = Some(open);
+                    let meta = ChainMeta {
+                        underlying: item.key().to_owned(),
+                        provider: Some(taji_alpaca::provider()),
+                        snapshot_dt: (at - ago) * 1_000_000,
+                        spot: None,
+                        expiries: Vec::new(),
+                        feed: Some("indicative".into()),
+                    };
+                    let rows = taji_brokerage::read::chain_batch(meta, &[row]).unwrap();
+                    part_of(item, rows, taji_alpaca::provider(), at)
+                };
+                return Ok(Answer {
+                    product: ask.product,
+                    parts: (ask.symbols.iter())
+                        .flat_map(|item| [snapshot(item, 0, 100), snapshot(item, 600, 90)])
+                        .collect(),
+                    missing: Vec::new(),
+                });
             }
             let part = |item: &Subject| {
                 let (symbol, nvda) = (item.key().to_owned(), item.key() == "NVDA");
@@ -751,9 +848,11 @@ mod tests {
                             provider: Some(taji_alpaca::provider()),
                             last: Some(d(last)),
                             last_ts: Some(at * 1_000_000),
+                            delayed: Some(self.poor && nvda),
                             ..Default::default()
                         };
                         let rows = taji_brokerage::read::quotes_batch(&[row]);
+                        let rows = taji_brokerage::read::with_delay(rows, Some(900));
                         (rows, taji_alpaca::provider())
                     }
                     // A written plugin's.
@@ -765,27 +864,51 @@ mod tests {
                     }
                     other => panic!("no row of {other:?}"),
                 };
-                Part {
-                    tried: Vec::new(),
-                    symbol: Some(item.clone()),
-                    class: item.class(),
-                    provider: Some(provider),
-                    source: Source::Vendor,
-                    fetched_at_utc: Some(at),
-                    through_utc: None,
-                    count: rows.num_rows(),
-                    clamped: false,
-                    rows: Held::Batch(rows),
-                    error: None,
-                    cost_usd: None,
-                    segments: Vec::new(),
-                }
+                part_of(item, rows, provider, at)
             };
+            let refused = |item: &&Subject| {
+                self.poor && ask.product == DataProduct::Quotes && item.key() == "AMD"
+            };
+            let (missing, served) = (ask.symbols.iter()).partition::<Vec<_>, _>(refused);
             Ok(Answer {
                 product: ask.product,
-                parts: ask.symbols.iter().map(part).collect(),
-                missing: Vec::new(),
+                parts: served.into_iter().map(part).collect(),
+                missing: (missing.into_iter())
+                    .map(|item| Missing {
+                        product: ask.product,
+                        symbol: item.clone(),
+                        timeframe: None,
+                        error: paused(),
+                    })
+                    .collect(),
             })
+        }
+    }
+
+    fn paused() -> ReadError {
+        ReadError::RateLimited {
+            provider: taji_yahoo::provider(),
+            rest_after: None,
+            tried: Vec::new(),
+            reason: "Yahoo asks for a pause".into(),
+        }
+    }
+
+    fn part_of(item: &Subject, rows: RecordBatch, provider: ProviderId, at: i64) -> Part {
+        Part {
+            tried: Vec::new(),
+            symbol: Some(item.clone()),
+            class: item.class(),
+            provider: Some(provider),
+            source: Source::Vendor,
+            fetched_at_utc: Some(at),
+            through_utc: None,
+            count: rows.num_rows(),
+            clamped: false,
+            rows: Held::Batch(rows),
+            error: None,
+            cost_usd: None,
+            segments: Vec::new(),
         }
     }
 
@@ -895,6 +1018,88 @@ mod tests {
             [Some(100.0), Some(102.5), Some(105.0)]
         );
         assert_eq!(said(&batch, "follows"), Value::Null);
+    }
+
+    /// What is wrong with a read is told of the sum over it, by item: a quote
+    /// that runs late, an hour its bars lack, a feed that only indicates and an
+    /// item refused.
+    #[test]
+    fn a_sum_warns_of_what_its_reads_warn_of() {
+        let poor = || Sheet {
+            poor: true,
+            ..Sheet::default()
+        };
+        let hole = json!([{"from_utc": NOW - 7200, "to_utc": NOW - 3600}]);
+        for (key, warned, path) in [
+            (
+                "delay_s",
+                json!({"equity:NVDA": 900}),
+                "calc?calc=x = quotes[symbols=equity:NVDA].last - quotes[symbols=equity:SPY].last",
+            ),
+            (
+                "delay_s",
+                json!({"equity:NVDA": 900}),
+                "details?symbols=equity:NVDA&calc=x = quotes.last / high_52w",
+            ),
+            (
+                "gaps",
+                json!({"equity:SPY": hole}),
+                "calc?calc=x = sum(bars[symbols=equity:SPY&timeframe=1h&limit=60].volume)",
+            ),
+            (
+                "feed",
+                json!({"equity:SPY": "indicative"}),
+                "calc?calc=x = highest(chains[symbols=equity:SPY].open_interest)",
+            ),
+        ] {
+            let batch = rows(&read_of(poor(), &format!("/get/{path}")));
+            assert_eq!(said(&batch, key), warned, "{path}");
+        }
+        let path = "/get/details?symbols=equity:NVDA,equity:AMD&calc=x = quotes.last / high_52w";
+        let batch = rows(&read_of(poor(), path));
+        assert_eq!(column(&batch, "x"), [Some(0.9), None]);
+        let missing = said(&batch, "missing");
+        assert_eq!(missing.as_array().map(Vec::len), Some(1), "{missing}");
+        assert_eq!(missing[0]["symbol"], "equity:AMD");
+        assert_eq!(missing[0]["error"]["error"], "rate_limited");
+    }
+
+    /// A read a price moves is followed under a sum, a span that is past and a
+    /// figure of the day are not.
+    #[test]
+    fn a_sum_follows_every_read_a_price_moves() {
+        let bars = "bars[symbols=equity:SPY&timeframe=D&limit=1";
+        for (path, follows) in [
+            (
+                format!("calc?calc=x = {bars}].close"),
+                json!(["equity:SPY"]),
+            ),
+            (
+                "calc?calc=x = sum(chains[symbols=equity:SPY].open_interest)".into(),
+                json!(["equity:SPY"]),
+            ),
+            (format!("calc?calc=x = {bars}&to={NOW}].close"), Value::Null),
+            (format!("calc?at={NOW}&calc=x = {bars}].close"), Value::Null),
+            (
+                "calc?calc=x = details[symbols=equity:SPY].high_52w".into(),
+                Value::Null,
+            ),
+        ] {
+            let batch = rows(&read_of(Sheet::default(), &format!("/get/{path}")));
+            assert_eq!(said(&batch, "follows"), follows, "{path}");
+        }
+    }
+
+    /// Every snapshot held of a day's chain is served; a contract counts once.
+    #[test]
+    fn a_dated_chain_counts_each_contract_once_as_it_last_stood() {
+        let at = NOW - DAY;
+        let path =
+            format!("/get/calc?at={at}&calc=x = sum(chains[symbols=equity:SPY].open_interest)");
+        assert_eq!(
+            column(&rows(&read_of(Sheet::default(), &path)), "x"),
+            [Some(100.0)]
+        );
     }
 
     /// `get/calc` is one row of its sums alone, and asks no provider anything.
