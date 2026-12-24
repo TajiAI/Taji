@@ -75,13 +75,16 @@ export const NoDividends = ({ item, eid }: { item: string; eid?: string }) => (
 /** The past ones refused: why, beside any declared ahead, which another read answered. */
 export const PastUnread = ({ error }: { error: Error }) => <Unserved label="The last five years of dividends" product="corporate_actions" error={error} />;
 
+/** Those declared ahead refused: why, beside the past ones. */
+export const AheadUnread = ({ error }: { error: Error }) => <Unserved label="Dividends declared ahead" product="corporate_actions" error={error} />;
+
 export default function Dividends({ item }: { item: string }) {
   const { today } = fiveYears();
   const { rows, pending, error, aheadError } = useDividends(item);
   const latest = useMemo(() => [...rows].reverse(), [rows]);
   const heads = useMemo(() => columns(today), [today]);
   if (error && !rows.length) return <Empty item={item} label="Dividends" product="corporate_actions" error={error} eid="financials.unserved" />;
-  const aheadUnread = !pending && aheadError && <Unserved label="Dividends declared ahead" product="corporate_actions" error={aheadError} />;
+  const aheadUnread = !pending && aheadError && <AheadUnread error={aheadError} />;
   if (!pending && !rows.length)
     return (
       <>

@@ -6,7 +6,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { isFund } from "@taji/kit/advanced/rows";
 import { Unserved, useDetails, useProduct } from "@taji/plugin";
 import { Chart } from "@taji/kit/financials/Chart";
-import { Amounts, NoDividends, PastUnread, useDividends } from "./Dividends";
+import { AheadUnread, Amounts, NoDividends, PastUnread, useDividends } from "./Dividends";
 import { NoReports, PerShare, useReports } from "./Earnings";
 import { performance, showFinancials, useFinancials, type Read } from "./Financials";
 import { analystAsk, useLastBeside, Views } from "./Forecast";
@@ -72,10 +72,11 @@ function Reported({ item }: { item: string }) {
 
 /** The last dividends a share. */
 function Paid({ item }: { item: string }) {
-  const { rows, pending, error } = useDividends(item);
+  const { rows, pending, error, aheadError } = useDividends(item);
   return (
     <Section title="Dividends" eid="details.dividends" more={rows.length ? { label: "More dividends", tab: "Dividends", item } : undefined}>
       {pending ? <div className="fn-plot-empty" /> : error ? rows.length ? <PastUnread error={error} /> : <Unserved label="Dividends" product="corporate_actions" error={error} /> : rows.length ? <Amounts rows={rows} shown={5} /> : <NoDividends item={item} />}
+      {!pending && !error && aheadError && <AheadUnread error={aheadError} />}
     </Section>
   );
 }

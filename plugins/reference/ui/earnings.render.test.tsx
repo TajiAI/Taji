@@ -134,7 +134,7 @@ test("dividends refused say so; a company that paid none is told as one", () => 
   expect(unserved(none)).toBe(0);
 });
 
-test("a dividend declared ahead leads the table, marked Upcoming, and ends the bars; where those ahead could not be read the past ones stand and the tab says why", () => {
+test("a dividend declared ahead leads the table, marked Upcoming, and ends the bars; where those ahead could not be read the past ones stand and the tab and Details say why", () => {
   const past = { rows: [paid("a", "2026-08-10", "0.26")] };
   const html = shown("Dividends", { [ACTIONS]: past, [AHEAD]: { rows: [paid("n", "2027-02-09", "0.27")] } });
   expect(rowsIn(html).map((row) => row.slice(0, 26))).toEqual(["Feb 9, 2027 Upcoming 0.27 ", "Aug 10, 2026 0.26 USD Sep "]);
@@ -146,6 +146,9 @@ test("a dividend declared ahead leads the table, marked Upcoming, and ends the b
   expect(words(unread)).toContain("Dividends declared ahead could not be read One: 502");
   const none = words(shown("Dividends", { [ACTIONS]: { rows: [] }, [AHEAD]: broke }));
   for (const line of ["No dividends from QLPT in the last five years.", "Dividends declared ahead could not be read One: 502"]) expect(none).toContain(line);
+  const details = draw(<DetailsSections item={ITEM} keyStats={false} shown={new Set(["Dividends"])} />, { [ACTIONS]: past, [AHEAD]: broke });
+  expect(details).toContain("fc-bar");
+  expect(words(details)).toContain("Dividends declared ahead could not be read One: 502");
   // Those already read stay drawn where only a reread of them failed.
   expect(words(shown("Dividends", { [ACTIONS]: past, [AHEAD]: [{ rows: [paid("n", "2027-02-09", "0.27")] }, broke] }))).not.toContain("could not be read");
 });
