@@ -9,9 +9,9 @@ The first setup ran the whole suite on every pull request and took 37 to 60 minu
 ## Decision
 
 - **Targets.** A pull request's suite finishes in 15 minutes or less. A push to `main` finishes about as fast as those peers'. Both are measured once the caches are warm; no measurement is claimed here.
-- **Pull requests** run on Linux and test what the change can break: `.github/scripts/changes.py` picks the crates and their dependents (nextest's `rdeps()`), and every TypeScript test when one could break. This is Zed's pattern. A break the narrowing misses, such as one under the whole workspace's feature unification, surfaces on `main`. A newer push to a pull request cancels its run; no run on `main` is cancelled.
+- **Pull requests** test on Linux what the change can break, and run Windows clippy when they change Rust: `.github/scripts/changes.py` picks the crates and their dependents (nextest's `rdeps()`), and every TypeScript test when one could break. This is Zed's pattern. A break the narrowing misses, such as one under the whole workspace's feature unification, surfaces on `main`. A newer push to a pull request cancels its run; no run on `main` is cancelled.
 - **`main`** runs everything on each commit, with Windows clippy and TypeScript, and is the only writer of the Actions build cache. No later push cancels it, so any commit that passed can be released.
-- **macOS and Windows** are not on pull requests. `platforms.yml` runs them nightly and before a release: macOS in one test job, since GitHub's macOS runners are scarce (on 2026-12-22, 25 of 40 macOS jobs got none), Windows in three shards of one build. A dispatch takes an earlier commit's macOS tests when only the version and `CHANGELOG.md` changed since: they are a release's longest job, and its version commit gives them nothing new to find. A release dispatches `platforms.yml` as three runs, one for each macOS job and one for the rest: GitHub reruns a job only once its run has ended, and on 2026-12-23 a macOS job that got no runner waited 44 to 58 minutes for the others.
+- **macOS and Windows tests** are not on pull requests. `platforms.yml` runs them nightly and before a release: macOS in one test job, since GitHub's macOS runners are scarce (on 2026-12-22, 25 of 40 macOS jobs got none), Windows in three shards of one build. A dispatch takes an earlier commit's macOS tests when only the version and `CHANGELOG.md` changed since: they are a release's longest job, and its version commit gives them nothing new to find. A release dispatches `platforms.yml` as three runs, one for each macOS job and one for the rest: GitHub reruns a job only once its run has ended, and on 2026-12-23 a macOS job that got no runner waited 44 to 58 minutes for the others.
 - **A release reruns no test that `main` and the nightly proved on that commit**, as Codex, uv and VS Code do (Zed, opencode and Deno rerun). `release.yml` requires a green `ci.yml` run and every part of `platforms.yml` green on the same SHA, signs the packages those runs built and gated, and adds what nothing else covers: a launch of each signed installer's kernel.
 - **No timing.** No workflow passes or fails on a speed: a shared runner's timings are noise. They are measured by hand.
 - **Retries.** `retry.yml` reruns a job GitHub gave no runner, never a failed test.
@@ -29,7 +29,7 @@ The first setup ran the whole suite on every pull request and took 37 to 60 minu
 
 ## Consequences
 
-- A pull request can pass and turn `main` red: a break its narrowed run missed shows there, and is fixed or reverted before anything else merges. A macOS or Windows break still shows up only in the nightly or at release.
+- A pull request can pass and turn `main` red: a break its narrowed run missed shows there, and is fixed or reverted before anything else merges. A break only a macOS or Windows test catches still shows up only in the nightly or at release.
 - A merge waits for its own narrowed run alone.
 - A maintainer reads a red nightly as a platform break before a release finds it.
 - A release is blocked until `ci.yml` and every part of `platforms.yml` have passed on its commit, and builds nothing itself.

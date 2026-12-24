@@ -6,7 +6,7 @@ run-name: platforms (${{ inputs.part || 'all' }})
 # Linux, and each OS's package, built once and gated. release.yml signs the packages of runs here that passed on
 # main, and runs no test again.
 # macOS runners are scarce, so a run takes one at a time: the package, then the tests, and those only when due
-# (macos_due.py), so a commit that changes only the version takes one in all. A job that finds none free is rerun once its
+# (macos_due.py), so a commit that changes only the version takes one in all; the nightly takes none while a release runs. A job that finds none free is rerun once its
 # run ends (retry.yml), so a release dispatches three parts, each macOS job a run of its own. On Windows (after Codex's rust-ci-full-nextest-platform.yml) one job builds a
 # nextest archive and three shards run it. The test jobs of an OS share a rust-cache entry, saved by main's runs alone,
 # and a prefix in sccache's bucket.
@@ -24,7 +24,7 @@ on:
         default: all
   workflow_call:
     inputs:
-      # ci.yml's push to main: the Windows clippy and TypeScript legs alone.
+      # ci.yml's: the Windows clippy leg alone, and on main the TypeScript one.
       windows-checks-only:
         type: boolean
         default: false
@@ -52,12 +52,13 @@ env:
   SCCACHE_IDLE_TIMEOUT: "0"
 
 jobs:
-  # A dispatch leaves test-macos out where an earlier pass stands for this commit; the nightly never does.
+  # A dispatch leaves test-macos out where an earlier pass stands for this commit. The nightly never does, for its pass is a
+  # release's proof of every part: it waits here until no release is running, whose macOS jobs would else wait behind its own.
   macos-due:
-    if: ${{ !inputs.windows-checks-only && github.event_name == 'workflow_dispatch' && contains(fromJSON('["all", "macos-tests"]'), inputs.part || 'all') }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "macos-tests"]'), inputs.part || 'all') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    # The tests run when this has no answer.
+    timeout-minutes: 180
+    # The macOS jobs run when this has no answer.
     continue-on-error: true
     outputs:
       due: ${{ steps.due.outputs.due }}
@@ -295,7 +296,8 @@ jobs:
 
   # The macOS package release.yml's mac-sign signs, then its kernel's gates.
   package-macos:
-    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "macos-package"]'), inputs.part || 'all') }}
+    needs: macos-due
+    if: ${{ !cancelled() && !inputs.windows-checks-only && contains(fromJSON('["all", "macos-package"]'), inputs.part || 'all') }}
     runs-on: macos-latest
     environment: *main-cache
     timeout-minutes: 150
@@ -672,7 +674,7 @@ jobs:
       - *sccache-stats
 
   ts-windows:
-    if: ${{ contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
+    if: ${{ github.event_name != 'pull_request' && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: windows-latest
     timeout-minutes: 30
     defaults: *windows-defaults

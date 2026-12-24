@@ -22,7 +22,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked --workspace --test '*live' -- -D warnings  # the vendors' live suites, which no build of every test includes
 ```
 
-A pull request builds nothing for Windows, so a break there reaches `main`. Before you merge a change to a file that holds `cfg(unix)` or `cfg(windows)`, or to a test that starts or stops calling a helper gated so, run Windows' clippy; it works from any system:
+A pull request that changes Rust runs Windows' clippy. To see a break first, run it yourself, from any system, after a change to a file that holds `cfg(unix)` or `cfg(windows)`, or to a test that starts or stops calling a helper gated so:
 
 ```sh
 # cargo-xwin, and clang-cl on PATH: on a Mac, PATH="$(brew --prefix llvm@21)/bin:$PATH"
@@ -102,11 +102,11 @@ It rewrites `engine/crates/taji/tests/fixtures/wire/*.json`, `schema/wire.json`,
 
 ## What CI covers
 
-[`ci.yml`](../../.github/workflows/ci.yml) runs on Linux on every pull request into `main` (what its changed files can break) and on every push to `main` (everything); [`platforms.yml`](../../.github/workflows/platforms.yml) tests macOS and Windows and builds the packages nightly, and runs Windows clippy and TypeScript on every push to `main`. [How Taji is built, tested and released](ci.md) holds the triggers, the narrowing, the test rules, the caches and the release; this table says which job runs which check.
+[`ci.yml`](../../.github/workflows/ci.yml) runs on Linux on every pull request into `main` (what its changed files can break) and on every push to `main` (everything); [`platforms.yml`](../../.github/workflows/platforms.yml) tests macOS and Windows and builds the packages nightly, and runs Windows clippy on every pull request that changes Rust, and that and TypeScript on every push to `main`. [How Taji is built, tested and released](ci.md) holds the triggers, the narrowing, the test rules, the caches and the release; this table says which job runs which check.
 
 | Check | CI | You |
 |---|---|---|
-| `cargo fmt --check`, `cargo clippy -D warnings` | `lint` (when a `.rs`, `.toml` or `.lock` file changed), the root workspace, `substrate/` and the out-of-tree `substrate/taji-sdk`, `plugins/outsider` and `plugins/keyed`; `platforms` also runs clippy on macOS and Windows x64, for their own code | [Format and lint](#format-and-lint) |
+| `cargo fmt --check`, `cargo clippy -D warnings` | `lint` (when a `.rs`, `.toml` or `.lock` file changed), the root workspace, `substrate/` and the out-of-tree `substrate/taji-sdk`, `plugins/outsider` and `plugins/keyed`; `platforms` also runs clippy on Windows x64, with any Rust, and on macOS, for their own code | [Format and lint](#format-and-lint) |
 | `cargo nextest run --workspace` and `cargo test --doc` | `test-linux`, the root workspace in five jobs, each building some of its crates and running a slice of their tests, stage `unit`, then `heavy` (a narrowed pull request: its packages alone), the Python tests in a second pass, then their doc tests and a release build's own tests of a written plugin's hosts and of a sidecar's start (when a `.rs`, `.toml` or `.lock` file changed); `test-extras`, `substrate/` and `substrate/taji-sdk`; `platforms`, the root workspace on macOS and, as a nextest archive in three shards, on Windows, `unit` then `heavy`, and `substrate/`'s nextest and doc tests | the kernel row, wire, schema and docs tests included |
 | `cargo nextest run --workspace` (minus `taji-host`'s sandbox, Python and Bun suites), `make test`, `make type-check`, a clean tree on Windows x64; `taji-host`'s sandbox, supervise, sidecar and child suites, its Bun suite's refusals, its tests that lay from PyPI, and its lib's `registry::`, `npm::` and pane build on Windows arm64 | `platforms` | those rows, on Windows |
 | `taji-host`'s tests that lay from PyPI and npm (the `heavy_bun` binary's ignored tests, the `python` binary's `network::`) | `test-linux`'s step `registry`, outside `offline`; `sandbox-windows`, from PyPI alone | the written-plugin row |
