@@ -23,6 +23,8 @@ pub mod indicators;
 pub mod install;
 pub mod instance;
 pub mod kernel;
+#[cfg(test)]
+mod made;
 pub mod native;
 pub mod opener;
 pub mod path_bands;

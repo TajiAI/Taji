@@ -2283,6 +2283,40 @@ mod tests {
         );
     }
 
+    fn made_view(dir: &Path) -> Value {
+        let text = std::fs::read_to_string(dir.join("view.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn every_releases_view_opens() {
+        let kind = PaneKindRecord::Plugin(VIEW.into());
+        for (release, dir) in crate::made::releases() {
+            let view = made_view(&dir);
+            assert_eq!(unread(&kind, &view), None, "made/{release}/view.json");
+            assert_eq!(
+                answerable(VIEW, &view, &Value::Null),
+                Ok(()),
+                "made/{release}/view.json"
+            );
+        }
+    }
+
+    /// A part `next/` leaves out is one no later release is held to.
+    #[test]
+    fn the_next_view_uses_every_part() {
+        let (_, dir) = (crate::made::releases().into_iter())
+            .find(|(release, _)| release == "next")
+            .unwrap();
+        let view = serde_json::to_value(view_of(&made_view(&dir)).unwrap()).unwrap();
+        let schema = schemars::schema_for!(ViewProps).to_value();
+        assert_eq!(
+            crate::made::unused(&schema, &view),
+            Vec::<String>::new(),
+            "add each to made/next/view.json"
+        );
+    }
+
     /// Its parts, which this Taji has no name for, are not what is said of it.
     #[test]
     fn a_view_of_a_later_version_is_unread_and_says_which() {
