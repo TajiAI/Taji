@@ -337,59 +337,44 @@ const CLOCK_24: [&str; 24] = [
 ];
 
 /// SPY under `Default`: 09:30 to 15:30, and 09:30 and 13:30, the last bar of
-/// each cut short by the close but started on the grid.
+/// each cut short by the close but started on the grid. ES under the default
+/// template: Globex opens at 18:00 ET and halts 17:00. SPY under `USEQ24Hour`
+/// (04:00-20:00 ET, no overnight): clock hours 04:00 to 19:00 with no 09:30
+/// break, and 04:00, 08:00, 12:00, 16:00.
 #[tokio::test]
 #[ignore = "TradeStation key, secret and refresh token"]
-async fn equity_regular_1h_4h() {
-    if common::unkeyed("live", "equity_regular_1h_4h", &[]) {
+async fn hour_bars_start_on_tajis_grid_1h_4h() {
+    if common::unkeyed("live", "hour_bars_start_on_tajis_grid_1h_4h", &[]) {
         return;
     }
-    hour_starts(
-        ("equity", "equity:SPY"),
-        taji_brokerage::EquitySession::Regular,
-        (
-            &[
-                "09:30", "10:30", "11:30", "12:30", "13:30", "14:30", "15:30",
-            ],
-            &["09:30", "13:30"],
-        ),
-    )
-    .await;
-}
-
-/// ES under the default template: Globex opens at 18:00 ET and halts 17:00.
-#[tokio::test]
-#[ignore = "TradeStation key, secret and refresh token"]
-async fn future_1h_4h() {
-    if common::unkeyed("live", "future_1h_4h", &[]) {
-        return;
-    }
+    use taji_brokerage::EquitySession;
     let halted: Vec<&str> = CLOCK_24.into_iter().filter(|h| *h != "17:00").collect();
-    hour_starts(
-        ("future", "future:ESZ26"),
-        taji_brokerage::EquitySession::Regular,
+    let regular = [
+        "09:30", "10:30", "11:30", "12:30", "13:30", "14:30", "15:30",
+    ];
+    let rows: [(_, _, (&[&str], &[&str])); 3] = [
         (
-            &halted,
-            &["02:00", "06:00", "10:00", "14:00", "18:00", "22:00"],
+            ("equity", "equity:SPY"),
+            EquitySession::Regular,
+            (&regular, &["09:30", "13:30"]),
         ),
-    )
-    .await;
-}
-
-/// SPY under `USEQ24Hour` (04:00-20:00 ET, no overnight): clock hours 04:00
-/// to 19:00 with no 09:30 break, and 04:00, 08:00, 12:00, 16:00.
-#[tokio::test]
-#[ignore = "TradeStation key, secret and refresh token"]
-async fn equity_extended_1h_4h() {
-    if common::unkeyed("live", "equity_extended_1h_4h", &[]) {
-        return;
+        (
+            ("future", "future:ESZ26"),
+            EquitySession::Regular,
+            (
+                &halted,
+                &["02:00", "06:00", "10:00", "14:00", "18:00", "22:00"],
+            ),
+        ),
+        (
+            ("equity", "equity:SPY"),
+            EquitySession::Extended,
+            (&CLOCK_24[4..20], &["04:00", "08:00", "12:00", "16:00"]),
+        ),
+    ];
+    for (item, session, starts) in rows {
+        hour_starts(item, session, starts).await;
     }
-    hour_starts(
-        ("equity", "equity:SPY"),
-        taji_brokerage::EquitySession::Extended,
-        (&CLOCK_24[4..20], &["04:00", "08:00", "12:00", "16:00"]),
-    )
-    .await;
 }
 
 /// `USEQ24Hour` carries no overnight bar, so the 24-hour session's hours fold

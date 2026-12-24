@@ -2536,57 +2536,58 @@ mod tests {
         broker.cancel_order("", "112345").await.unwrap();
     }
 
+    /// The whole call ends at its budget, not the POST alone: the last place's
+    /// contract lookup, ahead of its POST, never answers.
     #[tokio::test]
-    async fn a_place_and_a_cancel_the_venue_never_answers_end_at_the_call_budget() {
+    async fn a_write_the_venue_never_answers_ends_at_the_call_budget() {
+        let never = || ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60));
+        let budget = std::time::Duration::from_millis(200);
         let server = MockServer::start().await;
         for at in ["/v1/order/placeorder", "/v1/order/cancelorder"] {
             Mock::given(method("POST"))
                 .and(path(at))
-                .respond_with(
-                    ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60)),
-                )
+                .respond_with(never())
                 .mount(&server)
                 .await;
         }
         let mut broker = broker_on(&server).await;
-        broker.call_budget = std::time::Duration::from_millis(200);
+        broker.call_budget = budget;
         let placed = broker
             .place_order("", &intent(Exec::Market, Tif::Day))
             .await
             .unwrap_err();
         let cancelled = broker.cancel_order("", "112345").await.unwrap_err();
-        for (err, what) in [(placed, "place_order"), (cancelled, "cancel_order")] {
-            assert!(
-                matches!(&err, BrokerageError::AckedUnconfirmed(why) if why.contains(&format!("{what} did not finish"))),
-                "{err:?}"
-            );
-        }
-    }
 
-    /// The contract lookup ahead of the POST never answers: the whole place, not the POST
-    /// alone, ends at the call's budget.
-    #[tokio::test]
-    async fn a_place_whose_contract_lookup_never_answers_ends_at_the_call_budget() {
-        let server = MockServer::start().await;
+        let unlisted = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/v1/contract/find"))
-            .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60)))
-            .mount(&server)
+            .respond_with(never())
+            .mount(&unlisted)
             .await;
         let mut broker = TradovateBroker::new(
-            session_on(&server, "t1").await,
+            session_on(&unlisted, "t1").await,
             account(),
             "tradovate_paper_0000".into(),
         );
-        broker.call_budget = std::time::Duration::from_millis(200);
-        let err = broker
+        broker.call_budget = budget;
+        let unlooked = broker
             .place_order("", &intent(Exec::Market, Tif::Day))
             .await
             .unwrap_err();
-        assert!(
-            matches!(&err, BrokerageError::AckedUnconfirmed(why) if why.contains("place_order did not finish")),
-            "{err:?}"
-        );
+        for (case, err, said) in [
+            ("a place", placed, "place_order did not finish"),
+            ("a cancel", cancelled, "cancel_order did not finish"),
+            (
+                "a place at its contract lookup",
+                unlooked,
+                "place_order did not finish",
+            ),
+        ] {
+            assert!(
+                matches!(&err, BrokerageError::AckedUnconfirmed(why) if why.contains(said)),
+                "{case}: {err:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -2613,57 +2614,93 @@ mod tests {
         assert!(format!("{err:?}").contains("307"), "{err:?}");
     }
 
+    /// A place's 2xx is a refusal, in the venue's words, only when it names no
+    /// order and says the venue declined it; after any other the venue may
+    /// hold the order.
     #[tokio::test]
-    async fn a_refused_placement_and_cancel_are_the_venues_words() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/order/placeorder"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "failureReason": "SessionClosed", "failureText": "Session is closed",
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/v1/order/cancelorder"))
-            .respond_with(ResponseTemplate::new(400).set_body_string("no such order"))
-            .mount(&server)
-            .await;
-        let broker = broker_on(&server).await;
-        let err = broker
-            .place_order("", &intent(Exec::Market, Tif::Day))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&err, BrokerageError::OrderRejected(m) if m == "Session is closed"),
-            "{err:?}"
-        );
-        let err = broker.cancel_order("", "1").await.unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::Refused { status: 400, .. }),
-            "{err:?}"
-        );
-    }
-
-    /// A 2xx naming no order and no failure is no refusal: the venue may hold it.
-    #[tokio::test]
-    async fn a_success_naming_no_order_is_unconfirmed() {
-        for answer in [json!({"failureReason": "Success"}), json!({})] {
+    async fn a_place_is_refused_only_by_an_answer_declining_it_and_naming_no_order() {
+        let market = || intent(Exec::Market, Tif::Day);
+        for (at, placed, answer, refusal) in [
+            (
+                "/v1/order/placeorder",
+                market(),
+                json!({"failureReason": "Success"}),
+                None,
+            ),
+            ("/v1/order/placeorder", market(), json!({}), None),
+            (
+                "/v1/order/placeorder",
+                market(),
+                json!({"failureReason": "InvalidContract", "orderId": 112345}),
+                None,
+            ),
+            (
+                "/v1/order/placeorder",
+                market(),
+                json!({"failureReason": "RiskCheckTimeout"}),
+                None,
+            ),
+            (
+                "/v1/order/placeorder",
+                market(),
+                json!({"failureReason": "ExecutionProviderUnavailable"}),
+                None,
+            ),
+            (
+                "/v1/order/placeorder",
+                market(),
+                json!({"failureReason": "OtherExecutionRelated"}),
+                None,
+            ),
+            (
+                "/v1/order/placeorder",
+                market(),
+                json!({"failureReason": "UnknownReason"}),
+                None,
+            ),
+            (
+                "/v1/order/placeorder",
+                market(),
+                json!({"failureReason": "AnotherCommandPending", "orderId": 112345}),
+                None,
+            ),
+            (
+                "/v1/order/placeorder",
+                market(),
+                json!({"failureReason": "AccountClosed"}),
+                Some("AccountClosed"),
+            ),
+            (
+                "/v1/order/placeorder",
+                market(),
+                json!({"failureReason": "SessionClosed", "failureText": "Session is closed"}),
+                Some("Session is closed"),
+            ),
+            (
+                "/v1/order/placeoso",
+                bracket(Exec::Market),
+                json!({"failureReason": "InvalidPrice", "failureText": "Invalid price"}),
+                Some("Invalid price"),
+            ),
+        ] {
             let server = MockServer::start().await;
             Mock::given(method("POST"))
-                .and(path("/v1/order/placeorder"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+                .and(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&answer))
                 .expect(1)
                 .mount(&server)
                 .await;
             let err = broker_on(&server)
                 .await
-                .place_order("", &intent(Exec::Market, Tif::Day))
+                .place_order("", &placed)
                 .await
                 .unwrap_err();
-            assert!(
-                matches!(err, BrokerageError::AckedUnconfirmed(_)),
-                "{err:?}"
-            );
+            let refused = match &err {
+                BrokerageError::OrderRejected(words) => Some(words.as_str()),
+                BrokerageError::AckedUnconfirmed(_) => None,
+                _ => panic!("{at} {answer}: {err:?}"),
+            };
+            assert_eq!(refused, refusal, "{at} {answer}: {err:?}");
         }
     }
 
@@ -2699,33 +2736,37 @@ mod tests {
     }
 
     /// A `p-ticket` write was not handled: the caller waits `p-time`.
-    fn assert_rate_limited(err: &BrokerageError) {
-        assert!(
-            matches!(
-                err,
-                BrokerageError::RateLimited {
-                    retry_after_ms: 12_000
-                }
-            ),
-            "{err:?}"
-        );
-    }
-
     #[tokio::test]
-    async fn a_penalised_place_is_rate_limited_and_not_resent() {
-        let server = MockServer::start().await;
-        let broker = ticketed_broker(&server).await;
-        let err = broker
-            .place_order("", &intent(Exec::Market, Tif::Day))
-            .await
-            .unwrap_err();
-        assert_rate_limited(&err);
-        let posts = server.received_requests().await.unwrap();
-        let places = posts
-            .iter()
-            .filter(|r| r.url.path() == "/v1/order/placeorder")
-            .count();
-        assert_eq!(places, 1);
+    async fn a_penalised_write_is_rate_limited_and_not_resent() {
+        let up = ReplaceRequest::new(None, Some(px(2_100_025)), None).unwrap();
+        for write in [
+            "/v1/order/placeorder",
+            "/v1/order/cancelorder",
+            "/v1/order/modifyorder",
+        ] {
+            let server = MockServer::start().await;
+            let broker = ticketed_broker(&server).await;
+            let err = match write {
+                "/v1/order/placeorder" => broker
+                    .place_order("", &intent(Exec::Market, Tif::Day))
+                    .await
+                    .unwrap_err(),
+                "/v1/order/cancelorder" => broker.cancel_order("", "112345").await.unwrap_err(),
+                _ => broker.replace_order("", "112345", &up).await.unwrap_err(),
+            };
+            assert!(
+                matches!(
+                    err,
+                    BrokerageError::RateLimited {
+                        retry_after_ms: 12_000
+                    }
+                ),
+                "{write}: {err:?}"
+            );
+            let posts = server.received_requests().await.unwrap();
+            let sent = posts.iter().filter(|r| r.url.path() == write).count();
+            assert_eq!(sent, 1, "{write}");
+        }
     }
 
     /// The venue says nothing on whether a place it answered 429 was
@@ -2756,68 +2797,6 @@ mod tests {
             matches!(&again, BrokerageError::RateLimited { .. }),
             "{again:?}"
         );
-    }
-
-    /// A 2xx `failureReason` other than `Success` is a refusal only when it
-    /// names no order and says the venue declined it; the rest may stand.
-    #[tokio::test]
-    async fn a_failure_naming_an_order_or_saying_nothing_is_unconfirmed() {
-        let undecided = [
-            json!({"failureReason": "InvalidContract", "orderId": 112345}),
-            json!({"failureReason": "RiskCheckTimeout"}),
-            json!({"failureReason": "ExecutionProviderUnavailable"}),
-            json!({"failureReason": "OtherExecutionRelated"}),
-            json!({"failureReason": "UnknownReason"}),
-            json!({"failureReason": "AnotherCommandPending", "orderId": 112345}),
-        ];
-        for (answer, rejected) in undecided
-            .into_iter()
-            .map(|a| (a, false))
-            .chain([(json!({"failureReason": "AccountClosed"}), true)])
-        {
-            let server = MockServer::start().await;
-            Mock::given(method("POST"))
-                .and(path("/v1/order/placeorder"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(&answer))
-                .expect(1)
-                .mount(&server)
-                .await;
-            let err = broker_on(&server)
-                .await
-                .place_order("", &intent(Exec::Market, Tif::Day))
-                .await
-                .unwrap_err();
-            if rejected {
-                assert!(
-                    matches!(err, BrokerageError::OrderRejected(_)),
-                    "{answer}: {err:?}"
-                );
-            } else {
-                assert!(
-                    matches!(err, BrokerageError::AckedUnconfirmed(_)),
-                    "{answer}: {err:?}"
-                );
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn a_penalised_cancel_is_rate_limited() {
-        let server = MockServer::start().await;
-        let broker = ticketed_broker(&server).await;
-        assert_rate_limited(&broker.cancel_order("", "112345").await.unwrap_err());
-    }
-
-    #[tokio::test]
-    async fn a_penalised_modify_is_rate_limited() {
-        let server = MockServer::start().await;
-        let broker = ticketed_broker(&server).await;
-        let entry = ReplaceRequest::new(None, Some(px(2_100_025)), None).unwrap();
-        let err = broker
-            .replace_order("", "112345", &entry)
-            .await
-            .unwrap_err();
-        assert_rate_limited(&err);
     }
 
     #[tokio::test]
@@ -3109,8 +3088,14 @@ mod tests {
         }
     }
 
+    async fn margin_on(server: &MockServer) -> Result<Option<Margin>, BrokerageError> {
+        let reads = TradovateReads::new(session_on(server, "t1").await, 41);
+        reads.margin("DEMO0000000").await
+    }
+
+    /// The newest snapshot, the risk status and the auto-liquidation limits.
     #[tokio::test]
-    async fn margin_reads_the_newest_snapshot_the_risk_status_and_the_auto_liq() {
+    async fn margin_reads_its_three_lists_an_empty_one_as_none_and_a_failed_one_as_an_error() {
         let server = MockServer::start().await;
         let snapshot = |id: i64, at: &str, initial: f64| {
             json!({
@@ -3136,8 +3121,7 @@ mod tests {
             }]),
         )
         .await;
-        let reads = TradovateReads::new(session_on(&server, "t1").await, 41);
-        let margin = reads.margin("DEMO0000000").await.unwrap().unwrap();
+        let margin = margin_on(&server).await.unwrap().unwrap();
         assert_eq!(
             margin,
             Margin {
@@ -3173,17 +3157,12 @@ mod tests {
             json!([]),
         )
         .await;
-        let reads = TradovateReads::new(session_on(&server, "t1").await, 41);
-        let margin = reads.margin("DEMO0000000").await.unwrap().unwrap();
+        let margin = margin_on(&server).await.unwrap().unwrap();
         assert_eq!(margin.liquidation_only, Some(true));
-    }
 
-    #[tokio::test]
-    async fn empty_margin_lists_leave_their_fields_none() {
-        let server = MockServer::start().await;
-        margin_lists(&server, json!([]), json!([]), json!([])).await;
-        let reads = TradovateReads::new(session_on(&server, "t1").await, 41);
-        let margin = reads.margin("DEMO0000000").await.unwrap().unwrap();
+        let empty = MockServer::start().await;
+        margin_lists(&empty, json!([]), json!([]), json!([])).await;
+        let margin = margin_on(&empty).await.unwrap().unwrap();
         assert_eq!(
             (
                 margin.initial,
@@ -3193,20 +3172,17 @@ mod tests {
             ),
             (None, None, None, None)
         );
-    }
 
-    #[tokio::test]
-    async fn a_failed_margin_read_is_an_error() {
-        let server = MockServer::start().await;
-        margin_lists(&server, json!([]), json!([]), json!([])).await;
+        let failing = MockServer::start().await;
+        margin_lists(&failing, json!([]), json!([]), json!([])).await;
         Mock::given(method("GET"))
             .and(path("/v1/accountRiskStatus/deps"))
             .respond_with(ResponseTemplate::new(500))
             .with_priority(1)
-            .mount(&server)
+            .mount(&failing)
             .await;
-        let reads = TradovateReads::new(session_on(&server, "t1").await, 41);
-        assert!(reads.margin("DEMO0000000").await.is_err());
+        let failed = margin_on(&failing).await;
+        assert!(failed.is_err(), "{failed:?}");
     }
 
     fn kind(kind: OrderKind) -> OrderIntent {
@@ -3611,48 +3587,15 @@ mod tests {
         let states: Vec<_> = group.legs.iter().map(|l| l.state.as_deref()).collect();
         assert_eq!(states, [None, Some("working"), Some("rejected")]);
         assert_eq!(group.legs[0].executions[0].price, px(2_100_000));
-    }
-
-    /// A listed stop-limit member states its limit beside its stop `price`.
-    #[tokio::test]
-    async fn a_listed_stop_limit_member_states_its_limit() {
-        let server = MockServer::start().await;
-        let client = "0192f1c0-0000-7000-8000-000000000001";
-        let sell = |id, status| {
-            let mut row = listed(id, status);
-            row["action"] = json!("Sell");
-            row
-        };
-        lists_on(
-            &server,
-            json!([
-                listed(112345, "Filled"),
-                sell(212345, "Working"),
-                sell(312345, "Working"),
-            ]),
-            json!([
-                version(1, 112345, "Market", None, None),
-                version(2, 212345, "Limit", Some(21100.0), None),
-                version(3, 312345, "StopLimit", Some(20890.0), Some(20900.0)),
-            ]),
-            json!([fill(100, 112345, "2026-09-30T14:00:01Z", 21000.0)]),
-            json!([
-                command(1, 112345, "New", client),
-                command(2, 212345, "New", &format!("{client}:tp")),
-                command(3, 312345, "New", &format!("{client}:sl")),
-            ]),
-        )
-        .await;
-        let broker = broker_on(&server).await;
-        let group = broker.order_status("", "112345").await.unwrap();
-        let at: Vec<_> = group.legs.iter().map(|l| (l.price, l.limit)).collect();
+        let rests: Vec<_> = group.legs.iter().map(|l| (l.price, l.limit)).collect();
         assert_eq!(
-            at,
+            rests,
             [
-                (None, None),
+                (Some(px(2_100_000)), None),
                 (Some(px(2_110_000)), None),
                 (Some(px(2_090_000)), Some(px(2_089_000))),
-            ]
+            ],
+            "a stop-limit member states its limit beside its stop"
         );
     }
 
@@ -3715,7 +3658,11 @@ mod tests {
             (entry.role, entry.order_id.as_deref(), entry.tranche),
             (Some(LegRole::Entry), None, None)
         );
-        assert_eq!(entry.price, None, "a market entry rests at no price");
+        assert_eq!(
+            (entry.price, entry.limit),
+            (None, None),
+            "a market entry rests at no price"
+        );
         assert_eq!(entry.executions.len(), 1);
         assert_eq!(
             (take.role, take.order_id.as_deref(), take.state.as_deref()),
@@ -3815,25 +3762,6 @@ mod tests {
             ]
         );
         assert!(working("Working"), "a working member keeps the group open");
-    }
-
-    #[tokio::test]
-    async fn a_refused_group_is_the_venues_words() {
-        let server = MockServer::start().await;
-        osoed(
-            &server,
-            json!({"failureReason": "InvalidPrice", "failureText": "Invalid price"}),
-        )
-        .await;
-        let broker = broker_on(&server).await;
-        let err = broker
-            .place_order("", &bracket(Exec::Market))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&err, BrokerageError::OrderRejected(m) if m == "Invalid price"),
-            "{err:?}"
-        );
     }
 
     #[tokio::test]
@@ -4233,36 +4161,42 @@ mod tests {
         );
     }
 
+    /// The venue's timeout and its own fault do not say the strategy never
+    /// started; any other error text refuses it. One off the tick is no start:
+    /// the one start each server expects is `on`'s.
     #[tokio::test]
-    async fn a_multibracket_off_the_tick_is_unsent_and_an_error_text_is_refused() {
-        let server = MockServer::start().await;
-        strategy_reads(&server).await;
-        Mock::given(method("POST"))
-            .and(path("/v1/orderStrategy/startorderstrategy"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({"errorText": "Invalid params"})),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        let broker = broker_on(&server).await;
+    async fn a_multibracket_off_the_tick_is_unsent_and_an_error_text_is_refused_or_undecided() {
         let off = multibracket(Side::Buy, &[(2_101_010, 2_099_000), (2_102_000, 2_099_000)]);
-        let err = broker.place_order("", &off).await.unwrap_err();
-        assert!(
-            matches!(&err, BrokerageError::Unsupported(m) if m.contains("off the 0.25 tick")),
-            "{err:?}"
-        );
-        let err = broker
-            .place_order(
-                "",
-                &multibracket(Side::Buy, &[(2_101_000, 2_099_000), (2_102_000, 2_099_000)]),
-            )
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&err, BrokerageError::OrderRejected(m) if m == "Invalid params"),
-            "{err:?}"
-        );
+        let on = multibracket(Side::Buy, &[(2_101_000, 2_099_000), (2_102_000, 2_099_000)]);
+        for (text, refusal) in [
+            ("Invalid params", Some("Invalid params")),
+            ("Request Timeout, error id: 7f3a", None),
+            ("Internal Server Error, error id: 7f3a", None),
+        ] {
+            let server = MockServer::start().await;
+            strategy_reads(&server).await;
+            Mock::given(method("POST"))
+                .and(path("/v1/orderStrategy/startorderstrategy"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({ "errorText": text })),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let broker = broker_on(&server).await;
+            let err = broker.place_order("", &off).await.unwrap_err();
+            assert!(
+                matches!(&err, BrokerageError::Unsupported(m) if m.contains("off the 0.25 tick")),
+                "{text}: {err:?}"
+            );
+            let err = broker.place_order("", &on).await.unwrap_err();
+            let refused = match &err {
+                BrokerageError::OrderRejected(words) => Some(words.as_str()),
+                BrokerageError::AckedUnconfirmed(_) => None,
+                _ => panic!("{text}: {err:?}"),
+            };
+            assert_eq!(refused, refusal, "{text}: {err:?}");
+        }
     }
 
     #[tokio::test]
@@ -5096,44 +5030,19 @@ mod tests {
             .await
     }
 
-    /// The venue's timeout and its own fault do not say the strategy never started.
-    #[tokio::test]
-    async fn a_strategy_start_the_venue_timed_out_is_unconfirmed() {
-        for text in [
-            "Request Timeout, error id: 7f3a",
-            "Internal Server Error, error id: 7f3a",
-        ] {
-            let server = MockServer::start().await;
-            strategy_reads(&server).await;
-            Mock::given(method("POST"))
-                .and(path("/v1/orderStrategy/startorderstrategy"))
-                .respond_with(
-                    ResponseTemplate::new(200).set_body_json(json!({ "errorText": text })),
-                )
-                .mount(&server)
-                .await;
-            let two = multibracket(Side::Buy, &[(2_101_000, 2_099_000), (2_102_000, 2_099_000)]);
-            let err = broker_on(&server)
-                .await
-                .place_order("", &two)
-                .await
-                .unwrap_err();
-            assert!(
-                matches!(err, BrokerageError::AckedUnconfirmed(_)),
-                "{text}: {err:?}"
-            );
-        }
-    }
-
     /// A fill the exchange took back is no execution, and the leg then states
-    /// what stands, which is how the core lowers one it already booked.
+    /// what stands, which is how the core lowers one it already booked. The
+    /// venue does not say what `Completed` means: short of its quantity it is
+    /// polled on, its fills booked, and full it is filled.
     #[tokio::test]
-    async fn a_busted_fill_is_not_booked() {
+    async fn an_order_books_the_fills_that_stand_under_the_state_its_fills_reach() {
+        let first = "2026-09-30T14:00:01Z";
         let kept = fill(101, 112345, "2026-09-30T14:00:02Z", 21000.0);
-        let mut busted = fill(100, 112345, "2026-09-30T14:00:01Z", 21000.0);
+        let mut busted = fill(100, 112345, first, 21000.0);
         busted["active"] = json!(false);
-        for (status, fills, booked, filled, state) in [
+        for (case, status, fills, booked, filled, state) in [
             (
+                "one busted, one kept",
                 "Working",
                 json!([busted, kept]),
                 1,
@@ -5141,14 +5050,23 @@ mod tests {
                 "partially_filled",
             ),
             (
+                "one busted",
                 "Working",
                 json!([busted]),
                 0,
                 Some(Decimal::ZERO),
                 "working",
             ),
-            ("Working", json!([kept]), 1, None, "partially_filled"),
             (
+                "one kept",
+                "Working",
+                json!([kept]),
+                1,
+                None,
+                "partially_filled",
+            ),
+            (
+                "one busted, two kept",
                 "Filled",
                 json!([
                     busted,
@@ -5159,12 +5077,39 @@ mod tests {
                 Some(Decimal::TWO),
                 "filled",
             ),
-            // Two were filled, one was taken back: the order is over all the same.
             (
+                "its last fill taken back: over all the same",
                 "Filled",
                 json!([busted, kept]),
                 1,
                 Some(Decimal::ONE),
+                "filled",
+            ),
+            (
+                "completed on no fill",
+                "Completed",
+                json!([]),
+                0,
+                None,
+                "unknown",
+            ),
+            (
+                "completed short",
+                "Completed",
+                json!([fill(100, 112345, first, 21000.0)]),
+                1,
+                None,
+                "unknown",
+            ),
+            (
+                "completed in full",
+                "Completed",
+                json!([
+                    fill(100, 112345, first, 21000.0),
+                    fill(101, 112345, first, 21000.0)
+                ]),
+                2,
+                None,
                 "filled",
             ),
         ] {
@@ -5172,7 +5117,8 @@ mod tests {
             let leg = &got[0].legs[0];
             assert_eq!(
                 (leg.executions.len(), leg.filled, got[0].state.as_str()),
-                (booked, filled, state)
+                (booked, filled, state),
+                "{case}"
             );
         }
     }
@@ -5332,16 +5278,17 @@ mod tests {
         );
     }
 
-    /// A side the venue did not state is no buy, on an order or a strategy.
+    /// A side the venue did not state is no buy, on an order or a strategy, and
+    /// a fill missing its price, quantity or time is never left out.
     #[tokio::test]
-    async fn an_order_or_strategy_naming_no_side_is_an_error() {
+    async fn an_order_strategy_or_fill_missing_what_it_must_state_is_an_error_naming_it() {
         for action in [Value::Null, json!("Hold")] {
             let mut row = listed(112345, "Working");
             row["action"] = action.clone();
             let read = one_order(row, json!([])).await;
             assert!(
                 matches!(&read, Err(BrokerageError::Provider(why)) if why.contains("action")),
-                "{action}: {read:?}"
+                "an order's {action}: {read:?}"
             );
 
             let server = MockServer::start().await;
@@ -5360,14 +5307,10 @@ mod tests {
                 .await;
             assert!(
                 matches!(&read, Err(BrokerageError::Provider(why)) if why.contains("action")),
-                "{action}: {read:?}"
+                "a strategy's {action}: {read:?}"
             );
         }
-    }
 
-    /// A fill missing its price, quantity or time is an error, never left out.
-    #[tokio::test]
-    async fn a_fill_that_cannot_be_read_is_an_error() {
         let at = "2026-09-30T14:00:01Z";
         for field in ["price", "qty", "timestamp"] {
             let mut torn = fill(101, 112345, at, 21000.0);
@@ -5379,33 +5322,15 @@ mod tests {
             .await;
             assert!(
                 matches!(&read, Err(BrokerageError::Provider(why)) if why.contains(field)),
-                "{field}: {read:?}"
+                "a fill's {field}: {read:?}"
             );
         }
     }
 
-    /// The venue does not say what `Completed` means: short of its quantity
-    /// it is polled on, its fills booked, and full it is filled.
+    /// A 408 says neither that the venue took a write nor that it did not; a
+    /// 400 is its refusal.
     #[tokio::test]
-    async fn a_completed_order_short_of_its_quantity_is_not_canceled() {
-        let at = "2026-09-30T14:00:01Z";
-        for (fills, state) in [(0, "unknown"), (1, "unknown"), (2, "filled")] {
-            let listed_fills: Vec<Value> = (0..fills)
-                .map(|i| fill(100 + i, 112345, at, 21000.0))
-                .collect();
-            let orders = one_order(listed(112345, "Completed"), json!(listed_fills))
-                .await
-                .unwrap();
-            assert_eq!(
-                (orders[0].state.as_str(), orders[0].legs[0].executions.len()),
-                (state, listed_fills.len())
-            );
-        }
-    }
-
-    /// A 408 says neither that the venue took a write nor that it did not.
-    #[tokio::test]
-    async fn a_408_on_a_write_is_unconfirmed() {
+    async fn a_408_on_a_write_is_unconfirmed_and_a_400_is_a_refusal() {
         let server = MockServer::start().await;
         for at in ["placeorder", "cancelorder", "modifyorder"] {
             Mock::given(method("POST"))
@@ -5439,12 +5364,25 @@ mod tests {
         let cancelled = broker.cancel_order("", "112345").await.unwrap_err();
         let up = ReplaceRequest::new(None, Some(px(2_100_025)), None).unwrap();
         let moved = broker.replace_order("", "112345", &up).await.unwrap_err();
-        for err in [placed, cancelled, moved] {
+        for (write, err) in [("place", placed), ("cancel", cancelled), ("modify", moved)] {
             assert!(
                 matches!(err, BrokerageError::AckedUnconfirmed(_)),
-                "{err:?}"
+                "{write}: {err:?}"
             );
         }
+
+        let refusing = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/order/cancelorder"))
+            .respond_with(ResponseTemplate::new(400).set_body_string("no such order"))
+            .mount(&refusing)
+            .await;
+        let broker = broker_on(&refusing).await;
+        let err = broker.cancel_order("", "1").await.unwrap_err();
+        assert!(
+            matches!(err, BrokerageError::Refused { status: 400, .. }),
+            "{err:?}"
+        );
     }
 
     /// Exits must rest, which IOC and FOK never do: nothing is sent.
