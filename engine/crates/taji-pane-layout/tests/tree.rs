@@ -236,7 +236,7 @@ fn kinds(pane: PaneId) -> (u8, u8) {
 fn a_split_is_refused_beside_an_unknown_pane_or_with_a_half_under_its_panes_least() {
     let tree = three();
     let thin = resize(&tree, 10, 5, any_least).unwrap();
-    let low = resize(&tree, 11, 5, any_least).unwrap();
+    let low = resize(&tree, 11, 19, any_least).unwrap();
     let any: fn(PaneId) -> (u8, u8) = any_least;
     let by_kind: fn(PaneId) -> (u8, u8) = kinds;
     let no_room = Err(TreeError::NoRoom);
@@ -269,9 +269,9 @@ fn a_split_is_refused_beside_an_unknown_pane_or_with_a_half_under_its_panes_leas
             &Ok(()),
         ),
         (
-            "9 needs 6 lines down, stack 2 spans 5",
+            "9 needs 6 lines down, stack 3 spans 5",
             &low,
-            2,
+            3,
             Position::Right,
             by_kind,
             &no_room,

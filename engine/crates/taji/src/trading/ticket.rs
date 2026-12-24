@@ -2374,6 +2374,10 @@ pub(crate) mod tests {
         let v = built_at(&draft, size, None, Some(Decimal::ONE));
         assert_eq!(v["send"], "Send — 1.239 BTC LIMIT");
         assert_eq!(stat(&v, "Quantity")["value"], "1.239");
+        assert_eq!(
+            stat(&v, "Cost"),
+            json!({"label": "Cost", "value": "$61,950.00", "basis": "1.239 BTC × 50,000.00"})
+        );
 
         let mut draft = Draft::human(
             "crypto:DOGE/USD".parse().unwrap(),
@@ -3790,6 +3794,10 @@ pub(crate) mod tests {
                 .collect()
         };
         assert_eq!(disabled(&v["controls"]["session"]), ["EXTENDED", "24H"]);
+        for chip in v["controls"]["session"].as_array().expect("chips") {
+            let why = (chip["disabled"] == true).then_some(NOT_SENT);
+            assert_eq!(chip["reason"].as_str(), why, "{chip}");
+        }
         assert_eq!(disabled(&v["controls"]["tif"]), ["DAY", "IOC"]);
     }
 

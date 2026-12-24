@@ -31,6 +31,11 @@ fn an_added_desk_goes_below_the_active_one_and_is_focused() {
     let second = stack.add_below_active(fresh_pane_layout()).expect("add ok");
     assert_eq!(ids(&stack), [first, second]);
     assert_eq!(stack.active_id(), Some(second));
+
+    stack.set_active(first).expect("held");
+    let third = stack.add_below_active(fresh_pane_layout()).expect("add ok");
+    assert_eq!(ids(&stack), [first, third, second]);
+    assert_eq!(stack.active_id(), Some(third));
 }
 
 #[test]
@@ -82,6 +87,7 @@ fn remove_moves_focus_only_off_the_removed_desk_and_refuses_an_unknown_one() {
         ("one below the active", 3, 0, 2, Some(0)),
         ("one above the active", 3, 2, 0, Some(2)),
         ("the active, to the one above", 3, 1, 1, Some(0)),
+        ("the active first, to the one below", 3, 0, 0, Some(1)),
         ("the only one", 1, 0, 0, None),
     ] {
         let mut stack = fresh_stack();

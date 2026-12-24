@@ -90,18 +90,21 @@ fn record_undo_and_redo_move_the_cursor_and_keep_the_entry() {
 #[test]
 fn undo_bounded_at_capacity() {
     let mut stack = UndoStack::new();
+    let mut recorded = Vec::new();
     for i in 0..(taji_chart_objects::UNDO_STACK_CAPACITY + 50) {
         let cmd = ChartCommand::SetVisible {
             id: ObjectId::new(),
             visible: i % 2 == 0,
         };
-        stack.record(cmd, mk_source());
+        recorded.push(stack.record(cmd, mk_source()));
     }
+    let kept: Vec<_> = stack.entries().map(|e| e.hlc).collect();
     assert_eq!(
-        stack.len(),
+        kept.len(),
         taji_chart_objects::UNDO_STACK_CAPACITY,
         "ring should evict oldest past capacity"
     );
+    assert_eq!(kept, recorded[50..], "the oldest 50 went");
 }
 
 #[test]

@@ -478,6 +478,9 @@ mod tests {
         assert!(!next.grid_v);
         assert_eq!(next.body_up, hex("#abcdef"));
         assert_eq!(next.grid_h, kept.grid_h, "not named");
+        let later = serde_json::json!({ "grid_h": false });
+        let again = next.patched(later.as_object().unwrap()).unwrap();
+        assert!(!again.grid_v, "a later patch keeps an earlier one's");
 
         let back: ChartSettings =
             serde_json::from_value(serde_json::to_value(&next).unwrap()).unwrap();

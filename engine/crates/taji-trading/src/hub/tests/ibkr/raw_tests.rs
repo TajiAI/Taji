@@ -418,6 +418,9 @@ async fn a_stored_ibkr_product_keeps_its_raw_answer() {
     assert_eq!(rows[3].request[1]["method"], "reqHeadTimestamp");
     assert_eq!(body(10)["headlines"][1]["body"]["binary"], json!(true));
     assert_eq!(rows[10].request[1]["method"], "reqHistoricalNews");
+    // A Gateway of its own, unscripted: it lists no contract, so a read that asked it for one is refused.
+    let (_tmp, store) = a_store();
+    let (hub, _) = seated(&tokio::runtime::Handle::current(), &store);
     for (format, ask) in nothing() {
         let before = store.pull_rows().expect("the log").len();
         let body = hub
