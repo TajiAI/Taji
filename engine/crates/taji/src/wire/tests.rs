@@ -752,10 +752,11 @@ fn get(addr: SocketAddr, path: &str) -> (u16, String) {
     (status, body)
 }
 
-/// A local connection that says nothing is closed unanswered at the read
-/// timeout, holding no thread past it.
+/// A connection that never ends its head holds no thread past a bound: a
+/// silent one is closed unanswered at the read timeout, and a head past
+/// [`super::MAX_HEAD`] is refused 431 at the cap, not read on.
 #[test]
-fn a_silent_local_connection_is_closed_at_the_read_timeout() {
+fn a_head_that_never_ends_is_closed_at_the_read_timeout_or_refused_at_its_cap() {
     let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
     let mut stream = TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(HANG)).unwrap();
@@ -764,8 +765,13 @@ fn a_silent_local_connection_is_closed_at_the_read_timeout() {
     stream
         .read_to_string(&mut raw)
         .expect("closed, not timed out");
-    assert_eq!(raw, "");
+    assert_eq!(raw, "", "silent");
     assert!(opened.elapsed() >= super::LOCAL_READ, "closed at once");
+
+    let line = "GET /read/desks HTTP/1.1\r\nx-pad: ";
+    let head = format!("{line}{}", "a".repeat(super::MAX_HEAD - line.len()));
+    let (status, body) = http(addr, &head);
+    assert_eq!(status, 431, "past the cap: {body}");
 }
 
 /// The connections a [`held_door`] took, none run yet.
@@ -911,16 +917,6 @@ fn a_door_accepts_on_past_a_connection_it_had_no_thread_for() {
     assert_eq!(status, 200, "{body}");
 }
 
-/// A head past [`super::MAX_HEAD`] is refused 431 at the cap, not read on.
-#[test]
-fn a_head_past_its_cap_is_refused_431() {
-    let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
-    let line = "GET /read/desks HTTP/1.1\r\nx-pad: ";
-    let head = format!("{line}{}", "a".repeat(super::MAX_HEAD - line.len()));
-    let (status, body) = http(addr, &head);
-    assert_eq!(status, 431, "{body}");
-}
-
 /// `draft/place` on [`ACCOUNT`], `extra` naming the staged draft's rev as it
 /// reads now: the ticket's Send of the draft it shows.
 fn place_shown(addr: SocketAddr, mut extra: Value) -> (u16, String) {
@@ -964,9 +960,11 @@ fn arming(addr: SocketAddr, node: &str, mut body: Value) -> String {
     body.to_string()
 }
 
-/// Every flow reads as `Flows`, whole or one by `flow`.
+/// What this build composes, on a fresh state dir: every flow reads as
+/// `Flows`, whole or one by `flow`, and every channel as a `Channel`,
+/// unlinked.
 #[test]
-fn the_flows_read_as_their_type() {
+fn the_composed_flows_and_channels_read_as_their_types() {
     let addr = wire_over(Arc::new(super::fixture::composed()));
     let (status, body) = get(addr, "/read/flows");
     let all = json(&body);
@@ -977,11 +975,22 @@ fn the_flows_read_as_their_type() {
         (status, json(&body)),
         (200, json!({ "discord": all["discord"] }))
     );
+
+    let (status, body) = get(addr, "/read/channels");
+    assert_eq!(status, 200, "{body}");
+    let rows = json(&body);
+    let discord = rows
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == "discord"))
+        .unwrap_or_else(|| panic!("no discord row in {body}"));
+    assert_eq!(discord["state"], "unlinked", "{body}");
 }
 
-/// The catalog and the plugin listings read as their types.
+/// What a client learns the wire from, at the wire's version: the route
+/// catalog, its OpenAPI 3.1 document, which lists itself, and the plugin
+/// listings.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_catalog_and_the_plugin_listings_read_as_their_types() {
+async fn the_catalog_the_openapi_document_and_the_plugin_listings_read_as_their_types() {
     let addr = trading_wire(None, None, &Stamper::booted(), spawner());
     let (status, body) = get(addr, "/read/routes");
     let catalog = json(&body);
@@ -992,6 +1001,18 @@ async fn the_catalog_and_the_plugin_listings_read_as_their_types() {
             .as_array()
             .is_some_and(|rows| !rows.is_empty())
     );
+    let (status, body) = get(addr, "/read/openapi");
+    assert_eq!(status, 200, "{body}");
+    let document = json(&body);
+    assert!(
+        document["openapi"]
+            .as_str()
+            .is_some_and(|v| v.starts_with("3.1")),
+        "{body}"
+    );
+    assert_eq!(document["info"]["version"], super::routes::API);
+    assert!(document["paths"]["/read/openapi"]["get"].is_object());
+
     let (status, body) = get(addr, "/read/plugins");
     assert_eq!(status, 200, "{body}");
     assert_eq!(json(&body), json!([]));
@@ -1334,20 +1355,6 @@ fn a_seats_follow_is_true_when_absent_and_its_schema_says_so() {
     assert_eq!(null.map(drop).unwrap_err().status, 400);
 }
 
-/// Every channel this build holds reads as a `Channel`, unlinked on a fresh state dir.
-#[test]
-fn the_channels_read_as_their_type() {
-    let addr = wire_over(Arc::new(super::fixture::composed()));
-    let (status, body) = get(addr, "/read/channels");
-    assert_eq!(status, 200, "{body}");
-    let rows = json(&body);
-    let discord = rows
-        .as_array()
-        .and_then(|rows| rows.iter().find(|row| row["id"] == "discord"))
-        .unwrap_or_else(|| panic!("no discord row in {body}"));
-    assert_eq!(discord["state"], "unlinked", "{body}");
-}
-
 /// A typed verb refuses a member its body type does not know, 400 `bad_ask`
 /// naming it, and answers the body it does.
 #[test]
@@ -1531,10 +1538,11 @@ fn the_clock_starts_only_where_it_is_a_ready_one() {
     );
 }
 
-/// No adapter runs, so each chat verb's valid body reaches its handler's 404;
+/// Each agent and channel verb takes its own members and no other. No adapter
+/// and no channel arm runs, so a valid body reaches its handler's 404;
 /// `agent/{detect,connect,disconnect}` are the kernel's app's (`wire::agents`' tests).
 #[test]
-fn agent_verbs_take_their_types() {
+fn agent_and_channel_verbs_take_their_types() {
     let addr = wire_over(Arc::default());
     for (route, valid) in [
         (
@@ -1569,6 +1577,8 @@ fn agent_verbs_take_their_types() {
             "/verb/agent/move",
             r#"{"desk":"d1","session":"s1","to":"d2"}"#,
         ),
+        ("/verb/channels/unlink", r#"{"channel":"discord"}"#),
+        ("/verb/channels/send", r#"{"text":"hi","pane":1}"#),
     ] {
         refuses_an_unknown_member(addr, route, valid);
     }
@@ -1587,14 +1597,6 @@ fn agent_verbs_take_their_types() {
             .is_some_and(|r| r.contains("`extra`")),
         "{said}"
     );
-}
-
-/// No channel arm runs here, so a valid body is 404 `channel`.
-#[test]
-fn channel_verbs_take_their_types() {
-    let addr = wire_over(Arc::default());
-    refuses_an_unknown_member(addr, "/verb/channels/unlink", r#"{"channel":"discord"}"#);
-    refuses_an_unknown_member(addr, "/verb/channels/send", r#"{"text":"hi","pane":1}"#);
     // `link`'s further members are its arm's fields: a string the arm does not take is 400 `fields`, any other value serde's.
     let (status, _) = post(
         addr,
@@ -1803,8 +1805,9 @@ fn heavy_a_desks_indicator_check_and_write_refuse_an_unknown_member() {
 }
 
 /// Nothing is answered without this run's token — not the root, not the
-/// stream, not a data read on the connection thread, not a verb — and the app
-/// never hears a refused request.
+/// stream, not a data read on the connection thread, not a verb, nor another
+/// origin's preflight of one, granted no CORS — and the app never hears a
+/// refused request.
 #[test]
 fn a_request_without_the_runs_token_is_401_before_any_work() {
     let heard = Arc::new(Mutex::new(0usize));
@@ -1867,6 +1870,17 @@ fn a_request_without_the_runs_token_is_401_before_any_work() {
         );
         assert_eq!(status, 401, "{token:?}: {body}");
     }
+    let preflight = head(
+        addr,
+        "OPTIONS /verb/ui/quit HTTP/1.1\r\nHost: localhost\r\nOrigin: https://evil.example\r\n\
+         Access-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: x-taji-token\r\n\r\n",
+    );
+    assert!(
+        !preflight.iter().any(|line| line
+            .to_ascii_lowercase()
+            .starts_with("access-control-allow-origin")),
+        "{preflight:?}"
+    );
     assert_eq!(
         *heard.lock().expect("the count"),
         0,
@@ -1934,28 +1948,62 @@ fn a_frames_host_label_holds_any_plugin_id() {
     }
 }
 
-/// Any `Host` but a loopback one is refused: a name rebound to the port, and a
-/// plugin host no plugin holds. A loopback one, or none, passes.
+/// Any `Host` but a loopback one is refused 421: a name rebound to the port,
+/// and a plugin host no plugin holds. A proxy ask is refused 405, its Host
+/// loopback or not: the window's session names the kernel as its proxy
+/// (`window/src/main.ts`), so a frame's WebRTC over TCP to another host
+/// arrives here as one. `http` reads to the end: the close. A loopback Host,
+/// or none, passes.
 #[test]
-fn a_rebound_host_is_refused() {
+fn a_rebound_host_and_a_proxy_ask_are_refused_and_closed() {
     let _env = crate::wire::app::Env::hold();
     let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
-    for request in [
-        format!("GET / HTTP/1.1\r\nHost: evil.example\r\nx-taji-token: {TOKEN}\r\n\r\n"),
-        "GET /app/ HTTP/1.1\r\nHost: evil.example:7780\r\n\r\n".to_string(),
-        "GET /app/ HTTP/1.1\r\nHost: nobody.localhost:7780\r\n\r\n".to_string(),
-        format!("GET / HTTP/1.1\r\nHost: nobody.localhost\r\nx-taji-token: {TOKEN}\r\n\r\n"),
-        "GET /plugin/nobody/frame HTTP/1.1\r\nHost: nobody.localhost:7780\r\n\r\n".to_string(),
+    let host = (
+        421,
+        r#"{"error":"host","reason":"the Host is not loopback"}"#,
+    );
+    let proxy = (
+        405,
+        r#"{"error":"not_a_proxy","reason":"Taji's wire is not a proxy"}"#,
+    );
+    for (request, refused) in [
+        (
+            format!("GET / HTTP/1.1\r\nHost: evil.example\r\nx-taji-token: {TOKEN}\r\n\r\n"),
+            host,
+        ),
+        (
+            "GET /app/ HTTP/1.1\r\nHost: evil.example:7780\r\n\r\n".to_string(),
+            host,
+        ),
+        (
+            "GET /app/ HTTP/1.1\r\nHost: nobody.localhost:7780\r\n\r\n".to_string(),
+            host,
+        ),
+        (
+            format!("GET / HTTP/1.1\r\nHost: nobody.localhost\r\nx-taji-token: {TOKEN}\r\n\r\n"),
+            host,
+        ),
+        (
+            "GET /plugin/nobody/frame HTTP/1.1\r\nHost: nobody.localhost:7780\r\n\r\n".to_string(),
+            host,
+        ),
+        (
+            "CONNECT 192.0.2.1:3478 HTTP/1.1\r\nHost: 192.0.2.1:3478\r\n\r\n".to_string(),
+            proxy,
+        ),
+        (
+            "GET http://192.0.2.1/ HTTP/1.1\r\nHost: 192.0.2.1\r\n\r\n".to_string(),
+            proxy,
+        ),
+        (
+            format!(
+                "GET https://127.0.0.1/ HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\n\r\n"
+            ),
+            proxy,
+        ),
     ] {
         let (status, body) = http(addr, &request);
-        assert_eq!(
-            (status, body.as_str()),
-            (
-                421,
-                r#"{"error":"host","reason":"the Host is not loopback"}"#
-            ),
-            "{request:?}"
-        );
+        assert_eq!((status, body.as_str()), refused, "{request:?}");
     }
     for host in ["localhost:7780", "127.0.0.1:7780", "localhost"] {
         let request = format!("GET / HTTP/1.1\r\nHost: {host}\r\nx-taji-token: {TOKEN}\r\n\r\n");
@@ -1963,30 +2011,6 @@ fn a_rebound_host_is_refused() {
     }
     let bare = format!("GET / HTTP/1.0\r\nx-taji-token: {TOKEN}\r\n\r\n");
     assert_eq!(http(addr, &bare).0, 200, "no Host");
-}
-
-/// The window's session names the kernel as its proxy (`window/src/main.ts`), so a frame's WebRTC
-/// over TCP to another host arrives here as a proxy ask. `http` reads to the end: the close.
-#[test]
-fn a_proxy_ask_is_refused_and_closed() {
-    let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
-    for request in [
-        "CONNECT 192.0.2.1:3478 HTTP/1.1\r\nHost: 192.0.2.1:3478\r\n\r\n".to_string(),
-        "GET http://192.0.2.1/ HTTP/1.1\r\nHost: 192.0.2.1\r\n\r\n".to_string(),
-        format!(
-            "GET https://127.0.0.1/ HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\n\r\n"
-        ),
-    ] {
-        let (status, body) = http(addr, &request);
-        assert_eq!(
-            (status, body.as_str()),
-            (
-                405,
-                r#"{"error":"not_a_proxy","reason":"Taji's wire is not a proxy"}"#
-            ),
-            "{request:?}"
-        );
-    }
 }
 
 /// The page and the sheet carry their CSP, are isolated from any window they
@@ -2078,30 +2102,6 @@ fn the_page_isolates_and_no_answer_refers() {
     }
 }
 
-#[test]
-fn read_and_verb_answers_carry_no_store() {
-    let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
-    for request in [
-        format!("GET /read/trading HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\n\r\n"),
-        format!(
-            "POST /verb/ui/quit HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\nContent-Length: 0\r\n\r\n"
-        ),
-    ] {
-        let got = head(addr, &request);
-        assert_eq!(got[0], "HTTP/1.1 200 OK", "{request:?}: {got:?}");
-        assert!(
-            got.contains(&"Cache-Control: no-store".to_string()),
-            "{request:?}: {got:?}"
-        );
-        assert!(
-            !got.iter().any(|line| line
-                .to_ascii_lowercase()
-                .starts_with("strict-transport-security")),
-            "local door must not send HSTS: {got:?}"
-        );
-    }
-}
-
 /// The window's page frames a plugin on its own host (`http://<label>.localhost:<port>`); the
 /// phone's, under one host, frames its own origin alone. The Agent panel's composer shows a picked
 /// or captured image off an object URL the page made, and a sent one off its data URL. The phone's
@@ -2128,42 +2128,41 @@ fn the_csp_lets_the_window_frame_a_plugin_on_its_own_host() {
     assert!(!local.contains("trusted-types 'none'"), "{local}");
 }
 
-/// A page on another origin preflighting a verb is granted nothing and never
-/// reaches the app.
-#[test]
-fn a_foreign_preflight_gets_no_cors_and_no_quit() {
-    let heard = Arc::new(Mutex::new(0usize));
-    let app = heard.clone();
-    let addr = wire(
-        move |_| {
-            *app.lock().expect("the count") += 1;
-            Reply::json(200, &json!({"quit": true}))
-        },
-        Stamper::booted(),
-    );
-    let head = head(
-        addr,
-        "OPTIONS /verb/ui/quit HTTP/1.1\r\nHost: localhost\r\nOrigin: https://evil.example\r\n\
-         Access-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: x-taji-token\r\n\r\n",
-    );
-    assert!(
-        !head.iter().any(|line| line
-            .to_ascii_lowercase()
-            .starts_with("access-control-allow-origin")),
-        "{head:?}"
-    );
-    assert_eq!(*heard.lock().expect("the count"), 0, "the app heard it");
-}
-
 /// Every answer names this kernel's version, which the bridge holds its own
-/// to, and the wire's: a node, a refusal before any work, the page's bundle, the token the
-/// page's nonce buys, and a socket's upgrade.
+/// to, and the wire's: a read, a verb, a node, a refusal before any work, the page's bundle, the
+/// token the page's nonce buys, and a socket's upgrade. What a read and a verb answer is stored
+/// nowhere, and the local door sends no HSTS.
 #[test]
 fn every_answer_carries_the_kernels_version() {
     let _env = crate::wire::app::Env::hold();
     let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
     let version = format!("x-taji-version: {}", crate::VERSION);
     let api = format!("x-taji-api: {}", super::routes::API);
+    let versioned = |request: &str| {
+        let head = head(addr, request);
+        assert!(head.contains(&version), "{request:?} answered {head:?}");
+        assert!(head.contains(&api), "{request:?} answered {head:?}");
+        head
+    };
+    for request in [
+        format!("GET /read/trading HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\n\r\n"),
+        format!(
+            "POST /verb/ui/quit HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\nContent-Length: 0\r\n\r\n"
+        ),
+    ] {
+        let got = versioned(&request);
+        assert_eq!(got[0], "HTTP/1.1 200 OK", "{request:?}: {got:?}");
+        assert!(
+            got.contains(&"Cache-Control: no-store".to_string()),
+            "{request:?}: {got:?}"
+        );
+        assert!(
+            !got.iter().any(|line| line
+                .to_ascii_lowercase()
+                .starts_with("strict-transport-security")),
+            "local door must not send HSTS: {got:?}"
+        );
+    }
     for request in [
         format!("GET / HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\n\r\n"),
         "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".to_string(),
@@ -2172,9 +2171,7 @@ fn every_answer_carries_the_kernels_version() {
             .to_string(),
         "GET /ws/live HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n".to_string(),
     ] {
-        let head = head(addr, &request);
-        assert!(head.contains(&version), "{request:?} answered {head:?}");
-        assert!(head.contains(&api), "{request:?} answered {head:?}");
+        versioned(&request);
     }
 }
 
@@ -2349,9 +2346,10 @@ fn the_first_mcp_request_sets_agent_until_forget() {
     assert_ne!(agent(), Value::Null, "the next MCP request did not set it");
 }
 
-/// With no agent running, the panel's reads answer their types: `get` holds each to its schema.
+/// With no agent, no event and no remote arm, the reads the wire answers
+/// itself answer their types: `get` holds each to its schema.
 #[test]
-fn the_panels_reads_and_the_event_log_answer_their_types() {
+fn with_nothing_running_the_panels_the_logs_and_remotes_reads_answer_their_types() {
     let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
     let offers = json(&get(addr, "/read/agent/adapters").1);
     let ids: Vec<_> = offers
@@ -2369,6 +2367,11 @@ fn the_panels_reads_and_the_event_log_answer_their_types() {
     let log = json(&get(addr, "/read/events").1);
     assert_eq!(log["rows"], json!([]));
     assert!(log["seq"].is_u64(), "{log}");
+    let (status, body) = get(addr, "/read/remote");
+    assert_eq!(
+        (status, json(&body)["error"].clone()),
+        (404, json!("no_node"))
+    );
 }
 
 /// The wire over `agents`, every request it admits answered 200 `{}`.
@@ -2385,16 +2388,8 @@ fn agents_wire(agents: super::agents::Agents) -> SocketAddr {
     .0
 }
 
-/// [`agents_wire`] whose agent may make `reads` reads and `writes` writes a `window`.
-fn budgeted_wire(reads: u32, writes: u32, window: Duration) -> SocketAddr {
-    let state = std::path::Path::new("/nonexistent/taji-wire-tests");
-    agents_wire(super::agents::Agents::budgeted(
-        state, reads, writes, window,
-    ))
-}
-
 /// [`wire`] whose agent no budget refuses: a walk of every row on the agent's
-/// token outruns its writes, which [`budgeted_wire`]'s tests hold.
+/// token outruns its writes.
 pub(crate) fn unbudgeted_wire(
     answer: impl Fn(Request) -> Reply + Send + Sync + 'static,
 ) -> SocketAddr {
@@ -2442,66 +2437,12 @@ fn the_agents_reads_past_its_budget_are_refused_naming_the_release() {
     );
 }
 
-/// Spent reads leave the agent's writes their budget and spent writes its
-/// reads; with both spent, `local` and `page` still read and write.
+/// The agent's reads and its writes are each budgeted alone, whichever is
+/// spent first, and `local` and `page` are never: a spent budget refuses its
+/// own kind until its oldest charge leaves the window, and a request its
+/// scope refuses is charged like any other.
 #[test]
 fn the_agent_alone_is_budgeted_its_reads_apart_from_its_writes() {
-    let window = Duration::from_secs(60);
-    let refused = |(status, body): (u16, String)| (status, json(&body)["budget"].clone());
-    let addr = budgeted_wire(1, 1, window);
-    assert_eq!(get_as(addr, AGENT, "/").0, 200);
-    assert_eq!(
-        refused(get_as(addr, AGENT, "/")),
-        (429, json!("agent_reads"))
-    );
-    assert_eq!(post_as(addr, AGENT, "/fetch", "{}").0, 200);
-    assert_eq!(get_as(addr, AGENT, "/").0, 429);
-    assert_eq!(
-        refused(post_as(addr, AGENT, "/fetch", "{}")),
-        (429, json!("agent_writes"))
-    );
-    for token in [TOKEN, "test-page"] {
-        for _ in 0..3 {
-            assert_eq!(get_as(addr, token, "/").0, 200, "{token}");
-            assert_eq!(post_as(addr, token, "/fetch", "{}").0, 200, "{token}");
-        }
-    }
-
-    let addr = budgeted_wire(1, 1, window);
-    assert_eq!(post_as(addr, AGENT, "/fetch", "{}").0, 200);
-    assert_eq!(
-        refused(post_as(addr, AGENT, "/fetch", "{}")),
-        (429, json!("agent_writes"))
-    );
-    assert_eq!(get_as(addr, AGENT, "/").0, 200);
-}
-
-/// A request its scope refuses still costs the agent one.
-#[test]
-fn an_agent_call_refused_its_scope_still_counts() {
-    let addr = budgeted_wire(1, 1, Duration::from_secs(60));
-    let error = |(status, body): (u16, String)| (status, json(&body)["error"].clone());
-    assert_eq!(
-        error(get_as(addr, AGENT, "/read/plugins/index")),
-        (403, json!("scope"))
-    );
-    assert_eq!(
-        error(get_as(addr, AGENT, "/")),
-        (429, json!("rate_limited"))
-    );
-    assert_eq!(
-        error(post_as(addr, AGENT, "/verb/ui/open", "{}")),
-        (403, json!("scope"))
-    );
-    assert_eq!(
-        error(post_as(addr, AGENT, "/fetch", "{}")),
-        (429, json!("rate_limited"))
-    );
-}
-
-/// A spent budget admits the next request once its oldest charge leaves the window.
-#[test]
-fn a_spent_budget_admits_again_once_its_window_slides() {
     let window = Duration::from_secs(60);
     let start = tokio::time::Instant::now();
     let past = Arc::new(Mutex::new(Duration::ZERO));
@@ -2510,11 +2451,45 @@ fn a_spent_budget_admits_again_once_its_window_slides() {
     let agents = super::agents::Agents::budgeted(state, 1, 1, window)
         .clocked(move || start + *held.lock().unwrap());
     let addr = agents_wire(agents);
-    assert_eq!(get_as(addr, AGENT, "/").0, 200);
+    let read = || get_as(addr, AGENT, "/");
+    let write = || post_as(addr, AGENT, "/fetch", "{}");
+    let error = |(status, body): (u16, String)| (status, json(&body)["error"].clone());
+    let spent = |(status, body): (u16, String), budget: &str, step: &str| {
+        let body = json(&body);
+        assert_eq!(
+            (status, &body["error"], &body["budget"]),
+            (429, &json!("rate_limited"), &json!(budget)),
+            "{step}"
+        );
+    };
+
+    assert_eq!(read().0, 200, "the first read");
+    spent(read(), "agent_reads", "a second read");
+    assert_eq!(write().0, 200, "the reads spent, a write");
+    spent(read(), "agent_reads", "a read after the write");
+    spent(write(), "agent_writes", "a second write");
+    for token in [TOKEN, "test-page"] {
+        for _ in 0..3 {
+            assert_eq!(get_as(addr, token, "/").0, 200, "{token}");
+            assert_eq!(post_as(addr, token, "/fetch", "{}").0, 200, "{token}");
+        }
+    }
+
     *past.lock().unwrap() = window - Duration::from_millis(1);
-    assert_eq!(get_as(addr, AGENT, "/").0, 429);
+    spent(read(), "agent_reads", "a millisecond short of the window");
     *past.lock().unwrap() = window;
-    assert_eq!(get_as(addr, AGENT, "/").0, 200);
+    assert_eq!(write().0, 200, "a write as its window slides");
+    spent(write(), "agent_writes", "the writes spent first");
+    assert_eq!(read().0, 200, "the writes spent, a read");
+
+    *past.lock().unwrap() = window * 2;
+    let scope = (403, json!("scope"));
+    let refused = get_as(addr, AGENT, "/read/plugins/index");
+    assert_eq!(error(refused), scope, "a read out of scope");
+    spent(read(), "agent_reads", "a read refused its scope counts");
+    let refused = post_as(addr, AGENT, "/verb/ui/open", "{}");
+    assert_eq!(error(refused), scope, "a write out of scope");
+    spent(write(), "agent_writes", "a write refused its scope counts");
 }
 
 /// Each launch writes its port, then the `Local` and `Agent` tokens, fresh,
@@ -3181,48 +3156,6 @@ fn a_desk_summary_holding_a_plugins_key_serves_its_plugin_and_is_stamped_with_it
     let reply = got(&seated(bare), &path);
     assert_eq!(reply.status, 200);
     assert_eq!(reply.served, []);
-}
-
-/// An agent's stage after a read a process plugin served names that plugin
-/// on its proposal, in C6's words: by its id, as a plugin's, or as Taji's
-/// where this build shipped it, each once, the newest read last.
-#[test]
-fn an_agents_stage_after_a_plugins_read_names_the_plugin() {
-    let state = tempfile::tempdir().expect("a state dir");
-    let agents = Arc::new(super::agents::Agents::boot(state.path()));
-    let answer = |_: Request| Reply::json(200, &json!({}));
-    let addr = wire_with(
-        state.path().to_path_buf(),
-        agents.clone(),
-        || false,
-        answer,
-        Stamper::booted(),
-        Default::default(),
-        Arc::default(),
-    )
-    .0;
-    let stage = format!("/verb/trading/{ACCOUNT}/draft/stage");
-    let mark = |id: &str, shipped| {
-        agents.mark(Served::Plugin {
-            id: id.into(),
-            shipped,
-        });
-    };
-    mark("taji-gex", true);
-    mark("acme", false);
-    mark("taji-gex", true);
-    assert_eq!(post_as(addr, AGENT, &stage, "{}").0, 200);
-    assert_eq!(
-        serde_json::to_value(agents.proposed(ACCOUNT).origin).unwrap(),
-        json!([
-            { "origin": "plugin", "name": "acme", "badge": null,
-              "lead": "Read acme: ",
-              "said": "Read acme: computed by acme, not a Taji study", "reach": null },
-            { "origin": "taji", "name": "taji-gex", "badge": null,
-              "lead": "Read taji-gex: ",
-              "said": "Read taji-gex: computed by taji-gex, not a Taji study", "reach": null },
-        ])
-    );
 }
 
 /// A read and a describe walk one tree, and a node it does not hold is 404: a bound
@@ -12279,24 +12212,6 @@ fn the_desk_summary_is_capped() {
         json(&body)["text"].as_str().expect("the text").len(),
         20 * 1024
     );
-}
-
-/// `GET /read/openapi` answers this kernel's OpenAPI 3.1 document, at the
-/// wire's version, listing itself.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_wire_serves_its_openapi_document() {
-    let addr = trading_wire(None, None, &Stamper::booted(), spawner());
-    let (status, body) = get(addr, "/read/openapi");
-    assert_eq!(status, 200, "{body}");
-    let document = json(&body);
-    assert!(
-        document["openapi"]
-            .as_str()
-            .is_some_and(|v| v.starts_with("3.1")),
-        "{body}"
-    );
-    assert_eq!(document["info"]["version"], super::routes::API);
-    assert!(document["paths"]["/read/openapi"]["get"].is_object());
 }
 
 /// What `write` puts under `documents/` lists and reads back; a file that is not text is 415. It
@@ -25184,12 +25099,13 @@ fn the_agents_link_parks_and_its_key_is_never_read() {
     }
 }
 
-/// The agent's link carrying a member a link form marks `secret` is 403
-/// `secret` and nothing parks; the local and sheet tokens' are heard. Its
-/// keyless links still park: the IBKR paper Gateway's and Robinhood Agentic's
-/// start.
+/// How a key the agent made reaches a link: its own link carrying a member a
+/// link form marks `secret` is 403 `secret` and nothing parks, where the local
+/// and sheet tokens' are heard; `flow/secret` carries it at once, with no
+/// approval, for the user's press in the sheet to post. Its keyless links
+/// still park: the IBKR paper Gateway's and Robinhood Agentic's start.
 #[test]
-fn the_agents_link_carrying_a_secret_is_refused_and_nothing_parks() {
+fn the_agents_key_is_refused_on_a_link_and_carried_by_flow_secret_with_no_approval() {
     let addr = wire_over(Arc::new(super::fixture::composed()));
     for (path, body) in [
         (
@@ -25223,7 +25139,18 @@ fn the_agents_link_carrying_a_secret_is_refused_and_nothing_parks() {
             assert_eq!(post_as(addr, token, path, body).0, 200, "{path} on {token}");
         }
     }
-    assert_eq!(json(&get(addr, "/read/approvals").1), json!([]));
+    let parked = || json(&get(addr, "/read/approvals").1);
+    assert_eq!(parked(), json!([]), "the links refused");
+
+    let body = r#"{"flow":"alpaca-paper","field":"key","value":"PK"}"#;
+    let (status, said) = post_as(addr, AGENT, "/verb/flow/secret", body);
+    assert_eq!(
+        (status, json(&said)),
+        (200, json!({ "carried": ["key"] })),
+        "{said}"
+    );
+    assert_eq!(parked(), json!([]), "the key carried");
+
     agent_parks(
         addr,
         "/verb/link/venue/link",
@@ -25234,21 +25161,6 @@ fn the_agents_link_carrying_a_secret_is_refused_and_nothing_parks() {
         "/verb/link/venue/start",
         r#"{"venue":"robinhood-agentic"}"#,
     );
-}
-
-/// `flow/secret` is how a key the agent made reaches a link: carried at once,
-/// with no approval, for the user's press in the sheet to post.
-#[test]
-fn the_agent_carries_a_key_by_flow_secret_with_no_approval() {
-    let addr = wire_over(Arc::new(super::fixture::composed()));
-    let body = r#"{"flow":"alpaca-paper","field":"key","value":"PK"}"#;
-    let (status, said) = post_as(addr, AGENT, "/verb/flow/secret", body);
-    assert_eq!(
-        (status, json(&said)),
-        (200, json!({ "carried": ["key"] })),
-        "{said}"
-    );
-    assert_eq!(json(&get(addr, "/read/approvals").1), json!([]));
 }
 
 /// Every link and agent-config verb gated `Always` parks for the agent as its
@@ -26334,12 +26246,29 @@ async fn a_plain_pages_send_is_refused_saying_reopen_taji() {
     assert_eq!(json(&get(addr, "/read/approvals").1), json!([]));
 }
 
-/// The agent's parked place is approved by the by-hand token alone: the local
-/// token and a plain page are 403 `hand`, the agent and the sheet 403 `scope`,
-/// and nothing is sent until the by-hand approve, which sends it as the agent's.
+/// The agent's parked place sends nothing until it is approved, and the
+/// by-hand token alone approves it, sent as the agent's: the local token and a
+/// plain page are 403 `hand`, the agent and the sheet 403 `scope`. Declined by
+/// the page or withdrawn by the agent, one sends nothing and approves no more.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_a_by_hand_token_approves() {
     let (_dir, _model, addr, _events) = approvals_wire(true).await;
+    for (token, by) in [("test-page", "page"), (AGENT, "agent")] {
+        let id = agent_draft_parks(addr);
+        let (status, said) = post_as(addr, token, &format!("/verb/approvals/{id}/decline"), "");
+        assert_eq!(
+            (status, &json(&said)["state"], &json(&said)["by"]),
+            (200, &json!("declined"), &json!(by)),
+            "{said}"
+        );
+        assert_eq!(
+            refused(addr, HAND, &approve(&id), ""),
+            (409, json!("state")),
+            "declined by {by}"
+        );
+    }
+    assert!(book_window(addr).is_empty(), "declined");
+
     let id = agent_draft_parks(addr);
     for (token, refusal) in [
         (TOKEN, (403, json!("hand"))),
@@ -26350,7 +26279,7 @@ async fn only_a_by_hand_token_approves() {
         assert_eq!(refused(addr, token, &approve(&id), ""), refusal, "{token}");
     }
     assert_eq!(approval(addr, &id)["state"], "pending");
-    assert!(book_window(addr).is_empty());
+    assert!(book_window(addr).is_empty(), "refused");
     let (status, sent) = post_as(addr, HAND, &approve(&id), "");
     assert_eq!(status, 202, "{sent}");
     let rows = book_orders(addr, 1);
@@ -26574,14 +26503,15 @@ fn the_agents_sim_order_is_sent_while_the_vault_is_locked() {
 /// The local token's place parks with its preview, sends nothing until the
 /// window approves it, then sends the stored body once as the user's
 /// (`Human`): a second approve, or two at once, send no other. `window` says
-/// whether a page is there to approve it.
+/// whether a page is there to approve it, which the never-shown capture page's
+/// `hidden` socket is not.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_approved_place_sends_the_stored_body_once() {
     let (_dir, _model, addr, _events) = approvals_wire(true).await;
     let body = door_place(Some(ACCOUNT));
     let (status, said) = post(addr, DOOR, &body.to_string());
     let id = parked(status, &said);
-    assert_eq!(json(&said)["window"], false, "{said}");
+    assert_eq!(json(&said)["window"], false, "no page: {said}");
     let held = approval(addr, &id);
     assert_eq!(
         (
@@ -26625,10 +26555,18 @@ async fn an_approved_place_sends_the_stored_body_once() {
         "{}",
         again.1
     );
+
+    let _capture = stream_authed(
+        addr,
+        json!({ "type": "auth", "token": "test-page", "hidden": true }),
+    );
+    let (status, said) = post(addr, DOOR, &body.to_string());
+    parked(status, &said);
+    assert_eq!(json(&said)["window"], false, "a hidden page: {said}");
     let _page = stream_as(addr, "test-page");
     let (status, said) = post(addr, DOOR, &body.to_string());
     let id = parked(status, &said);
-    assert_eq!(json(&said)["window"], true, "{said}");
+    assert_eq!(json(&said)["window"], true, "a shown page: {said}");
     let mut statuses: Vec<u16> = std::thread::scope(|scope| {
         let both = [(); 2].map(|()| scope.spawn(|| post_as(addr, HAND, &approve(&id), "").0));
         both.map(|one| one.join().expect("an approve")).to_vec()
@@ -26636,25 +26574,6 @@ async fn an_approved_place_sends_the_stored_body_once() {
     statuses.sort_unstable();
     assert_eq!(statuses, [202, 409]);
     assert_eq!(book_window(addr).len(), 2);
-}
-
-/// The never-shown capture page's `hidden` socket is no window to approve in:
-/// a park beside it answers `window: false`, beside a shown page `true`.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_hidden_page_socket_is_no_window() {
-    let (_dir, _model, addr, _events) = approvals_wire(true).await;
-    let body = door_place(Some(ACCOUNT)).to_string();
-    let _capture = stream_authed(
-        addr,
-        json!({ "type": "auth", "token": "test-page", "hidden": true }),
-    );
-    let (status, said) = post(addr, DOOR, &body);
-    parked(status, &said);
-    assert_eq!(json(&said)["window"], false, "{said}");
-    let _page = stream_as(addr, "test-page");
-    let (status, said) = post(addr, DOOR, &body);
-    parked(status, &said);
-    assert_eq!(json(&said)["window"], true, "{said}");
 }
 
 /// An order naming no account parks on the one its preview routed to, which
@@ -26680,33 +26599,6 @@ async fn an_unnamed_place_parks_on_the_account_its_preview_routed_to() {
         "{sent}"
     );
     assert_eq!(book_orders(addr, 1).len(), 1);
-}
-
-/// Declined by the page or withdrawn by the agent, an approval sends nothing
-/// and approves no more; the agent never approves its own.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_declined_approval_sends_nothing() {
-    let (_dir, _model, addr, _events) = approvals_wire(true).await;
-    for (token, by) in [("test-page", "page"), (AGENT, "agent")] {
-        let id = agent_draft_parks(addr);
-        let (status, said) = post_as(addr, token, &format!("/verb/approvals/{id}/decline"), "");
-        assert_eq!(
-            (status, &json(&said)["state"], &json(&said)["by"]),
-            (200, &json!("declined"), &json!(by)),
-            "{said}"
-        );
-        assert_eq!(
-            refused(addr, HAND, &approve(&id), ""),
-            (409, json!("state"))
-        );
-    }
-    let id = agent_draft_parks(addr);
-    assert_eq!(
-        refused(addr, AGENT, &approve(&id), ""),
-        (403, json!("scope"))
-    );
-    assert_eq!(approval(addr, &id)["state"], "pending");
-    assert!(book_window(addr).is_empty());
 }
 
 /// Five pending on an account is the most: the sixth is 429 `approvals_full`, and
@@ -27090,7 +26982,9 @@ fn a_chat_tag_names_its_chat_on_the_request() {
 /// kept, as its account's proposal origin and frames the ticket; a refused
 /// one, the page's, or a `draft/clear` records nothing. An order that drains
 /// the marks before an edit leaves the draft's origin, which the edit adds to
-/// and a new stage replaces.
+/// and a new stage replaces. A read a process plugin served names that plugin
+/// in C6's words: by its id, as a plugin's, or as Taji's where this build
+/// shipped it, each once, the newest read last.
 #[test]
 fn an_agents_stage_lists_what_it_read_on_its_draft() {
     let state = tempfile::tempdir().expect("a state dir");
@@ -27148,14 +27042,37 @@ fn an_agents_stage_lists_what_it_read_on_its_draft() {
     agents.mark(Served::Desk(desk, "fresh@1".into()));
     assert_eq!(post_as(addr, AGENT, &verb("stage"), "{}").0, 200);
     assert_eq!(names(), ["fresh@1"], "a new stage replaces it");
+
+    agents.take();
+    for (id, shipped) in [("taji-gex", true), ("acme", false), ("taji-gex", true)] {
+        agents.mark(Served::Plugin {
+            id: id.into(),
+            shipped,
+        });
+    }
+    assert_eq!(post_as(addr, AGENT, &verb("stage"), "{}").0, 200);
+    assert_eq!(
+        serde_json::to_value(agents.proposed(ACCOUNT).origin).unwrap(),
+        json!([
+            { "origin": "plugin", "name": "acme", "badge": null,
+              "lead": "Read acme: ",
+              "said": "Read acme: computed by acme, not a Taji study", "reach": null },
+            { "origin": "taji", "name": "taji-gex", "badge": null,
+              "lead": "Read taji-gex: ",
+              "said": "Read taji-gex: computed by taji-gex, not a Taji study", "reach": null },
+        ]),
+        "a plugin's reads"
+    );
 }
 
 /// An agent's stage naming a kept comparison records it on its account's
 /// proposal; an edit keeps it, one naming `side` drops it, and a stage
 /// naming none records none. Another token's `compare`, or one the kernel does
-/// not keep, is 400 before the stage is heard.
+/// not keep, is 400 before the stage is heard. The recorded comparison and the
+/// counter outlive a relaunch; an unreadable file is an empty one.
 #[test]
 fn an_agents_stage_alone_names_a_comparison_and_a_kept_one() {
+    let compared = || crate::trading::ticket::tests::compared(&["equity:AMD"]);
     let state = tempfile::tempdir().expect("a state dir");
     let agents = Arc::new(super::agents::Agents::boot(state.path()));
     let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -27176,7 +27093,7 @@ fn an_agents_stage_alone_names_a_comparison_and_a_kept_one() {
         Arc::default(),
     )
     .0;
-    let kept = agents.compare(crate::trading::ticket::tests::compared(&["equity:AMD"]));
+    let kept = agents.compare(compared());
     let verb = |verb: &str| format!("/verb/trading/{ACCOUNT}/draft/{verb}");
     let named = || agents.proposed(ACCOUNT).instruments.map(|c| c.id);
     let naming = |id: &str| json!({ "compare": id }).to_string();
@@ -27212,27 +27129,24 @@ fn an_agents_stage_alone_names_a_comparison_and_a_kept_one() {
     assert_eq!(post_as(addr, AGENT, &verb("stage"), &stage).0, 200);
     assert_eq!(post_as(addr, AGENT, &verb("stage"), "{}").0, 200);
     assert_eq!(named(), None);
-}
 
-/// What a stage recorded, its comparison and the counter outlive a relaunch;
-/// an unreadable file is an empty one.
-#[test]
-fn an_agents_proposal_survives_a_relaunch_and_an_unreadable_file_is_empty() {
-    let compared = || crate::trading::ticket::tests::compared(&["equity:AMD"]);
-    let state = tempfile::tempdir().expect("a state dir");
-    let agents = super::agents::Agents::boot(state.path());
-    let kept = agents.compare(compared());
-    agents.propose(ACCOUNT, Vec::new(), Some(Some(kept.id.clone())), false);
+    assert_eq!(post_as(addr, AGENT, &verb("stage"), &stage).0, 200);
     let again = super::agents::Agents::boot(state.path());
     let back = again.proposed(ACCOUNT);
-    assert_eq!(back.instruments.map(|c| c.id), Some(kept.id));
+    assert_eq!(
+        back.instruments.map(|c| c.id),
+        Some(kept.id),
+        "a relaunch keeps it"
+    );
     assert_eq!(again.compare(compared()).id, "cmp-2");
 
-    let state = tempfile::tempdir().expect("a state dir");
     std::fs::write(state.path().join("agent-proposals.json"), b"{").expect("write");
-    let agents = super::agents::Agents::boot(state.path());
-    assert!(agents.proposed(ACCOUNT).instruments.is_none());
-    assert_eq!(agents.compare(compared()).id, "cmp-1");
+    let unread = super::agents::Agents::boot(state.path());
+    assert!(
+        unread.proposed(ACCOUNT).instruments.is_none(),
+        "an unreadable file is empty"
+    );
+    assert_eq!(unread.compare(compared()).id, "cmp-1");
 }
 
 /// Each read that serves a Desk custom's figure or a written plugin's, under
@@ -28415,14 +28329,29 @@ fn captured_by_page(
     (held.join().expect("the read answers"), record)
 }
 
+/// A capture is the page's alone: with none open the read is 409 `no_window`
+/// at once, and an answer is refused the agent's token, the page's own naming
+/// a capture no read holds 404.
 #[test]
-fn a_capture_with_no_page_open_is_409_no_window_at_once() {
+fn a_capture_with_no_page_open_is_409_and_only_the_page_answers_one() {
     let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
     // A socket on any other token is no window.
     let _local = stream(addr);
     let (status, _, body) = capture(addr, "");
     assert_eq!(status, 409);
     assert_eq!(json(&String::from_utf8_lossy(&body))["error"], "no_window");
+
+    let id = json!({ "id": taji_types::ids::mint("capture"), "error": "no_window" });
+    let (status, body) = captured(addr, AGENT, &id);
+    assert_eq!(
+        (status, json(&body)["error"].clone()),
+        (403, json!("scope"))
+    );
+    let (status, body) = captured(addr, "test-page", &id);
+    assert_eq!(
+        (status, json(&body)["error"].clone()),
+        (404, json!("no_capture"))
+    );
 }
 
 /// A capture answers what the page posts: its PNG, or its 404 `no_pane`.
@@ -28452,22 +28381,6 @@ fn a_capture_answers_what_the_page_posts() {
     );
     assert_eq!(read.0, 404);
     assert_eq!(json(&String::from_utf8_lossy(&read.2))["error"], "no_pane");
-}
-
-#[test]
-fn a_capture_is_the_pages_to_answer() {
-    let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
-    let id = json!({ "id": taji_types::ids::mint("capture"), "error": "no_window" });
-    let (status, body) = captured(addr, AGENT, &id);
-    assert_eq!(
-        (status, json(&body)["error"].clone()),
-        (403, json!("scope"))
-    );
-    let (status, body) = captured(addr, "test-page", &id);
-    assert_eq!(
-        (status, json(&body)["error"].clone()),
-        (404, json!("no_capture"))
-    );
 }
 
 #[cfg(unix)]
@@ -29038,6 +28951,9 @@ pub(crate) mod remote {
         (status, answer["error"].clone())
     }
 
+    /// With no code live a pairing is 404 `no_code`, and with no token a read is
+    /// an empty 404: a pairing on the Mac's code buys the first token and a
+    /// signed challenge each later one, a forged signature none.
     #[test]
     fn only_a_passkey_buys_a_token_remotely() {
         let phone = phone();
@@ -29046,6 +28962,22 @@ pub(crate) mod remote {
             (404, String::new())
         );
         let mut soft = SoftPasskey::new(true);
+        assert_eq!(
+            refused(post(
+                phone.door,
+                "/verb/remote/pair/options",
+                &json!({ "code": "abcdefgh", "name": "iPhone" })
+            )),
+            (404, json!("no_code"))
+        );
+        assert_eq!(
+            refused(post(
+                phone.door,
+                "/verb/remote/pair",
+                &json!({ "code": "abcdefgh", "id": "0", "credential": {} })
+            )),
+            (404, json!("no_code"))
+        );
         let paired = pair(&phone, &mut soft);
         assert_eq!(paired.rp_id, HOST);
         let (status, answer) = read(phone.door, &paired.token);
@@ -29543,29 +29475,6 @@ pub(crate) mod remote {
     }
 
     #[test]
-    fn pair_is_404_while_no_code_is_live() {
-        let phone = phone();
-        let mut soft = SoftPasskey::new(true);
-        assert_eq!(
-            refused(post(
-                phone.door,
-                "/verb/remote/pair/options",
-                &json!({ "code": "abcdefgh", "name": "iPhone" })
-            )),
-            (404, json!("no_code"))
-        );
-        assert_eq!(
-            refused(post(
-                phone.door,
-                "/verb/remote/pair",
-                &json!({ "code": "abcdefgh", "id": "0", "credential": {} })
-            )),
-            (404, json!("no_code"))
-        );
-        pair(&phone, &mut soft);
-    }
-
-    #[test]
     fn the_first_door_never_answers_the_remote_routes() {
         let phone = phone();
         let code = mint(&phone);
@@ -29864,12 +29773,15 @@ pub(crate) mod remote {
         assert!(!node.to_string().contains(live), "never a code: {node}");
     }
 
+    /// While a link waits `read/remote` shows the page to open, and none once it
+    /// is on. A second link supersedes the first, which answers 409 `superseded`
+    /// with its port free, and the door opens on the second's.
     #[test]
-    fn read_remote_shows_the_open_page_while_linking() {
+    fn a_link_shows_its_open_page_and_a_second_supersedes_it() {
         let arm = arm(true, None);
         let (local, wire, _state) = armed(&arm);
         assert_eq!(remote_node(local)["state"], "unset");
-        let linking = {
+        let first = {
             let wire = wire.clone();
             std::thread::spawn(move || link(&wire))
         };
@@ -29879,12 +29791,33 @@ pub(crate) mod remote {
             node,
             json!({ "state": "linking", "via": "Fake", "error": null, "host": null, "owner": null, "expires_utc": null, "open": SIGN_IN, "devices": [] })
         );
+        assert_eq!(arm.to.lock().unwrap().len(), 1);
+
+        let second = {
+            let wire = wire.clone();
+            std::thread::spawn(move || link(&wire))
+        };
+        let first = first.join().unwrap();
+        let said: Value = serde_json::from_slice(&first.body).unwrap();
+        assert_eq!(refused((first.status, said)), (409, json!("superseded")));
+        // Checked at once: another program may be given the port later.
+        let superseded = arm.to.lock().unwrap()[0];
+        assert!(
+            TcpStream::connect(superseded).is_err(),
+            "the superseded link's port is free"
+        );
+        until("the second links", || arm.to.lock().unwrap().len() == 2);
         arm.go.as_ref().unwrap().add_permits(1);
-        linked(&linking.join().unwrap());
+        linked(&second.join().unwrap());
         assert_eq!(
             remote_node(local),
             json!({ "state": "on", "via": "Fake", "error": null, "host": HOST, "owner": "alex@example.com", "expires_utc": 1_900_000_000, "open": null, "devices": [] }),
             "the step after the sign-in drops its page"
+        );
+        let to = arm.to.lock().unwrap().clone();
+        assert_eq!(
+            ask(to[1], "GET", "/read/desks", None, ""),
+            (404, String::new())
         );
     }
 
@@ -29964,39 +29897,6 @@ pub(crate) mod remote {
             (&mine[0]["id"], &mine[0]["current"], &theirs[0]["current"]),
             (&theirs[0]["id"], &json!(true), &json!(false)),
             "the phone's own session is current on its read alone"
-        );
-    }
-
-    #[test]
-    fn a_second_link_supersedes_the_first() {
-        let arm = arm(true, None);
-        let (local, wire, _state) = armed(&arm);
-        let first = {
-            let wire = wire.clone();
-            std::thread::spawn(move || link(&wire))
-        };
-        until("the first links", || arm.to.lock().unwrap().len() == 1);
-        let second = {
-            let wire = wire.clone();
-            std::thread::spawn(move || link(&wire))
-        };
-        let first = first.join().unwrap();
-        let said: Value = serde_json::from_slice(&first.body).unwrap();
-        assert_eq!(refused((first.status, said)), (409, json!("superseded")));
-        // Checked at once: another program may be given the port later.
-        let superseded = arm.to.lock().unwrap()[0];
-        assert!(
-            TcpStream::connect(superseded).is_err(),
-            "the superseded link's port is free"
-        );
-        until("the second links", || arm.to.lock().unwrap().len() == 2);
-        arm.go.as_ref().unwrap().add_permits(1);
-        linked(&second.join().unwrap());
-        let to = arm.to.lock().unwrap().clone();
-        assert_eq!(remote_node(local)["state"], "on");
-        assert_eq!(
-            ask(to[1], "GET", "/read/desks", None, ""),
-            (404, String::new())
         );
     }
 
@@ -30161,16 +30061,6 @@ pub(crate) mod remote {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
     }
 
-    #[test]
-    fn with_no_arm_read_remote_is_no_node() {
-        let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
-        let (status, body) = super::get(addr, "/read/remote");
-        assert_eq!(
-            (status, json(&body)["error"].clone()),
-            (404, json!("no_node"))
-        );
-    }
-
     /// `/ws/live` on `door` authed with `token`, past its `hello`.
     fn live_on(door: SocketAddr, token: &str) -> Socket {
         let mut socket = dial(door, Some(&format!("https://{HOST}"))).unwrap();
@@ -30272,29 +30162,53 @@ pub(crate) mod remote {
         (status, json(&answer))
     }
 
+    /// A phone signs out and forgets itself alone, another's 403 `hand`; the
+    /// window forgets any. A forgotten one's sockets close 4401, its token is 401,
+    /// and neither it nor its passkey is known again.
     #[test]
-    fn a_forgotten_device_is_404_and_its_sockets_close() {
+    fn a_phone_forgets_itself_alone_and_a_forgotten_ones_sockets_close() {
         let arm = arm(false, None);
         let (local, wire, _state) = armed(&arm);
         let code = linked(&link(&wire)).pair;
         let door = arm.to.lock().unwrap()[0];
+        let first = pair_on(door, &code, &mut SoftPasskey::new(true));
         let mut soft = SoftPasskey::new(true);
-        let paired = pair_on(door, &code, &mut soft);
-        let mut socket = live_on(door, &paired.token);
-        let device = remote_node(local)["devices"][0]["id"].clone();
-        let forget = json!({ "device": device }).to_string();
+        let second = pair_on(door, &linked(&link(&wire)).pair, &mut soft);
+        let devices = remote_node(local)["devices"].clone();
+        let ids: Vec<Value> = (devices.as_array().unwrap().iter())
+            .map(|device| device["id"].clone())
+            .collect();
+        let asks = |verb: &str, body: Value| {
+            let path = format!("/verb/remote/{verb}");
+            post_on(door, &first.token, &path, &body.to_string())
+        };
+        let session = &devices[1]["sessions"][0]["id"];
+        for (verb, body) in [
+            ("sign_out", json!({ "session": session })),
+            ("forget", json!({ "device": ids[1] })),
+        ] {
+            assert_eq!(refused(asks(verb, body)), (403, json!("hand")), "{verb}");
+            assert_eq!(read(door, &second.token).0, 200, "{verb}");
+        }
+        let (status, answer) = asks("forget", json!({ "device": ids[0] }));
+        let left = &answer["devices"];
+        assert_eq!((status, &left[0]["id"]), (200, &ids[1]), "{answer}");
+        assert_eq!(left.as_array().unwrap().len(), 1);
+        assert_eq!(read(door, &second.token).0, 200);
 
+        let mut socket = live_on(door, &second.token);
+        let forget = json!({ "device": ids[1] }).to_string();
         let (status, node) = act(local, "forget", &forget);
         assert_eq!((status, &node["devices"]), (200, &json!([])), "{node}");
         assert_eq!(ends_with(&mut socket), (4401, "unauthorized".into()));
-        let (status, answer) = read(door, &paired.token);
+        let (status, answer) = read(door, &second.token);
         assert_eq!(refused((status, json(&answer))), (401, json!("token")));
         assert_eq!(
             refused(act(local, "forget", &forget)),
             (404, json!("device"))
         );
         assert_eq!(
-            refused(sign_in_at(door, &mut soft, &paired)),
+            refused(sign_in_at(door, &mut soft, &second)),
             (404, json!("unknown"))
         );
     }
@@ -30338,41 +30252,9 @@ pub(crate) mod remote {
         );
     }
 
-    #[test]
-    fn a_phone_signs_out_and_forgets_itself_alone() {
-        let arm = arm(false, None);
-        let (local, wire, _state) = armed(&arm);
-        let code = linked(&link(&wire)).pair;
-        let door = arm.to.lock().unwrap()[0];
-        let first = pair_on(door, &code, &mut SoftPasskey::new(true));
-        let second = pair_on(
-            door,
-            &linked(&link(&wire)).pair,
-            &mut SoftPasskey::new(true),
-        );
-        let devices = remote_node(local)["devices"].clone();
-        let ids: Vec<Value> = (devices.as_array().unwrap().iter())
-            .map(|device| device["id"].clone())
-            .collect();
-        let asks = |verb: &str, body: Value| {
-            let path = format!("/verb/remote/{verb}");
-            post_on(door, &first.token, &path, &body.to_string())
-        };
-        let session = &devices[1]["sessions"][0]["id"];
-        for (verb, body) in [
-            ("sign_out", json!({ "session": session })),
-            ("forget", json!({ "device": ids[1] })),
-        ] {
-            assert_eq!(refused(asks(verb, body)), (403, json!("hand")), "{verb}");
-            assert_eq!(read(door, &second.token).0, 200, "{verb}");
-        }
-        let (status, answer) = asks("forget", json!({ "device": ids[0] }));
-        let left = &answer["devices"];
-        assert_eq!((status, &left[0]["id"]), (200, &ids[1]), "{answer}");
-        assert_eq!(left.as_array().unwrap().len(), 1);
-        assert_eq!(read(door, &second.token).0, 200);
-    }
-
+    /// A sign-out ends one session of a phone's and no other: its sockets close
+    /// 4401 and its token is 401. A socket is its last heard token's: one opened on
+    /// another session's header closes with the session its first message named.
     #[test]
     fn sign_out_ends_one_session_and_closes_its_sockets() {
         let arm = arm(false, None);
@@ -30381,6 +30263,46 @@ pub(crate) mod remote {
         let door = arm.to.lock().unwrap()[0];
         let mut soft = SoftPasskey::new(true);
         let paired = pair_on(door, &code, &mut soft);
+        let (status, second) = sign_in_at(door, &mut soft, &paired);
+        assert_eq!(status, 200, "{second}");
+        let second: Minted = serde_json::from_value(second).unwrap();
+
+        let mut req = format!("ws://{door}/ws/live")
+            .into_client_request()
+            .unwrap();
+        req.headers_mut().insert("Host", HOST.parse().unwrap());
+        req.headers_mut()
+            .insert("Origin", format!("https://{HOST}").parse().unwrap());
+        req.headers_mut()
+            .insert("x-taji-token", paired.token.parse().unwrap());
+        let stream = TcpStream::connect(door).unwrap();
+        stream.set_read_timeout(Some(HANG)).unwrap();
+        let (mut socket, _) = tungstenite::client(req, stream).unwrap();
+        auth(&mut socket, &second.token);
+        let hello = socket.read().unwrap();
+        assert!(
+            matches!(hello, tungstenite::Message::Binary(_)),
+            "{hello:?}"
+        );
+
+        let (status, node) = ask(door, "GET", "/read/remote", Some(&second.token), "");
+        assert_eq!(status, 200, "{node}");
+        let second_session = json(&node)["devices"][0]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|session| session["current"] == true)
+            .unwrap()["id"]
+            .clone();
+
+        let sign_out = json!({ "session": second_session }).to_string();
+        let (status, node) = act(local, "sign_out", &sign_out);
+        assert_eq!(status, 200, "{node}");
+        assert_eq!(ends_with(&mut socket), (4401, "unauthorized".into()));
+        assert_eq!(read(door, &paired.token).0, 200, "the first session stays");
+        let (status, answer) = read(door, &second.token);
+        assert_eq!(refused((status, json(&answer))), (401, json!("token")));
+
         let (status, other) = sign_in_at(door, &mut soft, &paired);
         assert_eq!(status, 200, "{other}");
         let other: Minted = serde_json::from_value(other).unwrap();
@@ -30512,57 +30434,11 @@ pub(crate) mod remote {
         assert!(remote_sign_out.contains(&no_store), "{remote_sign_out:?}");
     }
 
+    /// `stop` closes the door and keeps the phones and the arm's sign-in: the next
+    /// link serves again at once. `unlink` signs the arm out too, so the next link
+    /// is a new sign-in, whose same host keeps the phones.
     #[test]
-    fn a_socket_is_judged_by_its_last_heard_token() {
-        let arm = arm(false, None);
-        let (local, wire, _state) = armed(&arm);
-        let code = linked(&link(&wire)).pair;
-        let door = arm.to.lock().unwrap()[0];
-        let mut soft = SoftPasskey::new(true);
-        let first = pair_on(door, &code, &mut soft);
-        let (status, second) = sign_in_at(door, &mut soft, &first);
-        assert_eq!(status, 200, "{second}");
-        let second: Minted = serde_json::from_value(second).unwrap();
-
-        let mut req = format!("ws://{door}/ws/live")
-            .into_client_request()
-            .unwrap();
-        req.headers_mut().insert("Host", HOST.parse().unwrap());
-        req.headers_mut()
-            .insert("Origin", format!("https://{HOST}").parse().unwrap());
-        req.headers_mut()
-            .insert("x-taji-token", first.token.parse().unwrap());
-        let stream = TcpStream::connect(door).unwrap();
-        stream.set_read_timeout(Some(HANG)).unwrap();
-        let (mut socket, _) = tungstenite::client(req, stream).unwrap();
-        auth(&mut socket, &second.token);
-        let hello = socket.read().unwrap();
-        assert!(
-            matches!(hello, tungstenite::Message::Binary(_)),
-            "{hello:?}"
-        );
-
-        let (status, node) = ask(door, "GET", "/read/remote", Some(&second.token), "");
-        assert_eq!(status, 200, "{node}");
-        let second_session = json(&node)["devices"][0]["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|session| session["current"] == true)
-            .unwrap()["id"]
-            .clone();
-
-        let sign_out = json!({ "session": second_session }).to_string();
-        let (status, node) = act(local, "sign_out", &sign_out);
-        assert_eq!(status, 200, "{node}");
-        assert_eq!(ends_with(&mut socket), (4401, "unauthorized".into()));
-        assert_eq!(read(door, &first.token).0, 200, "the first session stays");
-        let (status, answer) = read(door, &second.token);
-        assert_eq!(refused((status, json(&answer))), (401, json!("token")));
-    }
-
-    #[test]
-    fn stop_keeps_the_phones_and_link_serves_again_at_once() {
+    fn stop_and_unlink_keep_the_phones_and_unlink_alone_signs_out() {
         let arm = arm(false, None);
         let (local, wire, state) = armed(&arm);
         let code = linked(&link(&wire)).pair;
@@ -30593,57 +30469,9 @@ pub(crate) mod remote {
         );
         assert_eq!(node["devices"].as_array().unwrap().len(), 1);
         assert_eq!(kept(state.path())["serving"], true);
-    }
 
-    #[test]
-    fn a_run_that_ends_closes_the_door() {
-        let arm = arm(false, None);
-        let (local, wire, _state) = armed(&arm);
-        let code = linked(&link(&wire)).pair;
-        let door = arm.to.lock().unwrap()[0];
-        let paired = pair_on(door, &code, &mut SoftPasskey::new(true));
-        let mut socket = live_on(door, &paired.token);
-        arm.ends.notify_one();
-        ends(&mut socket);
-        let node = remote_node(local);
-        assert_eq!(
-            (&node["state"], &node["error"]),
-            (&json!("off"), &json!("signed_out"))
-        );
-        assert!(TcpStream::connect(door).is_err(), "the door closed");
-        linked(&link(&wire));
-        assert_eq!(arm.to.lock().unwrap().len(), 2, "a failed run links again");
-    }
-
-    #[test]
-    fn a_run_that_reconnects_says_so_and_comes_back_on() {
-        use taji_plugin::report::Said;
-        const WHY: &str = "Tailscale: taji.tail-test.ts.net stopped answering from the internet";
-        let arm = arm(false, None);
-        let (local, wire, _state) = armed(&arm);
-        linked(&link(&wire));
-        let door = arm.to.lock().unwrap()[0];
-        arm.says.send(Said::Reconnecting(WHY.into())).unwrap();
-        until("reconnecting", || {
-            remote_node(local)["state"] == "reconnecting"
-        });
-        assert_eq!(remote_node(local)["error"], json!(WHY));
-        assert!(TcpStream::connect(door).is_ok(), "the door stays open");
-        linked(&link(&wire));
-        assert_eq!(arm.to.lock().unwrap().len(), 1, "a code, and no new link");
-        arm.says.send(Said::Serving).unwrap();
-        until("on", || remote_node(local)["state"] == "on");
-        assert_eq!(remote_node(local)["error"], json!(null));
-    }
-
-    #[test]
-    fn unlink_signs_out_and_keeps_the_phones() {
-        let arm = arm(false, None);
-        let (local, wire, state) = armed(&arm);
-        let code = linked(&link(&wire)).pair;
-        let door = arm.to.lock().unwrap()[0];
-        pair_on(door, &code, &mut SoftPasskey::new(true));
-
+        let door = arm.runs.lock().unwrap()[1];
+        assert!(TcpStream::connect(door).is_ok(), "the door serving again");
         let (status, node) = act(local, "unlink", "{}");
         assert_eq!(status, 200, "{node}");
         assert_eq!(
@@ -30675,6 +30503,44 @@ pub(crate) mod remote {
             1,
             "the same host keeps them"
         );
+    }
+
+    /// A run that loses the internet reads `reconnecting` in the arm's sentence, its
+    /// door open and a link a code alone, until it serves again. One that ends reads
+    /// `off` in its word with the door and its sockets closed, and links again.
+    #[test]
+    fn a_run_that_reconnects_comes_back_on_and_one_that_ends_closes_the_door() {
+        use taji_plugin::report::Said;
+        const WHY: &str = "Tailscale: taji.tail-test.ts.net stopped answering from the internet";
+        let arm = arm(false, None);
+        let (local, wire, _state) = armed(&arm);
+        let code = linked(&link(&wire)).pair;
+        let door = arm.to.lock().unwrap()[0];
+        let paired = pair_on(door, &code, &mut SoftPasskey::new(true));
+        let mut socket = live_on(door, &paired.token);
+
+        arm.says.send(Said::Reconnecting(WHY.into())).unwrap();
+        until("reconnecting", || {
+            remote_node(local)["state"] == "reconnecting"
+        });
+        assert_eq!(remote_node(local)["error"], json!(WHY));
+        assert!(TcpStream::connect(door).is_ok(), "the door stays open");
+        linked(&link(&wire));
+        assert_eq!(arm.to.lock().unwrap().len(), 1, "a code, and no new link");
+        arm.says.send(Said::Serving).unwrap();
+        until("on", || remote_node(local)["state"] == "on");
+        assert_eq!(remote_node(local)["error"], json!(null));
+
+        arm.ends.notify_one();
+        ends(&mut socket);
+        let node = remote_node(local);
+        assert_eq!(
+            (&node["state"], &node["error"]),
+            (&json!("off"), &json!("signed_out"))
+        );
+        assert!(TcpStream::connect(door).is_err(), "the door closed");
+        linked(&link(&wire));
+        assert_eq!(arm.to.lock().unwrap().len(), 2, "a failed run links again");
     }
 
     /// `path` posted at the phone's door on `token`.
@@ -31997,9 +31863,11 @@ fn post_pane(addr: SocketAddr, token: &str, pane: &str, path: &str, body: &str) 
 
 /// `x-taji-pane` is the window's host's alone, naming a seated plugin with a
 /// `[ui]` table: on the agent's token, the local one or the sheet's, or naming
-/// no such plugin, it is 403 `scope`, nothing heard.
+/// no such plugin, it is 403 `scope`, nothing heard. Nor does a pane approve:
+/// `approvals/<id>/approve` with the header is 403 `hand` even on the by-hand
+/// page token, which without it reaches the approvals.
 #[test]
-fn a_pane_header_off_the_windows_token_or_naming_no_seated_pane_is_403_scope() {
+fn a_pane_header_is_the_windows_to_send_and_never_approves() {
     let dir = tempfile::tempdir().unwrap();
     let addr = wire_over(Arc::new(pane_seated(dir.path(), true, Default::default())));
     let stage = format!("/verb/trading/{ACCOUNT}/draft/stage");
@@ -32024,14 +31892,7 @@ fn a_pane_header_off_the_windows_token_or_naming_no_seated_pane_is_403_scope() {
     }
     let (status, said) = post_as(addr, "test-page", &stage, "{}");
     assert_eq!(status, 200, "{said}");
-}
 
-/// A pane never approves: `approvals/<id>/approve` with the header is 403
-/// `hand` even on the by-hand page token, which without it reaches the approvals.
-#[test]
-fn a_pane_header_on_approve_is_403_hand() {
-    let dir = tempfile::tempdir().unwrap();
-    let addr = wire_over(Arc::new(pane_seated(dir.path(), true, Default::default())));
     let approve = "/verb/approvals/nothing/approve";
     let (status, said) = post_pane(addr, "test-hand", "mine", approve, "");
     assert_eq!((status, &said["error"]), (403, &json!("hand")), "{said}");
@@ -32198,10 +32059,12 @@ fn pane_parked(status: u16, said: &Value) -> String {
     parked(status, &said.to_string())
 }
 
-/// A pane's place, relayed by the by-hand window, parks on a paper and a live
-/// row alike, whatever their approvals, and nothing is sent. Its approval names
-/// the pane, `<who>` by its id and version (`@` for a written plugin's), and no
-/// agent.
+/// A pane's place, on a paper and a live row alike and whatever their
+/// approvals: a plain page relaying it is 409 `not_by_hand`, for no page could
+/// approve it; relayed by the by-hand window it parks and nothing is sent, its
+/// approval naming the pane, `<who>` by its id and version (`@` for a written
+/// plugin's), and no agent. While it waits the plugin's next is 429
+/// `approvals_full` naming it; once it is decided, one parks again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_panes_place_parks_whatever_the_approvals_and_names_the_pane() {
     let mine = crate::plugin::tests::written_at_two;
@@ -32215,6 +32078,26 @@ async fn a_panes_place_parks_whatever_the_approvals_and_names_the_pane() {
         let case = format!("{who}, approvals {on}, live {live_row}");
         eprintln!("case: {case}");
         let (_dir, _packages, model, addr, _events) = pane_wire(on, live_row, row).await;
+        let approvals = || json(&get(addr, "/read/approvals").1);
+
+        let (status, said) = pane_places(addr, "test-page");
+        assert_eq!(
+            (status, &said["error"], &said["reason"]),
+            (
+                409,
+                &json!("not_by_hand"),
+                &json!(format!(
+                    "not sent: {who}'s pane's order waits for your approval, and this window cannot send it by hand. Quit Taji and open it again"
+                ))
+            ),
+            "{case}: {said}"
+        );
+        assert!(
+            model.draft().is_some(),
+            "{case}: the refused place claimed nothing"
+        );
+        assert_eq!(approvals(), json!([]), "{case}");
+
         let (status, said) = pane_places(addr, HAND);
         let id = pane_parked(status, &said);
         let held = approval(addr, &id);
@@ -32235,57 +32118,19 @@ async fn a_panes_place_parks_whatever_the_approvals_and_names_the_pane() {
             "{case}: {held}"
         );
         assert_eq!(held["agent"], Value::Null, "{case}: {held}");
-        let listed = json(&get(addr, "/read/approvals").1);
-        assert_eq!(listed[0]["pane"], held["pane"], "{case}: {listed}");
-    }
-}
+        assert_eq!(approvals()[0]["pane"], held["pane"], "{case}");
 
-/// While one of a plugin's places waits, its next is 429 `approvals_full`
-/// naming it; once that one is decided, it parks again.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_panes_second_place_while_one_waits_is_429() {
-    let (_dir, _packages, _model, addr, _events) =
-        pane_wire(false, false, crate::plugin::tests::written_at_two()).await;
-    let (status, said) = pane_places(addr, HAND);
-    let first = pane_parked(status, &said);
-    let (status, said) = pane_places(addr, HAND);
-    assert_eq!(
-        (status, said),
-        (
-            429,
-            json!({
-                "error": "approvals_full",
-                "reason": "mine@2 already has an order waiting for you",
-            })
-        )
-    );
-    let listed = json(&get(addr, "/read/approvals").1);
-    assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
-    let (status, said) = post_as(addr, HAND, &format!("/verb/approvals/{first}/decline"), "");
-    assert_eq!(status, 200, "{said}");
-    let (status, said) = pane_places(addr, HAND);
-    pane_parked(status, &said);
-}
-
-/// A plain page relaying a pane's place is 409 `not_by_hand`, approvals on
-/// or off: no page could approve it. Nothing parks.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_panes_place_from_a_plain_page_is_409_not_by_hand() {
-    for on in [true, false] {
-        let (_dir, _packages, model, addr, _events) =
-            pane_wire(on, false, crate::plugin::tests::written_at_two()).await;
-        let (status, said) = pane_places(addr, "test-page");
-        assert_eq!(
-            (status, &said["error"]),
-            (409, &json!("not_by_hand")),
-            "on {on}: {said}"
-        );
-        assert_eq!(
-            said["reason"],
-            "not sent: mine@2's pane's order waits for your approval, and this window cannot send it by hand. Quit Taji and open it again",
-        );
-        assert!(model.draft().is_some(), "the refused place claimed nothing");
-        assert_eq!(json(&get(addr, "/read/approvals").1), json!([]));
+        let full = json!({
+            "error": "approvals_full",
+            "reason": format!("{who} already has an order waiting for you"),
+        });
+        assert_eq!(pane_places(addr, HAND), (429, full), "{case}");
+        let listed = approvals();
+        assert_eq!(listed.as_array().map(Vec::len), Some(1), "{case}: {listed}");
+        let (status, said) = post_as(addr, HAND, &format!("/verb/approvals/{id}/decline"), "");
+        assert_eq!(status, 200, "{case}: {said}");
+        let (status, said) = pane_places(addr, HAND);
+        pane_parked(status, &said);
     }
 }
 

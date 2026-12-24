@@ -27,4 +27,4 @@ Taji trusts you and every process you run. It does not trust a process plugin, a
 
 ## Held by
 
-`the_hello_never_carries_access_token` in `engine/crates/taji-host/tests/process.rs`; `the_page_is_refused_what_the_sheet_holds` in `engine/crates/taji/src/wire/routes.rs`; `the_agents_link_carrying_a_secret_is_refused_and_nothing_parks` and `the_agent_carries_a_key_by_flow_secret_with_no_approval` in `engine/crates/taji/src/wire/tests.rs`; `ui/src/boundaries.test.ts`; "the catalog lists no tool that takes a secret" in `agent/src/mcp/stdio.test.ts`.
+`the_hello_never_carries_access_token` in `engine/crates/taji-host/tests/process.rs`; `the_page_is_refused_what_the_sheet_holds` in `engine/crates/taji/src/wire/routes.rs`; `the_agents_key_is_refused_on_a_link_and_carried_by_flow_secret_with_no_approval` in `engine/crates/taji/src/wire/tests.rs`; `ui/src/boundaries.test.ts`; "the catalog lists no tool that takes a secret" in `agent/src/mcp/stdio.test.ts`.
