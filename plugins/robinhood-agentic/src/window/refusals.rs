@@ -488,16 +488,6 @@ mod tests {
     }
 
     #[test]
-    fn a_held_symbol_refuses_another_with_its_name() {
-        let r = refusals();
-        assert_eq!(
-            r.why(DataProduct::Bars, "BTC/USD:CXBITS").as_deref(),
-            Some("Robinhood Legend's chart is showing /MES for another pane")
-        );
-        assert_eq!(r.why(DataProduct::Bars, "/MES"), None);
-    }
-
-    #[test]
     fn a_hidden_window_refuses_only_a_symbol_it_does_not_hold() {
         let r = Refusals::default();
         r.block(Some(Blocked::Hidden));
@@ -558,7 +548,13 @@ mod tests {
 
     #[test]
     fn chart_refusals_are_per_product_and_keep_watchlist_rows_separate() {
-        let r = Refusals::default();
+        let r = refusals();
+        assert_eq!(
+            r.why(DataProduct::Bars, "BTC/USD:CXBITS").as_deref(),
+            Some("Robinhood Legend's chart is showing /MES for another pane")
+        );
+        assert_eq!(r.why(DataProduct::Bars, "/MES"), None);
+
         r.rows([("AAPL".to_string(), Cause::NoRoom)]);
         r.chart(vec![
             (DataProduct::Quotes, "/MES".into(), Cause::Held),
@@ -667,164 +663,213 @@ mod tests {
     }
 
     #[test]
-    fn a_statistics_ask_off_an_equity_is_not_the_chains_to_refuse() {
+    fn a_statistics_ask_is_refused_only_for_another_equity_than_the_chain_shows() {
         let r = Refusals::default();
+        let stats =
+            |item: &str| r.refuses(DataProduct::Statistics, &ask(DataProduct::Statistics, item));
+        let shows_spy = Some("Robinhood Legend's chain is showing SPY for another pane");
         r.chain(spy(dec24()), true, BTreeSet::new());
-        for item in ["index:$SPX", "crypto:BTC/USD"] {
-            let other = ask(DataProduct::Statistics, item);
-            assert_eq!(r.refuses(DataProduct::Statistics, &other), None, "{item}");
+        for other in ["index:$SPX", "crypto:BTC/USD"] {
+            assert_eq!(stats(other), None, "{other} is not the chain's to refuse");
         }
-    }
-
-    #[test]
-    fn a_statistics_ask_for_another_underlying_names_what_the_chain_shows() {
-        let r = Refusals::default();
-        r.chain(spy(dec24()), true, BTreeSet::new());
-        let qqq = ask(DataProduct::Statistics, "equity:QQQ");
-        assert_eq!(
-            r.refuses(DataProduct::Statistics, &qqq).as_deref(),
-            Some("Robinhood Legend's chain is showing SPY for another pane")
-        );
-        let spy_ask = ask(DataProduct::Statistics, "equity:SPY");
-        assert_eq!(r.refuses(DataProduct::Statistics, &spy_ask), None);
+        assert_eq!(stats("equity:QQQ").as_deref(), shows_spy);
+        assert_eq!(stats("equity:SPY"), None);
         r.chain(spy(None), false, BTreeSet::new());
         assert_eq!(
-            r.refuses(DataProduct::Statistics, &qqq).as_deref(),
-            Some("Robinhood Legend's chain is showing SPY for another pane"),
+            stats("equity:QQQ").as_deref(),
+            shows_spy,
             "a statistics target not yet shown is held too"
         );
         r.chain(None, false, BTreeSet::new());
-        assert_eq!(r.refuses(DataProduct::Statistics, &qqq), None, "none held");
+        assert_eq!(stats("equity:QQQ"), None, "none held");
     }
 
-    /// A future's summary is chart 1's main's, its root or the front contract the button shows, and never steers: any
-    /// other future is refused naming the main, and every future while chart 1 holds none, hidden or not.
+    /// A future's summary and a dated future's book are chart 1's main's, its root or the front contract the button
+    /// shows, and never steer: any other future is refused naming the main, one whose root a futures row carries too,
+    /// and every one while chart 1 holds none, hidden or not.
     #[test]
-    fn a_futures_summary_rides_chart_1s_main_alone() {
-        let r = Refusals::default();
-        let stats =
-            |item: &str| r.refuses(DataProduct::Statistics, &ask(DataProduct::Statistics, item));
-        assert_eq!(stats("future:MESH27").as_deref(), Some(NOT_CHARTED));
-        assert_eq!(stats("continuous:@MES").as_deref(), Some(NOT_CHARTED));
-        r.chart(vec![
-            (DataProduct::Bars, "/MNQ".into(), Cause::Carried),
-            (DataProduct::Quotes, "/MES".into(), Cause::Held),
-            (DataProduct::Quotes, "/MESH27".into(), Cause::Held),
-            (DataProduct::Trades, "/MES".into(), Cause::Held),
-            (DataProduct::Depth, "/MES".into(), Cause::Held),
-        ]);
-        r.block(Some(Blocked::Hidden));
-        assert_eq!(stats("future:MESH27"), None);
-        assert_eq!(stats("continuous:@MES"), None);
-        let other = Some("Robinhood Legend's chart is showing /MES for another pane");
-        assert_eq!(stats("future:MESM27").as_deref(), other, "a back month");
-        assert_eq!(
-            stats("future:MNQH27").as_deref(),
-            other,
-            "a comparison's root"
-        );
-        r.chart(vec![(DataProduct::Depth, "AAPL".into(), Cause::Held)]);
-        assert_eq!(
-            stats("future:MESH27").as_deref(),
-            Some("Robinhood Legend's chart is showing AAPL for another pane")
-        );
-    }
-
-    /// A dated future's book is chart 1's alone, the one Level 2 is on: its front contract while its main is that root,
-    /// any other dated contract refused naming the main, and every one while chart 1 holds none, as no list row
-    /// carries a book.
-    #[test]
-    fn a_dated_futures_book_is_chart_1s_front_contract_alone() {
-        let r = Refusals::default();
-        let depth = |item: &str| r.refuses(DataProduct::Depth, &ask(DataProduct::Depth, item));
-        assert_eq!(depth("future:MESH27").as_deref(), Some(NOT_CHARTED));
-        r.chart(vec![
-            (DataProduct::Quotes, "/MES".into(), Cause::Held),
-            (DataProduct::Quotes, "/MESH27".into(), Cause::Held),
-            (DataProduct::Depth, "/MES".into(), Cause::Held),
-            (DataProduct::Depth, "/MESH27".into(), Cause::Held),
-        ]);
-        r.future_rows(BTreeSet::from(["/MNQ".to_string()]), []);
-        assert_eq!(depth("future:MESH27"), None, "the front contract");
-        let other = Some("Robinhood Legend's chart is showing /MES for another pane");
-        assert_eq!(depth("future:MESM27").as_deref(), other, "a back month");
-        assert_eq!(
-            depth("future:MNQH27").as_deref(),
-            other,
-            "a root a futures row carries"
-        );
-        r.chart(vec![(DataProduct::Depth, "AAPL".into(), Cause::Held)]);
-        assert_eq!(
-            depth("future:MESH27").as_deref(),
-            Some("Robinhood Legend's chart is showing AAPL for another pane")
-        );
-    }
-
-    /// An option's summary is the chain's, as its trades are: outside the target, or in it but not drawn, refused.
-    #[test]
-    fn an_options_summary_follows_the_chains_target() {
-        let r = Refusals::default();
-        let stats =
-            |item: &str| r.refuses(DataProduct::Statistics, &ask(DataProduct::Statistics, item));
-        let call = "option:SPY261224C00500000";
-        assert_eq!(stats(call).as_deref(), Some(NOT_SHOWING), "no target");
-        r.chain(
-            spy(dec24()),
-            true,
-            BTreeSet::from([".SPY261224P500".to_string()]),
-        );
-        assert_eq!(stats(call), None);
-        assert_eq!(stats("option:SPY261224P00500000").as_deref(), Some(UNDRAWN));
-        assert_eq!(
-            stats("option:QQQ261224C00500000").as_deref(),
-            Some(NOT_SHOWING)
-        );
-    }
-
-    #[test]
-    fn a_contract_outside_the_chains_target_is_refused_at_the_ask() {
-        let r = Refusals::default();
-        let trades =
-            |symbol: &str| r.refuses(DataProduct::Trades, &ask(DataProduct::Trades, symbol));
-        let call = "option:SPY261224C00500000";
-        assert_eq!(trades(call).as_deref(), Some(NOT_SHOWING), "no target");
-        r.chain(spy(dec24()), true, BTreeSet::new());
-        assert_eq!(trades(call), None);
-        assert_eq!(trades("option:SPY261224P00495500"), None, "a put of it");
-        for outside in [
-            "option:SPY261231C00500000",
-            "option:QQQ261224C00500000",
-            "option:SPYG261224C00050000",
-            "option:SPXW261224C05000000",
+    fn a_futures_summary_and_a_dated_futures_book_ride_chart_1s_main_alone() {
+        let on = |product, symbol: &str, cause| (product, symbol.to_string(), cause);
+        for (product, chart, served) in [
+            (
+                DataProduct::Statistics,
+                vec![
+                    on(DataProduct::Bars, "/MNQ", Cause::Carried),
+                    on(DataProduct::Quotes, "/MES", Cause::Held),
+                    on(DataProduct::Quotes, "/MESH27", Cause::Held),
+                    on(DataProduct::Trades, "/MES", Cause::Held),
+                    on(DataProduct::Depth, "/MES", Cause::Held),
+                ],
+                &["future:MESH27", "continuous:@MES"][..],
+            ),
+            (
+                DataProduct::Depth,
+                vec![
+                    on(DataProduct::Quotes, "/MES", Cause::Held),
+                    on(DataProduct::Quotes, "/MESH27", Cause::Held),
+                    on(DataProduct::Depth, "/MES", Cause::Held),
+                    on(DataProduct::Depth, "/MESH27", Cause::Held),
+                ],
+                &["future:MESH27"][..],
+            ),
         ] {
-            assert_eq!(trades(outside).as_deref(), Some(NOT_SHOWING), "{outside}");
+            let r = Refusals::default();
+            let why = |item: &str| r.refuses(product, &ask(product, item));
+            for &item in served {
+                assert_eq!(
+                    why(item).as_deref(),
+                    Some(NOT_CHARTED),
+                    "{product:?} {item}"
+                );
+            }
+            r.chart(chart);
+            r.block(Some(Blocked::Hidden));
+            r.future_rows(BTreeSet::from(["/MNQ".to_string()]), []);
+            for &item in served {
+                assert_eq!(why(item), None, "{product:?} {item}");
+            }
+            let other = Some("Robinhood Legend's chart is showing /MES for another pane");
+            assert_eq!(
+                why("future:MESM27").as_deref(),
+                other,
+                "{product:?}: a back month"
+            );
+            assert_eq!(
+                why("future:MNQH27").as_deref(),
+                other,
+                "{product:?}: a root a comparison or a futures row carries"
+            );
+            r.chart(vec![on(DataProduct::Depth, "AAPL", Cause::Held)]);
+            assert_eq!(
+                why("future:MESH27").as_deref(),
+                Some("Robinhood Legend's chart is showing AAPL for another pane"),
+                "{product:?}"
+            );
         }
-        r.chain(spy(None), true, BTreeSet::new());
-        assert_eq!(
-            trades("option:SPY261231C00500000"),
-            None,
-            "the nearest, whichever"
-        );
-        assert_eq!(
-            trades("option:QQQ261224C00500000").as_deref(),
-            Some(NOT_SHOWING)
-        );
-        assert_eq!(trades("equity:AAPL"), None, "a watchlist's");
     }
 
+    /// An option's trades and its summary are the chain's: refused outside its target, or in it but not drawn, and a
+    /// ready tick, which writes the watchlists' and the chart's entries, changes neither.
     #[test]
-    fn a_contract_in_the_target_the_chain_does_not_draw_is_refused_itself() {
+    fn a_contract_outside_the_chains_target_or_not_drawn_is_refused_its_trades_and_summary() {
+        let call = "option:SPY261224C00500000";
+        let qqq = "option:QQQ261224C00500000";
+        let (undrawn_call, undrawn_put) = (Some(".SPY261224C500"), Some(".SPY261224P500"));
+        for (case, target, undrawn, contract, want) in [
+            ("no target", None, None, call, Some(NOT_SHOWING)),
+            ("in the target", spy(dec24()), None, call, None),
+            (
+                "a put of it",
+                spy(dec24()),
+                None,
+                "option:SPY261224P00495500",
+                None,
+            ),
+            (
+                "another expiry",
+                spy(dec24()),
+                None,
+                "option:SPY261231C00500000",
+                Some(NOT_SHOWING),
+            ),
+            (
+                "another underlying",
+                spy(dec24()),
+                None,
+                qqq,
+                Some(NOT_SHOWING),
+            ),
+            (
+                "an underlying the target's begins",
+                spy(dec24()),
+                None,
+                "option:SPYG261224C00050000",
+                Some(NOT_SHOWING),
+            ),
+            (
+                "another root the target's begins",
+                spy(dec24()),
+                None,
+                "option:SPXW261224C05000000",
+                Some(NOT_SHOWING),
+            ),
+            (
+                "the nearest expiry, whichever",
+                spy(None),
+                None,
+                "option:SPY261231C00500000",
+                None,
+            ),
+            (
+                "another underlying than the nearest's",
+                spy(None),
+                None,
+                qqq,
+                Some(NOT_SHOWING),
+            ),
+            (
+                "the call not drawn",
+                spy(dec24()),
+                undrawn_call,
+                call,
+                Some(UNDRAWN),
+            ),
+            (
+                "beside a call not drawn",
+                spy(dec24()),
+                undrawn_call,
+                "option:SPY261224C00505000",
+                None,
+            ),
+            (
+                "another underlying, a call not drawn",
+                spy(dec24()),
+                undrawn_call,
+                qqq,
+                Some(NOT_SHOWING),
+            ),
+            (
+                "the put not drawn",
+                spy(dec24()),
+                undrawn_put,
+                "option:SPY261224P00500000",
+                Some(UNDRAWN),
+            ),
+            (
+                "the call of a put not drawn",
+                spy(dec24()),
+                undrawn_put,
+                call,
+                None,
+            ),
+            (
+                "another underlying, a put not drawn",
+                spy(dec24()),
+                undrawn_put,
+                qqq,
+                Some(NOT_SHOWING),
+            ),
+        ] {
+            for product in [DataProduct::Trades, DataProduct::Statistics] {
+                let r = Refusals::default();
+                let undrawn = undrawn.map(str::to_string).into_iter().collect();
+                r.chain(target.clone(), target.is_some(), undrawn);
+                let why = || r.refuses(product, &ask(product, contract));
+                assert_eq!(why().as_deref(), want, "{product:?}: {case}");
+                r.rows([("AAPL".to_string(), Cause::NoRoom)]);
+                r.chart(vec![(DataProduct::Bars, "/MES".into(), Cause::Held)]);
+                r.rows([]);
+                assert_eq!(
+                    why().as_deref(),
+                    want,
+                    "{product:?}: {case}, after a ready tick"
+                );
+            }
+        }
         let r = Refusals::default();
-        r.chain(
-            spy(dec24()),
-            true,
-            BTreeSet::from([".SPY261224C500".to_string()]),
-        );
-        assert_eq!(
-            r.why(DataProduct::Trades, ".SPY261224C500").as_deref(),
-            Some(UNDRAWN)
-        );
-        assert_eq!(r.why(DataProduct::Trades, ".SPY261224C505"), None);
+        r.chain(spy(None), true, BTreeSet::new());
+        let aapl = ask(DataProduct::Trades, "equity:AAPL");
+        assert_eq!(r.refuses(DataProduct::Trades, &aapl), None, "a watchlist's");
     }
 
     #[test]
@@ -859,27 +904,6 @@ mod tests {
         let mut chain = ask(DataProduct::Chains, "equity:QQQ");
         chain.words.insert("expiry".into(), "2026-12-24".into());
         assert_eq!(r.refuses(DataProduct::Chains, &chain), None);
-    }
-
-    #[test]
-    fn an_option_entry_survives_a_ready_tick() {
-        let r = Refusals::default();
-        r.chain(
-            spy(dec24()),
-            true,
-            BTreeSet::from([".SPY261224C500".to_string()]),
-        );
-        r.rows([("AAPL".to_string(), Cause::NoRoom)]);
-        r.chart(vec![(DataProduct::Bars, "/MES".into(), Cause::Held)]);
-        r.rows([]);
-        assert_eq!(
-            r.why(DataProduct::Trades, ".SPY261224C500").as_deref(),
-            Some(UNDRAWN)
-        );
-        assert_eq!(
-            r.why(DataProduct::Trades, ".QQQ261224C500").as_deref(),
-            Some(NOT_SHOWING)
-        );
     }
 
     #[tokio::test(start_paused = true)]
