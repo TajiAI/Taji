@@ -47,7 +47,7 @@ Process plugins hold no wire token and never dial the wire. They read the hub on
 
 Every `POST` route checks the caller's scope against `engine/crates/taji/src/wire/routes.rs` before any handler runs (`the_agent_reaches_no_human_verb`, `the_page_is_refused_what_the_sheet_holds`).
 
-Your agent's token is also budgeted: 600 reads (`GET`) and 120 other requests a sliding minute (`engine/crates/taji/src/wire/agents.rs`). A call refused its scope still counts. Past either budget the answer is `429 rate_limited` with `rest_after` (`engine/crates/taji/src/wire/tests.rs`: `the_agents_reads_past_its_budget_are_refused_naming_the_release`, `the_agents_writes_are_budgeted_apart_from_its_reads`, `an_agent_call_refused_its_scope_still_counts`, `no_other_token_is_budgeted`, `a_spent_budget_admits_again_once_its_window_slides`). No other token is budgeted.
+Your agent's token is also budgeted: 600 reads (`GET`) and 120 other requests a sliding minute (`engine/crates/taji/src/wire/agents.rs`). A call refused its scope still counts. Past either budget the answer is `429 rate_limited` with `rest_after` (`engine/crates/taji/src/wire/tests.rs`: `the_agents_reads_past_its_budget_are_refused_naming_the_release`, `the_agent_alone_is_budgeted_its_reads_apart_from_its_writes`, `an_agent_call_refused_its_scope_still_counts`, `a_spent_budget_admits_again_once_its_window_slides`). No other token is budgeted.
 
 ## What waits for your approval?
 

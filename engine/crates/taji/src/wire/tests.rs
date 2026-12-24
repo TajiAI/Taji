@@ -823,50 +823,46 @@ fn turned_away(past: Vec<TcpStream>, taken: Taken) {
     }
 }
 
-/// Past [`super::CONNECTIONS`] read at once a further connection is closed
-/// unanswered, and once they end the door answers again.
+/// A door reads [`super::CONNECTIONS`] at once: a further one is closed
+/// unanswered, and as those held end the door answers again. Heads dribbled a
+/// byte at a time and never ended hold no local connection past
+/// [`super::LOCAL_READ`] in all, so sockets over the cap cannot keep an authed
+/// read unanswered.
 #[test]
 fn a_door_reads_a_bounded_count_of_connections_at_once() {
-    let (addr, wire, taken) = held_door();
-    let held: Vec<TcpStream> = (0..super::CONNECTIONS)
-        .map(|_| TcpStream::connect(addr).unwrap())
-        .collect();
-    turned_away(vec![TcpStream::connect(addr).unwrap()], taken);
-    drop(held);
-    // The door frees each slot as it reads its closed connection.
-    taji_types::testing::until("every slot freed", || Arc::strong_count(&wire.reading) == 1);
-    let (status, body) = http(
-        addr,
-        &format!("GET /read/desks HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\n\r\n"),
-    );
-    assert_eq!(status, 200, "{body}");
-}
-
-/// Heads dribbled a byte at a time and never ended hold no local connection
-/// past [`super::LOCAL_READ`] in all, so sockets over the cap cannot keep an
-/// authed read unanswered.
-#[test]
-fn dribbled_heads_over_the_cap_hold_the_local_door_no_longer_than_its_deadline() {
-    let (addr, wire, taken) = held_door();
-    let mut dribbled: Vec<TcpStream> = (0..super::CONNECTIONS + 8)
-        .map(|_| TcpStream::connect(addr).unwrap())
-        .collect();
-    turned_away(dribbled.split_off(super::CONNECTIONS), taken);
-    // Dribbles until the door has freed every slot, the pace under
-    // `LOCAL_READ` so a per-read timeout alone would never free one.
-    let began = std::time::Instant::now();
-    while Arc::strong_count(&wire.reading) > 1 {
-        assert!(began.elapsed() < HANG, "slots still held");
-        for stream in &mut dribbled {
-            let _ = stream.write_all(b"x");
+    for (case, past, dribbled) in [("closed", 1, false), ("dribbled", 8, true)] {
+        eprintln!("case: {case}");
+        let (addr, wire, taken) = held_door();
+        let mut held: Vec<TcpStream> = (0..super::CONNECTIONS + past)
+            .map(|_| TcpStream::connect(addr).unwrap())
+            .collect();
+        turned_away(held.split_off(super::CONNECTIONS), taken);
+        if dribbled {
+            // Dribbles until the door has freed every slot, the pace under
+            // `LOCAL_READ` so a per-read timeout alone would never free one.
+            let began = std::time::Instant::now();
+            while Arc::strong_count(&wire.reading) > 1 {
+                assert!(began.elapsed() < HANG, "slots still held");
+                for stream in &mut held {
+                    let _ = stream.write_all(b"x");
+                }
+                std::thread::sleep(super::LOCAL_READ / 4);
+            }
+        } else {
+            drop(held);
+            // The door frees each slot as it reads its closed connection.
+            taji_types::testing::until("every slot freed", || {
+                Arc::strong_count(&wire.reading) == 1
+            });
         }
-        std::thread::sleep(super::LOCAL_READ / 4);
+        let (status, body) = http(
+            addr,
+            &format!(
+                "GET /read/desks HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\n\r\n"
+            ),
+        );
+        assert_eq!(status, 200, "{case}: {body}");
     }
-    let (status, body) = http(
-        addr,
-        &format!("GET /read/desks HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\n\r\n"),
-    );
-    assert_eq!(status, 200, "{body}");
 }
 
 /// A connection the OS has no thread for is closed, and its door accepts on.
@@ -1535,84 +1531,6 @@ fn the_clock_starts_only_where_it_is_a_ready_one() {
     );
 }
 
-#[test]
-fn a_takeaway_refuses_a_bad_note_sketch_or_bar_and_serves_a_row_anchor_back() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    let path25 = format!("[{}]", vec!["1"; 25].join(","));
-    let cases = [
-        (
-            r#"{"label":"a","value":"b","note":true}"#.to_string(),
-            "a note points at something",
-        ),
-        (
-            r#"{"label":"a","value":"b","sketch":{"path":[1,2]},"to":[{"pane":1}]}"#.into(),
-            "a sketch is drawn on a note",
-        ),
-        (
-            r#"{"label":"a","value":"b","note":true,"to":[{"pane":1}],"sketch":{"path":[1]}}"#
-                .into(),
-            "a sketch's path holds 2 to 24 values",
-        ),
-        (
-            format!(
-                r#"{{"label":"a","value":"b","note":true,"to":[{{"pane":1}}],"sketch":{{"path":{path25}}}}}"#
-            ),
-            "a sketch's path holds 2 to 24 values",
-        ),
-        (
-            format!(
-                r#"{{"label":"a","value":"b","bars":[{}]}}"#,
-                [r#"{"label":"x","hits":1,"of":2}"#; 5].join(",")
-            ),
-            "a fact's bars holds at most 4",
-        ),
-        (
-            format!(
-                r#"{{"label":"a","value":"b","bars":[{{"label":"{}","hits":1,"of":2}}]}}"#,
-                "x".repeat(25)
-            ),
-            "a bar's label is at most 24 characters",
-        ),
-        (
-            r#"{"label":"a","value":"b","bars":[{"label":"x","hits":0,"of":0}]}"#.into(),
-            "a bar's of is at least 1",
-        ),
-        (
-            r#"{"label":"a","value":"b","bars":[{"label":"x","hits":3,"of":2}]}"#.into(),
-            "a bar's hits is at most its of",
-        ),
-        (
-            r#"{"label":"a","value":"b","to":[{"pane":1,"row":"gap","price":231.4}]}"#.into(),
-            "an anchor's row and price are not both set",
-        ),
-        (
-            format!(
-                r#"{{"label":"a","value":"b","to":[{{"pane":1,"row":"{}"}}]}}"#,
-                "x".repeat(41)
-            ),
-            "an anchor's row is at most 40 characters",
-        ),
-    ];
-    for (fact, reason) in cases {
-        let body = format!(r#"{{"desk":"{id}","headline":"h","facts":[{fact}]}}"#);
-        let (status, answer) = post(addr, "/verb/ui/takeaway", &body);
-        assert_eq!(
-            (status, json(&answer)["reason"].as_str()),
-            (400, Some(reason)),
-            "{fact}"
-        );
-    }
-    let body = format!(
-        r#"{{"desk":"{id}","headline":"h","facts":[{{"label":"a","value":"b","to":[{{"pane":1,"row":"gap"}},{{"pane":2}}]}}]}}"#
-    );
-    assert_eq!(post(addr, "/verb/ui/takeaway", &body).0, 200);
-    let read = json(&get(addr, &format!("/read/desk/{id}/takeaway")).1);
-    let to = &read["facts"][0]["to"];
-    assert_eq!(to[0]["row"], "gap");
-    assert!(to[1].get("row").is_none(), "{to}");
-}
-
 /// No adapter runs, so each chat verb's valid body reaches its handler's 404;
 /// `agent/{detect,connect,disconnect}` are the kernel's app's (`wire::agents`' tests).
 #[test]
@@ -1694,6 +1612,8 @@ fn channel_verbs_take_their_types() {
     }
 }
 
+/// Each takes its own members and no other, and the user's own sounds are
+/// added, read and removed as their types.
 #[test]
 fn ui_settings_set_and_the_sounds_verbs_take_their_types() {
     let dir = tempfile::tempdir().expect("a state dir");
@@ -1711,6 +1631,19 @@ fn ui_settings_set_and_the_sounds_verbs_take_their_types() {
         Default::default(),
     );
     let bell = json!({"name": "Desk bell", "file": "bell.wav", "base64": "UklGRg=="}).to_string();
+    let (status, body) = post(addr, "/verb/ui/sounds/add", &bell);
+    assert_eq!(
+        (status, json(&body)),
+        (200, json!({"name": "Desk bell", "file": "desk-bell.wav"}))
+    );
+    let (status, body) = get(addr, "/read/ui/sounds");
+    assert_eq!(
+        (status, json(&body)),
+        (200, json!([{"name": "Desk bell", "file": "desk-bell.wav"}]))
+    );
+    let (status, body) = post(addr, "/verb/ui/sounds/remove", r#"{"name":"Desk bell"}"#);
+    assert_eq!((status, json(&body)), (200, json!({"name": "Desk bell"})));
+
     for (route, valid) in [
         (
             "/verb/ui/settings/set",
@@ -2509,9 +2442,10 @@ fn the_agents_reads_past_its_budget_are_refused_naming_the_release() {
     );
 }
 
-/// Spent reads leave the writes' budget whole, and spent writes the reads'.
+/// Spent reads leave the agent's writes their budget and spent writes its
+/// reads; with both spent, `local` and `page` still read and write.
 #[test]
-fn the_agents_writes_are_budgeted_apart_from_its_reads() {
+fn the_agent_alone_is_budgeted_its_reads_apart_from_its_writes() {
     let window = Duration::from_secs(60);
     let refused = |(status, body): (u16, String)| (status, json(&body)["budget"].clone());
     let addr = budgeted_wire(1, 1, window);
@@ -2521,6 +2455,17 @@ fn the_agents_writes_are_budgeted_apart_from_its_reads() {
         (429, json!("agent_reads"))
     );
     assert_eq!(post_as(addr, AGENT, "/fetch", "{}").0, 200);
+    assert_eq!(get_as(addr, AGENT, "/").0, 429);
+    assert_eq!(
+        refused(post_as(addr, AGENT, "/fetch", "{}")),
+        (429, json!("agent_writes"))
+    );
+    for token in [TOKEN, "test-page"] {
+        for _ in 0..3 {
+            assert_eq!(get_as(addr, token, "/").0, 200, "{token}");
+            assert_eq!(post_as(addr, token, "/fetch", "{}").0, 200, "{token}");
+        }
+    }
 
     let addr = budgeted_wire(1, 1, window);
     assert_eq!(post_as(addr, AGENT, "/fetch", "{}").0, 200);
@@ -2552,23 +2497,6 @@ fn an_agent_call_refused_its_scope_still_counts() {
         error(post_as(addr, AGENT, "/fetch", "{}")),
         (429, json!("rate_limited"))
     );
-}
-
-/// `local` and `page` are not budgeted: they read and write while the agent's
-/// budgets are spent.
-#[test]
-fn no_other_token_is_budgeted() {
-    let addr = budgeted_wire(1, 1, Duration::from_secs(60));
-    assert_eq!(get_as(addr, AGENT, "/").0, 200);
-    assert_eq!(post_as(addr, AGENT, "/fetch", "{}").0, 200);
-    assert_eq!(get_as(addr, AGENT, "/").0, 429);
-    assert_eq!(post_as(addr, AGENT, "/fetch", "{}").0, 429);
-    for token in [TOKEN, "test-page"] {
-        for _ in 0..3 {
-            assert_eq!(get_as(addr, token, "/").0, 200, "{token}");
-            assert_eq!(post_as(addr, token, "/fetch", "{}").0, 200, "{token}");
-        }
-    }
 }
 
 /// A spent budget admits the next request once its oldest charge leaves the window.
@@ -3235,31 +3163,40 @@ fn a_plugin_verdict_carries_its_label() {
 }
 
 /// A Desk's summary holding a process plugin's key serves that plugin, once,
-/// for the agent's next order to name; one holding none of its keys serves none.
+/// for the agent's next order to name, and is stamped as the Desk's words and
+/// that plugin's both, in that order; one holding none of its keys serves none.
 #[test]
-fn a_desk_summary_holding_a_process_plugins_key_serves_its_plugin() {
+fn a_desk_summary_holding_a_plugins_key_serves_its_plugin_and_is_stamped_with_it() {
     let id = desk_id();
+    let path = format!("/read/desk/{id}");
     let state = tempfile::tempdir().unwrap();
+    let seated = |registry: crate::plugin::Registry| {
+        seated_answer(registry, None, Some((id, Tree::new(id))), None, unspawned())
+    };
     let (registry, _plugins) = crate::plugin::tests::served(state.path());
     registry.seed([id.to_string()]);
     let p = crate::plugin::tests::slot(&registry, "p");
-    let read = |registry: crate::plugin::Registry| {
-        let app = seated_answer(registry, None, Some((id, Tree::new(id))), None, unspawned());
-        let reply = got(&app, &format!("/read/desk/{id}"));
-        assert_eq!(reply.status, 200);
-        reply.served
-    };
     registry.said_field(p, &format!("desk/{id}"), "p_level", json!(5800));
+    let keyed = seated(registry);
+    let reply = got(&keyed, &path);
+    assert_eq!(reply.status, 200);
     assert_eq!(
-        read(registry),
+        reply.served,
         [Served::Plugin {
             id: "p".into(),
             shipped: false
         }]
     );
+    assert_eq!(
+        untrusted(wire(keyed, Stamper::booted()), "GET", &path),
+        (200, Some("desk, plugin; source=p".into()))
+    );
+
     let (bare, _plugins) = crate::plugin::tests::served(state.path());
     bare.seed([id.to_string()]);
-    assert_eq!(read(bare), []);
+    let reply = got(&seated(bare), &path);
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.served, []);
 }
 
 /// An agent's stage after a read a process plugin served names that plugin
@@ -3893,12 +3830,15 @@ async fn stop_sim(
 
 /// A stop through the streamed market, a buy under the ask or a sell over the
 /// bid, is refused at the kernel's door, staged, sent or repriced; one at or
-/// past the market goes.
+/// past the market goes. A place refused after its 202 keeps the draft: placed
+/// again it is still there to place, never `nothing_staged` or `stale_draft`.
+/// The guard reads the stream alone: no stage, place or reprice asks a vendor
+/// for a quote.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_through_the_market_is_refused_at_the_door() {
     let _vendors = crate::wire::fixture::composed();
     const REFUSED: &str = THROUGH;
-    let (_dir, _root, _model, addr, mut events, _feed) = stop_sim(true).await;
+    let (_dir, root, _model, addr, mut events, _feed) = stop_sim(true).await;
     let refused = |body: &str| {
         json(body)["reason"]
             .as_str()
@@ -3926,23 +3866,25 @@ async fn a_stop_through_the_market_is_refused_at_the_door() {
     }
 
     // Over the spot and under the ask the quadrant stages a stop limit; its
-    // place is refused on the draft.
+    // place is refused on the draft, and refused again on the draft it kept.
     let (status, body) = post(
         addr,
         &stage,
         r#"{"symbol":"equity:RKLB","price":"12.58","spot":"12.55","side":"buy"}"#,
     );
     assert_eq!(status, 200, "{body}");
-    let (status, body) = place_shown(addr, json!({}));
-    assert_eq!(status, 202, "{body}");
     let draft = format!("trading/{ACCOUNT}/draft");
-    let err = loop {
-        let (kind, data) = event(&mut events);
-        if kind == "failed" && data["path"] == draft.as_str() {
-            break data["err"].as_str().unwrap_or_default().to_string();
-        }
-    };
-    assert!(err.starts_with(REFUSED), "{err}");
+    for _ in 0..2 {
+        let (status, body) = place_shown(addr, json!({}));
+        assert_eq!(status, 202, "{body}");
+        let err = loop {
+            let (kind, data) = event(&mut events);
+            if kind == "failed" && data["path"] == draft.as_str() {
+                break data["err"].as_str().unwrap_or_default().to_string();
+            }
+        };
+        assert!(err.starts_with(REFUSED), "{err}");
+    }
 
     let place = "/verb/trading/orders/equity/place";
     let (status, body) = post_as(addr, HAND, place, &equity_place(r#"{"Stop":"12.59"}"#));
@@ -4002,6 +3944,7 @@ async fn a_stop_through_the_market_is_refused_at_the_door() {
         }
     };
     assert_eq!(moved["line_state"], "WORKING", "{moved}");
+    assert_eq!(root.hub().quote_asks(), Vec::<Vec<String>>::new());
 }
 
 /// With no live stream a stop passes, the venue judging it, though a vendor
@@ -4025,47 +3968,6 @@ async fn a_stop_with_no_live_stream_passes() {
     assert_eq!(status, 202, "{body}");
     let (answer, failed) = landed(addr, &mut events);
     assert_eq!((answer.as_str(), failed), ("PLACED BUY STOP", None));
-}
-
-/// The guard reads the stream alone: no stop stage, place or reprice asks a
-/// vendor for a quote.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stop_asks_no_vendor_for_a_quote() {
-    let _vendors = crate::wire::fixture::composed();
-    let (_dir, root, _model, addr, mut events, _feed) = stop_sim(true).await;
-    let (status, body) = post(
-        addr,
-        &format!("/verb/trading/{ACCOUNT}/draft/stage"),
-        r#"{"symbol":"equity:RKLB","price":"12.70","spot":"12.55","side":"buy","order_type":"stop"}"#,
-    );
-    assert_eq!(status, 200, "{body}");
-    let place = "/verb/trading/orders/equity/place";
-    let (status, body) = post_as(addr, HAND, place, &equity_place(r#"{"Stop":"12.70"}"#));
-    assert_eq!(status, 202, "{body}");
-    let orders = format!("trading/{ACCOUNT}/orders/");
-    let resting = until(&mut events, "changed", &orders);
-    let (status, body) = post(
-        addr,
-        &format!("/verb/{resting}/reprice"),
-        r#"{"price":"12.65"}"#,
-    );
-    assert_eq!(status, 202, "{body}");
-    loop {
-        let (kind, data) = event(&mut events);
-        let Some(path) = data["path"].as_str().filter(|p| p.starts_with(&orders)) else {
-            continue;
-        };
-        assert_ne!(kind, "failed", "{data}");
-        let read = json(&get(addr, &format!("/read/{path}")).1);
-        if read["price_now"]
-            .as_str()
-            .and_then(|p| p.parse::<Decimal>().ok())
-            == Some(Decimal::new(1265, 2))
-        {
-            break;
-        }
-    }
-    assert_eq!(root.hub().quote_asks(), Vec::<Vec<String>>::new());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -4574,11 +4476,12 @@ async fn a_plan_in_flight_is_neither_armed_again_nor_rewritten() {
     assert_eq!(prices, ["12.00", "13.00"], "{plan}");
 }
 
-/// An arm sent before its plan was opened names a rev no plan reads, so it
-/// is 409 `rev` and arms none: an arm of the plan opened after it is the one
-/// entry.
+/// An arm names the plan it read, or arms nothing. One sent before its plan was
+/// opened, or naming the rev read before a rewrite (the draft's stays, the
+/// plan's moves), is 409 `rev`, and one naming no `plan_rev` 400. The rev read
+/// after the rewrite arms the rewritten exits, its entry the only one.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_arm_sent_before_its_plan_is_not_a_second_entry() {
+async fn an_arm_names_the_plan_it_read_or_arms_nothing() {
     let (_dir, model) = sim_model().await;
     let held = HeldWork::default();
     model.mark("RKLB", Decimal::new(1260, 2), taji_types::clock::now());
@@ -4591,30 +4494,59 @@ async fn an_arm_sent_before_its_plan_is_not_a_second_entry() {
         move |fut| hold.lock().unwrap().push(fut),
     );
     let verb = format!("/verb/trading/{ACCOUNT}");
+    let plan = || {
+        let node = format!("/read/trading/{ACCOUNT}/plans/equity:RKLB");
+        json(&get(addr, &node).1)
+    };
+    let open = |stop: &str, take: &str| {
+        let body = format!(
+            r#"{{"symbol":"equity:RKLB","stop":"{stop}","takes":["{take}"],"runner":false}}"#
+        );
+        let (status, answer) = post(addr, &format!("{verb}/plans/open"), &body);
+        assert_eq!(status, 200, "{answer}");
+        plan()["rev"].clone()
+    };
+    let arm = |body: &Value| post(addr, &format!("{verb}/plans/arm"), &body.to_string());
+    let refuses = |body: Value, status: u16, error: &str| {
+        let (got, answer) = arm(&body);
+        assert_eq!(
+            (got, json(&answer)["error"].clone()),
+            (status, json!(error)),
+            "{body}: {answer}"
+        );
+    };
+
     let (status, body) = post(
         addr,
         &format!("{verb}/draft/stage"),
         r#"{"symbol":"equity:RKLB","price":"12.50","spot":"12.60","side":"buy","qty":"2","session":"regular"}"#,
     );
     assert_eq!(status, 200, "{body}");
-    let rev = json(&body)["rev"].clone();
-    let early = json!({ "symbol": "equity:RKLB", "rev": rev, "plan_rev": 1 }).to_string();
-    let (status, body) = post(addr, &format!("{verb}/plans/arm"), &early);
-    assert_eq!(
-        (status, json(&body)["error"].clone()),
-        (409, json!("rev")),
-        "{body}"
+    let draft = json(&body)["rev"].clone();
+    refuses(
+        json!({ "symbol": "equity:RKLB", "rev": draft, "plan_rev": 1 }),
+        409,
+        "rev",
     );
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/plans/open"),
-        r#"{"symbol":"equity:RKLB","stop":"12.00","takes":["13.00"],"runner":false}"#,
+
+    let shown = open("12.00", "13.00");
+    let read = open("11.50", "13.75");
+    assert_ne!(read, shown, "the rewrite moves the plan's rev");
+    refuses(
+        json!({ "symbol": "equity:RKLB", "rev": draft }),
+        400,
+        "bad_ask",
     );
-    assert_eq!(status, 200, "{body}");
-    let node = format!("trading/{ACCOUNT}");
-    let arm = arming(addr, &node, json!({ "symbol": "equity:RKLB", "rev": rev }));
-    let (status, body) = post(addr, &format!("{verb}/plans/arm"), &arm);
+    refuses(
+        json!({ "symbol": "equity:RKLB", "rev": draft, "plan_rev": shown }),
+        409,
+        "rev",
+    );
+    assert_eq!(plan()["armed"], false);
+
+    let (status, body) = arm(&json!({ "symbol": "equity:RKLB", "rev": draft, "plan_rev": read }));
     assert_eq!(status, 202, "{body}");
+    // Together: an arm refused above, had it been sent, would place a second entry.
     let work: Vec<_> = held.lock().unwrap().drain(..).collect();
     futures_util::future::join_all(work).await;
     SPAWNING
@@ -4623,68 +4555,8 @@ async fn an_arm_sent_before_its_plan_is_not_a_second_entry() {
         .insert(addr, (Arc::default(), model.clone()));
     let orders = book_window(addr);
     assert_eq!(orders.len(), 1, "one entry: {orders:?}");
-}
-
-/// A plan rewrite leaves the draft's rev as it was but moves the plan's: an
-/// arm naming no `plan_rev` is 400 and one naming the rev read before the
-/// rewrite 409 `rev`, nothing armed; the rev read after it arms the
-/// rewritten exits.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_arm_after_a_plan_rewrite_names_the_plan_it_read() {
-    let (_dir, model) = sim_model().await;
-    model.mark(
-        "RKLB",
-        rust_decimal::Decimal::new(1260, 2),
-        taji_types::clock::now(),
-    );
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let addr = trading_wire(Some((id, Tree::new(id))), live(&model), &changes, spawner());
-    let verb = format!("/verb/trading/{ACCOUNT}");
-    let open = |stop: &str, take: &str| {
-        let body = format!(
-            r#"{{"symbol":"equity:RKLB","stop":"{stop}","takes":["{take}"],"runner":false}}"#
-        );
-        let (status, answer) = post(addr, &format!("{verb}/plans/open"), &body);
-        assert_eq!(status, 200, "{answer}");
-    };
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/draft/stage"),
-        r#"{"symbol":"equity:RKLB","price":"12.50","spot":"12.60","side":"buy","qty":"2","session":"regular"}"#,
-    );
-    assert_eq!(status, 200, "{body}");
-    let draft = json(&body)["rev"].clone();
-    let plan = format!("/read/trading/{ACCOUNT}/plans/equity:RKLB");
-    open("12.00", "13.00");
-    let shown = json(&get(addr, &plan).1)["rev"].clone();
-    open("11.50", "13.75");
-    let read = json(&get(addr, &plan).1)["rev"].clone();
-    assert_ne!(read, shown, "the rewrite moves the plan's rev");
-
-    let arm = |body: Value| post(addr, &format!("{verb}/plans/arm"), &body.to_string());
-    let (status, body) = arm(json!({ "symbol": "equity:RKLB", "rev": draft }));
-    assert_eq!(
-        (status, json(&body)["error"].clone()),
-        (400, json!("bad_ask")),
-        "{body}"
-    );
-    let (status, body) = arm(json!({ "symbol": "equity:RKLB", "rev": draft, "plan_rev": shown }));
-    assert_eq!(
-        (status, json(&body)["error"].clone()),
-        (409, json!("rev")),
-        "{body}"
-    );
-    assert_eq!(json(&get(addr, &plan).1)["armed"], false);
-
-    let (status, body) = arm(json!({ "symbol": "equity:RKLB", "rev": draft, "plan_rev": read }));
-    assert_eq!(status, 202, "{body}");
-    let mut armed = Value::Null;
-    until_async("the plan armed", || {
-        armed = json(&get(addr, &plan).1);
-        armed["armed"] == true
-    })
-    .await;
+    let armed = plan();
+    assert_eq!(armed["armed"], true, "{armed}");
     let mut prices: Vec<&str> = armed["legs"]
         .as_array()
         .expect("the plan's legs")
@@ -12052,36 +11924,6 @@ fn a_crossing_and_an_instant_watch_read_back_and_a_word_they_lack_is_refused() {
     }
 }
 
-/// The user's own sounds are added, read and removed as their types.
-#[test]
-fn own_sounds_answer_their_types() {
-    let dir = tempfile::tempdir().expect("a state dir");
-    let changes = Stamper::booted();
-    let sounds = super::sounds::Sounds::load(dir.path());
-    let sender = changes.clone();
-    let addr = wire_carried(
-        move |request| {
-            super::sounds::intercept(&request, &sounds, &sender)
-                .unwrap_or_else(|| Reply::refusal(Code::NoNode, "sounds only"))
-        },
-        changes,
-        Default::default(),
-    );
-    let bell = json!({"name": "Desk bell", "file": "bell.wav", "base64": "UklGRg=="}).to_string();
-    let (status, body) = post(addr, "/verb/ui/sounds/add", &bell);
-    assert_eq!(
-        (status, json(&body)),
-        (200, json!({"name": "Desk bell", "file": "desk-bell.wav"}))
-    );
-    let (status, body) = get(addr, "/read/ui/sounds");
-    assert_eq!(
-        (status, json(&body)),
-        (200, json!([{"name": "Desk bell", "file": "desk-bell.wav"}]))
-    );
-    let (status, body) = post(addr, "/verb/ui/sounds/remove", r#"{"name":"Desk bell"}"#);
-    assert_eq!((status, json(&body)), (200, json!({"name": "Desk bell"})));
-}
-
 /// Clone takes a list of ids and copies an active alert beside it.
 #[test]
 fn clone_copies_an_active_alert() {
@@ -13923,70 +13765,58 @@ fn a_delete_over_the_wire_removes_the_desk_down_to_none() {
     );
 }
 
-/// A Desk the kernel deletes takes its Agent panel chats with it, but not a chat moved out of it;
-/// a refused delete takes nothing.
+/// A Desk the kernel deletes, by any spelling of its id the kernel takes (the answer names the
+/// Desk), takes its Agent panel chats with it, their text found by `agent/search` until then, but
+/// not a chat moved out of it; a refused delete takes nothing.
 #[test]
-fn a_desk_deleted_over_the_wire_drops_its_agent_chats() {
+fn a_deleted_desk_takes_its_chats_and_their_text_but_not_a_chat_moved_out() {
     let dir = tempfile::tempdir().expect("a state dir");
+    let (desk, other) = (desk_id().to_string(), desk_id().to_string());
     let book = dir.path().join("agent-panel.json");
     let moved =
-        json!({ "session": "m", "agent": "claude", "title": null, "at": null, "home": "d1" });
+        json!({ "session": "m", "agent": "claude", "title": null, "at": null, "home": desk });
     std::fs::write(
         &book,
         json!({
-            "desks": { "d1": "a" },
+            "desks": { &desk: "s1" },
             "chats": {
-                "d1": [{ "session": "a", "agent": "claude", "title": null, "at": null }],
-                "d2": [moved],
+                &desk: [{ "session": "s1", "agent": "claude", "title": "Rates", "at": null }],
+                &other: [moved],
             },
         })
         .to_string(),
     )
     .expect("a book");
-    let answer = |request: Request| match request.path.as_str() {
-        "/verb/desk/d1/delete" => Reply::json(200, &json!({ "desk": "d1" })),
-        _ => Reply::refusal(Code::Desk, "no such desk"),
-    };
-    let addr = wire_in(dir.path().to_path_buf(), answer, Stamper::booted());
-    let saved = || json(&std::fs::read_to_string(&book).expect("the book"));
-    assert_eq!(post(addr, "/verb/desk/d3/delete", "").0, 404);
-    assert_eq!(saved()["desks"], json!({ "d1": "a" }));
-    assert_eq!(post(addr, "/verb/desk/d1/delete", "").0, 200);
-    let book = saved();
-    assert_eq!(
-        (&book["desks"], &book["chats"]),
-        (&json!({}), &json!({ "d2": [moved] }))
-    );
-}
-
-/// A chat's transcript is found by `agent/search` until its desk is deleted, which deletes it,
-/// by any spelling of the desk's id the kernel takes: the answer names the desk.
-#[test]
-fn a_chats_text_is_searched_and_goes_with_its_desk() {
-    let dir = tempfile::tempdir().expect("a state dir");
-    let desk = desk_id().to_string();
-    std::fs::write(
-        dir.path().join("agent-panel.json"),
-        json!({ "chats": { &desk: [{ "session": "s1", "agent": "claude", "title": "Rates", "at": null }] } })
-            .to_string(),
-    )
-    .expect("a book");
     let text = dir.path().join("agent-text/s1.txt");
     std::fs::create_dir_all(text.parent().unwrap()).unwrap();
     std::fs::write(&text, "When is the FOMC?\n\nWednesday.").unwrap();
-    let answered = desk.clone();
-    let answer = move |_| Reply::json(200, &json!({ "desk": answered }));
+    let delete = format!("/verb/desk/{}/delete", desk.to_uppercase());
+    let (held, answered) = (delete.clone(), desk.clone());
+    let answer = move |request: Request| {
+        if request.path == held {
+            Reply::json(200, &json!({ "desk": answered }))
+        } else {
+            Reply::refusal(Code::Desk, "no such desk")
+        }
+    };
     let addr = wire_in(dir.path().to_path_buf(), answer, Stamper::booted());
+    let saved = || json(&std::fs::read_to_string(&book).expect("the book"));
+
+    let stranger = format!("/verb/desk/{}/delete", desk_id());
+    assert_eq!(post(addr, &stranger, "").0, 404);
+    assert_eq!(saved()["desks"], json!({ &desk: "s1" }));
     let (status, body) = get(addr, "/read/agent/search?q=fomc");
     assert_eq!(status, 200, "{body}");
     assert_eq!(
         json(&body),
         json!([{ "desk": desk, "session": "s1", "agent": "claude", "title": "Rates", "snippet": "When is the FOMC? Wednesday." }])
     );
-    let spelled = desk.to_uppercase();
+
+    assert_eq!(post(addr, &delete, "").0, 200);
+    let book = saved();
     assert_eq!(
-        post(addr, &format!("/verb/desk/{spelled}/delete"), "").0,
-        200
+        (&book["desks"], &book["chats"]),
+        (&json!({}), &json!({ &other: [moved] }))
     );
     assert!(!text.exists());
     assert_eq!(json(&get(addr, "/read/agent/search?q=fomc").1), json!([]));
@@ -14394,6 +14224,7 @@ fn the_takeaway_is_posted_and_cleared_over_the_wire() {
             { "tone": "up", "label": "Level", "value": "231.40 held", "to": [{ "pane": 1, "price": 231.4 }] },
             { "label": "Flow", "value": "calls lead", "to": [{ "pane": 2 }] },
             { "label": "Plain", "value": "no anchor" },
+            { "label": "Gap", "value": "unfilled", "to": [{ "pane": 1, "row": "gap" }, { "pane": 2 }] },
         ],
         "aside": { "items": ["news"], "why": "stale" },
         "next": "Size it?",
@@ -14415,6 +14246,9 @@ fn the_takeaway_is_posted_and_cleared_over_the_wire() {
     expected["facts"][1]["to"][0]["price"] = Value::Null;
     expected["facts"][2]["tone"] = json!("ink");
     expected["facts"][2]["to"] = json!([]);
+    expected["facts"][3]["tone"] = json!("ink");
+    expected["facts"][3]["to"][0]["price"] = Value::Null;
+    expected["facts"][3]["to"][1]["price"] = Value::Null;
     expected["at_utc"] = json!(0);
     expected["chat"] = Value::Null;
     assert_eq!(json(&get(addr, "/read/ui/takeaway").1), expected);
@@ -14462,6 +14296,69 @@ fn the_takeaway_is_posted_and_cleared_over_the_wire() {
         format!(r#"{{"desk":"{id}","headline":"h","at_utc":1}}"#),
     ] {
         assert_eq!(post(addr, "/verb/ui/takeaway", &body).0, 400, "{body}");
+    }
+    let path25 = format!("[{}]", vec!["1"; 25].join(","));
+    for (fact, reason) in [
+        (
+            r#"{"label":"a","value":"b","note":true}"#.to_string(),
+            "a note points at something",
+        ),
+        (
+            r#"{"label":"a","value":"b","sketch":{"path":[1,2]},"to":[{"pane":1}]}"#.into(),
+            "a sketch is drawn on a note",
+        ),
+        (
+            r#"{"label":"a","value":"b","note":true,"to":[{"pane":1}],"sketch":{"path":[1]}}"#
+                .into(),
+            "a sketch's path holds 2 to 24 values",
+        ),
+        (
+            format!(
+                r#"{{"label":"a","value":"b","note":true,"to":[{{"pane":1}}],"sketch":{{"path":{path25}}}}}"#
+            ),
+            "a sketch's path holds 2 to 24 values",
+        ),
+        (
+            format!(
+                r#"{{"label":"a","value":"b","bars":[{}]}}"#,
+                [r#"{"label":"x","hits":1,"of":2}"#; 5].join(",")
+            ),
+            "a fact's bars holds at most 4",
+        ),
+        (
+            format!(
+                r#"{{"label":"a","value":"b","bars":[{{"label":"{}","hits":1,"of":2}}]}}"#,
+                "x".repeat(25)
+            ),
+            "a bar's label is at most 24 characters",
+        ),
+        (
+            r#"{"label":"a","value":"b","bars":[{"label":"x","hits":0,"of":0}]}"#.into(),
+            "a bar's of is at least 1",
+        ),
+        (
+            r#"{"label":"a","value":"b","bars":[{"label":"x","hits":3,"of":2}]}"#.into(),
+            "a bar's hits is at most its of",
+        ),
+        (
+            r#"{"label":"a","value":"b","to":[{"pane":1,"row":"gap","price":231.4}]}"#.into(),
+            "an anchor's row and price are not both set",
+        ),
+        (
+            format!(
+                r#"{{"label":"a","value":"b","to":[{{"pane":1,"row":"{}"}}]}}"#,
+                "x".repeat(41)
+            ),
+            "an anchor's row is at most 40 characters",
+        ),
+    ] {
+        let body = format!(r#"{{"desk":"{id}","headline":"h","facts":[{fact}]}}"#);
+        let (status, answer) = post(addr, "/verb/ui/takeaway", &body);
+        assert_eq!(
+            (status, json(&answer)["reason"].as_str()),
+            (400, Some(reason)),
+            "{fact}"
+        );
     }
 
     let refused = |body: String| {
@@ -29332,32 +29229,6 @@ async fn a_modify_naming_no_tif_keeps_a_gtc_orders() {
     assert_ne!(moved["state"], "Canceled", "{moved}");
 }
 
-/// A place refused after its 202 keeps the draft: placed again it is still
-/// there to place, never `nothing_staged` or `stale_draft`.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_refused_place_keeps_the_draft_to_place_again() {
-    let _vendors = crate::wire::fixture::composed();
-    let (_dir, _root, _model, addr, mut events, _feed) = stop_sim(true).await;
-    let (status, body) = post(
-        addr,
-        &format!("/verb/trading/{ACCOUNT}/draft/stage"),
-        r#"{"symbol":"equity:RKLB","price":"12.58","spot":"12.55","side":"buy"}"#,
-    );
-    assert_eq!(status, 200, "{body}");
-    let draft = format!("trading/{ACCOUNT}/draft");
-    for _ in 0..2 {
-        let (status, body) = place_shown(addr, json!({}));
-        assert_eq!(status, 202, "{body}");
-        let err = loop {
-            let (kind, data) = event(&mut events);
-            if kind == "failed" && data["path"] == draft.as_str() {
-                break data["err"].as_str().unwrap_or_default().to_string();
-            }
-        };
-        assert!(err.starts_with(THROUGH), "{err}");
-    }
-}
-
 /// `GET /read/ui/capture` on the `Local` token: its status, content type and
 /// body bytes.
 fn capture(addr: SocketAddr, query: &str) -> (u16, String, Vec<u8>) {
@@ -32797,24 +32668,6 @@ fn an_event_log_holding_a_plugins_row_is_stamped_with_it() {
     assert_eq!(
         untrusted(addr, "GET", "/read/events"),
         (200, Some("plugin; source=toy".into()))
-    );
-}
-
-/// A desk summary holding a process plugin's key is the Desk's words and that
-/// plugin's both, in that order.
-#[test]
-fn a_desk_summary_holding_a_plugins_key_is_stamped_desk_and_plugin() {
-    let id = desk_id();
-    let state = tempfile::tempdir().unwrap();
-    let (registry, _plugins) = crate::plugin::tests::served(state.path());
-    registry.seed([id.to_string()]);
-    let p = crate::plugin::tests::slot(&registry, "p");
-    registry.said_field(p, &format!("desk/{id}"), "p_level", json!(5800));
-    let app = seated_answer(registry, None, Some((id, Tree::new(id))), None, unspawned());
-    let addr = wire(app, Stamper::booted());
-    assert_eq!(
-        untrusted(addr, "GET", &format!("/read/desk/{id}")),
-        (200, Some("desk, plugin; source=p".into()))
     );
 }
 
