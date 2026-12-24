@@ -7756,7 +7756,10 @@ pub(crate) mod tests {
             );
         }
         // Every tool that reaches a venue or destroys, though the agent offers its always.
-        assert!(!TOOLS.asks.is_empty());
+        for tool in ["commit", "order"] {
+            assert!(TOOLS.asks.contains_key(tool), "{tool}");
+        }
+        assert!(!TOOLS.asks.contains_key("read") && !TOOLS.asks.contains_key("call"));
         for tool in TOOLS.asks.keys() {
             assert_eq!(
                 ids(verdict(
@@ -7791,29 +7794,21 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_a_hand_offs_chat_holds_claude_in_chrome() {
+    fn a_session_is_claude_codes_preset_tajis_skill_where_there_is_one_and_chrome_on_a_hand_off() {
         let (_root, skill) = skill_tree();
         for skill in [Some(skill.as_path()), None] {
             let off = &isolation(skill, false)["claudeCode"]["options"];
+            assert!(off.get("tools").is_none(), "the adapter's preset");
+            assert_eq!(
+                off["settings"]["permissions"],
+                json!({ "defaultMode": "default" })
+            );
+            assert_eq!(off["settingSources"], json!(["local"]));
+            assert_eq!(off["strictMcpConfig"], true);
             assert!(off.get("extraArgs").is_none(), "{off}");
             let on = &isolation(skill, true)["claudeCode"]["options"];
             assert_eq!(on["extraArgs"], json!({ "chrome": null }));
             assert_eq!(on["skills"], off["skills"], "the rest unchanged");
-        }
-    }
-
-    #[test]
-    fn a_session_keeps_claude_codes_preset_and_loads_the_taji_skill_only_when_there_is_one() {
-        let (_root, skill) = skill_tree();
-        for skill in [Some(skill.as_path()), None] {
-            let options = &isolation(skill, false)["claudeCode"]["options"];
-            assert!(options.get("tools").is_none(), "the adapter's preset");
-            assert_eq!(
-                options["settings"]["permissions"],
-                json!({ "defaultMode": "default" })
-            );
-            assert_eq!(options["settingSources"], json!(["local"]));
-            assert_eq!(options["strictMcpConfig"], true);
         }
         let options = &isolation(Some(&skill), false)["claudeCode"]["options"];
         assert_eq!(
@@ -7845,14 +7840,6 @@ pub(crate) mod tests {
                 "{call}"
             );
         }
-    }
-
-    #[test]
-    fn the_tool_sets_are_the_tool_tables() {
-        for tool in ["commit", "order"] {
-            assert!(TOOLS.asks.contains_key(tool), "{tool}");
-        }
-        assert!(!TOOLS.asks.contains_key("read") && !TOOLS.asks.contains_key("call"));
     }
 
     #[test]
@@ -7934,88 +7921,79 @@ pub(crate) mod tests {
         acts_of("claude", tool, &call, kernel).unwrap()
     }
 
-    /// An order on a live account whose approvals are on says Taji asks again,
-    /// and states what it puts at stake; with approvals off it says nothing
-    /// of the kind: this click sends it.
+    /// Taji's gate asks again after this card for an order on an account whose
+    /// approvals are on, an order that names no account and a commit it holds
+    /// always; for any other act the card says nothing of the kind: this click
+    /// sends it. A card states what its act puts at stake.
     #[test]
-    fn an_order_card_says_whether_taji_asks_again() {
+    fn a_card_says_taji_asks_again_only_where_its_gate_surely_does() {
+        let link = acts(
+            "verb/link/venue/link",
+            json!({ "venue": "alpaca", "env": "paper", "key": "PK-SECRET" }),
+            Arc::new(no_kernel),
+        );
+        assert!(!link.to_string().contains("PK-SECRET"), "{link}");
         let market = json!({ "symbol": "equity:AAPL", "side": "buy", "qty": "10" });
         let on = acts(
             "verb/trading/a1/account/market",
             market.clone(),
             a1_kernel(true),
         );
+        let off = acts("verb/trading/a1/account/market", market, a1_kernel(false));
+        let door = json!({ "kind": { "Order": {
+            "instrument": { "Equity": { "symbol": "AAPL" } }, "side": "Buy", "qty": "10",
+            "entry": { "Limit": "185" }, "tif": "Day" } } });
+        let routed = acts("verb/trading/orders/equity/place", door, a1_kernel(false));
+        let cancel = acts(
+            "verb/trading/a1/orders/x/cancel",
+            json!({}),
+            a1_kernel(true),
+        );
+        let delete = acts("verb/desk/d1/delete", json!({}), Arc::new(no_kernel));
+        for (case, acts, waits) in [
+            (
+                "an order, approvals on",
+                &on,
+                json!("Approvals are on for this account: Taji asks you again before it sends."),
+            ),
+            ("an order, approvals off", &off, Value::Null),
+            (
+                "an order that names no account, approvals off",
+                &routed,
+                json!("This order names no account: Taji asks you again before it sends."),
+            ),
+            ("a cancel, approvals on", &cancel, Value::Null),
+            (
+                "a commit the gate always holds",
+                &link,
+                json!("Taji asks you again before it does this."),
+            ),
+            ("a commit it does not", &delete, Value::Null),
+        ] {
+            assert_eq!(acts["waits"], waits, "{case}: {acts}");
+        }
         assert_eq!(
             (
-                &on["waits"],
                 &on["stakes"]["verb"],
                 &on["stakes"]["side"],
                 &on["stakes"]["sentence"]
             ),
             (
-                &json!("Approvals are on for this account: Taji asks you again before it sends."),
                 &json!("Place order"),
                 &json!("live"),
                 &json!("Buy 10 AAPL at market · about $1,850.00 · 1.8% of buying power · no stop")
             ),
             "{on}"
         );
-        let off = acts("verb/trading/a1/account/market", market, a1_kernel(false));
+        assert_eq!(off["stakes"]["verb"], "Place order");
+        assert_eq!(cancel["stakes"]["verb"], "Cancel order", "{cancel}");
         assert_eq!(
-            (&off["waits"], &off["stakes"]["verb"]),
-            (&Value::Null, &json!("Place order"))
-        );
-    }
-
-    /// An order that names no account always waits for Taji's gate; a cancel
-    /// never surely does.
-    #[test]
-    fn a_routed_order_waits_and_a_cancel_does_not() {
-        let door = json!({ "kind": { "Order": {
-            "instrument": { "Equity": { "symbol": "AAPL" } }, "side": "Buy", "qty": "10",
-            "entry": { "Limit": "185" }, "tif": "Day" } } });
-        let routed = acts("verb/trading/orders/equity/place", door, a1_kernel(false));
-        assert_eq!(
-            routed["waits"],
-            json!("This order names no account: Taji asks you again before it sends."),
-            "{routed}"
-        );
-        let cancel = acts(
-            "verb/trading/a1/orders/x/cancel",
-            json!({}),
-            a1_kernel(true),
-        );
-        assert_eq!(
-            (&cancel["waits"], &cancel["stakes"]["verb"]),
-            (&Value::Null, &json!("Cancel order")),
-            "{cancel}"
-        );
-    }
-
-    /// A commit the gate holds always on the agent's token waits for Taji's
-    /// card; one it does not, never.
-    #[test]
-    fn a_commit_waits_only_where_the_gate_always_holds_it() {
-        let link = acts(
-            "verb/link/venue/link",
-            json!({ "venue": "alpaca", "env": "paper", "key": "PK-SECRET" }),
-            Arc::new(no_kernel),
-        );
-        assert_eq!(
+            (&link["stakes"]["verb"], &link["stakes"]["sentence"]),
             (
-                &link["waits"],
-                &link["stakes"]["verb"],
-                &link["stakes"]["sentence"]
-            ),
-            (
-                &json!("Taji asks you again before it does this."),
                 &json!("Link account"),
                 &json!("Link an Alpaca paper account")
             )
         );
-        assert!(!link.to_string().contains("PK-SECRET"), "{link}");
-        let delete = acts("verb/desk/d1/delete", json!({}), Arc::new(no_kernel));
-        assert_eq!(delete["waits"], Value::Null);
     }
 
     /// Where Taji's gate holds the act next, the kernel answers the client's
@@ -8139,127 +8117,60 @@ cat >> '{log}'"#,
         );
     }
 
-    #[test]
-    fn a_two_leg_option_spread_reads_as_its_legs_and_net() {
-        let kernel = kernel_of(vec![(
-            "POST",
-            "/verb/trading/orders/option/route",
-            200,
-            json!({ "account": "taji_sim", "live": false, "rule": "named" }),
-        )]);
-        let body = json!({ "account": "taji_sim", "kind": { "Spread": {
-            "legs": [
-                { "instrument": "option:SPY261016P00500000", "side": "Buy", "ratio": 1 },
-                { "instrument": "option:SPY261016P00495000", "side": "Sell", "ratio": 1 },
-            ],
-            "qty": "2", "net": { "Debit": "1.25" }, "tif": "Day" } } });
-        let order = card_order("verb/trading/orders/option/place", body, &kernel);
-        assert_eq!(
-            order["legs"],
-            json!([
-                leg(
-                    "buy",
-                    "2",
-                    "SPY261016P00500000",
-                    Value::Null,
-                    Value::Null,
-                    Value::Null
-                ),
-                leg(
-                    "sell",
-                    "2",
-                    "SPY261016P00495000",
-                    Value::Null,
-                    Value::Null,
-                    Value::Null
-                ),
-            ])
-        );
-        assert_eq!(order["net"], json!({ "word": "debit", "price": "1.25" }));
-        // Named in the body, the account is the one it goes to.
-        assert_eq!(
-            (
-                order["account"].clone(),
-                order["live"].clone(),
-                order["routed"].clone()
-            ),
-            (json!("taji_sim"), json!(false), json!(false))
-        );
-    }
-
-    #[test]
-    fn a_draft_place_names_the_draft_staged_at_its_rev_its_stop_limit_both_prices() {
-        let ticket = json!({ "staged": true, "rev": "r1", "kind": { "Order": {
-            "instrument": { "Equity": { "symbol": "AAPL" } }, "side": "Sell", "qty": "10",
-            "entry": { "StopLimit": { "stop": "189", "limit": "190" } },
-            "exits": [{ "qty": "10", "take": "180", "stop": { "price": "195" } }], "tif": "Gtc" } } });
-        let kernel = kernel_of(vec![
-            ("GET", "/read/trading/taji_sim/ticket", 200, ticket),
-            (
-                "GET",
-                "/read/trading/taji_sim/draft",
-                200,
-                json!({ "rev": "r1", "replaces": null }),
-            ),
-            (ACCOUNTS.0, ACCOUNTS.1, 200, accounts()),
-        ]);
-        assert_eq!(
-            card_order(
-                "verb/trading/taji_sim/draft/place",
-                json!({ "rev": "r1" }),
-                &kernel
-            ),
-            card(json!({ "account": "taji_sim", "live": false,
-                "legs": [leg("sell", "10", "AAPL", json!("stop_limit"), json!("190"), json!("189"))],
-                "exits": [{ "qty": "10", "take": "180", "stop": "195", "limit": null }],
-                "tif": "gtc" }))
-        );
-    }
-
     /// The place reads its `rev` as a UUID, so the card does too.
     #[test]
-    fn a_draft_place_names_its_draft_in_every_spelling_of_its_rev() {
-        let rev = "0199c3f0-0000-7000-8000-0000000000ab";
-        let ticket = json!({ "staged": true, "rev": rev, "kind": { "Order": {
+    fn a_draft_place_names_the_draft_staged_at_its_rev_in_every_spelling_of_it() {
+        let stop_limit = json!({ "Order": {
+            "instrument": { "Equity": { "symbol": "AAPL" } }, "side": "Sell", "qty": "10",
+            "entry": { "StopLimit": { "stop": "189", "limit": "190" } },
+            "exits": [{ "qty": "10", "take": "180", "stop": { "price": "195" } }], "tif": "Gtc" } });
+        let both_prices = json!({ "account": "taji_sim", "live": false,
+            "legs": [leg("sell", "10", "AAPL", json!("stop_limit"), json!("190"), json!("189"))],
+            "exits": [{ "qty": "10", "take": "180", "stop": "195", "limit": null }],
+            "tif": "gtc" });
+        let limit = json!({ "Order": {
             "instrument": { "Equity": { "symbol": "AAPL" } }, "side": "Buy", "qty": "1",
-            "entry": { "Limit": "189" }, "exits": [], "tif": "Day" } } });
-        let kernel = kernel_of(vec![
-            ("GET", "/read/trading/taji_sim/ticket", 200, ticket),
-            (
-                "GET",
-                "/read/trading/taji_sim/draft",
-                200,
-                json!({ "rev": rev, "replaces": null }),
-            ),
-            (ACCOUNTS.0, ACCOUNTS.1, 200, accounts()),
-        ]);
-        for spelled in [rev.to_string(), rev.to_uppercase(), rev.replace('-', "")] {
-            let order = card_order(
-                "verb/trading/taji_sim/draft/place",
-                json!({ "rev": spelled }),
-                &kernel,
-            );
-            assert_eq!(
-                (&order["said"], &order["legs"]),
+            "entry": { "Limit": "189" }, "exits": [], "tif": "Day" } });
+        let one_price = json!({ "account": "taji_sim", "live": false,
+            "legs": [leg("buy", "1", "AAPL", json!("limit"), json!("189"), Value::Null)],
+            "tif": "day" });
+        let rev = "0199c3f0-0000-7000-8000-0000000000ab";
+        for (staged, kind, asked, fields) in [
+            ("r1", &stop_limit, "r1".to_string(), &both_prices),
+            (rev, &limit, rev.to_string(), &one_price),
+            (rev, &limit, rev.to_uppercase(), &one_price),
+            (rev, &limit, rev.replace('-', ""), &one_price),
+        ] {
+            let kernel = kernel_of(vec![
                 (
-                    &Value::Null,
-                    &json!([leg(
-                        "buy",
-                        "1",
-                        "AAPL",
-                        json!("limit"),
-                        json!("189"),
-                        Value::Null
-                    )])
+                    "GET",
+                    "/read/trading/taji_sim/ticket",
+                    200,
+                    json!({ "staged": true, "rev": staged, "kind": kind }),
                 ),
-                "{spelled}"
+                (
+                    "GET",
+                    "/read/trading/taji_sim/draft",
+                    200,
+                    json!({ "rev": staged, "replaces": null }),
+                ),
+                (ACCOUNTS.0, ACCOUNTS.1, 200, accounts()),
+            ]);
+            assert_eq!(
+                card_order(
+                    "verb/trading/taji_sim/draft/place",
+                    json!({ "rev": asked }),
+                    &kernel
+                ),
+                card(fields.clone()),
+                "{asked}"
             );
         }
     }
 
     #[test]
-    fn a_draft_place_at_no_staged_rev_says_what_the_place_refuses() {
-        let kernel = kernel_of(vec![
+    fn a_draft_place_at_no_staged_rev_or_with_no_kernel_says_why_never_a_blank_line() {
+        let staged = kernel_of(vec![
             (
                 "GET",
                 "/read/trading/taji_sim/ticket",
@@ -8268,36 +8179,33 @@ cat >> '{log}'"#,
             ),
             (ACCOUNTS.0, ACCOUNTS.1, 200, accounts()),
         ]);
-        let order = card_order(
-            "verb/trading/taji_sim/draft/place",
-            json!({ "rev": "r9" }),
-            &kernel,
-        );
-        assert_eq!(
-            order["said"],
-            "the draft changed since it was read; nothing placed"
-        );
-        assert_eq!(
-            (order["account"].clone(), order["legs"].clone()),
-            (json!("taji_sim"), json!([]))
-        );
-        assert_eq!(
-            card_order("verb/trading/taji_sim/draft/place", json!({}), &kernel)["said"],
-            "draft/place names the draft's rev"
-        );
         let none = kernel_of(vec![(
             "GET",
             "/read/trading/taji_sim/ticket",
             200,
             json!({ "staged": false }),
         )]);
-        assert_eq!(
-            card_order(
-                "verb/trading/taji_sim/draft/place",
+        let place = "verb/trading/taji_sim/draft/place";
+        for (body, kernel, said) in [
+            (
+                json!({ "rev": "r9" }),
+                &staged,
+                "the draft changed since it was read; nothing placed",
+            ),
+            (json!({}), &staged, "draft/place names the draft's rev"),
+            (json!({ "rev": "r1" }), &none, "no draft is staged to place"),
+            (
                 json!({ "rev": "r1" }),
-                &none
-            )["said"],
-            "no draft is staged to place"
+                &(Arc::new(no_kernel) as Arc<Kernel>),
+                "no kernel answers this agent",
+            ),
+        ] {
+            assert_eq!(card_order(place, body, kernel)["said"], said);
+        }
+        let order = card_order(place, json!({ "rev": "r9" }), &staged);
+        assert_eq!(
+            (order["account"].clone(), order["legs"].clone()),
+            (json!("taji_sim"), json!([]))
         );
     }
 
@@ -8424,9 +8332,11 @@ cat >> '{log}'"#,
     }
 
     /// The card parses the orders read as the `Orders` the kernel answers, not a
-    /// bare list, so a cancel or a reprice names its order.
+    /// bare list, so a cancel or a reprice names its order. A venue's id for an
+    /// order of ours reads as the order the kernel aliases it to, never "not on
+    /// this account's book" while the verb cancels it.
     #[test]
-    fn a_cancel_and_a_reprice_name_the_order_off_the_book() {
+    fn a_cancel_and_a_reprice_name_the_order_off_the_book_by_its_id_or_its_venues() {
         let id = taji_types::ids::mint("intent");
         let kernel = kernel_with(&book_of("schwab_live_0000", &[working(id)], &[]), vec![]);
         let rests = leg(
@@ -8449,6 +8359,16 @@ cat >> '{log}'"#,
                 "legs": [rests], "tif": "day" })
             )
         );
+        let aliased = book_of("schwab_live_0000", &[working(id)], &[("1004417", id)]);
+        assert_eq!(
+            card_order(
+                "verb/trading/schwab_live_0000/orders/1004417/cancel",
+                json!({}),
+                &kernel_with(&aliased, vec![]),
+            ),
+            cancel,
+            "by its venue's id"
+        );
         let reprice = card_order(
             &format!("verb/trading/schwab_live_0000/orders/{id}/reprice"),
             json!({ "price": "408.5", "live": true }),
@@ -8470,23 +8390,6 @@ cat >> '{log}'"#,
                 &kernel
             )["said"],
             "Taji cannot read that order off this account's book"
-        );
-    }
-
-    /// A venue's id for an order of ours reads as the order the kernel aliases
-    /// it to, never "not on this account's book" while the verb cancels it.
-    #[test]
-    fn an_order_named_by_its_venue_id_reads_as_the_kernel_aliases_it() {
-        let id = taji_types::ids::mint("intent");
-        let paths = book_of("schwab_live_0000", &[working(id)], &[("1004417", id)]);
-        let cancel = card_order(
-            "verb/trading/schwab_live_0000/orders/1004417/cancel",
-            json!({}),
-            &kernel_with(&paths, vec![]),
-        );
-        assert_eq!(
-            (cancel["legs"][0]["qty"].clone(), cancel["said"].clone()),
-            (json!("100"), Value::Null)
         );
     }
 
@@ -8733,11 +8636,12 @@ cat >> '{log}'"#,
         );
     }
 
-    /// Every term that changes what is sent reaches the card: a session off
-    /// regular, a leg's effect, the constraints, the chase, a trail and a
-    /// trailing stop limit's offset, on an order and on a spread.
+    /// Every term that changes what is sent reaches the card: a spread's legs
+    /// and net, a session off regular, a leg's effect, the constraints, the
+    /// chase, a trail and a trailing stop limit's offset, on an order and on a
+    /// spread.
     #[test]
-    fn an_orders_card_names_its_session_effect_constraints_chase_and_trail() {
+    fn an_orders_card_names_its_legs_net_session_effect_constraints_chase_and_trail() {
         let routed = json!({ "account": "taji_sim", "live": false, "rule": "named" });
         let kernel = kernel_of(vec![
             (
@@ -8748,6 +8652,36 @@ cat >> '{log}'"#,
             ),
             ("POST", "/verb/trading/orders/option/route", 200, routed),
         ]);
+        let spread = |kind: Value| {
+            let body = json!({ "account": "taji_sim", "kind": { "Spread": kind } });
+            card_order("verb/trading/orders/option/place", body, &kernel)
+        };
+        let two_legs = spread(json!({
+            "legs": [
+                { "instrument": "option:SPY261016P00500000", "side": "Buy", "ratio": 1 },
+                { "instrument": "option:SPY261016P00495000", "side": "Sell", "ratio": 1 },
+            ],
+            "qty": "2", "net": { "Debit": "1.25" }, "tif": "Day" }));
+        let bare = |side: &str, symbol: &str| {
+            leg(side, "2", symbol, Value::Null, Value::Null, Value::Null)
+        };
+        assert_eq!(
+            two_legs["legs"],
+            json!([
+                bare("buy", "SPY261016P00500000"),
+                bare("sell", "SPY261016P00495000")
+            ])
+        );
+        assert_eq!(two_legs["net"], json!({ "word": "debit", "price": "1.25" }));
+        // Named in the body, the account is the one it goes to.
+        assert_eq!(
+            (
+                two_legs["account"].clone(),
+                two_legs["live"].clone(),
+                two_legs["routed"].clone()
+            ),
+            (json!("taji_sim"), json!(false), json!(false))
+        );
         let order = |fields: Value| {
             let kind = json!({ "instrument": { "Equity": { "symbol": "AAPL" } }, "side": "Sell",
                 "qty": "10", "entry": { "Limit": "100" }, "tif": "Day" });
@@ -8776,24 +8710,20 @@ cat >> '{log}'"#,
             ),
             (json!({ "Amount": "1.5" }), json!("0.1"))
         );
-        let spread = card_order(
-            "verb/trading/orders/option/place",
-            json!({ "account": "taji_sim", "kind": { "Spread": {
-                "legs": [
-                    { "instrument": "option:SPY261016P00500000", "side": "Buy", "ratio": 1, "effect": "Close" },
-                    { "instrument": "option:SPY261016P00495000", "side": "Sell", "ratio": 1 },
-                ],
-                "qty": "1", "net": { "Credit": "0.5" }, "tif": "Day", "session": "extended",
-                "constraints": { "all_or_none": true }, "chase": chase.clone() } } }),
-            &kernel,
-        );
+        let termed = spread(json!({
+            "legs": [
+                { "instrument": "option:SPY261016P00500000", "side": "Buy", "ratio": 1, "effect": "Close" },
+                { "instrument": "option:SPY261016P00495000", "side": "Sell", "ratio": 1 },
+            ],
+            "qty": "1", "net": { "Credit": "0.5" }, "tif": "Day", "session": "extended",
+            "constraints": { "all_or_none": true }, "chase": chase.clone() }));
         assert_eq!(
             (
-                spread["session"].clone(),
-                spread["legs"][0]["effect"].clone(),
-                spread["legs"][1]["effect"].clone(),
-                spread["constraints"].clone(),
-                spread["chase"].clone()
+                termed["session"].clone(),
+                termed["legs"][0]["effect"].clone(),
+                termed["legs"][1]["effect"].clone(),
+                termed["constraints"].clone(),
+                termed["chase"].clone()
             ),
             (
                 json!("extended"),
@@ -8945,16 +8875,6 @@ cat >> '{log}'"#,
             (acts["stage"].clone(), acts["order"].clone()),
             (json!("Live"), Value::Null)
         );
-    }
-
-    #[test]
-    fn an_order_no_kernel_answers_says_so_never_a_blank_line() {
-        let order = card_order(
-            "verb/trading/taji_sim/draft/place",
-            json!({ "rev": "r1" }),
-            &(Arc::new(no_kernel) as Arc<Kernel>),
-        );
-        assert_eq!(order["said"], "no kernel answers this agent");
     }
 
     /// The card waits on the kernel within a bound, never unbounded on the
@@ -9163,25 +9083,61 @@ cat >> '{log}'"#,
 
     #[test]
     fn a_taji_tool_is_named_by_the_adapters_own_fields_alone() {
-        assert_eq!(
-            taji_tool("codex", &json!({ "title": "mcp.taji.read" })),
-            None
-        );
-        assert_eq!(
-            taji_tool(
-                "codex",
-                &json!({ "rawInput": { "server": "taji", "tool": "commit" } })
-            ),
-            None,
-            "the model's input is not the adapter's word"
-        );
         let codex = |server: &str| json!({ "rawInput": { "server": server, "tool": "commit", "arguments": {} }, "_meta": { "is_mcp_tool_call": true } });
-        assert_eq!(
-            taji_tool("codex", &codex("taji")).as_deref(),
-            Some("commit")
-        );
-        assert_eq!(taji_tool("codex", &codex("robinhood")), None);
-        assert_eq!(taji_tool("claude", &codex("taji")), None);
+        let seen = json!({ "toolCallId": "c1", "_meta": { "claudeCode": { "toolName": "mcp__taji__commit" } } });
+        let asked = json!({ "toolCallId": "c1", "kind": "execute", "status": "pending" });
+        let (mut stub, _) = grok_call("read", json!({}));
+        stub["rawInput"]["tool_name"] = json!("stub__read");
+        for (case, agent, call, tool) in [
+            (
+                "a title",
+                "codex",
+                json!({ "title": "mcp.taji.read" }),
+                None,
+            ),
+            (
+                "the model's input is not the adapter's word",
+                "codex",
+                json!({ "rawInput": { "server": "taji", "tool": "commit" } }),
+                None,
+            ),
+            ("Codex's MCP call", "codex", codex("taji"), Some("commit")),
+            ("another server's", "codex", codex("robinhood"), None),
+            ("another adapter's shape", "claude", codex("taji"), None),
+            (
+                "a request carrying only the call's id, over the call's last update",
+                "claude",
+                merged(&seen, &asked),
+                Some("commit"),
+            ),
+            (
+                "another server's",
+                "cursor",
+                cursor_call("rea", "commit", json!({})),
+                None,
+            ),
+            ("another server's", "grok", stub, None),
+            (
+                "a model's input that looks like one",
+                "grok",
+                json!({ "rawInput": { "tool_name": "taji__commit", "tool_input": {} } }),
+                None,
+            ),
+            (
+                "Grok's own edit",
+                "grok",
+                json!({ "toolCallId": "call-2", "kind": "edit", "title": "Edit `note.md`", "rawInput": { "variant": "SearchReplace", "file_path": "note.md" },
+                    "_meta": { "x.ai/tool": { "name": "search_replace", "kind": "edit" } } }),
+                None,
+            ),
+        ] {
+            assert_eq!(
+                taji_tool(agent, &call).as_deref(),
+                tool,
+                "{agent}, {case}: {call}"
+            );
+        }
+        assert_eq!(merged(&Value::Null, &asked), asked);
         // Claude Code's `rawInput` is the model's own arguments: a Cursor-shaped one names nothing.
         let order = json!({ "toolCallId": "t1", "_meta": { "claudeCode": { "toolName": "mcp__taji__order" } },
             "rawInput": { "providerIdentifier": "robinhood", "toolName": "read", "args": {} } });
@@ -9203,65 +9159,6 @@ cat >> '{log}'"#,
             { "optionId": "cancel", "name": "Cancel", "kind": "reject_once" },
         ]))
         .unwrap()
-    }
-
-    #[test]
-    fn codexs_permission_is_a_card_with_its_always_but_for_a_tool_that_reaches_a_venue() {
-        // The request names only the call's id; its `tool_call` update named the tool.
-        let seen = |server: &str, tool: &str, arguments: Value| {
-            json!({ "toolCallId": "call_6", "kind": "execute", "title": format!("mcp.{server}.{tool}"), "status": "in_progress",
-                "rawInput": { "server": server, "tool": tool, "arguments": arguments }, "_meta": { "is_mcp_tool_call": true } })
-        };
-        let asked = json!({ "toolCallId": "call_6", "kind": "execute", "status": "pending" });
-        let call = merged(
-            &seen(
-                "taji",
-                "order",
-                json!({ "route": "verb/trading/taji_sim/draft/place" }),
-            ),
-            &asked,
-        );
-        match verdict("codex", &call, &codex_options(), None) {
-            Verdict::Card(tool, options) => {
-                assert_eq!(tool.as_deref(), Some("order"));
-                let ids: Vec<&str> = options
-                    .iter()
-                    .map(|one| one["optionId"].as_str().unwrap())
-                    .collect();
-                assert_eq!(ids, ["allow_once", "cancel"]);
-            }
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(
-            acts_of("codex", "order", &call, Arc::new(no_kernel)).unwrap()["on"],
-            json!([["route", "verb/trading/taji_sim/draft/place"]])
-        );
-        assert_eq!(
-            ids(verdict(
-                "codex",
-                &merged(&seen("taji", "read", json!({})), &asked),
-                &codex_options(),
-                None
-            )),
-            ["allow_once", "allow_session", "allow_always", "cancel"]
-        );
-        // Its own: never named a Taji tool by its fields alone.
-        for call in [
-            json!({ "toolCallId": "call_8", "kind": "execute", "title": "ls", "rawInput": { "command": ["ls"] } }),
-            json!({ "toolCallId": "call_7", "kind": "edit", "title": "Edit file", "rawInput": { "server": "taji", "tool": "commit" } }),
-        ] {
-            match verdict("codex", &call, &codex_options(), None) {
-                Verdict::Card(None, options) => assert_eq!(
-                    options
-                        .iter()
-                        .map(|one| one["optionId"].as_str().unwrap())
-                        .collect::<Vec<_>>(),
-                    ["allow_once", "allow_session", "allow_always", "cancel"],
-                    "{call}"
-                ),
-                other => panic!("{call}: {other:?}"),
-            }
-        }
     }
 
     #[test]
@@ -9363,40 +9260,10 @@ cat >> '{log}'"#,
         (update, asked)
     }
 
-    #[test]
-    fn cursors_mcp_call_is_named_a_taji_tool_and_one_that_reaches_a_venue_loses_its_always() {
-        let options: Vec<Value> = serde_json::from_value(json!([
-            { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
-            { "optionId": "allow-always", "name": "Allow always", "kind": "allow_always" },
-            { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" },
-        ]))
-        .unwrap();
-        let call = |server: &str, tool: &str, args: Value| {
-            json!({ "toolCallId": "call-1", "kind": "other", "title": format!("{server}-{tool}: {tool}"),
-                "rawInput": { "args": args, "providerIdentifier": server, "toolName": tool } })
-        };
-        let commit = call(
-            "taji",
-            "commit",
-            json!({ "route": "verb/link/venue/unlink" }),
-        );
-        assert_eq!(taji_tool("cursor", &commit).as_deref(), Some("commit"));
-        assert_eq!(
-            acts_of("cursor", "commit", &commit, Arc::new(no_kernel))
-                .map(|acts| acts["on"].clone()),
-            Some(json!([["route", "verb/link/venue/unlink"]]))
-        );
-        assert_eq!(
-            ids(verdict("cursor", &commit, &options, None)),
-            ["allow-once", "reject-once"]
-        );
-        let read = call("taji", "read", json!({ "route": "read/desks" }));
-        assert_eq!(taji_tool("cursor", &read).as_deref(), Some("read"));
-        assert_eq!(
-            ids(verdict("cursor", &read, &options, None)),
-            ["allow-once", "allow-always", "reject-once"]
-        );
-        assert_eq!(taji_tool("cursor", &call("rea", "commit", json!({}))), None);
+    /// Cursor's MCP call of `tool` on `server`, as cursor-agent 2026.11.19 sent it.
+    fn cursor_call(server: &str, tool: &str, args: Value) -> Value {
+        json!({ "toolCallId": "call-1", "kind": "other", "title": format!("{server}-{tool}: {tool}"),
+            "rawInput": { "args": args, "providerIdentifier": server, "toolName": tool } })
     }
 
     fn grok_options() -> Vec<Value> {
@@ -9409,47 +9276,138 @@ cat >> '{log}'"#,
     }
 
     #[test]
-    fn groks_use_tool_is_named_a_taji_tool_and_one_that_reaches_a_venue_loses_its_always() {
-        let input = json!({ "route": "verb/link/venue/unlink", "body": { "venue": "alpaca" } });
-        let (update, asked) = grok_call("commit", input);
-        for call in [update.clone(), asked.clone(), merged(&update, &asked)] {
-            assert_eq!(
-                taji_tool("grok", &call).as_deref(),
-                Some("commit"),
-                "{call}"
-            );
-            assert_eq!(
-                acts_of("grok", "commit", &call, Arc::new(no_kernel))
-                    .map(|acts| acts["on"].clone()),
-                Some(json!([["route", "verb/link/venue/unlink"]]))
-            );
-            assert_eq!(
-                ids(verdict("grok", &call, &grok_options(), None)),
-                ["allow-once", "reject-once"]
-            );
-        }
-        let (update, asked) = grok_call("read", json!({ "route": "read/link" }));
-        for call in [update, asked] {
-            assert_eq!(taji_tool("grok", &call).as_deref(), Some("read"));
-            assert_eq!(
-                ids(verdict("grok", &call, &grok_options(), None)),
-                ["allow-once", "always-allow", "reject-once"]
-            );
-        }
-        // Another server's tool, a model's input that looks like one, and Grok's own edit are not Taji's.
-        let (mut other, _) = grok_call("read", json!({}));
-        other["rawInput"]["tool_name"] = json!("stub__read");
-        assert_eq!(taji_tool("grok", &other), None);
-        assert_eq!(
-            taji_tool(
-                "grok",
-                &json!({ "rawInput": { "tool_name": "taji__commit", "tool_input": {} } })
-            ),
-            None
+    fn codexs_cursors_and_groks_always_is_kept_off_a_taji_tool_that_reaches_a_venue_alone() {
+        // Codex's request names only the call's id; its `tool_call` update named the tool.
+        let codex_call = |server: &str, tool: &str, arguments: Value| {
+            let seen = json!({ "toolCallId": "call_6", "kind": "execute", "title": format!("mcp.{server}.{tool}"), "status": "in_progress",
+                "rawInput": { "server": server, "tool": tool, "arguments": arguments }, "_meta": { "is_mcp_tool_call": true } });
+            let asked = json!({ "toolCallId": "call_6", "kind": "execute", "status": "pending" });
+            merged(&seen, &asked)
+        };
+        let codex_every = vec!["allow_once", "allow_session", "allow_always", "cancel"];
+        let cursor_options: Vec<Value> = serde_json::from_value(json!([
+            { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+            { "optionId": "allow-always", "name": "Allow always", "kind": "allow_always" },
+            { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" },
+        ]))
+        .unwrap();
+        let unlink = json!([["route", "verb/link/venue/unlink"]]);
+        let (update, asked) = grok_call(
+            "commit",
+            json!({ "route": "verb/link/venue/unlink", "body": { "venue": "alpaca" } }),
         );
-        let edit = json!({ "toolCallId": "call-2", "kind": "edit", "title": "Edit `note.md`", "rawInput": { "variant": "SearchReplace", "file_path": "note.md" },
-            "_meta": { "x.ai/tool": { "name": "search_replace", "kind": "edit" } } });
-        assert_eq!(taji_tool("grok", &edit), None);
+        let (read_update, read_asked) = grok_call("read", json!({ "route": "read/link" }));
+        for (agent, options, call, tool, on, offered) in [
+            (
+                "codex",
+                codex_options(),
+                codex_call(
+                    "taji",
+                    "order",
+                    json!({ "route": "verb/trading/taji_sim/draft/place" }),
+                ),
+                Some("order"),
+                Some(json!([["route", "verb/trading/taji_sim/draft/place"]])),
+                vec!["allow_once", "cancel"],
+            ),
+            (
+                "codex",
+                codex_options(),
+                codex_call("taji", "read", json!({})),
+                Some("read"),
+                None,
+                codex_every.clone(),
+            ),
+            // Its own: never named a Taji tool by its fields alone.
+            (
+                "codex",
+                codex_options(),
+                json!({ "toolCallId": "call_8", "kind": "execute", "title": "ls", "rawInput": { "command": ["ls"] } }),
+                None,
+                None,
+                codex_every.clone(),
+            ),
+            (
+                "codex",
+                codex_options(),
+                json!({ "toolCallId": "call_7", "kind": "edit", "title": "Edit file", "rawInput": { "server": "taji", "tool": "commit" } }),
+                None,
+                None,
+                codex_every,
+            ),
+            (
+                "cursor",
+                cursor_options.clone(),
+                cursor_call(
+                    "taji",
+                    "commit",
+                    json!({ "route": "verb/link/venue/unlink" }),
+                ),
+                Some("commit"),
+                Some(unlink.clone()),
+                vec!["allow-once", "reject-once"],
+            ),
+            (
+                "cursor",
+                cursor_options,
+                cursor_call("taji", "read", json!({ "route": "read/desks" })),
+                Some("read"),
+                None,
+                vec!["allow-once", "allow-always", "reject-once"],
+            ),
+            (
+                "grok",
+                grok_options(),
+                merged(&update, &asked),
+                Some("commit"),
+                Some(unlink.clone()),
+                vec!["allow-once", "reject-once"],
+            ),
+            (
+                "grok",
+                grok_options(),
+                update,
+                Some("commit"),
+                Some(unlink.clone()),
+                vec!["allow-once", "reject-once"],
+            ),
+            (
+                "grok",
+                grok_options(),
+                asked,
+                Some("commit"),
+                Some(unlink),
+                vec!["allow-once", "reject-once"],
+            ),
+            (
+                "grok",
+                grok_options(),
+                read_update,
+                Some("read"),
+                None,
+                vec!["allow-once", "always-allow", "reject-once"],
+            ),
+            (
+                "grok",
+                grok_options(),
+                read_asked,
+                Some("read"),
+                None,
+                vec!["allow-once", "always-allow", "reject-once"],
+            ),
+        ] {
+            let Verdict::Card(named, card) = verdict(agent, &call, &options, None) else {
+                panic!("{agent}, no card: {call}");
+            };
+            assert_eq!(named.as_deref(), tool, "{agent}: {call}");
+            let card: Vec<&str> = (card.iter())
+                .map(|one| one["optionId"].as_str().unwrap())
+                .collect();
+            assert_eq!(card, offered, "{agent}: {call}");
+            assert_eq!(taji_tool(agent, &call).as_deref(), tool, "{agent}: {call}");
+            let acts = tool.and_then(|tool| acts_of(agent, tool, &call, Arc::new(no_kernel)));
+            assert_eq!(acts.map(|acts| acts["on"].clone()), on, "{agent}: {call}");
+        }
     }
 
     /// A Agent on a fake Grok answering `initialize` as grok 1.0.77 does (no fork, images), then running `script`.
@@ -9779,41 +9737,61 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}'"#,
 
     #[cfg(unix)]
     #[test]
-    fn a_message_mid_turn_steers_antigravity_as_a_second_prompt() {
-        // The turn holds until the steer, which must be a `session/prompt` naming QQQ; the steer ends first, as agy 1.4.11's did.
-        let agent = on_antigravity(
-            r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"g1","configOptions":[]}}'
+    fn antigravitys_steer_is_a_second_prompt_and_its_turn_runs_until_both_are_answered() {
+        // The turn holds until the steer, which must be a `session/prompt` of the message.
+        for (case, question, steer, script) in [
+            (
+                "the steer ends first, as agy 1.4.11's did",
+                "Which of SPY or QQQ?",
+                "QQQ",
+                r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"g1","configOptions":[]}}'
 read l; case "$l" in *session/prompt*) ;; *) exit 1;; esac
 read l; case "$l" in *'"id":3,'*session/prompt*QQQ*) ;; *) exit 1;; esac
 echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"QQQ"}}}}'
 echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
 echo '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}'"#,
-        );
-        let reply = agent.start(asked!({ "agent": "antigravity", "desk": "d1" }));
-        assert_eq!(
-            reply.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&reply.body)
-        );
-        let (_, mut frames) = agent.frames("g1").unwrap();
-        ask(&agent, "g1", "Which of SPY or QQQ?");
-        let steered = verb(
-            "prompt",
-            json!({ "session": "g1", "text": "QQQ" }),
-            |body| agent.prompt(body),
-        );
-        assert_eq!(body(&steered), json!({ "session": "g1", "steer": true }));
-        idle(&agent, "g1");
-        let heard = events_to(&mut frames, "event: done");
-        assert_eq!(
-            heard.iter().filter(|event| *event == "event: done").count(),
-            1,
-            "{heard:?}"
-        );
-        let prompts = kept_of(&agent, "g1", "prompt");
-        assert_eq!(prompts[1]["text"], "QQQ");
-        assert_eq!(prompts[1]["steer"], true);
+            ),
+            (
+                "the first prompt ends once the steer arrives, as agy 1.5.12's does",
+                "Run sleep 8, then reply DONE.",
+                "End with BANANA.",
+                r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"g1","configOptions":[]}}'
+read l; case "$l" in *session/prompt*) ;; *) exit 1;; esac
+read l; case "$l" in *'"id":3,'*session/prompt*BANANA*) ;; *) exit 1;; esac
+echo '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}'
+sleep 0.2
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"DONE BANANA"}}}}'
+echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'"#,
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let agent = on_antigravity(script);
+            started(&agent, &json!({ "agent": "antigravity", "desk": "d1" }));
+            let (_, mut frames) = agent.frames("g1").unwrap();
+            ask(&agent, "g1", question);
+            let steered = verb(
+                "prompt",
+                json!({ "session": "g1", "text": steer }),
+                |body| agent.prompt(body),
+            );
+            assert_eq!(body(&steered), json!({ "session": "g1", "steer": true }));
+            idle(&agent, "g1");
+            let heard = events_to(&mut frames, "event: done");
+            let done: Vec<_> = heard
+                .iter()
+                .filter(|event| *event == "event: done")
+                .collect();
+            assert_eq!(done.len(), 1, "{heard:?}");
+            assert_eq!(
+                heard.last().map(String::as_str),
+                Some("event: done"),
+                "{heard:?}"
+            );
+            assert!(heard.contains(&"event: update".to_string()), "{heard:?}");
+            let prompts = kept_of(&agent, "g1", "prompt");
+            assert_eq!(prompts[1]["text"], steer);
+            assert_eq!(prompts[1]["steer"], true);
+        }
     }
 
     #[cfg(unix)]
@@ -9833,39 +9811,6 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","name":"Mo
         );
         assert_eq!(set.status, 200, "{}", String::from_utf8_lossy(&set.body));
         assert!(agent.frames("g1").is_some(), "the chat was ended");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_turn_antigravity_ends_at_its_steer_runs_until_the_steer_is_answered() {
-        // agy 1.5.12 answers the first prompt `end_turn` once the steer arrives, then answers the steer.
-        let agent = on_antigravity(
-            r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"g1","configOptions":[]}}'
-read l; case "$l" in *session/prompt*) ;; *) exit 1;; esac
-read l; case "$l" in *'"id":3,'*session/prompt*BANANA*) ;; *) exit 1;; esac
-echo '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}'
-sleep 0.2
-echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"DONE BANANA"}}}}'
-echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'"#,
-        );
-        started(&agent, &json!({ "agent": "antigravity", "desk": "d1" }));
-        let (_, mut frames) = agent.frames("g1").unwrap();
-        ask(&agent, "g1", "Run sleep 8, then reply DONE.");
-        let steered = agent.prompt(asked!({ "session": "g1", "text": "End with BANANA." }));
-        assert_eq!(body(&steered), json!({ "session": "g1", "steer": true }));
-        idle(&agent, "g1");
-        let heard = events_to(&mut frames, "event: done");
-        let done: Vec<_> = heard
-            .iter()
-            .filter(|event| *event == "event: done")
-            .collect();
-        assert_eq!(done.len(), 1, "{heard:?}");
-        assert_eq!(
-            heard.last().map(String::as_str),
-            Some("event: done"),
-            "{heard:?}"
-        );
-        assert!(heard.contains(&"event: update".to_string()), "{heard:?}");
     }
 
     /// codex-acp ran `@openai/codex`'s `codex.js` on its own runtime, a second Bun without Taji's guards.
@@ -10134,7 +10079,7 @@ read l"#,
 
     #[cfg(unix)]
     #[test]
-    fn an_option_or_value_the_chat_does_not_offer_and_a_never_mode_are_400() {
+    fn an_option_not_offered_is_400_and_unsent_one_the_adapter_refuses_502_and_the_chat_runs_on() {
         let (agent, log) = answering();
         let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
         for given in [
@@ -10165,13 +10110,6 @@ read l"#,
         assert_eq!(sets(&log), ["mode=auto"]);
         let missing = agent.config(asked!({ "session": "nope", "id": "model", "value": "opus" }));
         assert_eq!(missing.status, 404);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_value_the_adapter_refuses_is_502_and_the_chat_runs_on() {
-        let (agent, _) = answering();
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
         let refused = agent.config(asked!({ "session": s1, "id": "model", "value": "broken" }));
         assert_eq!(
             (refused.status, code(&refused).as_deref()),
@@ -10340,17 +10278,6 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
         );
     }
 
-    #[test]
-    fn a_request_carrying_only_the_call_id_is_named_by_the_calls_last_update() {
-        let seen = json!({ "toolCallId": "c1", "_meta": { "claudeCode": { "toolName": "mcp__taji__commit" } } });
-        let asked = json!({ "toolCallId": "c1", "kind": "execute", "status": "pending" });
-        assert_eq!(
-            taji_tool("claude", &merged(&seen, &asked)).as_deref(),
-            Some("commit")
-        );
-        assert_eq!(merged(&Value::Null, &asked), asked);
-    }
-
     /// Codex's sign-in opened a console on Windows showing a link to copy; it
     /// is a browser sign-in now, and no other agent's is.
     #[test]
@@ -10411,45 +10338,45 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
 
     #[cfg(unix)]
     #[test]
-    fn a_browser_sign_in_serves_its_page_and_lands_when_it_exits_zero() {
-        let (runs, changes) = (Arc::new(SignIns::default()), Stamper::booted());
-        let mut said = changes.subscribe();
-        let line = ["sh", "-c", CODEX_LOGIN].map(String::from);
-        run_sign_in("codex", &line, runs.clone(), changes.clone())
-            .unwrap()
-            .join()
-            .unwrap();
-        assert_eq!(
-            runs.lock().unwrap()["codex"],
-            SignIn {
-                state: SignInState::Landed,
-                url: Some(
-                    "https://auth.openai.com/oauth/authorize?response_type=code&state=s".into()
-                ),
-                why: None,
-            }
-        );
-        // Opening, open, landed.
-        assert_eq!(changed_paths(&mut said), ["agent/adapters"; 3]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_browser_sign_in_that_fails_says_its_last_line() {
-        let (runs, changes) = (Arc::new(SignIns::default()), Stamper::booted());
-        let line = ["sh", "-c", "echo 'Error logging in: denied' >&2; exit 1"].map(String::from);
-        run_sign_in("codex", &line, runs.clone(), changes)
-            .unwrap()
-            .join()
-            .unwrap();
-        assert_eq!(
-            runs.lock().unwrap()["codex"],
-            SignIn {
-                state: SignInState::Failed,
-                url: None,
-                why: Some("Error logging in: denied".into()),
-            }
-        );
+    fn a_browser_sign_in_lands_with_its_page_when_it_exits_zero_else_fails_with_its_last_line() {
+        for (script, ended, framed) in [
+            (
+                CODEX_LOGIN,
+                SignIn {
+                    state: SignInState::Landed,
+                    url: Some(
+                        "https://auth.openai.com/oauth/authorize?response_type=code&state=s".into(),
+                    ),
+                    why: None,
+                },
+                // Opening, open, landed.
+                3,
+            ),
+            (
+                "echo 'Error logging in: denied' >&2; exit 1",
+                SignIn {
+                    state: SignInState::Failed,
+                    url: None,
+                    why: Some("Error logging in: denied".into()),
+                },
+                // Opening, failed.
+                2,
+            ),
+        ] {
+            let (runs, changes) = (Arc::new(SignIns::default()), Stamper::booted());
+            let mut said = changes.subscribe();
+            let line = ["sh", "-c", script].map(String::from);
+            run_sign_in("codex", &line, runs.clone(), changes.clone())
+                .unwrap()
+                .join()
+                .unwrap();
+            assert_eq!(runs.lock().unwrap()["codex"], ended, "{script}");
+            assert_eq!(
+                changed_paths(&mut said),
+                vec!["agent/adapters"; framed],
+                "{script}"
+            );
+        }
     }
 
     /// `agent/sign_in` runs the CLI Codex's install holds, its run on `agent/adapters`; another agent is refused.
@@ -10922,52 +10849,68 @@ cat >> '{log}'"#,
 
     #[cfg(unix)]
     #[test]
-    fn a_new_chat_never_asked_opens_anew_after_a_stop() {
-        let agent = on(
-            r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s1","configOptions":[{"id":"mode","currentValue":"default","options":[{"value":"default"},{"value":"auto"}]}]}}'
-read l; echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","currentValue":"auto","options":[{"value":"default"},{"value":"auto"}]}]}}'"#,
-        );
-        let body = json!({ "agent": "claude", "desk": "d1" });
-        assert_eq!(started(&agent, &body), "s1");
-        let stopped = agent.stop();
-        crate::wire::answers::held("POST", "/verb/agent/stop", "{}", &stopped);
-        adapter(
-            &agent,
-            r#"read l; case "$l" in *session/new*) ;; *) exit 1;; esac
+    fn after_a_stop_a_chat_never_asked_or_unknown_to_the_agent_or_another_agents_opens_anew() {
+        for (case, asked, next, script, session) in [
+            (
+                "never asked",
+                false,
+                &ADAPTERS[0],
+                r#"read l; case "$l" in *session/new*) ;; *) exit 1;; esac
 echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s2","configOptions":[{"id":"mode","currentValue":"default","options":[{"value":"default"},{"value":"auto"}]}]}}'
 read l; echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","currentValue":"auto","options":[{"value":"default"},{"value":"auto"}]}]}}'"#,
-        );
-        assert_eq!(started(&agent, &body), "s2");
-        assert!(!agent.held.lock().unwrap().contains_key("s1"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_resume_the_agent_cannot_find_opens_a_new_chat() {
-        let agent = on(
-            r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s1","configOptions":[{"id":"mode","currentValue":"default","options":[{"value":"default"},{"value":"auto"}]}]}}'
-read l; echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","currentValue":"auto","options":[{"value":"default"},{"value":"auto"}]}]}}'
-read l; echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'"#,
-        );
-        let body = json!({ "agent": "claude", "desk": "d1" });
-        let session = started(&agent, &body);
-        assert_eq!(
-            agent
-                .prompt(asked!({ "session": session, "text": "hi" }))
-                .status,
-            200
-        );
-        idle(&agent, &session);
-        agent.stop();
-        adapter(
-            &agent,
-            r#"read l; case "$l" in *session/resume*) ;; *) exit 1;; esac
+                "s2",
+            ),
+            (
+                "its resume not found",
+                true,
+                &ADAPTERS[0],
+                r#"read l; case "$l" in *session/resume*) ;; *) exit 1;; esac
 echo '{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"Resource not found"}}'
 read l; case "$l" in *session/new*) ;; *) exit 1;; esac
 echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s2","configOptions":[{"id":"mode","currentValue":"default","options":[{"value":"default"},{"value":"auto"}]}]}}'
 read l; echo '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"mode","currentValue":"auto","options":[{"value":"default"},{"value":"auto"}]}]}}'"#,
-        );
-        assert_eq!(started(&agent, &body), "s2");
+                "s2",
+            ),
+            (
+                "Codex started on Claude Code's chat",
+                true,
+                &ADAPTERS[1],
+                r#"read l; case "$l" in *session/list*) ;; *) exit 1;; esac
+echo '{"jsonrpc":"2.0","id":1,"result":{"sessions":[]}}'
+read l; case "$l" in *session/new*) ;; *) exit 1;; esac
+echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"x1","configOptions":[{"id":"mode","currentValue":"read-only","options":[{"value":"read-only"},{"value":"agent"}]}]}}'
+read l; echo '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"mode","currentValue":"agent","options":[{"value":"read-only"},{"value":"agent"}]}]}}'"#,
+                "x1",
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let agent = on(
+                r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s1","configOptions":[{"id":"mode","currentValue":"default","options":[{"value":"default"},{"value":"auto"}]}]}}'
+read l; echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","currentValue":"auto","options":[{"value":"default"},{"value":"auto"}]}]}}'
+read l; echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'"#,
+            );
+            assert_eq!(
+                started(&agent, &json!({ "agent": "claude", "desk": "d1" })),
+                "s1"
+            );
+            if asked {
+                turn(&agent, "s1", "hi");
+            }
+            let stopped = agent.stop();
+            crate::wire::answers::held("POST", "/verb/agent/stop", "{}", &stopped);
+            let (child, group) = fake(&format!(
+                "{}\n{script}\nexec cat >/dev/null",
+                init(pinned(next).unwrap())
+            ));
+            let conn = Conn::open(next, child, group, agent.changes.clone(), agent.reader())
+                .expect("initialized");
+            *agent.conn.lock().unwrap() = Some(Arc::new(conn));
+            assert_eq!(
+                started(&agent, &json!({ "agent": next.id, "desk": "d1" })),
+                session
+            );
+            assert!(!agent.held.lock().unwrap().contains_key("s1"));
+        }
     }
 
     /// A fake Cursor, answering `initialize` as cursor-agent 2026.11.19 does
@@ -10988,33 +10931,6 @@ exec cat >/dev/null"#
         )
         .expect("initialized");
         *agent.conn.lock().unwrap() = Some(Arc::new(conn));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_held_chat_the_agent_cannot_resume_is_loaded() {
-        let agent = Agent::new(tempfile::tempdir().unwrap().keep(), 0);
-        cursor_of(
-            &agent,
-            r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"c1","configOptions":[{"id":"mode","currentValue":"agent","options":[{"value":"agent"}]}]}}'
-read l; echo '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}'"#,
-        );
-        let body = json!({ "agent": "cursor", "desk": "d1" });
-        let session = started(&agent, &body);
-        assert_eq!(
-            agent
-                .prompt(asked!({ "session": session, "text": "hi" }))
-                .status,
-            200
-        );
-        idle(&agent, &session);
-        agent.stop();
-        cursor_of(
-            &agent,
-            r#"read l; case "$l" in *session/load*'"sessionId":"c1"'*) ;; *) exit 1;; esac
-echo '{"jsonrpc":"2.0","id":1,"result":{"configOptions":[{"id":"mode","currentValue":"agent","options":[{"value":"agent"}]}]}}'"#,
-        );
-        assert_eq!(started(&agent, &body), "c1");
     }
 
     /// `chat`'s next question, as the id its `question` frame carries.
@@ -11074,7 +10990,7 @@ echo '{"jsonrpc":"2.0","id":1,"result":{"configOptions":[{"id":"mode","currentVa
 
     #[cfg(unix)]
     #[test]
-    fn a_reloaded_chats_first_question_id_exceeds_every_id_before_it() {
+    fn a_held_chat_the_agent_cannot_resume_is_loaded_its_next_question_id_above_every_one_before() {
         let agent = Agent::new(tempfile::tempdir().unwrap().keep(), 0);
         cursor_of(
             &agent,
@@ -11102,41 +11018,6 @@ echo '{"jsonrpc":"2.0","id":1,"result":{"configOptions":[{"id":"mode","currentVa
         let (_, reloaded) = agent.open("c1").unwrap();
         assert!(!Arc::ptr_eq(&chat, &reloaded), "a new Chat");
         assert!(next_question(&agent, &reloaded) > before);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_desks_chat_of_another_agent_is_never_resumed_a_new_chat_opens() {
-        let agent = on(
-            r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s1","configOptions":[{"id":"mode","currentValue":"default","options":[{"value":"default"},{"value":"auto"}]}]}}'
-read l; echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","currentValue":"auto","options":[{"value":"default"},{"value":"auto"}]}]}}'
-read l; echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'"#,
-        );
-        let session = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        assert_eq!(
-            agent
-                .prompt(asked!({ "session": session, "text": "hi" }))
-                .status,
-            200
-        );
-        idle(&agent, &session);
-        agent.stop();
-        let (child, group) = fake(&format!(
-            "{}\n{}\nexec cat >/dev/null",
-            init(pinned(&ADAPTERS[1]).unwrap()),
-            r#"read l; case "$l" in *session/list*) ;; *) exit 1;; esac
-echo '{"jsonrpc":"2.0","id":1,"result":{"sessions":[]}}'
-read l; case "$l" in *session/new*) ;; *) exit 1;; esac
-echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"x1","configOptions":[{"id":"mode","currentValue":"read-only","options":[{"value":"read-only"},{"value":"agent"}]}]}}'
-read l; echo '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"mode","currentValue":"agent","options":[{"value":"read-only"},{"value":"agent"}]}]}}'"#
-        ));
-        let codex = Conn::open(&ADAPTERS[1], child, group, Stamper::booted(), untitled())
-            .expect("initialized");
-        *agent.conn.lock().unwrap() = Some(Arc::new(codex));
-        assert_eq!(
-            started(&agent, &json!({ "agent": "codex", "desk": "d1" })),
-            "x1"
-        );
     }
 
     #[cfg(unix)]
@@ -11178,78 +11059,82 @@ read l; echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","c
 
     #[cfg(unix)]
     #[test]
-    fn after_a_relaunch_the_desks_last_chat_is_loaded() {
-        let state = tempfile::tempdir().unwrap().keep();
-        std::fs::write(state.join("agent-panel.json"), r#"{"desks":{"d1":"old"}}"#).unwrap();
-        let agent = Agent::new(state, 0);
-        adapter(
-            &agent,
-            r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessions":[{"sessionId":"old","cwd":"x"}]}}'
+    fn after_a_relaunch_the_desks_last_chat_is_loaded_or_where_the_agent_lost_it_a_new_one_opens() {
+        for (last, script, opened) in [
+            (
+                "old",
+                r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessions":[{"sessionId":"old","cwd":"x"}]}}'
 read l; case "$l" in *session/load*old*) ;; *) exit 1;; esac
 echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","currentValue":"default","options":[{"value":"default"},{"value":"auto"}]}]}}'
 read l; echo '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"mode","currentValue":"auto","options":[{"value":"default"},{"value":"auto"}]}]}}'"#,
-        );
-        assert_eq!(
-            started(&agent, &json!({ "agent": "claude", "desk": "d1" })),
-            "old"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_desk_whose_last_chat_is_gone_starts_a_new_one() {
-        let state = tempfile::tempdir().unwrap().keep();
-        std::fs::write(state.join("agent-panel.json"), r#"{"desks":{"d1":"gone"}}"#).unwrap();
-        let agent = Agent::new(state, 0);
-        adapter(
-            &agent,
-            r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessions":[]}}'
+                "old",
+            ),
+            (
+                "gone",
+                r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessions":[]}}'
 read l; case "$l" in *session/new*) ;; *) exit 1;; esac
 echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","configOptions":[{"id":"mode","currentValue":"default","options":[{"value":"default"},{"value":"auto"}]}]}}'
 read l; echo '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"mode","currentValue":"auto","options":[{"value":"default"},{"value":"auto"}]}]}}'"#,
-        );
-        assert_eq!(
-            started(&agent, &json!({ "agent": "claude", "desk": "d1" })),
-            "s"
-        );
+                "s",
+            ),
+        ] {
+            eprintln!("case: {last}");
+            let agent = booked(&json!({ "desks": { "d1": last } }).to_string());
+            assert_eq!(
+                body(&agent.chats("d1")),
+                json!([]),
+                "a book without chats reads as none kept"
+            );
+            assert_eq!(agent.book.lock().unwrap().desks["d1"], last);
+            adapter(&agent, script);
+            assert_eq!(
+                started(&agent, &json!({ "agent": "claude", "desk": "d1" })),
+                opened
+            );
+        }
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_rename_lays_the_users_title_over_the_agents_and_an_empty_one_clears_it() {
-        let list = r#"echo '{"jsonrpc":"2.0","id":ID,"result":{"sessions":[{"sessionId":"a","cwd":"x","title":"the agents","updatedAt":"t"}]}}'"#;
-        let script = (1..=5)
-            .map(|id| format!("read l; {}", list.replace("ID", &id.to_string())))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let agent = on(&script);
-        let title = |agent: &Agent| {
-            serde_json::from_slice::<Value>(&agent.chats("d1").body).unwrap()[0]["title"].clone()
+    fn a_users_title_lies_over_the_agents_newest_until_an_empty_one_clears_it() {
+        let list = |id: u8, title: &str| {
+            format!(
+                r#"read l; echo '{{"jsonrpc":"2.0","id":{id},"result":{{"sessions":[{{"sessionId":"a","cwd":"x","title":"{title}","updatedAt":"2026-10-14T01:00:00Z"}}]}}}}'"#
+            )
         };
-        let renamed = verb(
-            "rename",
-            json!({ "desk": "d1", "session": "a", "title": " Levels " }),
-            |body| agent.rename(body),
-        );
-        assert_eq!(renamed.status, 200);
+        let mut lists = vec![list(1, "the agents"), list(2, "the agents")];
+        lists.extend((3..=7).map(|id| list(id, "the agents renamed")));
+        let agent = on(&lists.join("\n"));
+        let title = |agent: &Agent| body(&agent.chats("d1"))[0]["title"].clone();
+        let rename = |agent: &Agent, session: &str, title: &str| {
+            verb(
+                "rename",
+                json!({ "desk": "d1", "session": session, "title": title }),
+                |body| agent.rename(body),
+            )
+            .status
+        };
+        assert_eq!(rename(&agent, "a", " Levels "), 200);
         assert_eq!(title(&agent), "Levels");
-        let book: Value =
-            serde_json::from_slice(&std::fs::read(agent.state.join("agent-panel.json")).unwrap())
-                .unwrap();
-        assert_eq!(book["titles"], json!({ "a": "Levels" }));
+        assert_eq!(saved(&agent)["titles"], json!({ "a": "Levels" }));
+        assert_eq!(rename(&agent, "a", ""), 200);
+        assert_eq!(title(&agent), "the agents renamed");
+        assert_eq!(rename(&agent, "b", "x"), 404);
+        assert_eq!(rename(&agent, "a", "Levels"), 200);
+        assert_eq!(title(&agent), "Levels");
         assert_eq!(
-            agent
-                .rename(asked!({ "desk": "d1", "session": "a", "title": "" }))
-                .status,
-            200
+            agent.book.lock().unwrap().chats["d1"][0].title.as_deref(),
+            Some("the agents renamed")
         );
-        assert_eq!(title(&agent), "the agents");
+        agent.drop_conn();
+        let relaunched = Agent::new(agent.state.clone(), 0);
+        assert_eq!(title(&relaunched), "Levels");
         assert_eq!(
-            agent
-                .rename(asked!({ "desk": "d1", "session": "b", "title": "x" }))
-                .status,
-            404
+            rename(&relaunched, "a", ""),
+            200,
+            "renamed with no agent running"
         );
+        assert_eq!(title(&relaunched), "the agents renamed");
     }
 
     #[cfg(unix)]
@@ -11292,60 +11177,38 @@ echo '{"jsonrpc":"2.0","id":5,"result":{}}'"#,
 
     #[cfg(unix)]
     #[test]
-    fn a_chat_the_agent_forgot_is_deleted_from_the_book_alone_and_never_with_no_agent() {
-        let state = tempfile::tempdir().unwrap().keep();
-        std::fs::write(
-            state.join("agent-panel.json"),
-            r#"{"chats":{"d1":[{"session":"gone","agent":"claude","title":"t","at":null}]}}"#,
-        )
-        .unwrap();
-        let agent = Agent::new(state, 0);
-        let refused = agent.delete(asked!({ "desk": "d1", "session": "gone" }));
-        assert_eq!(
-            (refused.status, code(&refused).as_deref()),
-            (409, Some("wrong_agent"))
-        );
-        // Any request but the listing quits the adapter: no `session/delete` is sent.
-        adapter(
-            &agent,
-            r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessions":[]}}'
-read l; exit 1"#,
-        );
-        let deleted = agent.delete(asked!({ "desk": "d1", "session": "gone" }));
-        assert_eq!(
-            deleted.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&deleted.body)
-        );
-        assert!(agent.conn.lock().unwrap().as_ref().unwrap().alive());
-        assert!(agent.book.lock().unwrap().chats["d1"].is_empty());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_delete_whose_listing_fails_is_refused_and_keeps_the_chat() {
-        let state = tempfile::tempdir().unwrap().keep();
-        std::fs::write(
-            state.join("agent-panel.json"),
-            r#"{"chats":{"d1":[{"session":"s","agent":"claude","title":"t","at":null}]}}"#,
-        )
-        .unwrap();
-        let agent = Agent::new(state, 0);
-        // Any request but the listing quits the adapter: no `session/delete` is sent.
-        adapter(
-            &agent,
-            r#"read l; echo '{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"list failed"}}'
-read l; exit 1"#,
-        );
-        let refused = agent.delete(asked!({ "desk": "d1", "session": "s" }));
-        assert_ne!(
-            refused.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&refused.body)
-        );
-        assert_eq!(agent.book.lock().unwrap().chats["d1"].len(), 1);
+    fn deleting_a_chat_the_agent_forgot_needs_its_listing_and_touches_the_book_alone() {
+        for (listing, status, kept) in [
+            (r#""result":{"sessions":[]}"#, 200, 0),
+            (r#""error":{"code":-32603,"message":"list failed"}"#, 502, 1),
+        ] {
+            eprintln!("case: {listing}");
+            let agent = booked(
+                r#"{"chats":{"d1":[{"session":"gone","agent":"claude","title":"t","at":null}]}}"#,
+            );
+            let refused = agent.delete(asked!({ "desk": "d1", "session": "gone" }));
+            assert_eq!(
+                (refused.status, code(&refused).as_deref()),
+                (409, Some("wrong_agent"))
+            );
+            // Any request but the listing quits the adapter: no `session/delete` is sent.
+            adapter(
+                &agent,
+                &format!(
+                    r#"read l; echo '{{"jsonrpc":"2.0","id":1,{listing}}}'
+read l; exit 1"#
+                ),
+            );
+            let deleted = agent.delete(asked!({ "desk": "d1", "session": "gone" }));
+            assert_eq!(
+                deleted.status,
+                status,
+                "{}",
+                String::from_utf8_lossy(&deleted.body)
+            );
+            assert!(agent.conn.lock().unwrap().as_ref().unwrap().alive());
+            assert_eq!(agent.book.lock().unwrap().chats["d1"].len(), kept);
+        }
     }
 
     #[cfg(unix)]
@@ -11402,77 +11265,52 @@ read l; echo '{"jsonrpc":"2.0","id":4,"result":{"sessions":[{"sessionId":"a","cw
 
     #[cfg(unix)]
     #[test]
-    fn a_book_without_chats_reads_as_none_kept() {
-        let state = tempfile::tempdir().unwrap().keep();
-        std::fs::write(state.join("agent-panel.json"), r#"{"desks":{"d1":"old"}}"#).unwrap();
-        let agent = Agent::new(state, 0);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&agent.chats("d1").body).unwrap(),
-            json!([])
-        );
-        assert_eq!(agent.book.lock().unwrap().desks["d1"], "old");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_listing_is_merged_into_the_kept_chats_its_title_and_time_winning() {
-        let state = tempfile::tempdir().unwrap().keep();
-        std::fs::write(
-            state.join("agent-panel.json"),
-            r#"{"chats":{"d1":[
+    fn a_desks_chats_are_the_agents_listing_of_its_cwd_laid_over_those_kept() {
+        let row = |session: &str, title: &str, at: &str| json!({ "session": session, "agent": "claude", "title": title, "at": at, "pinned": false });
+        for (case, book, listed, rows) in [
+            (
+                "none kept",
+                None,
+                r#"{"sessionId":"b","cwd":"x","title":"second","updatedAt":"2026-10-14T02:00:00Z"},{"sessionId":"a","cwd":"x","title":"first","updatedAt":"2026-10-14T01:00:00Z"}"#,
+                json!([
+                    row("b", "second", "2026-10-14T02:00:00Z"),
+                    row("a", "first", "2026-10-14T01:00:00Z"),
+                ]),
+            ),
+            (
+                "three kept",
+                Some(
+                    r#"{"chats":{"d1":[
                 {"session":"a","agent":"claude","title":"old","at":"2026-10-14T01:00:00Z"},
                 {"session":"b","agent":"claude","title":"kept b","at":"2026-10-14T00:00:00Z"},
                 {"session":"gone","agent":"claude","title":"forgotten","at":"2026-10-13T00:00:00Z"}]}}"#,
-        )
-        .unwrap();
-        let agent = Agent::new(state, 0);
-        adapter(
-            &agent,
-            r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessions":[{"sessionId":"a","cwd":"x","title":"new","updatedAt":"2026-10-14T03:00:00Z"},{"sessionId":"b","cwd":"x","updatedAt":"2026-10-14T02:00:00.5Z"},{"sessionId":"c","cwd":"x","title":"fresh","updatedAt":"2026-10-14T02:00:00Z"}]}}'"#,
-        );
-        let rows: Value = serde_json::from_slice(&agent.chats("d1").body).unwrap();
-        let row = |session: &str, title: &str, at: &str| json!({ "session": session, "agent": "claude", "title": title, "at": at, "pinned": false });
-        let merged = json!([
-            row("a", "new", "2026-10-14T03:00:00Z"),
-            row("b", "kept b", "2026-10-14T02:00:00.5Z"),
-            row("c", "fresh", "2026-10-14T02:00:00Z"),
-            row("gone", "forgotten", "2026-10-13T00:00:00Z"),
-        ]);
-        assert_eq!(rows, merged);
-        agent.drop_conn();
-        let relaunched = Agent::new(agent.state.clone(), 0);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&relaunched.chats("d1").body).unwrap(),
-            merged,
-            "saved"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_users_title_is_kept_over_the_agents_new_one_and_with_no_agent() {
-        let list = |id: u8, title: &str| {
-            format!(
-                r#"read l; echo '{{"jsonrpc":"2.0","id":{id},"result":{{"sessions":[{{"sessionId":"a","cwd":"x","title":"{title}","updatedAt":"2026-10-14T01:00:00Z"}}]}}}}'"#
-            )
-        };
-        let agent = on(&[list(1, "the agents"), list(2, "the agents renamed")].join("\n"));
-        let renamed = agent.rename(asked!({ "desk": "d1", "session": "a", "title": "Levels" }));
-        assert_eq!(renamed.status, 200);
-        let title = |agent: &Agent| {
-            serde_json::from_slice::<Value>(&agent.chats("d1").body).unwrap()[0]["title"].clone()
-        };
-        assert_eq!(title(&agent), "Levels");
-        assert_eq!(
-            agent.book.lock().unwrap().chats["d1"][0].title.as_deref(),
-            Some("the agents renamed")
-        );
-        agent.drop_conn();
-        let relaunched = Agent::new(agent.state.clone(), 0);
-        assert_eq!(title(&relaunched), "Levels");
-        let renamed = relaunched.rename(asked!({ "desk": "d1", "session": "a", "title": "" }));
-        assert_eq!(renamed.status, 200, "renamed with no agent running");
-        assert_eq!(title(&relaunched), "the agents renamed");
+                ),
+                r#"{"sessionId":"a","cwd":"x","title":"new","updatedAt":"2026-10-14T03:00:00Z"},{"sessionId":"b","cwd":"x","updatedAt":"2026-10-14T02:00:00.5Z"},{"sessionId":"c","cwd":"x","title":"fresh","updatedAt":"2026-10-14T02:00:00Z"}"#,
+                json!([
+                    row("a", "new", "2026-10-14T03:00:00Z"),
+                    row("b", "kept b", "2026-10-14T02:00:00.5Z"),
+                    row("c", "fresh", "2026-10-14T02:00:00Z"),
+                    row("gone", "forgotten", "2026-10-13T00:00:00Z"),
+                ]),
+            ),
+        ] {
+            let agent = book.map_or_else(
+                || Agent::new(tempfile::tempdir().unwrap().keep(), 0),
+                booked,
+            );
+            adapter(
+                &agent,
+                &format!(
+                    r#"read l; case "$l" in *session/list*taji-agent*/d1*) ;; *) exit 1;; esac
+echo '{{"jsonrpc":"2.0","id":1,"result":{{"sessions":[{listed}]}}}}'"#
+                ),
+            );
+            assert_eq!(body(&agent.chats("d1")), rows, "{case}");
+            assert_eq!(agent.chats("../d1").status, 400);
+            agent.drop_conn();
+            let relaunched = Agent::new(agent.state.clone(), 0);
+            assert_eq!(body(&relaunched.chats("d1")), rows, "{case}: saved");
+        }
     }
 
     /// An Agent with no adapter on a state dir whose book is `book`.
@@ -11790,35 +11628,46 @@ read l; exit 1"#,
 
     #[cfg(unix)]
     #[test]
-    fn a_forgotten_desk_deletes_its_chats_on_the_agent_and_removes_its_cwd() {
+    fn a_deleted_desk_or_chat_is_closed_on_the_agent_and_a_desks_cwd_goes_unless_lived_in() {
         let (agent, log) = answering();
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        turn(&agent, &s1, "hi");
-        let kept = started(&agent, &json!({ "agent": "claude", "desk": "d2" }));
-        turn(&agent, &kept, "hi");
+        let told = |method: &str, session: &str| {
+            heard(&log).contains(&format!(
+                r#""method":"session/{method}","params":{{"sessionId":"{session}"}}"#
+            ))
+        };
+        let chat = |desk: &str| {
+            let session = started(&agent, &json!({ "agent": "claude", "desk": desk }));
+            turn(&agent, &session, "hi");
+            session
+        };
+        let deleted = chat("d3");
+        assert_eq!(
+            agent
+                .delete(asked!({ "desk": "d3", "session": deleted }))
+                .status,
+            200
+        );
+        until("the deleted chat's session/close", || {
+            told("close", &deleted)
+        });
+        let s1 = chat("d1");
+        let kept = chat("d2");
         let cwd = desk_dir(&agent.state, "d1").unwrap();
         let other = desk_dir(&agent.state, "d2").unwrap();
         assert!(cwd.is_dir() && other.is_dir());
         agent.forget_desk("d1");
-        let delete = |session: &str| {
-            format!(r#""method":"session/delete","params":{{"sessionId":"{session}"}}"#)
-        };
-        until("the delete sent", || heard(&log).contains(&delete(&s1)));
-        assert!(!heard(&log).contains(&delete(&kept)), "{}", heard(&log));
+        until("the delete sent", || told("delete", &s1));
+        assert!(!told("delete", &kept), "{}", heard(&log));
         assert!(!cwd.exists() && other.is_dir());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_forgotten_desk_keeps_its_cwd_while_a_chat_moved_out_lives_in_it() {
-        let (agent, _log) = answering();
-        let c = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        turn(&agent, &c, "hi");
-        let moved = agent.move_chat(asked!({ "desk": "d1", "session": c, "to": "d2" }));
-        assert_eq!(moved.status, 200);
-        let cwd = desk_dir(&agent.state, "d1").unwrap();
-        agent.forget_desk("d1");
-        assert!(cwd.is_dir());
+        until("the deleted desk's chat's session/close", || {
+            told("close", &s1)
+        });
+        let moved = chat("d4");
+        let reply = agent.move_chat(asked!({ "desk": "d4", "session": moved, "to": "d2" }));
+        assert_eq!(reply.status, 200);
+        let lived_in = desk_dir(&agent.state, "d4").unwrap();
+        agent.forget_desk("d4");
+        assert!(lived_in.is_dir(), "a chat moved out lives in it");
     }
 
     #[cfg(unix)]
@@ -11929,69 +11778,64 @@ esac; done"#,
 
     #[cfg(unix)]
     #[test]
-    fn a_load_that_answers_after_its_desk_was_forgotten_is_404_desk_and_held_nowhere() {
-        let state = tempfile::tempdir().unwrap().keep();
-        std::fs::write(state.join("agent-panel.json"), r#"{"desks":{"d1":"old"}}"#).unwrap();
-        let agent = Arc::new(Agent::new(state.clone(), 0));
-        let gate = state.join("gate");
-        loading(&agent, &gate);
-        let starting = {
-            let agent = agent.clone();
-            std::thread::spawn(move || {
-                agent.start(typed(&json!({ "agent": "claude", "desk": "d1" })))
-            })
-        };
-        let conn = agent.conn.lock().unwrap().clone().unwrap();
-        until("the load is open", || {
-            conn.chats.lock().unwrap().contains_key("old")
-        });
-        agent.forget_desk("d1");
-        std::fs::write(&gate, "").unwrap();
-        let refused = starting.join().unwrap();
-        assert_eq!(
-            (refused.status, code(&refused), reason(&refused)),
-            (
-                404,
-                Some("desk".into()),
-                Some("the desk was deleted".into())
-            )
-        );
-        assert!(agent.held.lock().unwrap().is_empty() && conn.chats.lock().unwrap().is_empty());
-        assert!(!text_path(&state, "old").unwrap().exists());
-        let book = agent.book.lock().unwrap();
-        assert!(book.chats.is_empty() && book.desks.is_empty() && book.used.is_empty());
+    fn a_load_that_answers_after_its_desk_or_its_chat_was_deleted_is_404_and_held_nowhere() {
+        for (deleted, why) in [
+            ("desk", "the desk was deleted"),
+            ("chat", "the chat was deleted"),
+        ] {
+            eprintln!("case: {deleted}");
+            let state = tempfile::tempdir().unwrap().keep();
+            std::fs::write(state.join("agent-panel.json"), r#"{"desks":{"d1":"old"}}"#).unwrap();
+            let agent = Agent::new(state.clone(), 0);
+            let gate = state.join("gate");
+            loading(&agent, &gate);
+            let conn = agent.conn.lock().unwrap().clone().unwrap();
+            std::thread::scope(|scope| {
+                let starting =
+                    scope.spawn(|| agent.start(asked!({ "agent": "claude", "desk": "d1" })));
+                until("the load is open", || {
+                    conn.chats.lock().unwrap().contains_key("old")
+                });
+                if deleted == "desk" {
+                    agent.forget_desk("d1");
+                } else {
+                    let reply = agent.delete(asked!({ "desk": "d1", "session": "old" }));
+                    assert_eq!(
+                        reply.status,
+                        200,
+                        "{}",
+                        String::from_utf8_lossy(&reply.body)
+                    );
+                }
+                std::fs::write(&gate, "").unwrap();
+                let refused = starting.join().unwrap();
+                assert_eq!(
+                    (refused.status, code(&refused), reason(&refused)),
+                    (404, Some(deleted.into()), Some(why.into()))
+                );
+            });
+            assert!(agent.held.lock().unwrap().is_empty() && conn.chats.lock().unwrap().is_empty());
+            assert!(!text_path(&state, "old").unwrap().exists());
+            let book = agent.book.lock().unwrap();
+            assert!(
+                book.desks.is_empty()
+                    && book.used.is_empty()
+                    && book.chats.values().all(Vec::is_empty),
+                "{:?}",
+                book.chats.keys().collect::<Vec<_>>()
+            );
+            assert!(
+                deleted == "chat" || book.chats.is_empty(),
+                "nothing under a deleted desk"
+            );
+        }
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_chat_its_delete_or_its_desks_delete_closes_is_closed_on_the_adapter() {
-        let (agent, log) = answering();
-        let closed = |session: &str| {
-            heard(&log).contains(&format!(
-                r#""method":"session/close","params":{{"sessionId":"{session}"}}"#
-            ))
-        };
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        turn(&agent, &s1, "hi");
-        assert_eq!(
-            agent.delete(asked!({ "desk": "d1", "session": s1 })).status,
-            200
-        );
-        until("the deleted chat's session/close", || closed(&s1));
-        let s2 = started(&agent, &json!({ "agent": "claude", "desk": "d2" }));
-        turn(&agent, &s2, "hi");
-        agent.forget_desk("d2");
-        until("the deleted desk's chat's session/close", || closed(&s2));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_pin_and_a_move_frame_changed_for_each_desks_chats_they_move() {
+    fn a_pin_a_move_a_rename_and_a_delete_frame_changed_for_each_desks_chats_they_move() {
         let changes = Stamper::booted();
         let mut feed = changes.subscribe();
-        let agent =
-            booked(r#"{"chats":{"d1":[{"session":"a","agent":"claude","title":null,"at":null}]}}"#)
-                .changes(changes);
         let mut framed = || {
             let mut paths = Vec::new();
             while let Ok(crate::wire::ws::Stamped(_, event)) = feed.try_recv() {
@@ -12001,20 +11845,44 @@ esac; done"#,
             }
             paths
         };
+        let agent =
+            booked(r#"{"chats":{"d1":[{"session":"a","agent":"claude","title":null,"at":null}]}}"#)
+                .changes(changes.clone());
         assert_eq!(
             agent
                 .pin(asked!({ "desk": "d1", "session": "a", "rank": 0 }))
                 .status,
             200
         );
-        assert_eq!(framed(), ["agent/chats/d1"]);
+        assert_eq!(framed(), ["agent/chats/d1"], "a pin");
         assert_eq!(
             agent
                 .move_chat(asked!({ "desk": "d1", "session": "a", "to": "d2" }))
                 .status,
             200
         );
-        assert_eq!(framed(), ["agent/chats/d1", "agent/chats/d2"]);
+        assert_eq!(framed(), ["agent/chats/d1", "agent/chats/d2"], "a move");
+        // On a running agent, whose turns frame changes of their own.
+        let (agent, _) = answering();
+        let agent = agent.changes(changes);
+        let session = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
+        turn(&agent, &session, "hi");
+        framed();
+        let mut of_chats = || {
+            let mut paths = framed();
+            paths.retain(|path| path.starts_with("agent/chats/"));
+            paths
+        };
+        let title = asked!({ "desk": "d1", "session": session, "title": "x" });
+        assert_eq!(agent.rename(title).status, 200);
+        assert_eq!(of_chats(), ["agent/chats/d1"], "a rename");
+        assert_eq!(
+            agent
+                .delete(asked!({ "desk": "d1", "session": session }))
+                .status,
+            200
+        );
+        assert_eq!(of_chats(), ["agent/chats/d1"], "a delete");
     }
 
     #[cfg(unix)]
@@ -12039,101 +11907,43 @@ esac; done"#,
 
     #[cfg(unix)]
     #[test]
-    fn a_rename_and_a_delete_frame_changed_for_the_desks_chats() {
-        let (agent, _) = answering();
-        let changes = Stamper::booted();
-        let mut feed = changes.subscribe();
-        let agent = agent.changes(changes);
-        let mut framed = || {
-            let mut paths = Vec::new();
-            while let Ok(crate::wire::ws::Stamped(_, event)) = feed.try_recv() {
-                if let taji_trading::ModelEvent::Changed { path } = event
-                    && path == "agent/chats/d1"
-                {
-                    paths.push(path);
-                }
-            }
-            paths
-        };
-        let session = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        turn(&agent, &session, "hi");
-        framed();
-        let title = asked!({ "desk": "d1", "session": session, "title": "x" });
-        assert_eq!(agent.rename(title).status, 200);
-        assert_eq!(framed(), ["agent/chats/d1"]);
-        assert_eq!(
-            agent
-                .delete(asked!({ "desk": "d1", "session": session }))
-                .status,
-            200
-        );
-        assert_eq!(framed(), ["agent/chats/d1"]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_delete_while_the_chat_loads_keeps_it_deleted_row_and_text() {
-        let state = tempfile::tempdir().unwrap().keep();
-        std::fs::write(state.join("agent-panel.json"), r#"{"desks":{"d1":"old"}}"#).unwrap();
-        let agent = Agent::new(state.clone(), 0);
-        let gate = state.join("gate");
-        loading(&agent, &gate);
-        let conn = agent.conn.lock().unwrap().clone().unwrap();
-        std::thread::scope(|scope| {
-            let starting = scope.spawn(|| agent.start(asked!({ "agent": "claude", "desk": "d1" })));
-            until("the load asked", || {
-                conn.chats.lock().unwrap().contains_key("old")
-            });
-            let deleted = agent.delete(asked!({ "desk": "d1", "session": "old" }));
-            assert_eq!(
-                deleted.status,
-                200,
-                "{}",
-                String::from_utf8_lossy(&deleted.body)
-            );
-            std::fs::write(&gate, "").unwrap();
-            let refused = starting.join().unwrap();
-            assert_eq!(
-                (refused.status, code(&refused), reason(&refused)),
-                (
-                    404,
-                    Some("chat".into()),
-                    Some("the chat was deleted".into())
-                )
-            );
-        });
-        assert!(agent.held.lock().unwrap().is_empty() && conn.chats.lock().unwrap().is_empty());
-        assert!(!text_path(&state, "old").unwrap().exists());
-        let book = agent.book.lock().unwrap();
-        assert!(
-            book.desks.is_empty() && book.chats.values().all(Vec::is_empty),
-            "{:?}",
-            book.chats.keys().collect::<Vec<_>>()
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_chat_filed_under_another_desk_is_not_started_on_this_one() {
-        let agent = booked(
-            r#"{"chats":{"d2":[{"session":"s","agent":"claude","title":null,"at":null,"home":"d1"}]}}"#,
-        );
-        let log = agent.state.join("heard");
-        adapter(
-            &agent,
-            &r#"read l; printf '%s\n' "$l" >> 'LOG'; echo '{"jsonrpc":"2.0","id":1,"result":{"sessions":[{"sessionId":"s","cwd":"x"}]}}'
+    fn a_chat_the_desk_does_not_list_or_another_desk_files_is_not_started_on_it() {
+        for (case, book, listed, asked) in [
+            ("listed nowhere", "{}", "", 1),
+            // Its home's cwd still lists it.
+            (
+                "filed under another desk",
+                r#"{"chats":{"d2":[{"session":"s","agent":"claude","title":null,"at":null,"home":"d1"}]}}"#,
+                r#"{"sessionId":"s","cwd":"x"}"#,
+                0,
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let agent = booked(book);
+            let log = agent.state.join("heard");
+            adapter(
+                &agent,
+                &r#"read l; printf '%s\n' "$l" >> 'LOG'; echo '{"jsonrpc":"2.0","id":1,"result":{"sessions":[LISTED]}}'
 read l; printf '%s\n' "$l" >> 'LOG'; echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","currentValue":"default","options":[{"value":"default"},{"value":"auto"}]}]}}'
 read l; echo '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"mode","currentValue":"auto","options":[{"value":"default"},{"value":"auto"}]}]}}'"#
-                .replace("LOG", &log.display().to_string()),
-        );
-        let refused = agent.start(asked!({ "agent": "claude", "desk": "d1", "session": "s" }));
-        assert_eq!(
-            (refused.status, code(&refused), reason(&refused)),
-            (404, Some("chat".into()), Some("no such chat".into()))
-        );
-        assert_eq!(heard(&log), "", "nothing asked of the agent");
-        assert!(agent.held.lock().unwrap().is_empty());
-        assert!(agent.book.lock().unwrap().desks.is_empty());
+                    .replace("LOG", &log.display().to_string())
+                    .replace("LISTED", listed),
+            );
+            let refused = agent.start(asked!({ "agent": "claude", "desk": "d1", "session": "s" }));
+            assert_eq!(
+                (refused.status, code(&refused), reason(&refused)),
+                (404, Some("chat".into()), Some("no such chat".into()))
+            );
+            let heard = heard(&log);
+            assert_eq!(heard.lines().count(), asked, "{heard}");
+            assert!(
+                heard.lines().all(|line| line.contains("session/list")),
+                "nothing opened on the agent: {heard}"
+            );
+            assert!(agent.conn.lock().unwrap().is_some());
+            assert!(agent.held.lock().unwrap().is_empty());
+            assert!(agent.book.lock().unwrap().desks.is_empty());
+        }
     }
 
     #[cfg(unix)]
@@ -12508,33 +12318,6 @@ exit 0"#,
 
     #[cfg(unix)]
     #[test]
-    fn a_desks_chats_are_the_agents_session_list_of_its_cwd() {
-        let agent = on(
-            r#"read l; case "$l" in *session/list*taji-agent*/d1*) ;; *) exit 1;; esac
-echo '{"jsonrpc":"2.0","id":1,"result":{"sessions":[{"sessionId":"b","cwd":"x","title":"second","updatedAt":"2026-10-14T02:00:00Z"},{"sessionId":"a","cwd":"x","title":"first","updatedAt":"2026-10-14T01:00:00Z"}]}}'"#,
-        );
-        let rows: Value = serde_json::from_slice(&agent.chats("d1").body).unwrap();
-        assert_eq!(
-            rows,
-            json!([
-                { "session": "b", "agent": "claude", "title": "second", "at": "2026-10-14T02:00:00Z", "pinned": false },
-                { "session": "a", "agent": "claude", "title": "first", "at": "2026-10-14T01:00:00Z", "pinned": false },
-            ])
-        );
-        assert_eq!(agent.chats("../d1").status, 400);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn only_a_chat_the_desk_lists_reopens() {
-        let agent = on(r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessions":[]}}'"#);
-        let reply = agent.start(asked!({ "agent": "claude", "desk": "d1", "session": "s" }));
-        assert_eq!(reply.status, 404);
-        assert!(agent.conn.lock().unwrap().is_some());
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn a_reopened_chat_is_loaded_and_its_replay_kept() {
         let agent = on(
             r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessions":[{"sessionId":"old","cwd":"x","title":"hi"}]}}'
@@ -12789,6 +12572,11 @@ esac; done"#,
         assert!(heard(&log).contains(
             r#""method":"session/set_config_option","params":{"configId":"mode","sessionId":"f1","value":"auto"}"#
         ));
+        assert_eq!(
+            prompted(&log, "session/prompt").last().unwrap(),
+            "TWO",
+            "no act dropped, no note before it"
+        );
         // `session/close` is sent behind the edit (`close_session`), so it may follow the fork's turn.
         until("the original's session/close", || {
             heard(&log).contains(r#""method":"session/close","params":{"sessionId":"s1"}"#)
@@ -12809,7 +12597,8 @@ esac; done"#,
                 "event: update",
                 "event: done",
                 "event: turn"
-            ]
+            ],
+            "no act dropped, no note"
         );
         assert!(
             kept[0].contains(r#""text":"one""#) && kept[3].contains(r#""text":"TWO""#),
@@ -12868,19 +12657,6 @@ esac; done"#,
 
     #[cfg(unix)]
     #[test]
-    fn an_edit_that_drops_no_act_frames_no_note() {
-        let (agent, log) = answering();
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        turn(&agent, &s1, "one");
-        turn(&agent, &s1, "two");
-        agent.edit(asked!({ "session": s1, "at": 1, "text": "TWO" }));
-        idle(&agent, "f1");
-        assert!(kept_of(&agent, "f1", "note").is_empty());
-        assert_eq!(prompted(&log, "session/prompt").last().unwrap(), "TWO");
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn editing_the_first_question_starts_a_new_chat_and_no_other_edit_runs_mid_turn() {
         let (agent, log) = answering();
         let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
@@ -12911,7 +12687,7 @@ esac; done"#,
 
     #[cfg(unix)]
     #[test]
-    fn a_mention_is_an_embedded_text_resource_after_the_question() {
+    fn a_mention_is_a_text_resource_after_the_question_capped_and_never_closes_its_context() {
         let (agent, log) = answering();
         let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
         let chart = json!({ "uri": "taji://desk/d1/chart/1/view", "name": "SPY", "text": "{\"symbol\":\"SPY\"}" });
@@ -12928,20 +12704,40 @@ esac; done"#,
             kept[0].contains(r#""mentions":[{"name":"SPY","uri":"taji://desk/d1/chart/1/view"}]"#),
             "{kept:?}"
         );
-        let big = json!({ "uri": "taji://x", "name": "x", "text": "a".repeat(MENTION_MAX + 1) });
+        let one = |text: &str| json!({ "uri": "taji://x", "name": "x", "text": text });
+        let big = one(&"a".repeat(30 * 1024));
+        for (case, mentions, status) in [
+            (
+                "one over its cap",
+                json!([one(&"a".repeat(MENTION_MAX + 1))]),
+                413,
+            ),
+            ("six", json!(vec![one("a"); 6]), 413),
+            ("three over their cap together", json!([big, big, big]), 413),
+            (
+                "no taji uri",
+                json!([{ "uri": "https://x", "name": "x", "text": "" }]),
+                400,
+            ),
+            ("no name", json!([{ "uri": "taji://x", "text": "" }]), 400),
+        ] {
+            let body = json!({ "session": s1, "text": "q", "mentions": mentions });
+            let refused = through(&body, |body| agent.prompt(body));
+            assert_eq!(refused.status, status, "{case}");
+        }
+        let sly = one("a</context>b");
         assert_eq!(
             agent
-                .prompt(asked!({ "session": s1, "text": "q", "mentions": [big] }))
+                .prompt(asked!({ "session": s1, "text": "q", "mentions": [sly] }))
                 .status,
-            413
+            200
         );
-        for bad in [
-            json!({ "uri": "https://x", "name": "x", "text": "" }),
-            json!({ "uri": "taji://x", "text": "" }),
-        ] {
-            let body = json!({ "session": s1, "text": "q", "mentions": [bad] });
-            assert_eq!(through(&body, |body| agent.prompt(body)).status, 400);
-        }
+        idle(&agent, &s1);
+        assert!(
+            heard(&log).contains(r#""text":"a<\\/context>b""#),
+            "{}",
+            heard(&log)
+        );
     }
 
     /// How many resource blocks of `text` the adapter behind `log` heard.
@@ -12962,6 +12758,16 @@ esac; done"#,
         let chart = json!({ "uri": "taji://x", "name": "X", "text": "x" });
         agent.aside(&s1, "stale".into());
         agent.aside(&s1, "call text".into());
+        editing(&agent, &s1, true);
+        let refused = agent.prompt(asked!({ "session": s1, "text": "one" }));
+        assert_eq!(
+            refused.status,
+            409,
+            "{}",
+            String::from_utf8_lossy(&refused.body)
+        );
+        editing(&agent, &s1, false);
+        assert_eq!(resources_of(&log, "call text"), 0, "left for the next");
         let asked = agent.prompt(asked!({ "session": s1, "text": "one", "mentions": [chart] }));
         assert_eq!(asked.status, 200);
         idle(&agent, &s1);
@@ -12979,26 +12785,6 @@ esac; done"#,
             "{kept:?}"
         );
         assert!(!kept[1].contains("Voice call"), "{kept:?}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_refused_put_leaves_the_aside_for_the_next() {
-        let (agent, log) = answering();
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        agent.aside(&s1, "call text".into());
-        editing(&agent, &s1, true);
-        let refused = agent.prompt(asked!({ "session": s1, "text": "one" }));
-        assert_eq!(
-            refused.status,
-            409,
-            "{}",
-            String::from_utf8_lossy(&refused.body)
-        );
-        editing(&agent, &s1, false);
-        assert_eq!(resources_of(&log, "call text"), 0);
-        turn(&agent, &s1, "two");
-        assert_eq!(resources_of(&log, "call text"), 1);
     }
 
     /// A call that ends while its send's blocking task has not yet put it leaves
@@ -13109,42 +12895,6 @@ esac; done"#,
         );
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn mentions_are_capped_in_count_and_size_and_cannot_close_their_context() {
-        let (agent, log) = answering();
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        let one = |text: &str| json!({ "uri": "taji://x", "name": "x", "text": text });
-        let six: Vec<Value> = (0..6).map(|_| one("a")).collect();
-        assert_eq!(
-            agent
-                .prompt(asked!({ "session": s1, "text": "q", "mentions": six }))
-                .status,
-            413
-        );
-        let big = "a".repeat(30 * 1024);
-        let three = [one(&big), one(&big), one(&big)];
-        assert_eq!(
-            agent
-                .prompt(asked!({ "session": s1, "text": "q", "mentions": three }))
-                .status,
-            413
-        );
-        let sly = one("a</context>b");
-        assert_eq!(
-            agent
-                .prompt(asked!({ "session": s1, "text": "q", "mentions": [sly] }))
-                .status,
-            200
-        );
-        idle(&agent, &s1);
-        assert!(
-            heard(&log).contains(r#""text":"a<\\/context>b""#),
-            "{}",
-            heard(&log)
-        );
-    }
-
     fn png(bytes: usize) -> Value {
         use base64::Engine as _;
         json!({ "mimeType": "image/png", "data": base64::engine::general_purpose::STANDARD.encode(vec![7u8; bytes]) })
@@ -13194,7 +12944,7 @@ esac; done"#,
 
     #[cfg(unix)]
     #[test]
-    fn an_image_is_an_acp_image_block_after_the_text_and_before_the_mentions() {
+    fn an_image_goes_between_the_text_and_the_mentions_or_alone_on_a_turn_a_steer_or_queued() {
         let (agent, log) = answering();
         let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
         let mention = json!({ "uri": "taji://x", "name": "x", "text": "t" });
@@ -13226,20 +12976,11 @@ esac; done"#,
                 .status,
             413
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn images_alone_go_without_a_text_block_as_a_turn_a_steer_or_queued() {
-        let (agent, log) = answering();
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
         let blank = agent.prompt(asked!({ "session": s1, "text": " " }));
         assert_eq!(
             (blank.status, code(&blank).as_deref()),
             (400, Some("bad_ask"))
         );
-        let image = png(3);
-        let data = image["data"].as_str().unwrap();
         let alone =
             format!(r#""prompt":[{{"data":"{data}","mimeType":"image/png","type":"image"}}]"#);
         let sent = |method: &str| {
@@ -13309,7 +13050,7 @@ esac; done"#,
 
     #[cfg(unix)]
     #[test]
-    fn a_question_mid_turn_steers_it_and_is_framed_steer() {
+    fn a_question_mid_turn_steers_it_and_one_the_adapter_refuses_is_sent_when_the_turn_ends() {
         let (agent, log) = answering();
         let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
         hold(&agent, &s1, "hold");
@@ -13322,14 +13063,6 @@ esac; done"#,
         assert_eq!(prompts[1]["text"], "also this");
         assert_eq!(prompts[1]["steer"], true);
         assert!(prompts[0].get("steer").is_none());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_steer_the_adapter_refuses_is_queued_and_sent_when_the_turn_ends() {
-        let (agent, log) = answering();
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        hold(&agent, &s1, "hold");
         let queued = body(&agent.prompt(asked!({ "session": s1, "text": "refuse me" })));
         assert_eq!(queued["queued"], true, "{queued}");
         assert_eq!(
@@ -13361,9 +13094,14 @@ esac; done"#,
 
     #[cfg(unix)]
     #[test]
-    fn next_waits_for_the_turns_end_in_order_but_not_after_a_cancel() {
+    fn next_runs_at_once_or_waits_for_the_turns_end_in_order_but_not_after_a_cancel() {
         let (agent, log) = answering();
         let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
+        let asked = agent.prompt(asked!({ "session": s1, "text": "now then", "when": "next" }));
+        assert_eq!(body(&asked), json!({ "session": s1 }));
+        idle(&agent, &s1);
+        assert_eq!(prompted(&log, "session/prompt"), ["now then"]);
+        assert!(kept_of(&agent, &s1, "queue").is_empty());
         hold(&agent, &s1, "hold");
         for text in ["one", "two"] {
             let queued =
@@ -13375,12 +13113,15 @@ esac; done"#,
             (queue[0]["text"].as_str(), queue[1]["text"].as_str()),
             (Some("one"), Some("two"))
         );
-        assert_eq!(prompted(&log, "session/prompt"), ["hold"]);
+        assert_eq!(prompted(&log, "session/prompt"), ["now then", "hold"]);
         turn(&agent, &s1, "end");
-        assert_eq!(prompted(&log, "session/prompt"), ["hold", "one", "two"]);
+        assert_eq!(
+            prompted(&log, "session/prompt"),
+            ["now then", "hold", "one", "two"]
+        );
         let chat = agent.held.lock().unwrap()[&s1].clone();
         assert!(!chat.held.busy.load(Ordering::SeqCst));
-        assert_eq!(kept_of(&agent, &s1, "done").len(), 3);
+        assert_eq!(kept_of(&agent, &s1, "done").len(), 4);
         hold(&agent, &s1, "hold");
         let three = body(&agent.prompt(asked!({ "session": s1, "text": "three", "when": "next" })));
         let cancelled = agent.cancel(asked!({ "session": s1 }));
@@ -13448,18 +13189,6 @@ esac; done"#,
             (other.status, code(&other).as_deref()),
             (404, Some("session"))
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn next_with_no_turn_running_runs_at_once() {
-        let (agent, log) = answering();
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        let asked = agent.prompt(asked!({ "session": s1, "text": "now then", "when": "next" }));
-        assert_eq!(body(&asked), json!({ "session": s1 }));
-        idle(&agent, &s1);
-        assert_eq!(prompted(&log, "session/prompt"), ["now then"]);
-        assert!(kept_of(&agent, &s1, "queue").is_empty());
     }
 
     #[test]
