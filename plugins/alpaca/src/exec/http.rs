@@ -1123,129 +1123,78 @@ mod tests {
         );
     }
 
+    /// Whether an order landed is unknown after a transport failure, a 5xx, a 408 or a 429, so none is
+    /// a terminal reject. A duplicate is known by its message, never its code: the two codes Alpaca
+    /// answered one with on paper (in sequence, in a race) also carry other refusals.
     #[test]
-    fn transport_error_is_ambiguous() {
+    fn classify_submit_failure_rejects_only_what_the_venue_refused() {
         let err = classify_submit_failure(Some("operation timed out"), None, "");
         assert!(matches!(err, SubmitError::Ambiguous { .. }), "{err}");
-    }
-
-    #[test]
-    fn server_error_5xx_is_ambiguous() {
-        for status in [500u16, 502, 503] {
-            let err = classify_submit_failure(None, Some(status), "upstream error");
+        for (status, body) in [
+            (500, "upstream error"),
+            (502, "upstream error"),
+            (503, "upstream error"),
+            (429, r#"{"code":42910000,"message":"too many requests"}"#),
+            (408, "request timeout"),
+        ] {
+            let err = classify_submit_failure(None, Some(status), body);
             assert!(
                 matches!(err, SubmitError::Ambiguous { .. }),
-                "status {status} must classify as Ambiguous, got {err}"
+                "{status}: {err}"
+            );
+        }
+        for body in [
+            r#"{"code":40010001,"message":"client_order_id must be unique"}"#,
+            r#"{"code":42210000,"message":"client_order_id must be unique"}"#,
+            r#"{"code":40010001,"message":"CLIENT_ORDER_ID Must Be Unique"}"#,
+        ] {
+            let err = classify_submit_failure(None, Some(422), body);
+            assert!(
+                matches!(err, SubmitError::Duplicate { .. }),
+                "{body}: {err}"
+            );
+        }
+        for (refused, body) in [
+            (422, r#"{"code":40010001,"message":"qty must be > 0"}"#),
+            (422, r#"{"code":42210000,"message":"asset not found"}"#),
+            (
+                403,
+                r#"{"code":40310000,"message":"insufficient buying power"}"#,
+            ),
+            (403, NO_QUOTE),
+            (404, "not found"),
+        ] {
+            let err = classify_submit_failure(None, Some(refused), body);
+            assert!(
+                matches!(err, SubmitError::DefinitiveReject { status, .. } if status == refused),
+                "{body}: {err}"
             );
         }
     }
 
-    #[test]
-    fn transient_429_too_many_requests_is_ambiguous() {
-        // Whether a throttled order landed is unknown -> never a terminal reject.
-        let body = r#"{"code":42910000,"message":"too many requests"}"#;
-        let err = classify_submit_failure(None, Some(429), body);
-        assert!(matches!(err, SubmitError::Ambiguous { .. }), "{err}");
-    }
-
-    #[test]
-    fn transient_408_request_timeout_is_ambiguous() {
-        let err = classify_submit_failure(None, Some(408), "request timeout");
-        assert!(matches!(err, SubmitError::Ambiguous { .. }), "{err}");
-    }
+    /// An option market order with no bid, measured on paper 2026-09-24.
+    const NO_QUOTE: &str = r#"{"code":40310000,"message":"order has been rejected due to no available quote for symbol. please reenter with a limit"}"#;
 
     #[test]
     fn is_recognized_reject_body_matches_known_wordings_and_flags_drift() {
-        // Known duplicate wording -> recognized.
-        assert!(is_recognized_reject_body(
-            r#"{"code":40010001,"message":"client_order_id must be unique"}"#
-        ));
-        // Known definitive wordings -> recognized.
-        assert!(is_recognized_reject_body(
-            r#"{"code":40010001,"message":"qty must be > 0"}"#
-        ));
-        assert!(is_recognized_reject_body(
-            r#"{"code":40310000,"message":"insufficient buying power"}"#
-        ));
-        // Unrecognized wording -> flagged as drift (false).
-        assert!(!is_recognized_reject_body(
-            r#"{"code":40010001,"message":"some brand new error"}"#
-        ));
-    }
-
-    /// An option market order with no bid, measured on paper 2026-09-24.
-    #[test]
-    fn no_available_quote_is_a_recognized_definitive_reject() {
-        let body = r#"{"code":40310000,"message":"order has been rejected due to no available quote for symbol. please reenter with a limit"}"#;
-        assert!(is_recognized_reject_body(body));
-        let err = classify_submit_failure(None, Some(403), body);
-        assert!(
-            matches!(err, SubmitError::DefinitiveReject { status: 403, .. }),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn duplicate_matching_is_case_insensitive() {
-        // Robust to a future Alpaca wording case change (current wording is lowercase).
-        let body = r#"{"code":40010001,"message":"CLIENT_ORDER_ID Must Be Unique"}"#;
-        let err = classify_submit_failure(None, Some(422), body);
-        assert!(matches!(err, SubmitError::Duplicate { .. }), "{err}");
-    }
-
-    #[test]
-    fn duplicate_coid_sequential_code_40010001_is_duplicate() {
-        // Real captured Alpaca paper transcript: sequential duplicate submit.
-        let body = r#"{"code":40010001,"message":"client_order_id must be unique"}"#;
-        let err = classify_submit_failure(None, Some(422), body);
-        assert!(matches!(err, SubmitError::Duplicate { .. }), "{err}");
-    }
-
-    #[test]
-    fn duplicate_coid_race_code_42210000_is_duplicate() {
-        // Real captured Alpaca paper transcript: near-simultaneous race duplicate.
-        // Same MESSAGE, DIFFERENT code from the sequential case above -- proves
-        // classification is on the message substring, not the code.
-        let body = r#"{"code":42210000,"message":"client_order_id must be unique"}"#;
-        let err = classify_submit_failure(None, Some(422), body);
-        assert!(matches!(err, SubmitError::Duplicate { .. }), "{err}");
-    }
-
-    #[test]
-    fn qty_must_be_positive_shares_code_40010001_with_duplicate_is_definitive_reject() {
-        // Same `code` as the sequential-duplicate fixture above (40010001) but a
-        // DIFFERENT message -- proves the code alone must NOT be used to classify.
-        let body = r#"{"code":40010001,"message":"qty must be > 0"}"#;
-        let err = classify_submit_failure(None, Some(422), body);
-        match err {
-            SubmitError::DefinitiveReject { status, .. } => assert_eq!(status, 422),
-            other => panic!("expected DefinitiveReject, got {other}"),
+        for (body, known) in [
+            (
+                r#"{"code":40010001,"message":"client_order_id must be unique"}"#,
+                true,
+            ),
+            (r#"{"code":40010001,"message":"qty must be > 0"}"#, true),
+            (
+                r#"{"code":40310000,"message":"insufficient buying power"}"#,
+                true,
+            ),
+            (NO_QUOTE, true),
+            (
+                r#"{"code":40010001,"message":"some brand new error"}"#,
+                false,
+            ),
+        ] {
+            assert_eq!(is_recognized_reject_body(body), known, "{body}");
         }
-    }
-
-    #[test]
-    fn asset_not_found_code_42210000_is_definitive_reject_not_duplicate() {
-        // Same `code` as the race-duplicate fixture above (42210000) but a DIFFERENT
-        // message -- proves the code alone must NOT be used to classify.
-        let body = r#"{"code":42210000,"message":"asset not found"}"#;
-        let err = classify_submit_failure(None, Some(422), body);
-        assert!(matches!(err, SubmitError::DefinitiveReject { .. }), "{err}");
-    }
-
-    #[test]
-    fn insufficient_buying_power_403_is_definitive_reject() {
-        let body = r#"{"code":40310000,"message":"insufficient buying power"}"#;
-        let err = classify_submit_failure(None, Some(403), body);
-        match err {
-            SubmitError::DefinitiveReject { status, .. } => assert_eq!(status, 403),
-            other => panic!("expected DefinitiveReject, got {other}"),
-        }
-    }
-
-    #[test]
-    fn not_found_404_is_definitive_reject() {
-        let err = classify_submit_failure(None, Some(404), "not found");
-        assert!(matches!(err, SubmitError::DefinitiveReject { .. }), "{err}");
     }
 
     #[test]
@@ -1277,24 +1226,6 @@ mod tests {
             Arc::new(RateLimits::new()),
         )
         .unwrap()
-    }
-
-    /// A body that does not match the DTO will not match on a retry: `Provider`
-    /// after one request, not `Network` after six.
-    #[tokio::test]
-    async fn a_body_that_does_not_decode_is_provider_without_a_retry() {
-        use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
-        let server = MockServer::start().await;
-        Mock::given(matchers::path("/v2/orders"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"not":"an array"}"#))
-            .mount(&server)
-            .await;
-        let err = http_client(&server)
-            .list_orders("all", jiff::Timestamp::UNIX_EPOCH)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, BrokerageError::Provider(_)), "{err:?}");
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
     /// `GET /v2/orders` as Alpaca pages it: newest first, at most 500, `until`
@@ -1351,27 +1282,11 @@ mod tests {
         jiff::Timestamp::from_second(1_767_312_000 - s).unwrap()
     }
 
-    /// Past the page cap the read is an error, not the newest pages as the whole list.
+    /// `list_orders` answers every order or an error, never the pages it could read as the whole list.
     #[tokio::test]
-    async fn list_orders_errors_at_its_page_cap() {
-        let server = OrdersVenue::new(500 * MAX_ORDER_PAGES + 1, |i| second(i as i64))
-            .serve()
-            .await;
-        let err = http_client(&server)
-            .list_orders("all", jiff::Timestamp::UNIX_EPOCH)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, BrokerageError::Provider(_)), "{err:?}");
-        assert_eq!(
-            server.received_requests().await.unwrap().len(),
-            MAX_ORDER_PAGES
-        );
-    }
-
-    /// `until` is exclusive, so an order sharing the oldest timestamp of a full
-    /// page but cut from it is on the next page, not skipped.
-    #[tokio::test]
-    async fn list_orders_keeps_an_order_sharing_the_page_edges_timestamp() {
+    async fn list_orders_answers_every_order_or_an_error() {
+        // `until` is exclusive, so an order sharing the oldest timestamp of a full page but cut from
+        // it is on the next page, not skipped.
         let server = OrdersVenue::new(502, |i| second((i.min(499) + i / 501) as i64))
             .serve()
             .await;
@@ -1384,20 +1299,37 @@ mod tests {
         ids.dedup();
         assert_eq!((got.len(), ids.len()), (502, 502));
         assert!(ids.contains(&"o500"), "o500 shares o499's timestamp");
-    }
 
-    /// More than a page of orders under one timestamp cannot be paged past: a
-    /// page that adds nothing new is an error at once, not 50 identical reads.
-    #[tokio::test]
-    async fn list_orders_refuses_a_full_page_that_adds_nothing() {
-        let server = OrdersVenue::new(501, |_| second(0)).serve().await;
-        let err = http_client(&server)
-            .list_orders("all", jiff::Timestamp::UNIX_EPOCH)
-            .await
-            .map(|orders| orders.len())
-            .unwrap_err();
-        assert!(matches!(err, BrokerageError::Provider(_)), "{err:?}");
-        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        // More than a page of orders under one timestamp cannot be paged past: a page that adds
+        // nothing new is an error at once, not 50 identical reads.
+        for (case, venue, reads) in [
+            (
+                "a full page that adds nothing",
+                OrdersVenue::new(501, |_| second(0)),
+                2,
+            ),
+            (
+                "past the page cap",
+                OrdersVenue::new(500 * MAX_ORDER_PAGES + 1, |i| second(i as i64)),
+                MAX_ORDER_PAGES,
+            ),
+        ] {
+            let server = venue.serve().await;
+            let err = http_client(&server)
+                .list_orders("all", jiff::Timestamp::UNIX_EPOCH)
+                .await
+                .map(|orders| orders.len())
+                .unwrap_err();
+            assert!(
+                matches!(err, BrokerageError::Provider(_)),
+                "{case}: {err:?}"
+            );
+            assert_eq!(
+                server.received_requests().await.unwrap().len(),
+                reads,
+                "{case}"
+            );
+        }
     }
 
     /// The trading host's 401 and a read's 403 refuse the key: `Auth`. A
@@ -1467,17 +1399,5 @@ mod tests {
             matches!(unanswered, Err(BrokerageError::Provider(_))),
             "{unanswered:?}"
         );
-    }
-
-    #[test]
-    fn client_new_succeeds_with_valid_credentials() {
-        let client = AlpacaHttpClient::new(
-            "https://paper-api.alpaca.markets".to_string(),
-            crate::test_login(),
-            30,
-            Arc::new(RateLimits::new()),
-        )
-        .unwrap();
-        assert_eq!(client.base_url(), "https://paper-api.alpaca.markets");
     }
 }

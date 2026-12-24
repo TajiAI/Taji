@@ -303,116 +303,105 @@ mod tests {
         t
     }
 
-    /// The vwap is the exact notional over volume at `DEC`'s 10 dp; f64 gave
-    /// 100.02380952380952.
+    const M1: i64 = 60_000_000_000; // one minute in ns
+    const T0: i64 = 1_715_000_000 * 1_000_000_000;
+
     #[test]
-    fn the_vwap_is_exact() {
+    fn a_print_counts_by_the_strictest_of_its_condition_codes() {
+        for (code, want) in [
+            ("@", ConditionEffect::ALL),
+            (" ", ConditionEffect::ALL),
+            ("I", ConditionEffect::VOLUME_ONLY),
+            ("B", ConditionEffect::VOLUME_ONLY),
+            ("M", ConditionEffect::NONE),
+            ("Q", ConditionEffect::NONE),
+            ("9", ConditionEffect::NONE),
+        ] {
+            assert_eq!(condition_effect(code), want, "{code:?}");
+        }
+        for (case, codes, want) in [
+            ("regular", vec!["@"], ConditionEffect::ALL),
+            (
+                "I blocks ohlc",
+                vec!["@", "I"],
+                ConditionEffect::VOLUME_ONLY,
+            ),
+            ("M blocks volume too", vec!["@", "M"], ConditionEffect::NONE),
+            ("no code is a regular trade", vec![], ConditionEffect::ALL),
+        ] {
+            let codes: Vec<String> = codes.iter().map(|c| c.to_string()).collect();
+            assert_eq!(combine_conditions(&codes), want, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_minutes_bar_is_built_from_the_prints_that_count() {
+        for (case, trades, [open, high, low, close, volume]) in [
+            (
+                "regular trades",
+                vec![
+                    mk_trade(T0 + 1, 100.00, 100, &["@"]),
+                    mk_trade(T0 + 2, 100.50, 200, &["@"]),
+                    mk_trade(T0 + 3, 99.80, 50, &["@"]),
+                    mk_trade(T0 + 4, 100.10, 300, &["@"]),
+                ],
+                [100.00, 100.50, 99.80, 100.10, 650.0],
+            ),
+            (
+                "an odd lot sets volume alone",
+                vec![
+                    mk_trade(T0 + 1, 100.00, 100, &["@"]),
+                    mk_trade(T0 + 2, 999.99, 10, &["I"]),
+                    mk_trade(T0 + 3, 100.50, 100, &["@"]),
+                ],
+                [100.00, 100.50, 100.00, 100.50, 210.0],
+            ),
+            (
+                "an odd lot under a regular code too",
+                vec![
+                    mk_trade(T0 + 1, 100.00, 100, &["@"]),
+                    mk_trade(T0 + 2, 999.99, 20, &["@", "I"]),
+                    mk_trade(T0 + 3, 100.50, 100, &["@"]),
+                ],
+                [100.00, 100.50, 100.00, 100.50, 220.0],
+            ),
+            (
+                "a canceled and an incorrect trade set nothing",
+                vec![
+                    mk_trade(T0 + 1, 100.0, 100, &["@"]),
+                    mk_trade_with_u(T0 + 2, 999.99, 999, &["@"], "canceled"),
+                    mk_trade_with_u(T0 + 3, 0.01, 50_000, &["@", "7", "V"], "incorrect"),
+                    mk_trade(T0 + 4, 101.0, 100, &["@"]),
+                ],
+                [100.0, 101.0, 100.0, 101.0, 200.0],
+            ),
+        ] {
+            let bars = aggregate_all(&trades);
+            assert_eq!(bars.len(), 1, "{case}");
+            let b = &bars[0];
+            assert_eq!(b.open, d(open), "{case}: open");
+            assert_eq!(b.high, d(high), "{case}: high");
+            assert_eq!(b.low, d(low), "{case}: low");
+            assert_eq!(b.close, d(close), "{case}: close");
+            assert_eq!(b.volume, d(volume), "{case}: volume");
+        }
+
+        // The exact notional over volume at `DEC`'s 10 dp; f64 gave 100.02380952380952.
         let bars = aggregate_all(&[
             mk_trade(T0 + 1, 100.01, 3, &["@"]),
             mk_trade(T0 + 2, 100.02, 7, &["@"]),
             mk_trade(T0 + 3, 100.03, 11, &["@"]),
         ]);
-        assert_eq!(bars[0].vwap, Some(d(100.0238095238)));
-    }
+        assert_eq!(bars[0].vwap, Some(d(100.0238095238)), "the vwap is exact");
 
-    #[test]
-    fn incorrect_and_canceled_trades_excluded_from_ohlc_and_volume() {
-        let bars = aggregate_all(&[
-            mk_trade(T0 + 1, 100.0, 100, &["@"]),
-            // A "canceled" trade in the middle — should be entirely ignored.
-            mk_trade_with_u(T0 + 2, 999.99, 999, &["@"], "canceled"),
-            // An "incorrect" trade — also ignored regardless of conditions.
-            mk_trade_with_u(T0 + 3, 0.01, 50_000, &["@", "7", "V"], "incorrect"),
-            mk_trade(T0 + 4, 101.0, 100, &["@"]),
-        ]);
-        assert_eq!(bars.len(), 1);
-        let b = &bars[0];
-        assert_eq!(b.open, d(100.0));
-        assert_eq!(b.high, d(101.0), "canceled 999.99 must NOT set high");
-        assert_eq!(b.low, d(100.0), "incorrect 0.01 must NOT set low");
-        assert_eq!(b.close, d(101.0));
-        assert_eq!(
-            b.volume,
-            d(200.0),
-            "canceled+incorrect must NOT contribute volume"
-        );
-    }
-
-    const M1: i64 = 60_000_000_000; // one minute in ns
-    const T0: i64 = 1_715_000_000 * 1_000_000_000;
-
-    #[test]
-    fn condition_table_ohlc_volume() {
-        assert_eq!(condition_effect("@"), ConditionEffect::ALL);
-        assert_eq!(condition_effect(" "), ConditionEffect::ALL);
-        assert_eq!(condition_effect("I"), ConditionEffect::VOLUME_ONLY);
-        assert_eq!(condition_effect("B"), ConditionEffect::VOLUME_ONLY);
-        assert_eq!(condition_effect("M"), ConditionEffect::NONE);
-        assert_eq!(condition_effect("Q"), ConditionEffect::NONE);
-        assert_eq!(condition_effect("9"), ConditionEffect::NONE);
-    }
-
-    #[test]
-    fn strictest_rule_combinator() {
-        // @ alone → all updates.
-        assert_eq!(combine_conditions(&["@".into()]), ConditionEffect::ALL);
-        // @ + I → volume-only (I blocks ohlc).
-        assert_eq!(
-            combine_conditions(&["@".into(), "I".into()]),
-            ConditionEffect::VOLUME_ONLY
-        );
-        // @ + M → none (M blocks volume too).
-        assert_eq!(
-            combine_conditions(&["@".into(), "M".into()]),
-            ConditionEffect::NONE
-        );
-        // Empty → all (regular trade).
-        assert_eq!(combine_conditions(&[]), ConditionEffect::ALL);
-    }
-
-    #[test]
-    fn single_bucket_regular_trades() {
-        let bars = aggregate_all(&[
-            mk_trade(T0 + 1, 100.00, 100, &["@"]),
-            mk_trade(T0 + 2, 100.50, 200, &["@"]),
-            mk_trade(T0 + 3, 99.80, 50, &["@"]),
-            mk_trade(T0 + 4, 100.10, 300, &["@"]),
-        ]);
-        assert_eq!(bars.len(), 1);
-        let b = &bars[0];
-        assert_eq!(b.open, d(100.00));
-        assert_eq!(b.high, d(100.50));
-        assert_eq!(b.low, d(99.80));
-        assert_eq!(b.close, d(100.10));
-        assert_eq!(b.volume, d(650.0));
-    }
-
-    #[test]
-    fn odd_lot_does_not_affect_ohlc_but_does_volume() {
-        let bars = aggregate_all(&[
-            mk_trade(T0 + 1, 100.00, 100, &["@"]), // regular: sets open
-            mk_trade(T0 + 2, 999.99, 10, &["I"]),  // odd lot: only volume
-            mk_trade(T0 + 3, 100.50, 100, &["@"]), // regular: high+close
-        ]);
-        assert_eq!(bars.len(), 1);
-        let b = &bars[0];
-        assert_eq!(b.open, d(100.00));
-        assert_eq!(b.high, d(100.50), "odd lot's 999.99 must NOT set high");
-        assert_eq!(b.low, d(100.00));
-        assert_eq!(b.close, d(100.50));
-        assert_eq!(b.volume, d(210.0)); // 100 + 10 + 100
-    }
-
-    #[test]
-    fn multi_condition_strictest_rule() {
-        // ["@","I"] → I blocks ohlc → volume-only.
-        let bars = aggregate_all(&[
-            mk_trade(T0 + 1, 100.00, 100, &["@"]),
-            mk_trade(T0 + 2, 999.99, 20, &["@", "I"]),
-            mk_trade(T0 + 3, 100.50, 100, &["@"]),
-        ]);
-        assert_eq!(bars[0].high, d(100.50));
-        assert_eq!(bars[0].volume, d(220.0));
+        // No OHLC-eligible print, no bar (`close_current`).
+        let mut odd_lots = vec![
+            mk_trade(T0 + 1, 100.0, 10, &["I"]),
+            mk_trade(T0 + 2, 100.5, 10, &["I"]),
+        ];
+        assert!(aggregate_all(&odd_lots).is_empty(), "odd lots alone");
+        odd_lots.push(mk_trade(T0 + 3, 100.5, 10, &["@"]));
+        assert_eq!(aggregate_all(&odd_lots).len(), 1, "and one regular trade");
     }
 
     #[test]
@@ -449,17 +438,6 @@ mod tests {
         let last = agg.finish().expect("emits second bar");
         assert_eq!(last.close, d(101.0));
         assert_eq!(last.volume, d(100.0));
-    }
-
-    #[test]
-    fn volume_only_minute_emits_no_bar() {
-        // A minute with only odd-lot trades has no OHLC-eligible trade.
-        // Per current policy we skip emitting (see close_current() comment).
-        let bars = aggregate_all(&[
-            mk_trade(T0 + 1, 100.0, 10, &["I"]),
-            mk_trade(T0 + 2, 100.5, 10, &["I"]),
-        ]);
-        assert!(bars.is_empty());
     }
 
     #[test]
