@@ -654,18 +654,39 @@ async fn failed_response_url_is_not_retried_and_keeps_the_session_alive() {
 }
 
 #[tokio::test]
-async fn run_ends_refused_when_slack_refuses_the_app_token() {
-    let server = MockServer::start().await;
-    api(
-        "apps.connections.open",
-        ResponseTemplate::new(200).set_body_json(json!({ "ok": false, "error": "invalid_auth" })),
-        &server,
-    )
-    .await;
-    let ended = Slack::at(&server.uri())
-        .run(secret(), Inbox::new(|_| {}))
-        .await;
-    assert!(matches!(ended, Failed::Refused(_)), "{ended:?}");
+async fn run_ends_refused_without_reconnecting_when_the_app_token_is_refused_or_socket_mode_is_off()
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let fake = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let bye = json!({ "type": "disconnect", "reason": "link_disabled" });
+        ws.send(Message::text(bye.to_string())).await.unwrap();
+    });
+    for (case, opened) in [
+        (
+            "the app token refused",
+            json!({ "ok": false, "error": "invalid_auth" }),
+        ),
+        (
+            "Socket Mode off",
+            json!({ "ok": true, "url": format!("ws://{addr}") }),
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/apps.connections.open"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(opened))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let ended = Slack::at(&server.uri())
+            .run(secret(), Inbox::new(|_| {}))
+            .await;
+        assert!(matches!(ended, Failed::Refused(_)), "{case}: {ended:?}");
+    }
+    fake.await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -756,27 +777,4 @@ async fn failed_response_url_error_omits_the_url() {
         .expect("error message");
     assert!(!msg.contains("secret-response-token"), "leaked URL: {msg}");
     assert!(!msg.contains("127.0.0.1"), "leaked host: {msg}");
-}
-
-#[tokio::test]
-async fn link_disabled_ends_run_refused_without_reconnecting() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let fake = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
-        let bye = json!({ "type": "disconnect", "reason": "link_disabled" });
-        ws.send(Message::text(bye.to_string())).await.unwrap();
-    });
-    let server = MockServer::start().await;
-    Mock::given(path("/apps.connections.open"))
-        .respond_with(ok(json!({ "url": format!("ws://{addr}") })))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let ended = Slack::at(&server.uri())
-        .run(secret(), Inbox::new(|_| {}))
-        .await;
-    fake.await.unwrap();
-    assert!(matches!(ended, Failed::Refused(_)), "{ended:?}");
 }

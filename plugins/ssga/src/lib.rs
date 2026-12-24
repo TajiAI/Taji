@@ -214,80 +214,84 @@ mod tests {
     }
 
     #[test]
-    fn members_read_from_cells() {
-        let held = members(&file(vec![
-            member("APPLE INC", "AAPL", Data::Float(8.25)),
-            member("NVIDIA CORP", "NVDA", Data::Float(5.0e-6)),
-            member("WHOLE", "WHL", Data::Int(2)),
-        ]))
-        .unwrap();
-        let read: Vec<_> = held
-            .members
-            .iter()
-            .map(|m| (m.symbol.as_str(), m.name.as_deref(), m.weight.to_string()))
-            .collect();
-        assert_eq!(
-            read,
-            [
-                ("AAPL", Some("APPLE INC"), "8.25".to_owned()),
-                ("NVDA", Some("NVIDIA CORP"), "0.000005".to_owned()),
-                ("WHL", Some("WHOLE"), "2".to_owned()),
-            ]
-        );
-        assert_eq!(held.as_of, 1_796_083_200, "2026-12-01T00:00:00Z");
+    fn a_row_whose_ticker_is_a_symbol_is_read_as_a_member_and_no_other_is() {
+        for (case, rows, want) in [
+            (
+                "weights as decimals and as a whole number",
+                vec![
+                    member("APPLE INC", "AAPL", Data::Float(8.25)),
+                    member("NVIDIA CORP", "NVDA", Data::Float(5.0e-6)),
+                    member("WHOLE", "WHL", Data::Int(2)),
+                ],
+                vec![
+                    ("AAPL", Some("APPLE INC"), "8.25"),
+                    ("NVDA", Some("NVIDIA CORP"), "0.000005"),
+                    ("WHL", Some("WHOLE"), "2"),
+                ],
+            ),
+            (
+                "the cash row",
+                vec![
+                    member("APPLE INC", "AAPL", Data::Float(8.0)),
+                    member("US DOLLAR", "-", Data::Float(0.125)),
+                ],
+                vec![("AAPL", Some("APPLE INC"), "8")],
+            ),
+            (
+                "a share class spelled with a dot, as Taji's `equity:` spells it",
+                vec![
+                    member("BERKSHIRE HATHAWAY INC CL B", "BRK.B", Data::Float(1.5)),
+                    member("BROWN FORMAN CORP CLASS B", "BF.B", Data::Float(0.0075)),
+                ],
+                vec![
+                    ("BRK.B", Some("BERKSHIRE HATHAWAY INC CL B"), "1.5"),
+                    ("BF.B", Some("BROWN FORMAN CORP CLASS B"), "0.0075"),
+                ],
+            ),
+            (
+                "the file's last row (2026-12-02), a contingent value right whose code starts with digits",
+                vec![
+                    member("APPLE INC", "AAPL", Data::Float(8.0)),
+                    member("EXAMPLE CORP CVR", "2600001D", Data::Float(5.0e-6)),
+                ],
+                vec![("AAPL", Some("APPLE INC"), "8")],
+            ),
+        ] {
+            let held = members(&file(rows)).expect(case);
+            let weights: Vec<String> = held.members.iter().map(|m| m.weight.to_string()).collect();
+            let read: Vec<_> = (held.members.iter().zip(&weights))
+                .map(|(m, weight)| (m.symbol.as_str(), m.name.as_deref(), weight.as_str()))
+                .collect();
+            assert_eq!(read, want, "{case}");
+            assert_eq!(held.as_of, 1_796_083_200, "{case}: 2026-12-01T00:00:00Z");
+        }
     }
 
     #[test]
-    fn the_cash_row_and_the_notes_are_not_members() {
-        let held = members(&file(vec![
-            member("APPLE INC", "AAPL", Data::Float(8.0)),
-            member("US DOLLAR", "-", Data::Float(0.125)),
-        ]))
-        .unwrap();
-        let symbols: Vec<_> = held.members.iter().map(|m| m.symbol.as_str()).collect();
-        assert_eq!(symbols, ["AAPL"]);
-    }
-
-    /// The file spells a share class with a dot, as Taji's `equity:` does.
-    #[test]
-    fn a_dotted_class_ticker_is_kept() {
-        let held = members(&file(vec![
-            member("BERKSHIRE HATHAWAY INC CL B", "BRK.B", Data::Float(1.5)),
-            member("BROWN FORMAN CORP CLASS B", "BF.B", Data::Float(0.0075)),
-        ]))
-        .unwrap();
-        let symbols: Vec<_> = held.members.iter().map(|m| m.symbol.as_str()).collect();
-        assert_eq!(symbols, ["BRK.B", "BF.B"]);
-    }
-
-    /// The file's last row (2026-12-02): a contingent value right the fund
-    /// holds, its ticker a code that starts with digits.
-    #[test]
-    fn a_contingent_value_right_is_not_a_member() {
-        let held = members(&file(vec![
-            member("APPLE INC", "AAPL", Data::Float(8.0)),
-            member("EXAMPLE CORP CVR", "2600001D", Data::Float(5.0e-6)),
-        ]))
-        .unwrap();
-        let symbols: Vec<_> = held.members.iter().map(|m| m.symbol.as_str()).collect();
-        assert_eq!(symbols, ["AAPL"]);
-    }
-
-    #[test]
-    fn a_member_with_no_numeric_weight_is_refused_by_name() {
-        let error = members(&file(vec![member("APPLE INC", "AAPL", text("n/a"))])).unwrap_err();
-        assert!(error.contains("AAPL"), "{error}");
-    }
-
-    #[test]
-    fn a_sheet_without_the_header_or_the_date_is_refused() {
-        let headerless = sheet(&[
-            vec![text("As of 01-Dec-2026")],
-            vec![text("Name"), text("Ticker")],
-        ]);
-        assert!(members(&headerless).unwrap_err().contains("header"));
-        let dateless = sheet(&[["Name", "Ticker", "Weight"].map(text).to_vec()]);
-        assert!(members(&dateless).unwrap_err().contains("As of"));
+    fn a_sheet_without_the_header_the_date_or_a_numeric_weight_is_refused_by_name() {
+        for (case, cells, says) in [
+            (
+                "no Weight in the header",
+                sheet(&[
+                    vec![text("As of 01-Dec-2026")],
+                    vec![text("Name"), text("Ticker")],
+                ]),
+                "header",
+            ),
+            (
+                "no date",
+                sheet(&[["Name", "Ticker", "Weight"].map(text).to_vec()]),
+                "As of",
+            ),
+            (
+                "a weight that is no number",
+                file(vec![member("APPLE INC", "AAPL", text("n/a"))]),
+                "AAPL",
+            ),
+        ] {
+            let error = members(&cells).expect_err(case);
+            assert!(error.contains(says), "{case}: {error}");
+        }
     }
 
     #[test]

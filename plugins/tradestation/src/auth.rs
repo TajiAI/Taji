@@ -628,11 +628,18 @@ mod tests {
         TokenStore::new(crate::test_login("tok-A"), reqwest::Client::new())
     }
 
-    /// Same store with an explicit retry budget. Every retry test uses a budget
-    /// far below [`DEFAULT_MINT_RETRY_BUDGET`] so the suite never waits on the
-    /// production default.
-    fn store_with_budget(budget: Duration) -> TokenStore {
-        store().with_retry_budget(budget)
+    /// A token endpoint granting `access` for 20 minutes to every mint.
+    async fn signin_granting(access: &str) -> wiremock::MockServer {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/oauth/token"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"access_token": access, "expires_in": 1200})),
+            )
+            .mount(&server)
+            .await;
+        server
     }
 
     /// Mount a token-endpoint stub that answers `first` once, then `then`.
@@ -672,50 +679,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_token_with_plenty_of_life_is_reused_without_a_round_trip() {
-        let mut s = store();
-        s.seed_for_test(Duration::from_secs(1200));
-        assert_eq!(s.token().await.unwrap(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_token_inside_the_refresh_margin_is_not_reused() {
-        // ZERO retry budget: this test has no mock server, so the renewal it
-        // provokes is refused or fails at the transport, and a transport
-        // failure is retryable -- with the production default it would sit here
-        // spending 3 s to prove something the first attempt already proved.
-        let mut s = store_with_budget(Duration::ZERO);
-        // Still technically valid, but only just -- this is the window where a
-        // request can leave here fresh and arrive expired.
-        s.seed_for_test(Duration::from_secs(60));
-        // No network in unit tests, so the attempt to renew is what we observe:
-        // the point is that it does NOT hand back the seeded token.
-        let r = s.token().await;
-        assert!(r.is_err() || r.unwrap() != 1);
-    }
-
-    #[tokio::test]
-    async fn a_token_whose_wall_clock_expiry_passed_in_sleep_mints_again() {
-        let server = wiremock::MockServer::start().await;
-        wiremock::Mock::given(wiremock::matchers::method("POST"))
-            .and(wiremock::matchers::path("/oauth/token"))
-            .respond_with(
-                wiremock::ResponseTemplate::new(200).set_body_json(
-                    serde_json::json!({"access_token": "tok-B", "expires_in": 1200}),
-                ),
-            )
-            .mount(&server)
-            .await;
-
-        let mut s = store().with_signin_base(server.uri());
-        // Instant says 20 minutes remain (it stopped during a sleep); the wall clock says the token is gone.
-        let slept = Expiry {
-            mono: Instant::now() + Duration::from_secs(1200),
-            wall: taji_plugin::clock::system_now() - Duration::from_secs(60),
-        };
-        *s.shared.current.lock().unwrap() = (1, Some(slept));
-        assert_eq!(s.token().await.unwrap(), 2);
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    async fn a_token_is_reused_without_a_round_trip_until_the_refresh_margin_on_either_clock() {
+        let lives = |secs| Expiry::after(Duration::from_secs(secs));
+        for (case, held, posts, count) in [
+            ("plenty of life", lives(1200), 0, 1),
+            // Still valid, but a request could leave here fresh and arrive expired.
+            ("inside the refresh margin", lives(60), 1, 2),
+            // `Instant` stopped during a sleep, so it says 20 minutes remain.
+            (
+                "its wall-clock expiry passed in sleep",
+                Expiry {
+                    wall: taji_plugin::clock::system_now() - Duration::from_secs(60),
+                    ..lives(1200)
+                },
+                1,
+                2,
+            ),
+        ] {
+            let server = signin_granting("tok-B").await;
+            let mut s = store().with_signin_base(server.uri());
+            *s.shared.current.lock().unwrap() = (1, Some(held));
+            let got = s.token().await.expect(case);
+            assert_eq!(
+                server.received_requests().await.unwrap().len(),
+                posts,
+                "{case}"
+            );
+            assert_eq!(got, count, "{case}");
+        }
     }
 
     #[test]
@@ -728,155 +719,101 @@ mod tests {
         assert!(!format!("{s:?}").contains("SECRET-TOKEN-VALUE"));
     }
 
-    // -------------------------------------------------- refresh_if_still --
-    //
-    // Compare-and-refresh: pins that a
-    // caller whose rejected token has already been superseded gets the CURRENT
-    // token without a network call, that a caller whose rejected token is still
-    // current genuinely refreshes, and that an identical token handed back by
-    // the vendor answers None rather than being resent (NIT 8).
-
     #[tokio::test]
-    async fn a_rejected_token_that_is_no_longer_current_is_returned_without_a_refresh() {
-        let mut s = store();
-        s.seed_for_test(Duration::from_secs(1200));
-        // Count 0 was never the token on file -- as if another caller already
-        // refreshed between this caller's 401 and its arrival at the turn. No
-        // signin base is set, so a refresh attempt here would be refused and
-        // this test would fail -- proving the no-refresh path is really
-        // taken, not just asserted.
-        let got = s.refresh_if_still(0).await.unwrap();
-        assert_eq!(got, Some(1));
+    async fn a_rejected_token_is_refreshed_once_only_while_current_and_never_resent() {
+        for (case, rejected, granted, posts, want) in [
+            // Count 0 was never on file: as if another caller refreshed between this one's 401 and its turn.
+            ("no longer current", 0, "tok-B", 0, Some(1)),
+            ("still current", 1, "tok-B", 1, Some(2)),
+            ("still current, the same token granted", 1, "tok-A", 1, None),
+        ] {
+            let server = signin_granting(granted).await;
+            let mut s = store().with_signin_base(server.uri());
+            s.seed_for_test(Duration::from_secs(1200));
+            let got = s.refresh_if_still(rejected).await.expect(case);
+            assert_eq!(
+                server.received_requests().await.unwrap().len(),
+                posts,
+                "{case}"
+            );
+            assert_eq!(got, want, "{case}");
+        }
     }
 
+    /// Without the retry, a burst of 429s becomes a refusal to trade.
     #[tokio::test]
-    async fn a_rejected_token_that_is_still_current_triggers_exactly_one_refresh() {
+    async fn a_refresh_retries_a_throttle_its_budget_fits_and_never_a_refused_credential() {
+        use wiremock::ResponseTemplate;
+        let granted = ResponseTemplate::new(200)
+            .set_body_json(serde_json::json!({"access_token": "tok-Z", "expires_in": 1200}));
+        let fits = Duration::from_secs(2);
+        for (case, budget, first, kind, says) in [
+            (
+                "a throttle, no budget",
+                Duration::ZERO,
+                ResponseTemplate::new(429),
+                "Auth",
+                "token endpoint returned 429 (0 bytes)",
+            ),
+            // Overrunning the budget would sleep the 3600 s: the test would hang, not pass.
+            (
+                "a throttle whose Retry-After outlasts the budget",
+                fits,
+                ResponseTemplate::new(429)
+                    .insert_header("Retry-After", "3600")
+                    .set_body_string("slow down"),
+                "Auth",
+                "token endpoint returned 429 (9 bytes)",
+            ),
+            (
+                "a refused credential, the production budget to spend",
+                DEFAULT_MINT_RETRY_BUDGET,
+                ResponseTemplate::new(401),
+                "SignIn",
+                "token endpoint returned 401 (0 bytes)",
+            ),
+            (
+                "a refused refresh token, in the vendor's words",
+                DEFAULT_MINT_RETRY_BUDGET,
+                ResponseTemplate::new(403).set_body_json(serde_json::json!({
+                    "error": "invalid_grant",
+                    "error_description": "Unknown or invalid refresh token."
+                })),
+                "SignIn",
+                "token endpoint returned 403 (invalid_grant: Unknown or invalid refresh token.)",
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let server = wiremock::MockServer::start().await;
+            mount_token_sequence(&server, first, granted.clone()).await;
+            let mut s = store()
+                .with_retry_budget(budget)
+                .with_signin_base(server.uri());
+            let got = s.refresh().await;
+            assert_eq!(
+                server.received_requests().await.unwrap().len(),
+                1,
+                "{case}: {got:?}"
+            );
+            let err = got.expect_err(case);
+            let (is, words) = match &err {
+                TsError::Auth(words) => ("Auth", words.as_str()),
+                TsError::SignIn(words) => ("SignIn", words.as_str()),
+                other => panic!("{case}: {other:?}"),
+            };
+            assert_eq!((is, words), (kind, says), "{case}");
+            // The venue's log scrapers match on this exact text.
+            assert_eq!(err.to_string(), format!("auth: {says}"), "{case}");
+        }
+
+        // One computed backoff, drawn from [0, MINT_BACKOFF_BASE] = [0, 1s], fits the budget whatever the jitter draws.
         let server = wiremock::MockServer::start().await;
-        wiremock::Mock::given(wiremock::matchers::method("POST"))
-            .and(wiremock::matchers::path("/oauth/token"))
-            .respond_with(
-                wiremock::ResponseTemplate::new(200).set_body_json(
-                    serde_json::json!({"access_token": "tok-B", "expires_in": 1200}),
-                ),
-            )
-            .mount(&server)
-            .await;
-
-        let mut s = store();
-        s.seed_for_test(Duration::from_secs(1200));
-        s = s.with_signin_base(server.uri());
-
-        let got = s.refresh_if_still(1).await.unwrap();
-        assert_eq!(got, Some(2));
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn an_identical_returned_token_answers_none_not_resent() {
-        let server = wiremock::MockServer::start().await;
-        wiremock::Mock::given(wiremock::matchers::method("POST"))
-            .and(wiremock::matchers::path("/oauth/token"))
-            .respond_with(
-                wiremock::ResponseTemplate::new(200).set_body_json(
-                    serde_json::json!({"access_token": "tok-A", "expires_in": 1200}),
-                ),
-            )
-            .mount(&server)
-            .await;
-
-        let mut s = store();
-        s.seed_for_test(Duration::from_secs(1200));
-        s = s.with_signin_base(server.uri());
-
-        assert_eq!(s.refresh_if_still(1).await.unwrap(), None);
-    }
-    // ------------------------------------------------- bounded mint retry --
-    //
-    // Without a governor, a burst of `token endpoint returned 429`s becomes a
-    // refusal to trade.
-
-    #[tokio::test]
-    async fn a_throttled_mint_is_retried_and_succeeds_on_the_second_attempt() {
-        let server = wiremock::MockServer::start().await;
-        mount_token_sequence(
-            &server,
-            wiremock::ResponseTemplate::new(429),
-            wiremock::ResponseTemplate::new(200)
-                .set_body_json(serde_json::json!({"access_token": "tok-Z", "expires_in": 1200})),
-        )
-        .await;
-
-        // One computed backoff, drawn from [0, MINT_BACKOFF_BASE] = [0, 1s], so
-        // this fits the 2 s budget with margin whatever the jitter draws.
-        let mut s = store_with_budget(Duration::from_secs(2));
-        s = s.with_signin_base(server.uri());
-
+        mount_token_sequence(&server, ResponseTemplate::new(429), granted).await;
+        let mut s = store()
+            .with_retry_budget(fits)
+            .with_signin_base(server.uri());
         assert_eq!(s.refresh().await.unwrap(), 1);
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
-    }
-
-    #[tokio::test]
-    async fn a_rejected_credential_is_not_retried_even_with_a_budget_to_spend() {
-        let server = wiremock::MockServer::start().await;
-        wiremock::Mock::given(wiremock::matchers::method("POST"))
-            .and(wiremock::matchers::path("/oauth/token"))
-            .respond_with(wiremock::ResponseTemplate::new(401))
-            .mount(&server)
-            .await;
-
-        // The production default, deliberately: if a 401 were retryable this
-        // test would take 3 s and issue several POSTs instead of one.
-        let mut s = store();
-        s = s.with_signin_base(server.uri());
-
-        let err = s.refresh().await.unwrap_err();
-        assert!(matches!(err, TsError::SignIn(_)), "got {err:?}");
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_refused_refresh_carries_the_vendors_oauth_error() {
-        let server = wiremock::MockServer::start().await;
-        wiremock::Mock::given(wiremock::matchers::method("POST"))
-            .and(wiremock::matchers::path("/oauth/token"))
-            .respond_with(wiremock::ResponseTemplate::new(403).set_body_json(
-                serde_json::json!({"error": "invalid_grant", "error_description": "Unknown or invalid refresh token."}),
-            ))
-            .mount(&server)
-            .await;
-        let mut s = store().with_signin_base(server.uri());
-        let TsError::SignIn(words) = s.refresh().await.unwrap_err() else {
-            panic!("a refused refresh is a sign-in refusal");
-        };
-        assert_eq!(
-            words,
-            "token endpoint returned 403 (invalid_grant: Unknown or invalid refresh token.)"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_retry_after_longer_than_the_budget_gives_up_instead_of_overrunning() {
-        let server = wiremock::MockServer::start().await;
-        wiremock::Mock::given(wiremock::matchers::method("POST"))
-            .and(wiremock::matchers::path("/oauth/token"))
-            .respond_with(
-                wiremock::ResponseTemplate::new(429)
-                    .insert_header("Retry-After", "3600")
-                    // A 200 is mounted nowhere: reaching a second attempt at
-                    // all would be the failure, so there is nothing to succeed
-                    // with.
-                    .set_body_string("slow down"),
-            )
-            .mount(&server)
-            .await;
-
-        let mut s = store_with_budget(Duration::from_secs(2));
-        s = s.with_signin_base(server.uri());
-
-        // Overrunning the budget would sleep the 3600 s: the test would hang, not pass.
-        let err = s.refresh().await.unwrap_err();
-        assert!(matches!(err, TsError::Auth(_)), "got {err:?}");
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
     /// An arm's six clients and a record's four arms mint from one sign-in: the
@@ -932,34 +869,6 @@ mod tests {
             .collect();
         assert!(sent[0].ends_with("&refresh_token=refresh"), "{}", sent[0]);
         assert!(sent[1].ends_with("&refresh_token=refresh-2"), "{}", sent[1]);
-    }
-
-    #[tokio::test]
-    async fn a_zero_budget_store_makes_exactly_one_attempt() {
-        let server = wiremock::MockServer::start().await;
-        wiremock::Mock::given(wiremock::matchers::method("POST"))
-            .and(wiremock::matchers::path("/oauth/token"))
-            .respond_with(wiremock::ResponseTemplate::new(429))
-            .mount(&server)
-            .await;
-
-        let mut s = store_with_budget(Duration::ZERO);
-        s = s.with_signin_base(server.uri());
-
-        let err = s.refresh().await.unwrap_err();
-        assert!(matches!(err, TsError::Auth(_)), "got {err:?}");
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
-    }
-
-    #[test]
-    fn the_error_a_give_up_returns_is_the_pre_retry_shape_unchanged() {
-        // The loop must not decorate the failure: callers (and the venue's log
-        // scrapers) match on this exact text.
-        let err = TsError::Auth("token endpoint returned 429 (17 bytes)".to_string());
-        assert_eq!(
-            format!("{err}"),
-            "auth: token endpoint returned 429 (17 bytes)"
-        );
     }
 
     #[test]
