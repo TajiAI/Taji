@@ -29153,7 +29153,7 @@ fn built_of(model: &TradingModel, body: Value) -> super::Built {
 
 /// A `draft`'s session and time in force are the ones it states, else regular hours and its
 /// class's own, `null` being left out: its order waits for the open at any hour off it.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_left_out_session_is_regular_hours_at_any_hour() {
     use taji_brokerage::EquitySession::{Extended, H24, Regular};
     let (_dir, model) = sim_model().await;
@@ -29183,6 +29183,34 @@ async fn a_left_out_session_is_regular_hours_at_any_hour() {
     for clock in [Regular, Extended, H24] {
         assert_eq!(order.queues_for_open(clock), clock != Regular, "{clock:?}");
     }
+
+    // A staged draft that states none is carded with the clock's, noon's here.
+    let (_dir, model, _addr, _events) = approvals_wire(false).await;
+    let mut staged = taji_trading::Draft::human(
+        crate::it("equity:RKLB"),
+        Decimal::new(1250, 2),
+        Decimal::new(1260, 2),
+        taji_brokerage::intent::Side::Buy,
+    );
+    staged.actor = super::actor(super::Scope::Agent, None);
+    let rev = model.stage(staged).expect("staged");
+    let mut shown = built_of(&model, json!({ "rev": rev }));
+    assert_eq!(shown.order.session, Some(Regular), "the card's");
+    // Carded before the open and approved now, it is sent as carded.
+    shown.order.session = Some(Extended);
+    let placing = super::BuiltPlacing::of(&shown, (Some(rev), false, false, None), rev);
+    let id = placing.intent_id;
+    let by = super::actor(super::Scope::Agent, None);
+    let said = super::send_built(&model, placing, by).await;
+    assert_eq!(said.status, 202, "{}", String::from_utf8_lossy(&said.body));
+    let node = format!("trading/{ACCOUNT}/orders/{id}");
+    let sent = || {
+        model
+            .read(&node)
+            .map(|row| row["intent"]["kind"]["Order"]["session"].clone())
+    };
+    taji_types::testing::until("the order reads", || sent().is_some());
+    assert_eq!(sent(), Some(json!(Extended)));
 }
 
 /// A leg of an SPY call spread at `strike`.
@@ -29555,7 +29583,11 @@ async fn a_place_refused_at_the_last_moment_is_its_approvals_refusal() {
         detail: "timed out".into(),
     };
     let node = format!("trading/{ACCOUNT}/orders/{id}");
-    let said = super::sent(&model, id, None, node, false, async { Err(lost) }).await;
+    let claim = (model
+        .claim(id, &taji_trading::Actor::Human, None, None)
+        .await)
+        .expect("free");
+    let said = super::sent(&model, id, claim, node, false, async { Err(lost) }).await;
     assert_eq!(said.status, 202, "its answer was lost");
 }
 
@@ -29573,7 +29605,8 @@ async fn unwatched_wire(on: bool) -> (tempfile::TempDir, TradingModel, SocketAdd
 }
 
 /// An order whose stop the market is past as it is sent, its entry's or its exit's, or whose market
-/// entry's take, is refused in those words with approvals on and off, on a symbol nothing streams.
+/// entry's take, is refused in those words with approvals on and off, its own terms or a staged
+/// draft's, on a symbol nothing streams.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unwatched_stop_through_the_market_is_refused_at_approval() {
     let _vendors = crate::wire::fixture::composed();
@@ -29582,28 +29615,37 @@ async fn an_unwatched_stop_through_the_market_is_refused_at_approval() {
         json!({ "order_type": "market", "price": at, "spot": at,
             "pairs": [{ "take": take, "stop": stop }] })
     };
+    let stop = json!({ "order_type": "stop", "price": "12.55", "spot": "12.50" });
+    let under = format!("{THROUGH}: a buy stop at 12.55 is under the ask 12.6");
     let rows = [
         (
+            false,
             market("20.00", "25.00", "15.00"),
             Some("the stop at 15.00 is over the bid 12.5: it would be stopped out at once; nothing was sent".to_string()),
         ),
         (
+            false,
             market("12.00", "12.40", "11.00"),
             Some("the take at 12.40 is not over the bid 12.5: it would be taken at once; nothing was sent".to_string()),
         ),
-        (
-            json!({ "order_type": "stop", "price": "12.55", "spot": "12.50" }),
-            Some(format!("{THROUGH}: a buy stop at 12.55 is under the ask 12.6")),
-        ),
-        (market("12.60", "14.00", "12.00"), None),
+        (false, stop.clone(), Some(under.clone())),
+        (true, stop, Some(under)),
+        (false, market("12.60", "14.00", "12.00"), None),
     ];
+    let stage = format!("/verb/trading/{ACCOUNT}/draft/stage");
     for on in [true, false] {
-        for (over, refused) in &rows {
-            let what = format!("approvals {on}, {over}");
+        for (staged, over, refused) in &rows {
+            let what = format!("approvals {on}, staged {staged}, {over}");
             let (_dir, model, addr) = unwatched_wire(on).await;
-            let body = json!({ "draft": own_terms(over.clone()), "held": true,
-                "intent_id": taji_types::ids::mint("intent") })
-            .to_string();
+            let mut body = json!({ "draft": own_terms(over.clone()), "held": true,
+                "intent_id": taji_types::ids::mint("intent") });
+            if *staged {
+                let terms = body["draft"].take().to_string();
+                let (status, said) = post_as(addr, AGENT, &stage, &terms);
+                assert_eq!(status, 200, "{what}: {said}");
+                body = json!({ "rev": json(&said)["rev"], "held": true });
+            }
+            let body = body.to_string();
             let (status, said) = match on {
                 true => {
                     let id = agent_parks(addr, &place, &body);
@@ -29700,12 +29742,16 @@ async fn a_sell_that_would_now_open_a_short_is_refused_at_approval() {
     );
     let body = json!({ "draft": terms, "intent_id": id });
     let placing = super::BuiltPlacing {
+        rev: None,
         asked: super::asked(&body),
         order: built_of(&model, body).order,
         live: false,
         held: false,
         intent_id: id,
-        reduces: vec!["SPY271217C00505000".into()],
+        shown: taji_trading::Shown {
+            reduces: vec!["SPY271217C00505000".into()],
+            limited: false,
+        },
     };
     let by = super::actor(super::Scope::Agent, None);
     let said = super::send_built(&model, placing, by).await;
@@ -29716,6 +29762,122 @@ async fn a_sell_that_would_now_open_a_short_is_refused_at_approval() {
         (said.status, json(&String::from_utf8_lossy(&said.body))),
         (409, json!({ "error": "moved", "reason": why }))
     );
+
+    // Whichever door asked, its approval holds the order to what its card said.
+    let draft = format!("/verb/trading/{ACCOUNT}/draft");
+    for door in [
+        "an agent's staged draft",
+        "one in place of a working sell",
+        "a pane's",
+        "the order door",
+        "account/market",
+    ] {
+        let (_dir, _packages, model, addr, _events) =
+            pane_wire(true, false, crate::plugin::tests::written_at_two()).await;
+        trades_rklb(&model, Buy, 100).await;
+        let mut stage = json!({ "symbol": "equity:RKLB", "price": "20.00", "spot": "12.60",
+            "side": "sell", "qty": "100" });
+        let id = match door {
+            "a pane's" => {
+                let (status, said) = pane_places_draft(addr, HAND, &stage.to_string());
+                pane_parked(status, &said)
+            }
+            "the order door" => {
+                let kind = json!({ "Order": { "instrument": { "Equity": { "symbol": "RKLB" } },
+                    "side": "Sell", "qty": "100", "entry": { "Limit": "20.00" }, "tif": "Day" } });
+                let body = json!({ "kind": kind, "account": ACCOUNT, "ref_price": "12.60" });
+                parks_as(addr, TOKEN, DOOR, &body.to_string())
+            }
+            "account/market" => {
+                let body = json!({ "symbol": "equity:RKLB", "side": "sell", "qty": "100" });
+                let market = format!("/verb/trading/{ACCOUNT}/account/market");
+                parks_as(addr, TOKEN, &market, &body.to_string())
+            }
+            _ => {
+                if door == "one in place of a working sell" {
+                    let working = sale_waits(addr, "30");
+                    let (status, said) = post_as(addr, HAND, &approve(&working), "");
+                    assert_eq!(status, 202, "{said}");
+                    stage["replaces"] = json(&said)["intent_id"].take();
+                    book_window(addr);
+                }
+                let (status, staged) =
+                    post_as(addr, AGENT, &format!("{draft}/stage"), &stage.to_string());
+                assert_eq!(status, 200, "{door}: {staged}");
+                let place = json!({ "rev": json(&staged)["rev"] }).to_string();
+                agent_parks(addr, &format!("{draft}/place"), &place)
+            }
+        };
+        let card = approval(addr, &id)["stakes"]["sentence"].to_string();
+        assert!(card.contains("closes your position"), "{door}: {card}");
+        trades_rklb(&model, Sell, 100).await;
+        let working = || {
+            let mut rows = book_window(addr);
+            rows.retain(|row| row["line_state"] == "WORKING");
+            rows
+        };
+        let before = working();
+        let (status, said) = post_as(addr, HAND, &approve(&id), "");
+        let why = format!(
+            "RKLB on {ACCOUNT} is now 0: this would open a short of 100, not reduce your position; nothing was sent"
+        );
+        assert_eq!(
+            (status, json(&said)),
+            (409, json!({ "error": "moved", "reason": why })),
+            "{door}"
+        );
+        assert_eq!(working(), before, "{door}");
+        let told = refusals_told(&model);
+        assert_eq!(told, [json!(["rejected", why])], "{door}");
+    }
+}
+
+/// A call its card did not say could lose without limit is refused once nothing covers it: its
+/// shares sold since, or taken by a call that still works. One whose card said so goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_covered_on_its_card_and_naked_by_its_approval_is_refused() {
+    use taji_brokerage::intent::Side::{Buy, Sell};
+    let place = format!("/verb/trading/{ACCOUNT}/draft/place");
+    let waits = |addr, strike: &str| {
+        let terms = own_terms(
+            json!({ "symbol": format!("option:RKLB271217C000{strike}000"),
+            "side": "sell", "price": "0.50", "spot": "0.50", "qty": "1" }),
+        );
+        let body = json!({ "draft": terms, "intent_id": taji_types::ids::mint("intent") });
+        agent_parks(addr, &place, &body.to_string())
+    };
+    let warned = |addr, id: &str| {
+        (approval(addr, id)["stakes"]["details"].to_string()).contains("Unlimited above")
+    };
+    let refused = |addr, id: &str, strike: &str, what: &str| {
+        let (status, said) = post_as(addr, HAND, &approve(id), "");
+        let why = format!(
+            "RKLB271217C000{strike}000 sold on {ACCOUNT} is not covered now, so this could lose without limit, which its card did not say; nothing was sent"
+        );
+        let answer = json!({ "error": "moved", "reason": why });
+        assert_eq!((status, json(&said)), (409, answer), "{what}");
+    };
+
+    let (_dir, model, addr, _events) = approvals_wire(true).await;
+    trades_rklb(&model, Buy, 100).await;
+    let (first, second) = (waits(addr, "20"), waits(addr, "22"));
+    for id in [&first, &second] {
+        assert!(!warned(addr, id), "100 shares cover it");
+    }
+    let (status, said) = post_as(addr, HAND, &approve(&first), "");
+    assert_eq!(status, 202, "still covered: {said}");
+    book_orders(addr, 2);
+    refused(addr, &second, "22", "the first call takes its shares");
+    let said_so = waits(addr, "22");
+    assert!(warned(addr, &said_so), "the first call takes its shares");
+    let (status, said) = post_as(addr, HAND, &approve(&said_so), "");
+    assert_eq!(status, 202, "its card said so: {said}");
+
+    let (_dir, model, addr, _events) = approvals_wire(true).await;
+    trades_rklb(&model, Buy, 100).await;
+    let id = waits(addr, "20");
+    trades_rklb(&model, Sell, 100).await;
+    refused(addr, &id, "20", "its shares are sold");
 }
 
 /// Two sells of the whole position, each shown to reduce it: the second counts the first, still
@@ -29824,12 +29986,13 @@ async fn an_approved_order_is_judged_again_as_it_is_sent() {
         ),
     ] {
         let placing = super::BuiltPlacing {
+            rev: None,
             order: built_of(&model, body.clone()).order,
             live,
             held: false,
             intent_id: id,
             asked,
-            reduces: Vec::new(),
+            shown: taji_trading::Shown::default(),
         };
         let by = super::actor(super::Scope::Agent, None);
         let said = super::send_built(&model, placing, by).await;
@@ -31554,7 +31717,7 @@ fn a_parked_live_place_reads_its_stakes() {
 
 /// An agent's `draft/place` parks as the order it builds: with the reason it gave, as a replace
 /// where it replaces one, and past a preview that refuses, its figures `null`. Approving sends
-/// that very order where the place stated it, and a staged draft by its rev.
+/// that very order, a staged draft's by its rev.
 #[test]
 fn a_parked_draft_reads_its_rationale_and_parks_past_a_refused_preview() {
     let rev = uuid::Uuid::nil();
@@ -31594,14 +31757,13 @@ fn a_parked_draft_reads_its_rationale_and_parks_past_a_refused_preview() {
             json!({ "error": "no_route", "reason": "no bound account trades equity" }),
         ));
         let (held, (sends, sent)) = parked_over("trading/a1/draft/place", &body, answers);
+        assert_eq!(
+            (sends.as_str(), &sent["order"], &sent["rev"]),
+            ("trading/a1/draft/place_built", &shown, &body["rev"]),
+            "the order shown is the one sent"
+        );
         if replaces.is_none() {
-            assert_eq!(
-                (sends.as_str(), &sent["order"], &sent["intent_id"]),
-                ("trading/a1/draft/place_built", &shown, &json!(rev)),
-                "the order shown is the one sent"
-            );
-        } else {
-            assert_eq!((sends.as_str(), &sent), ("trading/a1/draft/place", &body));
+            assert_eq!(sent["intent_id"], body["intent_id"]);
         }
         let stakes = &held["stakes"];
         assert_eq!(
@@ -32690,7 +32852,7 @@ async fn a_stale_plan_rev_arms_nothing() {
 
 /// A target no core row and no plugin verb binds is 404 `unknown_route` on every
 /// token, the app hearing none of them: an invented verb, two verbs no plugin
-/// claims, a playbook run's own and the three asks of an order in process.
+/// claims, a playbook run's own and an order's asks in process.
 #[test]
 fn an_unlisted_verb_is_404_before_the_app_hears_it() {
     use taji_plugin::Scope;
@@ -32700,6 +32862,7 @@ fn an_unlisted_verb_is_404_before_the_app_hears_it() {
     let build = format!("trading/{ACCOUNT}/draft/build");
     let place_built = format!("trading/{ACCOUNT}/draft/place_built");
     let stands = format!("trading/{ACCOUNT}/draft/stands");
+    let market = format!("trading/{ACCOUNT}/account/market_shown");
     for target in [
         "nope/nope",
         "nope/held",
@@ -32708,6 +32871,8 @@ fn an_unlisted_verb_is_404_before_the_app_hears_it() {
         &build,
         &place_built,
         &stands,
+        &market,
+        "trading/orders/equity/place_shown",
     ] {
         for scope in [Scope::Local, Scope::Agent, Scope::Page, Scope::Sheet] {
             let (status, body) = post_as(addr, tokens.of(scope), &format!("/verb/{target}"), "{}");

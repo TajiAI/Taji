@@ -13,7 +13,7 @@ use taji_brokerage::intent::{
     PositionIntentEffect, Side, Stop, Tif, Trail,
 };
 use taji_brokerage::{EquitySession, InstrumentClass, Subject, calendar};
-use taji_trading::{Moved, Track, TradingModel, order_legs};
+use taji_trading::{Moved, Shown, Track, TradingModel, order_legs};
 use taji_trading::{buying_power_of, funds_pct, next_open_words, sells_calls, waits_for_open};
 use uuid::Uuid;
 
@@ -117,6 +117,15 @@ impl Stands {
             .filter(|(_, moved)| moved.reduces())
             .map(|((on, _), _)| on.id())
             .collect()
+    }
+
+    /// What its card says of the order `kind`, which its send holds it to.
+    #[must_use]
+    pub fn shown(&self, kind: &OrderKind) -> Shown {
+        Shown {
+            reduces: self.reduces(kind),
+            limited: self.naked != Some(true),
+        }
     }
 }
 
@@ -625,6 +634,11 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
         refused.map(unknown)
     };
 
+    // An order that follows the quote is priced again as it is sent, and its exits
+    // with it: a figure is said as it stood.
+    let stood = inputs.track.map_or("", |_| "about ");
+    let as_stood = |n: Decimal| capital(&format!("{stood}{}", money(n)));
+
     let mut clauses = Vec::new();
     let line = words(kind, &item);
     let lead = match (spread, &line) {
@@ -650,7 +664,7 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
     clauses.extend(position.clone());
     clauses.extend(legs_effect(kind.legs()));
     if let Some(n) = cost {
-        let about = if at_market { "about " } else { "" };
+        let about = if at_market { "about " } else { stood };
         clauses.push(format!("{about}{}", money(n)));
     }
     if let Some(p) = buying_power_pct {
@@ -658,10 +672,10 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
     }
     if spread {
         match max_loss {
-            Some(Some(_)) => clauses.extend(risk.map(|r| format!("max loss {}", money(r)))),
+            Some(Some(_)) => clauses.extend(risk.map(|r| format!("max loss {stood}{}", money(r)))),
             Some(None) => clauses.push("max loss unbounded".into()),
             None if unstated => clauses.push("max loss not known".into()),
-            None => clauses.extend(risk.map(|r| format!("risk {}", money(r)))),
+            None => clauses.extend(risk.map(|r| format!("risk {stood}{}", money(r)))),
         }
     } else if opens {
         match stops.as_slice() {
@@ -672,7 +686,7 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
                 many.iter().map(|p| at(*p)).collect::<Vec<_>>().join(", ")
             )),
         }
-        clauses.extend(risk.map(|r| format!("risk {}", money(r))));
+        clauses.extend(risk.map(|r| format!("risk {stood}{}", money(r))));
         clauses.extend(naked.as_ref().map(|words| format!("risk {words}")));
     }
 
@@ -751,7 +765,7 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
         (_, Side::Sell) => "Proceeds",
     };
     match cost {
-        Some(n) => details.push(row(label, money(n))),
+        Some(n) => details.push(row(label, as_stood(n))),
         None => details.extend((unpriced.clone()).map(|why| row(label, why))),
     }
     if let Some(p) = buying_power_pct {
@@ -780,13 +794,13 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
     }
     match max_loss {
         Some(None) => details.push(warned("Max loss", "Unbounded")),
-        Some(Some(_)) => details.extend(risk.map(|r| row("Max loss", money(r)))),
+        Some(Some(_)) => details.extend(risk.map(|r| row("Max loss", as_stood(r)))),
         None if unstated => details.push(warned(
             "Max loss",
             &refused.map_or_else(|| "Not known".into(), unknown),
         )),
         None => match risk {
-            Some(r) => details.push(row("Risk to stop", money(r))),
+            Some(r) => details.push(row("Risk to stop", as_stood(r))),
             None if stops.is_empty() => {}
             None => details.extend(unpriced.map(|why| row("Risk to stop", why))),
         },
@@ -812,7 +826,13 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
             Track::Mid => "mid",
             Track::Ask => "ask",
         };
-        row("Price", format!("Follows the {side} until sent"))
+        // A spread's exits are at nets of their own.
+        let exits = if spread || exits.is_empty() {
+            ""
+        } else {
+            ", and its exits with it"
+        };
+        row("Price", format!("Follows the {side} until sent{exits}"))
     }));
     details.extend((stands.broken.as_deref()).map(|line| warned("Notice", line)));
     details.extend(fee.map(|f| row("Estimated fee", usd(f))));
@@ -1290,6 +1310,19 @@ mod tests {
         );
         assert!(labelled(&stakes).contains(&("Stop", "182.10", false)));
         assert!(labelled(&stakes).contains(&("Risk to stop", "$29.00", false)));
+        let track = Some(Track::Mid);
+        let stakes = card(
+            &order,
+            Beside {
+                track,
+                ..Beside::default()
+            },
+        );
+        assert_eq!(
+            stakes.sentence,
+            "Buy 10 AAPL at 185.00 limit · about $1,850.00 · stop 182.10 · risk about $29.00",
+            "it follows the quote"
+        );
     }
 
     #[test]
@@ -1497,6 +1530,10 @@ mod tests {
             preview: Err("no market data.".into()),
             ..Beside::default()
         };
+        let follows = || Beside {
+            track: Some(Track::Bid),
+            ..Beside::default()
+        };
         let stands = |stands| Beside {
             stands,
             ..Beside::default()
@@ -1583,6 +1620,17 @@ mod tests {
                 },
                 ("Price", "Follows the mid until sent", false),
             ),
+            (
+                one(),
+                follows(),
+                (
+                    "Price",
+                    "Follows the bid until sent, and its exits with it",
+                    false,
+                ),
+            ),
+            (one(), follows(), ("Cost", "About $1,850.00", false)),
+            (one(), follows(), ("Risk to stop", "About $30.00", false)),
             (
                 limit(),
                 stands(Stands {
