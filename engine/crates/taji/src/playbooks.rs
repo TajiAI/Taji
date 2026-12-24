@@ -888,9 +888,7 @@ pub fn run(runs: &Runs, setup: Setup, asked: Asked, opens: Opens) -> Result<Repl
         })
         .expect("spawn a playbook");
     let held = runs.clone();
-    Ok(runs.answer(heard, move |_| {
-        Playing::reply(&playing, &held, desk, &dir)
-    }))
+    Ok(runs.answer(heard, move |_| Playing::reply(&playing, &held, desk, &dir)))
 }
 
 /// `recipe` bound to `given` and its defaults by [`check`], every param

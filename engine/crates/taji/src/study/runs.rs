@@ -548,9 +548,7 @@ impl Runs {
             })
             .expect("spawn a study");
         let runs = self.clone();
-        self.answer(heard, move |ids| {
-            Reply::of(200, &runs.lock()[&ids[0]].run)
-        })
+        self.answer(heard, move |ids| Reply::of(200, &runs.lock()[&ids[0]].run))
     }
 
     /// Runs `spec` here, on `lane`, held from before its first read so
