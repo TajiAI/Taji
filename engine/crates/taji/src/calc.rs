@@ -59,6 +59,12 @@ impl Read {
         }
     }
 
+    /// Whether a row finds its own symbol's rows here, not all of them: a read
+    /// bracketed for one symbol, or of none, answers every row.
+    pub fn by_symbol(&self, schema: &Schema) -> bool {
+        self.words.is_none() || (self.asked() != Ok(1) && names_symbols(schema))
+    }
+
     /// The columns a row's place in time is read from, the first that states
     /// one; none where no column puts one symbol's rows in order: a chain's
     /// contracts, a book's levels, a statement's lines and a filing's share an
@@ -646,13 +652,6 @@ impl Parser<'_> {
         let mut lead = part(self)?;
         while let Some((word, at)) = self.sign(signs) {
             lead = lead.max(part(self)?);
-            // `5000 * 1%` is 50: a percent written there is its hundredth.
-            if word == "*"
-                && let Some(Step { act, .. }) = self.steps.last_mut()
-                && let Act::Percent(value) = *act
-            {
-                *act = Act::Number(value / 100.0);
-            }
             self.push(Act::Two, word, at, from);
         }
         Ok(lead)
@@ -778,23 +777,8 @@ impl Parser<'_> {
             return self.deeper(|p| p.called(&path, from));
         }
         self.at = from + len;
-        let (lead, act) = match self.sums.iter().find(|sum| sum.name == path) {
-            // A name for a percent is that percent, `5000 * risk` too.
-            Some(Sum { steps, .. })
-                if matches!(
-                    steps[..],
-                    [Step {
-                        act: Act::Percent(_),
-                        ..
-                    }]
-                ) =>
-            {
-                (0, steps[0].act.clone())
-            }
-            Some(sum) => (sum.lead, Act::Named(path)),
-            None => (0, Act::Named(path)),
-        };
-        self.push(act, "", from, from);
+        let lead = (self.sums.iter().find(|sum| sum.name == path)).map_or(0, |sum| sum.lead);
+        self.push(Act::Named(path), "", from, from);
         Ok(lead)
     }
 
@@ -1035,7 +1019,7 @@ struct Table<'a> {
     /// The read the sums are on, not one they name.
     own: bool,
     /// The columns its own `calc` adds, before there are any.
-    sums: Vec<(String, Counts)>,
+    sums: Vec<(String, Held)>,
     grouped: OnceCell<Result<Grouped, Why>>,
 }
 
@@ -1084,12 +1068,6 @@ impl<'a> Table<'a> {
         self.rows.map_or(0, |rows| rows.batch.num_rows())
     }
 
-    /// Whether a row finds its own symbol's rows here, not all of them: a read
-    /// bracketed for one symbol, or of none, answers every row.
-    fn by_symbol(&self) -> bool {
-        self.read.words.is_none() || (self.asked != 1 && names_symbols(&self.schema))
-    }
-
     fn grouped(&self) -> Result<&Grouped, Why> {
         (self.grouped.get_or_init(|| self.group()).as_ref()).map_err(Clone::clone)
     }
@@ -1109,7 +1087,7 @@ impl<'a> Table<'a> {
         let Some(rows) = self.rows else {
             return Ok(grouped);
         };
-        if !self.own && !self.by_symbol() {
+        if !self.own && !self.read.by_symbol(&self.schema) {
             grouped.groups.push(Group {
                 name: String::new(),
                 rows: (0..self.len()).collect(),
@@ -1182,7 +1160,7 @@ impl<'a> Table<'a> {
     /// What each row of this table finds of `other`.
     fn finds(&self, other: &Self) -> Result<Vec<Found>, Why> {
         let groups = other.grouped()?;
-        if !other.by_symbol() {
+        if !other.read.by_symbol(&other.schema) {
             return Ok(vec![Found::Group(0); self.len()]);
         }
         if !names_symbols(&self.schema) && self.asked == 0 {
@@ -1206,23 +1184,27 @@ impl<'a> Table<'a> {
         Ok(found.collect())
     }
 
-    /// Column `name`'s cells and whether they are tests; else what refuses it
-    /// and how to put it right.
-    fn column(&self, name: &str) -> Result<(Vec<Cell>, bool), Why> {
+    /// Column `name`'s cells, whether they are tests and their [`Hundred`]; else
+    /// what refuses it and how to put it right.
+    fn column(&self, name: &str) -> Result<(Vec<Cell>, bool, Hundred), Why> {
         let product = &self.read.product;
-        if let Some((_, counts)) = self.sums.iter().find(|(sum, _)| sum == name) {
+        if let Some((_, sum)) = self.sums.iter().find(|(sum, _)| sum == name) {
             // As it is read back: off its field, which states one unit or none.
-            let counts = match counts {
+            let counts = match sum.absent().counts {
                 ByRow => {
                     let what = format!("{product}.{name} counts what its row says");
                     let how = "state one unit in its brackets, as usd(value)";
                     return Err((what, how.into()));
                 }
                 Plain => Unstated,
-                counts => *counts,
+                counts => counts,
+            };
+            let hundred = match sum.hundred {
+                Hundred::Times(None) => Hundred::Times(Some(sum.text)),
+                hundred => hundred,
             };
             let value = None;
-            return Ok((vec![Cell { value, counts }], false));
+            return Ok((vec![Cell { value, counts }], false, hundred));
         }
         let Some((at, field)) = self.schema.column_with_name(name) else {
             let names = (self.schema.fields().iter().map(|f| f.name().as_str()))
@@ -1262,7 +1244,7 @@ impl<'a> Table<'a> {
         let value = None;
         let absent = Cell { value, counts };
         let Some(rows) = self.rows else {
-            return Ok((vec![absent], test));
+            return Ok((vec![absent], test, Hundred::Not));
         };
         let units = (by_row.then(|| rows.batch.column_by_name("unit")).flatten())
             .and_then(|units| units.as_string_opt::<i32>());
@@ -1277,7 +1259,7 @@ impl<'a> Table<'a> {
             })
             .chain([absent])
             .collect();
-        Ok((cells, test))
+        Ok((cells, test, Hundred::Not))
     }
 }
 
@@ -1338,12 +1320,35 @@ struct Held {
     text: (usize, usize),
     /// A column as `product.column`.
     name: Option<String>,
+    /// The number the text writes there, a sign before it or a name for it.
+    literal: Option<f64>,
+    hundred: Hundred,
+}
+
+/// What of a percent's 100 is in a figure already; of two put together, the
+/// greater.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Hundred {
+    Not,
+    /// A written `* 100`, and the text it is of where a bracket's sum holds it.
+    Times(Option<(usize, usize)>),
+    /// A percent, as its hundredth.
+    Taken,
 }
 
 impl Held {
     /// Its figure where there is no row: null, and what the schema says it counts.
     fn absent(&self) -> Cell {
         *self.cells.last().expect("the figure of no row")
+    }
+
+    /// Whether it is a `100` of the text's own.
+    fn is_hundred(&self) -> bool {
+        self.literal == Some(100.0) && self.absent().counts == Plain
+    }
+
+    fn with(self, hundred: Hundred) -> Self {
+        Self { hundred, ..self }
     }
 }
 
@@ -1431,16 +1436,16 @@ impl Calc {
             schema(own).ok_or_else(|| format!("calc: {} is no data product", own.product))?;
         let sums =
             (self.judged(own, base.clone(), schema)).map_err(|why| format!("calc: {why}"))?;
-        Ok(self.widened(&base, sums.into_iter().map(|(_, counts)| counts)))
+        Ok(self.widened(&base, sums.iter().map(|(_, held)| held.absent().counts)))
     }
 
-    /// Each sum's name and what it counts on `own`, whose schema is `base`.
+    /// Each sum's name and its figure of no row on `own`, whose schema is `base`.
     fn judged(
         &self,
         own: &Read,
         base: SchemaRef,
         schema: &dyn Fn(&Read) -> Option<SchemaRef>,
-    ) -> Result<Vec<(String, Counts)>, String> {
+    ) -> Result<Vec<(String, Held)>, String> {
         let asked = own.asked()?;
         let mut others = Vec::with_capacity(self.others.len());
         for other in &self.others {
@@ -1470,9 +1475,7 @@ impl Calc {
             others.push(judged().map_err(|why: String| format!("{name}: {why}"))?);
         }
         let held = self.work(&Table::new(own, base, asked, true), &others)?;
-        Ok((self.sums.iter().zip(held))
-            .map(|(sum, held)| (sum.name.clone(), held.absent().counts))
-            .collect())
+        Ok((self.sums.iter().map(|sum| sum.name.clone()).zip(held)).collect())
     }
 
     /// `rows`, `own`'s answer, with a nullable Float64 column a sum, in place of
@@ -1616,12 +1619,17 @@ impl Calc {
             test,
             text: step.text,
             name: None,
+            literal: None,
+            hundred: Hundred::Not,
         };
-        let one = |value: f64, counts| {
-            let value = Some(value);
+        let one = |number: f64, counts| {
+            let value = Some(number);
             let mut cells = vec![Cell { value, counts }; n + 1];
             cells[n].value = None;
-            Ok(held(cells, false))
+            Ok(Held {
+                literal: value,
+                ..held(cells, false)
+            })
         };
         let each = |of: &dyn Fn(usize) -> Result<Cell, String>| {
             (0..=n).map(of).collect::<Result<Vec<_>, _>>()
@@ -1633,7 +1641,11 @@ impl Calc {
                 if let Some(at) = self.sums.iter().position(|sum| sum.name == *name)
                     && let Some(sum) = done.get(at)
                 {
-                    return Ok(held(sum.cells.clone(), false));
+                    return Ok(Held {
+                        text: step.text,
+                        name: None,
+                        ..sum.clone()
+                    });
                 }
                 self.column(step, own, name)
             }
@@ -1656,7 +1668,10 @@ impl Calc {
                     let value = value.and_then(|v| figure(-v));
                     Ok(Cell { value, counts })
                 })?;
-                Ok(held(cells, false))
+                Ok(Held {
+                    literal: of.literal.map(|v| -v),
+                    ..held(cells, false).with(of.hundred)
+                })
             }
             Act::Not => {
                 let of = self.test(step, pop())?;
@@ -1685,7 +1700,7 @@ impl Calc {
             Act::Two => {
                 let (b, a) = (self.number(step, pop())?, self.number(step, pop())?);
                 let cells = each(&|row| self.two(step, &a, &b, row))?;
-                Ok(held(cells, COMPARED.contains(&step.word)))
+                Ok(held(cells, COMPARED.contains(&step.word)).with(hundred(step, &a, &b)))
             }
             Act::Each => {
                 let of = self.number(step, pop())?;
@@ -1707,7 +1722,10 @@ impl Calc {
                     let value = value.and_then(|v| figure(work(v)));
                     Ok(Cell { value, counts })
                 })?;
-                Ok(held(cells, false))
+                Ok(match step.word {
+                    "abs" | "floor" | "ceil" => held(cells, false).with(of.hundred),
+                    _ => held(cells, false),
+                })
             }
             Act::Round(digits) => {
                 let of = self.number(step, pop())?;
@@ -1726,7 +1744,7 @@ impl Calc {
                     let value = value.and_then(|v| figure(round(v)));
                     Ok(Cell { value, counts })
                 })?;
-                Ok(held(cells, false))
+                Ok(held(cells, false).with(of.hundred))
             }
             Act::Among(many) => {
                 let mut sides = Vec::with_capacity(*many);
@@ -1747,7 +1765,8 @@ impl Calc {
                     let value = all.and_then(|all| all.into_iter().reduce(pick));
                     Ok(Cell { value, counts })
                 })?;
-                Ok(held(cells, false))
+                let hundred = sides.iter().map(|side| side.hundred).max();
+                Ok(held(cells, false).with(hundred.unwrap_or(Hundred::Not)))
             }
             Act::If => {
                 let (b, a) = (self.number(step, pop())?, self.number(step, pop())?);
@@ -1765,15 +1784,18 @@ impl Calc {
                     let value = side.among(counts);
                     Ok(Cell { value, counts })
                 })?;
-                Ok(held(cells, false))
+                Ok(held(cells, false).with(a.hundred.max(b.hundred)))
             }
             Act::States(unit) => {
                 let of = self.number(step, pop())?;
+                let stated = unit.map_or(Plain, Stated);
+                // A ratio times 100 is the percent it is said to be.
+                let restated = stated == PERCENT && of.hundred == Hundred::Times(None);
                 let cells = each(&|row| {
                     let Cell { value, counts } = of.cells[row];
-                    let stated = unit.map_or(Plain, Stated);
                     if let (Stated(has), Some(_)) = (counts, unit)
                         && counts != stated
+                        && !(restated && counts == RATIO)
                     {
                         let what = format!("{} counts {}", self.said(&of), has.word());
                         let how = format!("number({}) drops its unit", self.written(&of));
@@ -1782,7 +1804,11 @@ impl Calc {
                     let counts = stated;
                     Ok(Cell { value, counts })
                 })?;
-                Ok(held(cells, false))
+                Ok(held(cells, false).with(match of.hundred {
+                    _ if unit.is_none() => Hundred::Not,
+                    Hundred::Times(_) if of.absent().counts != stated => Hundred::Not,
+                    hundred => hundred,
+                }))
             }
             Act::Over { how, skip, read } => {
                 let table = read.as_ref().map_or(own, |(read, _)| &others[*read]);
@@ -1799,16 +1825,16 @@ impl Calc {
                     }
                 };
                 let over = |group: &Group| self.over(step, *how, *skip, table, &of, group);
-                let absent = match how {
-                    Over::Count => Cell {
-                        value: None,
-                        counts: COUNT,
-                    },
-                    _ => of.absent(),
+                let (absent, hundred) = match how {
+                    Over::Count => {
+                        let (value, counts) = (None, COUNT);
+                        (Cell { value, counts }, Hundred::Not)
+                    }
+                    _ => (of.absent(), of.hundred),
                 };
                 if read.is_some() {
                     let cells = self.found(step, own, table, absent, over)?;
-                    return Ok(held(cells, false));
+                    return Ok(held(cells, false).with(hundred));
                 }
                 self.uncut(step, own)?;
                 let groups =
@@ -1828,20 +1854,22 @@ impl Calc {
                     let cell = over(group)?;
                     group.rows.iter().for_each(|row| cells[*row] = cell);
                 }
-                Ok(held(cells, false))
+                Ok(held(cells, false).with(hundred))
             }
         }
     }
 
     /// `table`'s column `name` at `step`.
     fn column(&self, step: &Step, table: &Table<'_>, name: &str) -> Result<Held, String> {
-        let (cells, test) =
+        let (cells, test, hundred) =
             (table.column(name)).map_err(|(what, how)| self.refuse(step.at, &what, &how))?;
         Ok(Held {
             cells,
             test,
             text: step.text,
             name: Some(format!("{}.{name}", table.read.product)),
+            literal: None,
+            hundred,
         })
     }
 
@@ -1957,8 +1985,16 @@ impl Calc {
         let (x, y) = (a.cells[row], b.cells[row]);
         let (counts, sides) = match step.word {
             "*" | "/" => {
-                let of = if step.word == "*" { times } else { per };
-                let (counts, left, right) = of(x.counts, y.counts);
+                if step.word == "/"
+                    && b.is_hundred()
+                    && (x.counts == PERCENT || a.hundred == Hundred::Taken)
+                {
+                    let said = self.written(a);
+                    let what = format!("the percent in {said} already counts as its hundredth");
+                    let how = format!("drop / {}", self.written(b));
+                    return Err(self.refuse(step.at, &what, &how));
+                }
+                let (counts, left, right) = scales(step, a, b, row);
                 (
                     counts,
                     hundredth(x.value, left).zip(hundredth(y.value, right)),
@@ -1997,6 +2033,21 @@ impl Calc {
     /// What `sides` count together at `row` under `+`, a comparison, `min`,
     /// `max` or `if`.
     fn joined(&self, step: &Step, sides: &[&Held], row: usize) -> Result<Counts, String> {
+        let hundredfold = sides.iter().find_map(|side| match side.hundred {
+            Hundred::Times(text) if side.cells[row].counts == RATIO => {
+                Some((side, text.unwrap_or(side.text)))
+            }
+            _ => None,
+        });
+        if let Some((ratio, (from, to))) = hundredfold
+            && let Some(percent) = sides.iter().find(|side| side.cells[row].counts == PERCENT)
+        {
+            let (ratio, percent) = (self.said(ratio), self.said(percent));
+            let what = format!("{ratio} is a ratio times 100 and {percent} counts percent");
+            let text = self.text[from..to].trim();
+            let how = format!("write percent({text}) or drop * 100");
+            return Err(self.refuse(from, &what, &how));
+        }
         let mut counts = Plain;
         let mut by = sides[0];
         for side in sides {
@@ -2050,7 +2101,7 @@ impl Calc {
             }
         };
         let (figure, by) = (whole(figure), whole(by));
-        Some(format!("write {figure} * (1 {} {by})", step.word))
+        Some(format!("write {figure} * (ratio(1) {} {by})", step.word))
     }
 
     /// `plain` beside `percent`.
@@ -2106,7 +2157,9 @@ impl Calc {
             return Ok(of);
         }
         let said = self.written(&of);
-        let how = format!("{} takes a test, as {said} > 0", step.word);
+        let percent = of.cells.iter().any(|cell| cell.counts == PERCENT);
+        let zero = if percent { "0%" } else { "0" };
+        let how = format!("{} takes a test, as {said} > {zero}", step.word);
         Err(self.refuse(of.text.0, &format!("{said} is a number"), &how))
     }
 
@@ -2117,6 +2170,36 @@ impl Calc {
 
     fn written(&self, of: &Held) -> &str {
         self.text[of.text.0..of.text.1].trim()
+    }
+}
+
+/// What a product or a quotient counts at `row`, as [`times`] and [`per`].
+fn scales(step: &Step, a: &Held, b: &Held, row: usize) -> (Counts, bool, bool) {
+    let (x, y) = (a.cells[row].counts, b.cells[row].counts);
+    match step.word {
+        // `5000 * 1%` is 50: a percent written there is its hundredth.
+        "*" if b.literal.is_some() && y == PERCENT => (x, false, true),
+        "*" => times(x, y),
+        _ => per(x, y),
+    }
+}
+
+/// The [`Hundred`] of `a` and `b` under `step`. A quotient is of its own scale:
+/// `usd(50000) * 1% / (price(450) - price(440)) / 100` is contracts, not a
+/// percent's hundredth again.
+fn hundred(step: &Step, a: &Held, b: &Held) -> Hundred {
+    let taken = |side: fn((Counts, bool, bool)) -> bool| {
+        (0..a.cells.len()).any(|row| side(scales(step, a, b, row)))
+    };
+    let both = a.hundred.max(b.hundred);
+    match step.word {
+        "*" if a.is_hundred() || b.is_hundred() => Hundred::Times(None),
+        "*" if taken(|(_, left, right)| left || right) => Hundred::Taken,
+        "/" if b.is_hundred() => Hundred::Not,
+        "/" if taken(|(_, left, _)| left) => Hundred::Taken,
+        "/" if b.hundred == Hundred::Not && a.hundred != Hundred::Taken => a.hundred,
+        "*" | "+" | "-" => both,
+        _ => Hundred::Not,
     }
 }
 
@@ -2677,10 +2760,12 @@ mod tests {
         let under = nvda("x = details[symbols=equity:NVDA&calc=beta = price(3)].beta");
         assert_eq!(figures(&under, "x"), [Some(3.0)]);
         // A name for a percent multiplies as that percent does.
-        assert_eq!(
-            figures(&nvda("risk = 1%; x = 5000 * risk"), "x"),
-            [Some(50.0)]
-        );
+        for (text, value) in [
+            ("risk = 1%; x = 5000 * risk", 50.0),
+            ("move = -5%; x = 50000 * move", -2500.0),
+        ] {
+            assert_eq!(figures(&nvda(text), "x"), [Some(value)], "{text}");
+        }
     }
 
     #[test]
@@ -2740,6 +2825,25 @@ mod tests {
             ("5000 * 1%", 50.0, ""),
             ("1% * 3", 3.0, "percent"),
             ("10% * 10%", 1.0, "percent"),
+            // A sign before it is its own.
+            ("50000 * -5%", -2500.0, ""),
+            ("50000 * (-5%)", -2500.0, ""),
+            // A percent is its hundredth once, so nothing is divided by 100; a
+            // size over 100 is contracts.
+            ("price(9) * percent(2.5)", 0.225, "price"),
+            ("price(9) * (ratio(1) + percent(2.5))", 9.225, "price"),
+            ("percent(2.5) * percent(2.5)", 0.0625, "percent"),
+            (
+                "floor(usd(500000) * 1% / (price(450) - price(440)) / 100)",
+                5.0,
+                "shares",
+            ),
+            // A ratio times 100 beside its like is one still, and said to be a
+            // percent is that percent.
+            ("ratio(0.5) * 100 - ratio(0.25) * 100", 25.0, "ratio"),
+            ("percent(ratio(0.5) * 100)", 50.0, "percent"),
+            ("ratio(0.5) * 100 / 100 + 5%", 0.55, "ratio"),
+            ("percent(5% / ratio(0.5) * 100)", 10.0, "percent"),
             // Prices, shares and money.
             ("price(4) * shares(10)", 40.0, "usd"),
             ("shares(10) * price(4)", 40.0, "usd"),
@@ -2866,6 +2970,19 @@ mod tests {
         assert_eq!(figures(&out, "n"), [Some(3.0), None]);
     }
 
+    /// What `mended` has in place of a part of `text`, or that part where it has
+    /// nothing there.
+    fn change<'a>(text: &'a str, mended: &'a str) -> &'a str {
+        let same = |a: &mut dyn Iterator<Item = u8>, b: &mut dyn Iterator<Item = u8>| {
+            a.zip(b).take_while(|(a, b)| a == b).count()
+        };
+        let head = same(&mut text.bytes(), &mut mended.bytes());
+        let (was, is) = (&text[head..], &mended[head..]);
+        let tail = same(&mut was.bytes().rev(), &mut is.bytes().rev());
+        let [was, is] = [was, is].map(|of| of[..of.len() - tail].trim());
+        if is.is_empty() { was } else { is }
+    }
+
     #[test]
     fn a_refusal_says_what_where_and_how() {
         // Judged with nothing read.
@@ -2874,299 +2991,463 @@ mod tests {
             let checked = Calc::parse(text).and_then(|calc| calc.check(&own, &schema));
             checked.map(|_| ())
         };
-        for (product, text, why) in [
+        // A refusal that says what to write has its text mended so, which is taken.
+        let mends = |text: &str, why: &str, mended: &[&str]| {
+            let says = ["write ", ", as ", "drop"]
+                .iter()
+                .any(|how| why.contains(how));
+            assert!(!says || !mended.is_empty(), "{text}: {why}");
+            for mended in mended {
+                assert!(why.contains(change(text, mended)), "{mended}: {why}");
+            }
+        };
+        let refused: &[(&str, &str, &str, &[&str])] = &[
             (
                 "details",
                 "off_high = quotes.last / high_52",
                 "off_high: high_52 is no column of details at 26: it has symbol, item, name, list_date, ladder, tradable, high_52w, market_cap, dividend_yield, beta",
+                &["off_high = quotes.last / high_52w"],
             ),
             (
                 "calc",
                 "x = close",
                 "x: close is no column of calc at 5: it has none",
+                &[],
             ),
             (
                 "details",
                 "x = name",
                 "x: details.name is a text at 5: a sum works on numbers",
+                &[],
             ),
             (
                 "details",
                 "x = list_date",
                 "x: details.list_date is a date at 5: a sum works on numbers",
+                &[],
             ),
             (
                 "details",
                 "x = ladder",
                 "x: details.ladder is a list at 5: a sum works on numbers",
+                &[],
             ),
             (
                 "details",
                 "item = 1",
                 "item is no name at 1: it tells rows apart, so name the sum another word",
+                &[],
             ),
             (
                 "details",
                 "ts_utc = 1",
                 "ts_utc is no name at 1: it tells rows apart, so name the sum another word",
+                &[],
             ),
             (
                 "details",
                 "x = tradable",
                 "x: tradable is a test at 5: a sum is a number, as if(tradable, 1, 0)",
+                &["x = if(tradable, 1, 0)"],
             ),
             (
                 "details",
                 "x = tradable + 1",
                 "x: tradable is a test at 5: + takes a number, as if(tradable, 1, 0)",
+                &["x = if(tradable, 1, 0) + 1"],
             ),
             (
                 "details",
                 "x = if(beta, 1, 0)",
                 "x: beta is a number at 8: if takes a test, as beta > 0",
+                &["x = if(beta > 0, 1, 0)"],
+            ),
+            (
+                "details",
+                "x = if(dividend_yield, 1, 0)",
+                "x: dividend_yield is a number at 8: if takes a test, as dividend_yield > 0%",
+                &["x = if(dividend_yield > 0%, 1, 0)"],
             ),
             (
                 "details",
                 "x = nope.last",
                 "x: nope is no data product at 5: a dotted word is a product's column, as quotes.last",
+                &["x = quotes.last"],
             ),
             (
                 "details",
-                "x = beta-taji-gex.levels.net",
-                "x: beta-taji-gex.levels is no data product at 5: a minus has a space on each side",
+                "x = market_cap-taji-gex.levels.net",
+                "x: market_cap-taji-gex.levels is no data product at 5: a minus has a space on each side",
+                &["x = market_cap - taji-gex.levels.net"],
             ),
             // Units.
             (
                 "details",
                 "x = dividend_yield + 1",
                 "x: details.dividend_yield counts percent and 1 is a plain number at 22: write 1% or ratio(1)",
+                &["x = dividend_yield + 1%", "x = dividend_yield + ratio(1)"],
             ),
             (
                 "details",
                 "x = if(1 < dividend_yield, 1, 0)",
                 "x: details.dividend_yield counts percent and 1 is a plain number at 8: write 1% or ratio(1)",
+                &[
+                    "x = if(1% < dividend_yield, 1, 0)",
+                    "x = if(ratio(1) < dividend_yield, 1, 0)",
+                ],
             ),
             (
                 "details",
                 "x = 5% + number(beta)",
                 "x: 5% counts percent and number(beta) is a plain number at 10: write percent(number(beta)) or ratio(number(beta))",
+                &[
+                    "x = 5% + percent(number(beta))",
+                    "x = 5% + ratio(number(beta))",
+                ],
             ),
             (
                 "details",
                 "x = high_52w + market_cap",
                 "x: details.high_52w counts price and details.market_cap counts usd at 14: + takes one unit",
+                &[],
             ),
             (
                 "details",
                 "x = price(5) + 2 * contracts(10)",
                 "x: price(5) counts price and 2 * contracts(10) counts contracts at 14: + takes one unit",
+                &[],
             ),
             (
                 "details",
                 "x = high_52w - 1%",
-                "x: details.high_52w counts price and 1% counts percent at 14: write high_52w * (1 - 1%)",
+                "x: details.high_52w counts price and 1% counts percent at 14: write high_52w * (ratio(1) - 1%)",
+                &["x = high_52w * (ratio(1) - 1%)"],
             ),
             (
                 "details",
                 "x = (high_52w - price(1)) - (high_52w - price(2)) + dividend_yield / 2",
-                "x: (high_52w - price(1)) - (high_52w - price(2)) counts price and dividend_yield / 2 counts percent at 51: write ((high_52w - price(1)) - (high_52w - price(2))) * (1 + (dividend_yield / 2))",
+                "x: (high_52w - price(1)) - (high_52w - price(2)) counts price and dividend_yield / 2 counts percent at 51: write ((high_52w - price(1)) - (high_52w - price(2))) * (ratio(1) + (dividend_yield / 2))",
+                &[
+                    "x = ((high_52w - price(1)) - (high_52w - price(2))) * (ratio(1) + (dividend_yield / 2))",
+                ],
             ),
             (
                 "details",
                 "x = 5% + high_52w",
-                "x: 5% counts percent and details.high_52w counts price at 8: write high_52w * (1 + 5%)",
+                "x: 5% counts percent and details.high_52w counts price at 8: write high_52w * (ratio(1) + 5%)",
+                &["x = high_52w * (ratio(1) + 5%)"],
             ),
             (
                 "details",
                 "x = 5% - high_52w",
                 "x: 5% counts percent and details.high_52w counts price at 8: - takes one unit",
+                &[],
             ),
             (
                 "details",
                 "x = high_52w < 1%",
                 "x: details.high_52w counts price and 1% counts percent at 14: < takes one unit",
+                &[],
             ),
             (
                 "details",
                 "x = min(high_52w, market_cap)",
                 "x: details.high_52w counts price and details.market_cap counts usd at 5: min takes one unit",
+                &[],
             ),
             (
                 "statistics",
                 "x = price + ratio(1)",
                 "x: statistics.price states no unit at 5: say what it counts, as ratio(price)",
+                &["x = ratio(price) + ratio(1)"],
             ),
             (
                 "bars",
                 "x = close - close * close",
                 "x: close * close states no unit at 13: say what it counts, as price(close * close)",
+                &["x = close - price(close * close)"],
             ),
             (
                 "details",
                 "x = ln(high_52w)",
                 "x: details.high_52w counts price at 8: ln takes a plain number or a ratio, as number(high_52w)",
+                &["x = ln(number(high_52w))"],
             ),
             (
                 "details",
                 "x = 2 ^ 5%",
                 "x: 5% counts percent at 9: ^ takes a plain number or a ratio, as number(5%)",
+                &["x = 2 ^ number(5%)"],
             ),
             (
                 "statistics",
                 "x = sqrt(price)",
                 "x: statistics.price states no unit at 10: say what it counts, as ratio(price)",
+                &["x = sqrt(ratio(price))"],
             ),
             (
                 "details",
                 "x = usd(high_52w)",
                 "x: details.high_52w counts price at 9: number(high_52w) drops its unit",
+                &["x = usd(number(high_52w))"],
+            ),
+            // A percent is its hundredth once.
+            (
+                "details",
+                "x = dividend_yield / 100",
+                "x: the percent in dividend_yield already counts as its hundredth at 20: drop / 100",
+                &["x = dividend_yield"],
+            ),
+            (
+                "details",
+                "x = quotes.last * quotes.change_pct / 100",
+                "x: the percent in quotes.last * quotes.change_pct already counts as its hundredth at 37: drop / 100",
+                &["x = quotes.last * quotes.change_pct"],
+            ),
+            (
+                "details",
+                "x = high_52w * (ratio(1) + dividend_yield / 100)",
+                "x: the percent in dividend_yield already counts as its hundredth at 43: drop / 100",
+                &["x = high_52w * (ratio(1) + dividend_yield)"],
+            ),
+            (
+                "details",
+                "x = dividend_yield * dividend_yield / 100",
+                "x: the percent in dividend_yield * dividend_yield already counts as its hundredth at 37: drop / 100",
+                &["x = dividend_yield * dividend_yield"],
+            ),
+            (
+                "details",
+                "x = usd(50000) * 1% / 100",
+                "x: the percent in usd(50000) * 1% already counts as its hundredth at 21: drop / 100",
+                &["x = usd(50000) * 1%"],
+            ),
+            (
+                "bars",
+                "part = close * quotes.change_pct; x = -sum(part) / 100",
+                "x: the percent in -sum(part) already counts as its hundredth at 50: drop / 100",
+                &["part = close * quotes.change_pct; x = -sum(part)"],
+            ),
+            (
+                "bars",
+                "day = (close / prev(close) - 1) * 100; x = last(day) - quotes.change_pct",
+                "x: last(day) is a ratio times 100 and quotes.change_pct counts percent at 44: write percent(last(day)) or drop * 100",
+                &[
+                    "day = (close / prev(close) - 1) * 100; x = percent(last(day)) - quotes.change_pct",
+                    "day = (close / prev(close) - 1); x = last(day) - quotes.change_pct",
+                ],
+            ),
+            (
+                "bars",
+                "x = if(quotes.change_pct < -abs((close - low) * 100 / low), 1, 0)",
+                "x: -abs((close - low) * 100 / low) is a ratio times 100 and quotes.change_pct counts percent at 28: write percent(-abs((close - low) * 100 / low)) or drop * 100",
+                &[
+                    "x = if(quotes.change_pct < percent(-abs((close - low) * 100 / low)), 1, 0)",
+                    "x = if(quotes.change_pct < -abs((close - low) / low), 1, 0)",
+                ],
+            ),
+            (
+                "details",
+                "x = max(5%, 100 * beta)",
+                "x: 100 * beta is a ratio times 100 and 5% counts percent at 13: write percent(100 * beta) or drop * 100",
+                &["x = max(5%, percent(100 * beta))"],
+            ),
+            (
+                "details",
+                "x = dividend_yield - bars[symbols=equity:SPY&calc=r = close / first(close) * 100].r",
+                "x: bars.r is a ratio times 100 and details.dividend_yield counts percent at 55: write percent(close / first(close) * 100) or drop * 100",
+                &[
+                    "x = dividend_yield - bars[symbols=equity:SPY&calc=r = percent(close / first(close) * 100)].r",
+                    "x = dividend_yield - bars[symbols=equity:SPY&calc=r = close / first(close)].r",
+                ],
             ),
             // Rows.
             (
                 "details",
                 "x = first(beta)",
                 "x: first needs rows in time order at 5: details has none",
+                &[],
             ),
             (
                 "quotes",
                 "x = prev(last)",
                 "x: prev needs rows in time order at 5: quotes has none",
+                &[],
             ),
             (
                 "calc",
                 "x = quotes.last",
                 "x: quotes is read by a row's symbol and calc rows name none at 5: read one symbol's, as quotes[symbols=equity:SPY]",
+                &["x = quotes[symbols=equity:SPY].last"],
             ),
             (
                 "bars",
                 "x = avg(close / bars[symbols=equity:SPY].close)",
                 "x: bars[symbols=equity:SPY].close is not alone in avg at 17: avg goes over that read's rows by its column alone, a sum in its brackets worked out there; for its latest row, name it in a sum of its own first",
+                &[],
             ),
             // The text.
-            ("details", "", "the text ends at 1: a sum is name = formula"),
+            (
+                "details",
+                "",
+                "the text ends at 1: a sum is name = formula",
+                &[],
+            ),
             (
                 "details",
                 "x",
                 "the text ends at 2: a sum is name = formula",
+                &[],
             ),
             (
                 "details",
                 "X = 1",
                 "X is no name at 1: a name is lowercase letters, digits and _, no digit first",
+                &[],
             ),
             (
                 "details",
                 "1x = 1",
                 "1x is no name at 1: a name is lowercase letters, digits and _, no digit first",
+                &[],
             ),
             (
                 "details",
                 "not = 1",
                 "not is no name at 1: it joins tests, so name the sum another word",
+                &[],
             ),
             (
                 "details",
                 "x = 1; x = 2",
                 "x is named twice at 8: a sum has one formula",
+                &[],
             ),
             (
                 "details",
                 "x = ",
                 "x: the text ends at 5: a number, a column, a name or a function stands here",
+                &[],
             ),
             (
                 "details",
                 "é = 1",
                 "unexpected `é` at 1: a sum is name = formula",
+                &[],
             ),
             (
                 "details",
                 "x = 1 × 2",
                 "unexpected `×` at 7: a sum ends at ; and a test for equal is ==",
+                &[],
             ),
             (
                 "details",
                 "x = 2x",
                 "x: 2x is no number at 5: write it as 1, 0.5 or 1e6",
+                &["x = 1", "x = 0.5", "x = 1e6"],
             ),
             (
                 "details",
                 "x = 1e999",
                 "x: 1e999 is no number at 5: write it as 1, 0.5 or 1e6",
+                &["x = 1", "x = 0.5", "x = 1e6"],
             ),
             (
                 "details",
                 "x = 1 < 2 < 3",
                 "x: a second < at 11: join two tests with and",
+                &[],
             ),
             (
                 "details",
                 "x = (1",
                 "x: the text ends at 7: a ( is closed by )",
+                &[],
             ),
             (
                 "details",
                 "x = round(1)",
                 "x: unexpected `)` at 12: it is round(x, digits)",
+                &[],
             ),
             (
                 "details",
                 "x = round(1, 11)",
                 "x: a whole number stands here at 14: 0 to 10, written out",
+                &[],
             ),
             (
                 "bars",
                 "x = prev(close, 0)",
                 "x: a whole number stands here at 17: 1 to 10000, written out",
+                &[],
             ),
             (
                 "details",
                 "x = median(beta)",
                 "x: median is no function at 5: there are abs, sqrt, ln, exp, floor, ceil, round, min, max, if, sum, avg, stdev, highest, lowest, first, last, count, prev, price, usd, shares, contracts, ratio, percent, number",
+                &[],
             ),
             (
                 "details",
                 "x = quotes[symbols=equity:SPY",
                 "x: a [ is open at 11: it is closed by ]",
+                &[],
             ),
             (
                 "details",
                 "x = quotes[symbols].last",
                 "x: `symbols` is no word of a read at 12: it is word=value, joined by &",
+                &[],
             ),
             (
                 "details",
-                "x = quotes[symbols=equity:SPY]",
-                "x: the text ends at 31: a column follows the brackets, as ].close",
+                "x = bars[symbols=equity:SPY]",
+                "x: the text ends at 29: a column follows the brackets, as ].close",
+                &["x = bars[symbols=equity:SPY].close"],
             ),
             (
                 "details",
                 "é_ = bars[symbols=equity:SPY&calc=r = clos].r",
                 "unexpected `é` at 1: a sum is name = formula",
+                &[],
             ),
             (
                 "details",
                 "x = bars[symbols=equity:SPY&calc=r = clos].r",
                 "x: r: clos is no column of bars at 38: it has symbol, start_dt, high, low, close, volume",
+                &["x = bars[symbols=equity:SPY&calc=r = close].r"],
             ),
             (
                 "bars",
                 "x = close + bars[symbols=equity:SPY&calc=r = 2 * 3].r",
                 "x: bars.r states no unit at 13: say what it counts, as price(bars[symbols=equity:SPY&calc=r = 2 * 3].r)",
+                &["x = close + price(bars[symbols=equity:SPY&calc=r = 2 * 3].r)"],
             ),
             // A field states one unit, so what is read back off it has said which.
             (
                 "details",
                 "x = avg(fundamentals[symbols=equity:NVDA&calc=r = value * 2].r)",
                 "x: fundamentals.r counts what its row says at 5: state one unit in its brackets, as usd(value)",
+                &["x = avg(fundamentals[symbols=equity:NVDA&calc=r = usd(value) * 2].r)"],
             ),
-        ] {
-            let symbols = if product == "calc" { "" } else { "equity:NVDA" };
+        ];
+        for (product, text, why, mended) in refused {
+            let symbols = if *product == "calc" {
+                ""
+            } else {
+                "equity:NVDA"
+            };
             assert_eq!(
                 unread(product, symbols, text),
                 Err(format!("calc: {why}")),
                 "{text}"
             );
+            mends(text, why, mended);
+            for mended in *mended {
+                assert_eq!(unread(product, symbols, mended), Ok(()), "{mended}");
+            }
         }
         assert_eq!(
             unread("details", "equity:NVDA,equity:AMD", "x = taji-gex.levels.net"),
@@ -3201,13 +3482,14 @@ mod tests {
         assert!(on_rows(twice, "bars", both, "x = close * 2").is_ok());
         let paged =
             "bars was cut to a page at 5: a figure of its rows needs them all: narrow from and to";
-        for (kernel, product, symbols, text, why) in [
+        for (kernel, product, symbols, text, why, mended) in [
             (
                 whole,
                 "fundamentals",
                 "equity:NVDA",
                 "x = value + ratio(1)",
                 "fundamentals.value counts usd and ratio(1) counts ratio at 11: + takes one unit",
+                None,
             ),
             (
                 whole,
@@ -3215,6 +3497,7 @@ mod tests {
                 "equity:TM",
                 "x = value + usd(1)",
                 "fundamentals.value counts jpy and usd(1) counts usd at 11: + takes one unit",
+                None,
             ),
             (
                 whole,
@@ -3222,6 +3505,7 @@ mod tests {
                 "equity:NVDA",
                 "x = sum(value)",
                 "fundamentals.value counts usd and ratio in one symbol's rows at 5: sum takes one unit",
+                None,
             ),
             (
                 whole,
@@ -3229,6 +3513,7 @@ mod tests {
                 "equity:TM",
                 "x = price(value)",
                 "fundamentals.value counts jpy at 11: number(value) drops its unit",
+                Some("x = price(number(value))"),
             ),
             (
                 whole,
@@ -3236,6 +3521,7 @@ mod tests {
                 "equity:NVDA",
                 "x = fundamentals.value",
                 "fundamentals has 2 rows of equity:NVDA at 5: no time tells which comes last",
+                None,
             ),
             (
                 whole,
@@ -3243,16 +3529,18 @@ mod tests {
                 "equity:NVDA",
                 "x = last(size)",
                 "taji.ladder has 2 rows of equity:NVDA at 5: no time tells which comes last",
+                None,
             ),
-            (cut, "bars", "equity:NVDA", "x = avg(close)", paged),
-            (cut, "bars", "equity:NVDA", "x = prev(close)", paged),
-            (cut, "bars", "equity:NVDA", "x = count(close)", paged),
+            (cut, "bars", "equity:NVDA", "x = avg(close)", paged, None),
+            (cut, "bars", "equity:NVDA", "x = prev(close)", paged, None),
+            (cut, "bars", "equity:NVDA", "x = count(close)", paged, None),
             (
                 cut,
                 "details",
                 "equity:NVDA",
                 "x = bars[symbols=equity:NVDA].close",
                 paged,
+                None,
             ),
             (
                 twice,
@@ -3260,10 +3548,18 @@ mod tests {
                 both,
                 "x = sum(close)",
                 "ESZ26 is equity:ESZ26 and future:ESZ26 in one read at 5: read them apart",
+                None,
             ),
         ] {
             let refused = on_rows(kernel, product, symbols, text).unwrap_err();
             assert_eq!(refused, format!("calc: x: {why}"), "{text}");
+            mends(text, why, mended.as_slice());
+            if let Some(mended) = mended {
+                assert!(
+                    on_rows(kernel, product, symbols, mended).is_ok(),
+                    "{mended}"
+                );
+            }
         }
 
         // The items a read names, where its rows tell them apart.

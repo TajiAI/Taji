@@ -10,14 +10,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use arrow::array::{Array, AsArray, RecordBatch, RecordBatchOptions};
-use arrow::datatypes::{Int32Type, Schema, SchemaRef};
+use arrow::datatypes::{DataType, Int64Type, Schema, SchemaRef};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 use taji_brokerage::{DataProduct, InstrumentClass, ReadError, Subject, parse_item, parse_symbols};
 
 use super::data::{
-    ARROW, DELAY_S, Words, asked_product, bad_ask, needs, not_a_product, read_refusal,
-    with_metadata,
+    ARROW, DATED, DELAY_S, Words, asked_product, bad_ask, fetch_instant, needs, not_a_product,
+    read_refusal, with_metadata,
 };
 use super::{Code, DataOrigin, Reply, Served};
 use crate::calc::{self, Calc, Read, Rows};
@@ -62,8 +62,14 @@ impl Asked {
     /// `GET /get/<word>?<query>`.
     ///
     /// # Errors
-    /// 400: a `calc` twice, or one off the language.
+    /// 400: a `calc` twice, one off the language, or an `at` that is no instant.
     pub(super) fn of(word: &str, query: &str) -> Result<Self, Reply> {
+        Self::as_of(None, word, query)
+    }
+
+    /// [`Self::of`] under a read as of `at`: at that instant where it names none,
+    /// or names that one's day, which two products may start hours apart.
+    fn as_of(at: Option<i64>, word: &str, query: &str) -> Result<Self, Reply> {
         let words = Words::new(query);
         let (calcs, words): (Vec<_>, Vec<_>) = (words.pairs())
             .map(|(word, value)| (word.to_owned(), value.to_owned()))
@@ -74,20 +80,24 @@ impl Asked {
             return Err(bad_ask("calc is there twice: join its sums with ;"));
         }
         let sums = (text.map(|text| Calc::parse(&text)).transpose()).map_err(bad_ask)?;
-        Ok(Self {
+        let asked = Self {
             read: Read {
                 product: word.to_owned(),
                 words: Some(words),
             },
             sums,
-        })
+        };
+        let own = asked.at()?;
+        let same_day = asked.word("at").is_some_and(|day| {
+            let starts = [true, false].map(|utc| fetch_instant("at", &json!(day), utc));
+            starts.into_iter().flatten().any(|start| start == at)
+        });
+        Ok(asked.held_to(own.filter(|_| !same_day).or(at)))
     }
 
-    /// As of `at` where it names no instant of its own.
+    /// As of `at`, in seconds.
     fn held_to(mut self, at: Option<i64>) -> Self {
-        if let Some(at) = at
-            && self.word("at").is_none()
-        {
+        if let Some(at) = at {
             let words = self.read.words.get_or_insert_default();
             words.retain(|(word, _)| word != "at");
             words.push(("at".to_owned(), at.to_string()));
@@ -125,9 +135,13 @@ impl Asked {
         query_of(self.words())
     }
 
-    /// Its instant, as the read reads it.
+    /// Its instant, a day read as its own product's words read one.
     fn at(&self) -> Result<Option<i64>, Reply> {
-        Words::new(&self.query()).seconds("at")
+        let dated = asked_product(self.product()).is_some_and(|of| DATED.contains(&of));
+        match self.word("at").filter(|_| dated) {
+            Some(day) => fetch_instant("at", &json!(day), true),
+            None => Words::new(&self.query()).seconds("at"),
+        }
     }
 
     /// The items its `symbols` name; none where they do not parse, which the
@@ -162,8 +176,8 @@ impl Asked {
         (self.sums.iter().flat_map(Calc::reads))
             .map(|read| {
                 let words = read.words.as_deref();
-                let bracketed = words.map(|words| Self::of(&read.product, &query_of(words)));
-                Ok((read, bracketed.transpose()?.map(|asked| asked.held_to(at))))
+                let under = |words| Self::as_of(at, &read.product, &query_of(words));
+                Ok((read, words.map(under).transpose()?))
             })
             .collect()
     }
@@ -423,7 +437,9 @@ impl Made {
         let column = |name: &str| self.batch.column_by_name(name);
         let delayed = column("delayed").and_then(|c| c.as_boolean_opt());
         if let (Some(delayed), Ok(names)) = (delayed, calc::named(self.rows())) {
-            let by = column(DELAY_S).and_then(|c| c.as_primitive_opt::<Int32Type>());
+            // One product serves it in 32 bits, another in 64.
+            let by = column(DELAY_S).and_then(|c| arrow::compute::cast(c, &DataType::Int64).ok());
+            let by = by.as_ref().map(|c| c.as_primitive::<Int64Type>());
             let late = (names.into_iter().zip(delayed).enumerate())
                 .filter(|(_, (_, delayed))| *delayed == Some(true))
                 .filter_map(|(row, (name, _))| {
@@ -540,7 +556,10 @@ impl Reading<'_> {
         });
         let mut own = own?;
         let bracketed = bracketed.into_iter().collect::<Result<Vec<_>, _>>()?;
-        let items = if bracketed.iter().any(Option::is_none) {
+        let by_symbol = |((read, _), made): (&(&Read, _), &Option<Made>)| {
+            (made.as_ref()).is_none_or(|made| read.by_symbol(&made.batch.schema()))
+        };
+        let items = if others.iter().zip(&bracketed).any(by_symbol) {
             own.named(asked)?
         } else {
             Vec::new()
@@ -696,11 +715,11 @@ fn worked(calc: &Calc, asked: &Asked, own: &Made, others: &[Made]) -> Result<Rec
 
 #[cfg(test)]
 mod tests {
-    use arrow::datatypes::{DataType, Float64Type};
+    use arrow::datatypes::Float64Type;
     use rust_decimal::Decimal;
     use taji_brokerage::chain::ChainRow;
     use taji_brokerage::read::ChainMeta;
-    use taji_brokerage::reference::{constituents, details};
+    use taji_brokerage::reference::{Stat, constituents, details, statistics};
     use taji_brokerage::{
         Answer, Get, Miss, Missing, Part, Policy, ProviderId, Rows as Held, Source,
     };
@@ -854,6 +873,22 @@ mod tests {
                         let rows = taji_brokerage::read::quotes_batch(&[row]);
                         let rows = taji_brokerage::read::with_delay(rows, Some(900));
                         (rows, taji_alpaca::provider())
+                    }
+                    DataProduct::Statistics => {
+                        let row = statistics::Row {
+                            symbol,
+                            ts_event: at * 1_000_000_000,
+                            ts_init: at * 1_000_000_000,
+                            stat: Some(Stat::ImpliedMove),
+                            price: Some(d(0.02)),
+                            delayed: Some(self.poor && nvda),
+                            delay_s: Some(900),
+                            ..statistics::Row::default()
+                        };
+                        (
+                            statistics::to_batch(&[row]).unwrap(),
+                            taji_yahoo::provider(),
+                        )
                     }
                     // A written plugin's.
                     DataProduct::Registered(_) => {
@@ -1043,6 +1078,58 @@ mod tests {
                 )][..],
                 json!(["equity:NVDA", "equity:AMD"]),
             ),
+            // Members find their own in a bracket too, no product named bare.
+            (
+                "/get/constituents?symbols=index:$SPX&calc=mean = avg(bars[symbols=equity:NVDA,equity:AMD&timeframe=D&limit=60].close); n = count(bars[symbols=equity:NVDA,equity:AMD&timeframe=D&limit=60].close)",
+                &[
+                    "bars?limit=60&symbols=equity:NVDA,equity:AMD&timeframe=D",
+                    "constituents?symbols=index:$SPX",
+                ][..],
+                &[
+                    (
+                        "mean",
+                        "avg(bars[symbols=equity:NVDA,equity:AMD&timeframe=D&limit=60].close)",
+                        &[Some(410.0), Some(410.0)][..],
+                        "price",
+                    ),
+                    (
+                        "n",
+                        "count(bars[symbols=equity:NVDA,equity:AMD&timeframe=D&limit=60].close)",
+                        &[Some(3.0), Some(3.0)][..],
+                        "count",
+                    ),
+                ][..],
+                json!(["equity:NVDA", "equity:AMD"]),
+            ),
+            (
+                "/get/constituents?symbols=index:$SPX&calc=part = quotes[symbols=equity:NVDA,equity:AMD].last * weight",
+                &[
+                    "constituents?symbols=index:$SPX",
+                    "quotes?symbols=equity:NVDA,equity:AMD",
+                ][..],
+                &[(
+                    "part",
+                    "quotes[symbols=equity:NVDA,equity:AMD].last * weight",
+                    &[Some(9.0), Some(6.0)][..],
+                    "price",
+                )][..],
+                json!(["equity:NVDA", "equity:AMD"]),
+            ),
+            // One index bracketed answers every row, whatever items its rows name.
+            (
+                "/get/calc?calc=x = sum(constituents[symbols=index:$SPX&calc=p = quotes.last * weight].p)",
+                &[
+                    "constituents?symbols=index:$SPX",
+                    "quotes?symbols=equity:NVDA,equity:AMD",
+                ][..],
+                &[(
+                    "x",
+                    "sum(constituents[symbols=index:$SPX&calc=p = quotes.last * weight].p)",
+                    &[Some(15.0)][..],
+                    "price",
+                )][..],
+                json!(["equity:NVDA", "equity:AMD"]),
+            ),
         ] {
             let batch = rows(&read_of(Sheet::default(), path));
             let schema = batch.schema();
@@ -1115,6 +1202,12 @@ mod tests {
                 "delay_s",
                 json!({"equity:NVDA": 900}),
                 "details?symbols=equity:NVDA&calc=x = quotes.last / high_52w",
+            ),
+            // Served in 64 bits.
+            (
+                "delay_s",
+                json!({"equity:NVDA": 900}),
+                "calc?calc=x = statistics[symbols=equity:NVDA&from=2027-01-01].price",
             ),
             (
                 "gaps",
@@ -1345,6 +1438,40 @@ mod tests {
         let (status, error, reason) = refusal(&later);
         assert_eq!((status, error.as_str()), (400, "lookahead"), "{reason}");
         assert_eq!(made, [""; 0], "nothing is read");
+
+        // A day is one instant on both sides: the asking product's, where both name
+        // it, else its own product's.
+        for (word, query, made) in [
+            (
+                "bars",
+                "symbols=equity:SPY&timeframe=D&at=2026-12-22&calc=x = close / details[symbols=equity:SPY&at=2026-12-22].high_52w",
+                ["1797897600", "1797897600"],
+            ),
+            (
+                "details",
+                "symbols=equity:SPY&at=2026-12-22&calc=x = high_52w / bars[symbols=equity:SPY&timeframe=D&at=2026-12-22].close",
+                ["1797915600", "1797915600"],
+            ),
+            (
+                "index_daily",
+                "symbols=index:$SPX&from=2026-12-01&at=2026-12-20&calc=x = quotes.last",
+                ["1797724800", "1797724800"],
+            ),
+            (
+                "details",
+                "symbols=equity:SPY&at=2026-12-22&calc=x = count(index_daily[symbols=index:$SPX&from=2026-12-01&at=2026-12-20].ts_utc)",
+                ["1797915600", "1797724800"],
+            ),
+        ] {
+            let query = written(query);
+            let asked = Asked::of(word, &query).expect("a sum");
+            let refused = asked.judged(None).err();
+            let refused = refused.map(|refused| refusal(&refused));
+            assert_eq!(refused, None, "{word}?{query}");
+            let reads = asked.each().expect("its reads");
+            let instants = reads.iter().map(|read| read.word("at").unwrap());
+            assert_eq!(instants.collect::<Vec<_>>(), made, "{word}?{query}");
+        }
 
         // Every snapshot held of that day's chain is served; a contract counts
         // once, as it last stood.
