@@ -1,7 +1,7 @@
 /* The acts awaiting approval (Approvals.tsx), each an ApprovalCard (approval-card.css), in a column with two places: at
    the canvas's top centre with the toast stack (notices.css), under the legend's row (the top padding), its height the
    card's less that; or docked in the drawn conversation's `.cp-gates` (agent.css) under its head, at its width, its
-   height what the transcript leaves. One card open, which shrinks and scrolls its middle; every other a one-line row,
+   height what the transcript leaves. One card open, which shrinks and scrolls its middle; every other a two-line row,
    past three of them a `+<n> more` row. An arrival's words are said off screen. The phone's sheet (the deep link) draws
    the card alone */
 .apv{display:flex;flex-direction:column;gap:var(--sp-8);padding-top:var(--apv-top,var(--sp-32));anchor-name:--approvals;
@@ -13,19 +13,27 @@
 .apv-head{padding:0 var(--sp-4);font-size:var(--fs-dense);color:var(--ink-2);text-shadow:var(--halo)}
 @container win (max-width:532px){.apv>.apv-head{text-align:center}.cp-gates>.apv>.apv-head{text-align:start}}
 .apv-who{display:inline-flex;min-width:0}
+.apv-who>.hand{overflow:hidden;white-space:nowrap}
+.apv-name{overflow:hidden;text-overflow:ellipsis}
 .apv-folded.float{display:flex;pointer-events:auto}
-.apv-fold{display:flex;flex:1;align-items:center;gap:var(--sp-8);height:32px;min-width:0;padding:0 var(--sp-12);border:0;
+.apv-fold{display:grid;flex:1;gap:var(--sp-4);min-width:0;padding:var(--sp-8) var(--sp-12);border:0;
   background:none;font:inherit;font-size:var(--fs-ui);color:var(--ink-2);text-align:start;cursor:pointer}
-.apv-fold:hover .apv-fold-said{color:var(--ink)}
-.apv-fold-verb{flex:none;font-weight:600;color:var(--ink)}
-.apv-fold-said{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.apv-more{justify-content:center}
+.apv-fold-by{display:flex;align-items:center;gap:var(--sp-8);min-width:0}
+.apv-fold-left{flex:none;margin-left:auto;font-size:var(--fs-dense)}
+.apv-fold-said{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink)}
+.apv-more{text-align:center}
+.apv-more:hover{color:var(--ink)}
 .apv-lines{display:flex;flex-direction:column}
+.apv-lines:empty{display:none}
+.apv-now{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--sp-6);color:var(--ink)}
+.apv-now[data-off]{color:var(--ink-2)}
 .apv-line{display:flex;gap:var(--sp-8)}
 .apv-line>:first-child{flex:none;color:var(--ink-2)}
 .apv-says{margin:var(--sp-4) 0 0;overflow-wrap:anywhere}
 .apv-arrived{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.apv-pane{font-size:var(--fs-dense);color:var(--ink-2);opacity:.8}
+.apv-pane{flex:none;font-size:var(--fs-dense);color:var(--ink-2);opacity:.8}
 .apv-gone{display:grid;gap:var(--sp-16);padding:var(--sp-4) var(--sp-16) max(var(--sp-12),env(safe-area-inset-bottom))}
 .apv-gone .glass-ui-button__label{min-height:50px}
-@media (pointer:coarse){.apv-fold{height:44px}}
+@media (pointer:coarse){.apv-fold{min-height:44px}}
+/* no hover to show the tip: the sentence wraps, so no figure is cut */
+@media (hover:none){.apv-fold-said{white-space:normal}}
