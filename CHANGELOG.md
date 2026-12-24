@@ -2,6 +2,35 @@
 
 Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. From 0.5.1, each release is a signed tag, and its GitHub release carries the same text; the versions before it predate this repository and have no public tag. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
 
+## [0.5.4] - 2026-12-24
+
+Order fixes. Update before you trade real money: when a venue's answer to an order was lost (a timeout, a dropped connection), 0.5.3 called the order refused though it may have been working. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
+
+### Changed
+
+- An outcome for an order whose answer never came is of kind `refused` and titled `… order unconfirmed on …`; it was `rejected`, though the order may be working. No schema change.
+- Plugin contract 0.4.0, additive: `HelloAnswer.replay` is `true` where `taji plugin check` plays a plugin's feeds from fixtures, and the kits read it as `replay`: such a run waits for a batch, never for a clock.
+
+### Fixed
+
+- A bracket whose entry's answer is lost keeps its stop and target while Taji looks for the entry; 0.5.3 dropped both and left the ticket ready to send again. Where Taji can't tell whether the venue has it, a notice says so, names the exits that are off, and asks you to check the venue's orders before sending again.
+- Dragging a stop or target of an armed plan with more than one pair never drops another pair: where Taji held a pair, dragging one target past another, or any leg of a pair the venue had refused, took its stop and target off the plan, which still read armed.
+- `taji plugin check` on the order-flow plugin gives the same rows on a slow machine; it could fail there on rows the plugin had stopped waiting for.
+- An IBKR contract quoted in cents (corn) reads its multiplier, ticks and strikes in cents too; a point was worth 100 times too much, and an option at the listed strike was refused.
+- The window waits for a first start that takes over a minute, up to five; it said "Taji did not open".
+- A sign-in has 15 minutes and an agent's install 30.
+- A pane that never answers offers Restart.
+
+### Known limits
+
+- [0.5.1's known limits](https://github.com/TajiAI/Taji/releases/tag/v0.5.1) still hold.
+- At Schwab, Robinhood and TradeStation an entry whose answer is lost cannot be found by reference, since the venue's list carries none of Taji's: check the venue before sending again.
+- Where a venue never answers for an exit, check that account's orders there. Until you do, arming the plan again can send a second exit over the same shares, closing the position from Taji can be refused, and a moved stop can read Working with nothing resting.
+- Quitting or crashing while a bracket's entry is on its way can bring its ticket back at the next start, ready to send: check the venue first. One while an order is being moved can leave the moved order working with no plan over it.
+- A bracket that replaces a resting entry cancels that entry first; where the bracket is then refused, neither is left working.
+- An IBKR option chain on a future that an earlier version stored shows no multiplier until it is read again.
+- A 4h bar built from 1h bars with an hour missing does not say so.
+
 ## [0.5.3] - 2026-12-23
 
 Fixes since 0.5.1; there was no 0.5.2. Update before you trade real money: 0.5.1 sends a plain buy to close a stock short at Schwab or TradeStation, and lets an agent cancel every order unasked while an exit is being repriced. The Linux app starts on Debian 13, and the downloads are smaller. The wire stays at 0.12.0 and the plugin contract at 0.4.0.

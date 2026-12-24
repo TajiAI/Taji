@@ -157,7 +157,7 @@ The journal is the book. Money events are an exhaustive set of rows (`EventKind`
 
 ## What happens when the venue answers, or does not?
 
-The actor replies on the venue's answer to its one request: `OrderAcked`, or the rejection, journaled. A refused place is never sent again. A submit that left and came back with neither, such as a timeout or a 5xx, reads `UNCONFIRMED` and is never placed again by Taji. The next refresh pass adopts it if the venue lists it; past 60 s with no venue row it ends `Rejected` on a venue whose listing carries every placed order (Alpaca, the sim), and `Unknown` on any other. Until then a new opening order on that instrument is refused, and a reduce-only close passes. A plan with an exit unanswered arms, moves and re-seats no other at the venue until a pass settles it (`doubled` in `engine/crates/taji-trading/src/model.rs`).
+The actor replies on the venue's answer to its one request: `OrderAcked`, or the rejection, journaled. A refused place is never sent again. A submit that left and came back with neither, such as a timeout or a 5xx, reads `UNCONFIRMED` and is never placed again by Taji. The next refresh pass adopts it if the venue lists it; past 60 s with no venue row it ends `Rejected` on a venue whose listing carries every placed order (Alpaca, the sim), and `Unknown` on any other. Until then a new opening order on that instrument is refused, and a reduce-only close passes.
 
 One cancel-and-place never places twice. Where a venue cannot replace an order in place, Taji cancels and places anew, and a cancel that lands with more filled than the place was sized from places nothing (`fallback_cancel` in `engine/crates/taji-trading/src/model.rs`).
 
