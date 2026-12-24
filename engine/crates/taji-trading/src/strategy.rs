@@ -844,13 +844,15 @@ mod tests {
         );
     }
 
-    /// A place names a decision journaled first that lists its intent.
+    /// A place names a decision journaled first that lists its intent, and is
+    /// refused naming any other. A root rebuilt on the same state reads the
+    /// decisions its journal holds, and takes the place there.
     #[tokio::test]
-    async fn a_place_without_a_decision_naming_it_is_refused() {
+    async fn a_place_names_a_journaled_decision_listing_it_which_a_rebuilt_root_still_finds() {
         let dir = tempfile::tempdir().unwrap();
-        let root = rows_root(dir.path(), vec![breakout()]).await;
+        let first = rows_root(dir.path(), vec![breakout()]).await;
         let row = armed();
-        let door = root.door(&row);
+        let door = first.door(&row);
         let (named, other) = (
             taji_types::ids::mint("intent"),
             taji_types::ids::mint("intent"),
@@ -858,39 +860,27 @@ mod tests {
         door.decide("buy", &[named], "buy", serde_json::json!({}))
             .await
             .expect("decided");
-        let unnamed = door.place("buy", other, amd(&root)).await;
+        let unnamed = door.place("buy", other, amd(&first)).await;
         assert_eq!(word(&unnamed), Some(DoorWord::Undecided), "{unnamed:?}");
-        let undecided = door.place("sell", named, amd(&root)).await;
+        let undecided = door.place("sell", named, amd(&first)).await;
         assert_eq!(word(&undecided), Some(DoorWord::Undecided), "{undecided:?}");
-        assert!(rows_naming(&root, other).await.is_empty());
-        assert_eq!(rows_naming(&root, named).await, ["SeatDecision"]);
-    }
-
-    /// A root rebuilt on the same state reads the decisions its journal holds.
-    #[tokio::test]
-    async fn a_place_after_a_root_rebuild_finds_its_journaled_decision() {
-        let dir = tempfile::tempdir().unwrap();
-        let row = armed();
-        let id = taji_types::ids::mint("intent");
-        let first = rows_root(dir.path(), vec![breakout()]).await;
-        (first
-            .door(&row)
-            .decide("buy", &[id], "buy", serde_json::json!({})))
-        .await
-        .expect("decided");
+        assert!(rows_naming(&first, other).await.is_empty());
+        assert_eq!(rows_naming(&first, named).await, ["SeatDecision"]);
         first.quiesce().await;
         drop(first);
+
         let root = rows_root(dir.path(), vec![breakout()]).await;
-        let placed = root.door(&row).place("buy", id, amd(&root)).await;
+        let placed = root.door(&row).place("buy", named, amd(&root)).await;
         assert!(
-            matches!(&placed, Ok(Placed { outcome: SubmitOutcome::Accepted { intent_id }, .. }) if *intent_id == id),
+            matches!(&placed, Ok(Placed { outcome: SubmitOutcome::Accepted { intent_id }, .. }) if *intent_id == named),
             "{placed:?}"
         );
     }
 
-    /// A kind or a class the row did not declare is refused, nothing sent.
+    /// A kind or a class the row did not declare is refused, nothing sent, and
+    /// a row armed without `reprice` reprices nothing.
     #[tokio::test]
-    async fn an_undeclared_order_kind_is_refused() {
+    async fn an_order_kind_a_class_or_a_reprice_the_row_did_not_declare_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let root = rows_root(dir.path(), vec![breakout()]).await;
         let futures = Armed {
@@ -916,6 +906,22 @@ mod tests {
         let class = root.door(&futures).place("buy", id, amd(&root)).await;
         assert_eq!(word(&class), Some(DoorWord::Undeclared), "{class:?}");
         assert_eq!(rows_naming(&root, id).await, ["SeatDecision"]);
+        let still = Armed {
+            orders: Declared {
+                reprice: false,
+                ..armed().orders
+            },
+            ..armed()
+        };
+        let id = rests(&root, &still).await;
+        let moved = (root.door(&still))
+            .reprice(id, None, Decimal::new(99, 0))
+            .await;
+        assert_eq!(word(&moved), Some(DoorWord::Undeclared), "{moved:?}");
+        assert!(
+            !(rows_naming(&root, id).await).contains(&"ReplaceRequested"),
+            "nothing asked"
+        );
     }
 
     /// What the door adds to a place: 1000 places its last check refuses, so
@@ -946,29 +952,6 @@ mod tests {
         took.sort_by(f64::total_cmp);
         let (p50, p99, max) = (took[500], took[990], took[999]);
         println!("door checks per place: p50 {p50:.3} ms, p99 {p99:.3} ms, max {max:.3} ms");
-    }
-
-    /// A row armed without `reprice` reprices nothing.
-    #[tokio::test]
-    async fn a_reprice_on_a_row_without_reprice_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = rows_root(dir.path(), vec![breakout()]).await;
-        let row = Armed {
-            orders: Declared {
-                reprice: false,
-                ..armed().orders
-            },
-            ..armed()
-        };
-        let id = rests(&root, &row).await;
-        let moved = (root.door(&row))
-            .reprice(id, None, Decimal::new(99, 0))
-            .await;
-        assert_eq!(word(&moved), Some(DoorWord::Undeclared), "{moved:?}");
-        assert!(
-            !(rows_naming(&root, id).await).contains(&"ReplaceRequested"),
-            "nothing asked"
-        );
     }
 
     /// A decision id sent again answers its first stamp and journals nothing;
