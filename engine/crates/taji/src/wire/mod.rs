@@ -4332,7 +4332,7 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
     // `/verb/` is its own target. The agent's order, parked or answered 2xx,
     // takes what it read before it.
     let asker = agents::Asker::of(&request);
-    let mut order = false;
+    let (mut places, mut cancels) = (false, false);
     if request.method == "POST" {
         let phone = matches!(door, Door::Remote { .. });
         let verb = request.path.strip_prefix("/verb/");
@@ -4354,7 +4354,10 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
             None => admission,
         };
         request.scope = scope;
-        order = scope == Scope::Agent && matches!(admission, Ok(Gate::Policy | Gate::Protective));
+        if scope == Scope::Agent {
+            places = matches!(admission, Ok(Gate::Policy));
+            cancels = matches!(admission, Ok(Gate::Protective));
+        }
         let refused = match admission {
             Err(refused) => Some(refused),
             Ok(gate) => expired(target, &request.body, clock())
@@ -4369,10 +4372,11 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
                     match held(gate, &request, target, answer, phone) {
                         Ok(Some(held)) => {
                             let read = || {
-                                if order {
-                                    sourced(&agents.take(&asker))
-                                } else {
-                                    Vec::new()
+                                // A cancel leaves them for the order it makes way for.
+                                match (places, cancels) {
+                                    (true, _) => sourced(&agents.take(&asker)),
+                                    (_, true) => sourced(&agents.peek(&asker)),
+                                    _ => Vec::new(),
                                 }
                             };
                             Some(park(
@@ -4594,7 +4598,7 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
         }
         None => reply,
     };
-    if order && (200..300).contains(&reply.status) {
+    if places && (200..300).contains(&reply.status) {
         agents.take(&asker);
     }
     if let Some((account, edit)) = staging

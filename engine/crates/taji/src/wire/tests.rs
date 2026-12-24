@@ -32162,8 +32162,8 @@ async fn an_agents_read_of_a_yours_figure_is_listed_on_its_next_order() {
 
 /// An agent's order takes what that agent read and nothing another did, whether it waits, its card
 /// listing them, or is sent at once; a stage lists the same and takes none. An agent is a chat by
-/// its session, whatever client its bridge names; an outside client by its name, on whichever
-/// connection; and all that name neither, as one.
+/// its session, whatever client its bridge names; an outside client by its own, so two of one
+/// name are two; and all that name neither, as one. A cancel takes none.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_agents_order_never_takes_anothers_reads() {
     let (_book, model) = sim_model().await;
@@ -32215,7 +32215,7 @@ async fn one_agents_order_never_takes_anothers_reads() {
             .map(|sourced| sourced["name"].as_str().expect("a name").to_owned())
             .collect::<Vec<_>>()
     };
-    let (zed, sent) = (client("s1", "zed"), client("s2", "sent at once"));
+    let (zed, cancels) = (client("s1", "zed"), client("s2", "cancels"));
     let rows = [
         ("a chat", chat("t1"), chat("t1")),
         (
@@ -32223,18 +32223,23 @@ async fn one_agents_order_never_takes_anothers_reads() {
             chat("t2") + &zed,
             chat("t2"),
         ),
-        ("an outside client", zed.clone(), client("s3", "zed")),
+        ("an outside client", zed.clone(), zed.clone()),
         (
-            "a client named as a chat's session",
-            client("s4", "c1"),
-            client("s4", "c1"),
+            "another window of it",
+            client("s3", "zed"),
+            client("s3", "zed"),
+        ),
+        (
+            "a client whose session is a chat's",
+            client("c1", "zed"),
+            client("c1", "zed"),
         ),
         ("what names neither", String::new(), String::new()),
     ];
     for (n, (_, reads, _)) in rows.iter().enumerate() {
         read(reads, &format!("read@{n}"));
     }
-    read(&sent, "sent@1");
+    read(&cancels, "kept@1");
 
     ask("POST", &verb("draft/stage"), &zed, STAGE);
     let staged = agents.proposed(ACCOUNT).origin;
@@ -32244,12 +32249,8 @@ async fn one_agents_order_never_takes_anothers_reads() {
         ["read@2"],
         "a stage lists what its agent read alone"
     );
-    ask("POST", &verb("orders/cancel_all"), &sent, "");
-    assert_eq!(
-        listed(&sent),
-        [""; 0],
-        "an order sent at once takes its own"
-    );
+    ask("POST", &verb("orders/cancel_all"), &cancels, "");
+    assert_eq!(listed(&cancels), ["kept@1"], "a cancel takes none");
     for (n, (who, _, orders)) in rows.iter().enumerate() {
         assert_eq!(
             listed(orders),

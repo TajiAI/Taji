@@ -131,7 +131,8 @@ pub struct Proposed {
 pub enum Asker {
     /// A panel chat's session, which its tag proves.
     Chat(String),
-    /// What an outside client calls itself, which nothing proves.
+    /// An outside client's session, one a bridge connection: two windows of one
+    /// client are two agents.
     Client(String),
     /// Every request that names neither.
     Unnamed,
@@ -142,7 +143,7 @@ impl Asker {
     pub fn of(request: &Request) -> Self {
         match (&request.by, &request.client) {
             (Some(chat), _) => Self::Chat(chat.session.clone()),
-            (None, Some(client)) => Self::Client(client.name.clone()),
+            (None, Some(client)) => Self::Client(client.session.clone()),
             (None, None) => Self::Unnamed,
         }
     }
@@ -177,8 +178,8 @@ pub struct Agents {
     writes: Arc<Budget>,
     /// What the budgets read as now.
     now: Arc<dyn Fn() -> tokio::time::Instant + Send + Sync>,
-    /// Each Desk custom and written plugin version an asker read since its
-    /// last order, oldest first, distinct for each.
+    /// Each Desk custom and written plugin version an asker read since the
+    /// last order it placed, oldest first, distinct for each.
     marks: Mutex<VecDeque<(Asker, Served)>>,
     /// Per account, what the agent that staged the draft there, and each that edited it since, had read by then, and the comparison it names.
     proposed: Mutex<HashMap<String, (Vec<Sourced>, CompareId)>>,
