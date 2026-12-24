@@ -750,9 +750,11 @@ mod tests {
     /// The fake chain's straddle at 101 on 2024-02-01, the first expiry after
     /// 2024-01-10, is 3.15 + 3.00 over a spot of 101.15: about 6.08%, Schwab's
     /// alone though Schwab serves no `statistics`, knowable at the snapshot,
-    /// pinned or not. Read before the snapshot, there is none: a named gap.
+    /// pinned or not. Read before the snapshot, or off one with no spot or one
+    /// side of the money's call unquoted, there is none: a gap naming why,
+    /// never a zero.
     #[test]
-    fn the_implied_move_is_the_straddle_over_the_spot_at_the_snapshot() {
+    fn the_implied_move_is_the_straddle_over_the_spot_at_the_snapshot_or_a_named_gap() {
         let chain = fake_chain(Some(d("101.15")), |_| {});
         for policy in [
             Policy::default(),
@@ -781,13 +783,31 @@ mod tests {
                 "the stated statistics' refusal alone: {why:?}"
             );
         }
-        let (row, why) = implied(&implied_at(&chain, SNAPSHOT - 60, &Policy::default()));
-        assert_eq!(row, None);
-        assert!(
-            why.iter()
-                .any(|w| w.contains("implied_move of equity:FAKE")),
-            "{why:?}"
-        );
+        let spotless = fake_chain(None, |_| {});
+        let one_sided = fake_chain(Some(d("101.15")), |row| {
+            if row.strike == Decimal::from(101) && row.right == OptionRight::Call {
+                row.bid = None;
+            }
+        });
+        for (case, chain, at, said) in [
+            (
+                "before the snapshot",
+                chain,
+                SNAPSHOT - 60,
+                "implied_move of equity:FAKE",
+            ),
+            ("spotless", spotless, SNAPSHOT + 60, "no spot"),
+            (
+                "one-sided",
+                one_sided,
+                SNAPSHOT + 60,
+                "no two-sided call and put quote at the 101 strike on 2024-02-01",
+            ),
+        ] {
+            let (row, why) = implied(&implied_at(&chain, at, &Policy::default()));
+            assert_eq!(row, None, "{case}");
+            assert!(why.iter().any(|w| w.contains(said)), "{case}: {why:?}");
+        }
     }
 
     /// A plane answering every read with [`fake_chain`] as `.0` serves it now off feed `.1`.
@@ -865,29 +885,6 @@ mod tests {
         assert_eq!(live, (Some("schwab".into()), None, None));
         let late = marks(Fed(taji_yahoo::provider(), Some("delayed")));
         assert_eq!(late, (Some("yahoo".into()), Some(true), Some(900)));
-    }
-
-    /// A snapshot with no spot, or with one side of the money's call unquoted,
-    /// is a gap naming why, never a zero.
-    #[test]
-    fn a_spotless_or_one_sided_snapshot_is_a_named_gap() {
-        let spotless = fake_chain(None, |_| {});
-        let one_sided = fake_chain(Some(d("101.15")), |row| {
-            if row.strike == Decimal::from(101) && row.right == OptionRight::Call {
-                row.bid = None;
-            }
-        });
-        for (chain, said) in [
-            (spotless, "no spot"),
-            (
-                one_sided,
-                "no two-sided call and put quote at the 101 strike on 2024-02-01",
-            ),
-        ] {
-            let (row, why) = implied(&implied_at(&chain, SNAPSHOT + 60, &Policy::default()));
-            assert_eq!(row, None);
-            assert!(why.iter().any(|w| w.contains(said)), "{said}: {why:?}");
-        }
     }
 
     /// 2024-01-02's close, 16:00 in New York.
