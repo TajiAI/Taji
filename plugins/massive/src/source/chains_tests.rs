@@ -162,53 +162,60 @@ async fn read_live(ask: &Unit) -> (Value, store::PullRow, MockServer) {
     (live, the_pull(&store), server)
 }
 
-/// The pull: `format`, a body as long as `body_len`, one `request` entry per call
-/// in order, no key, token or header anywhere in it or the body, and no price on
-/// the one pull of a flat-rate key.
+/// A chain's pull and a listing's (`strikes=0`): `format`, a body as long as
+/// `body_len`, one `request` entry per call in order, no key, token or header
+/// anywhere in it or the body, and no price on the one pull of a flat-rate key.
+/// The replay of that one body is the live answer, pages in order.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_chain_pull_keeps_every_call_and_no_key() {
-    let (_, pull, server) = read_live(&chain_unit(&[])).await;
-    assert_eq!(pull.format.as_deref(), Some(crate::CHAINS_FORMAT));
-    assert_eq!(pull.status, "ok");
-    assert_eq!(pull.cost_usd, rust_decimal::Decimal::ZERO);
-    assert!(!products::metered(crate::provider()));
-    let body = pull.body.as_deref().expect("a body");
-    assert_eq!(pull.body_len, Some(i64::try_from(body.len()).unwrap()));
-    let calls = pull.request.as_array().expect("calls");
-    let urls: Vec<&str> = calls.iter().map(|c| c["url"].as_str().unwrap()).collect();
-    let url = format!("{}{SNAPSHOTS}", server.uri());
-    assert_eq!(urls, [url.as_str(); 2]);
-    assert_eq!(calls[1]["params"]["cursor"], "c2");
-    let text = String::from_utf8(body.to_vec()).expect("text");
-    let request = pull.request.to_string();
-    for haystack in [text.to_lowercase(), request.to_lowercase()] {
-        for secret in [KEY, "apikey", "bearer", "authorization"] {
-            assert!(!haystack.contains(&secret.to_lowercase()), "{secret}");
-        }
-    }
-    assert!(text.contains("cursor=c2"), "the page link is kept: {text}");
-    let (_, told) = crate::chain_snapshots(&[Bytes::from(text)]).expect("the body");
-    assert!(told["answered_us"].is_i64(), "{told}");
-}
-
-/// The replay of that one body is the live answer, pages in order and a listing
-/// (`strikes=0`) as well.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_chain_and_a_listing_replay_to_their_live_answer() {
+async fn a_chain_pull_keeps_every_call_and_no_key_and_replays_to_its_live_answer() {
     for (words, rows) in [(vec![], 2), (vec![("strikes", "0")], 0)] {
         let ask = chain_unit(&words);
-        let (live, pull, _server) = read_live(&ask).await;
+        let (live, pull, server) = read_live(&ask).await;
+        let body = pull.body.as_deref().expect("a body");
+        let text = String::from_utf8(body.to_vec()).expect("text");
+        let request = pull.request.to_string();
+        for haystack in [text.to_lowercase(), request.to_lowercase()] {
+            for secret in [KEY, "apikey", "bearer", "authorization"] {
+                assert!(
+                    !haystack.contains(&secret.to_lowercase()),
+                    "{words:?}: {secret}"
+                );
+            }
+        }
+        assert_eq!(
+            pull.format.as_deref(),
+            Some(crate::CHAINS_FORMAT),
+            "{words:?}"
+        );
+        assert_eq!(pull.status, "ok", "{words:?}");
+        assert_eq!(pull.cost_usd, rust_decimal::Decimal::ZERO, "{words:?}");
+        assert!(!products::metered(crate::provider()));
+        assert_eq!(
+            pull.body_len,
+            Some(i64::try_from(body.len()).unwrap()),
+            "{words:?}"
+        );
+        let calls = pull.request.as_array().expect("calls");
+        let urls: Vec<&str> = calls.iter().map(|c| c["url"].as_str().unwrap()).collect();
+        let url = format!("{}{SNAPSHOTS}", server.uri());
+        assert_eq!(urls, [url.as_str(); 2], "{words:?}");
+        assert_eq!(calls[1]["params"]["cursor"], "c2", "{words:?}");
+        assert!(text.contains("cursor=c2"), "the page link is kept: {text}");
+        let body = Bytes::from(text);
+        let (_, told) = crate::chain_snapshots(std::slice::from_ref(&body)).expect("the body");
+        assert!(told["answered_us"].is_i64(), "{told}");
+
         let mut replay = fake::parse(
             crate::provider(),
             crate::CHAINS_FORMAT,
-            &[Bytes::from(pull.body.expect("a body"))],
+            &[body],
             &ask,
             stamped_at(&live),
         )
         .expect("the parse");
         replay["source"] = live["source"].clone();
         replay["fetched_at_utc"] = live["fetched_at_utc"].clone();
-        assert_eq!(replay, live);
+        assert_eq!(replay, live, "{words:?}");
         assert_eq!(live["rows"].as_array().map(Vec::len), Some(rows), "{live}");
         assert_eq!(live["spot"].to_string().trim_matches('"'), "270.5");
         if rows == 0 {
@@ -395,13 +402,14 @@ fn a_rebuild_answers_the_chain_from_the_log() {
 /// The news is read at a pinned instant, open or past the close: a story that
 /// day is its range's or its tail's by the clock, never the test's.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_mixed_day_rebuilds_to_the_live_store_while_the_market_is_open() {
-    a_mixed_day(1_796_148_000).await; // 2026-12-01 18:00Z, 13:00 ET
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_mixed_day_rebuilds_to_the_live_store_past_the_close() {
-    a_mixed_day(1_796_162_400).await; // 2026-12-01 22:00Z, 17:00 ET
+async fn a_mixed_day_rebuilds_to_the_live_store_with_the_market_open_and_past_the_close() {
+    for (case, clock) in [
+        ("open, 2026-12-01 13:00 ET", 1_796_148_000),
+        ("past the close, 2026-12-01 17:00 ET", 1_796_162_400),
+    ] {
+        eprintln!("case: {case}");
+        a_mixed_day(clock).await;
+    }
 }
 
 /// Answers its template and says so on its sender as each request arrives:
