@@ -7,11 +7,14 @@
 .lvl-table td:last-child{width:1%}
 .lvl-table .badge{flex:none;margin:0;padding:0 var(--sp-6);border:1px solid var(--line-strong);border-radius:var(--r-pill)}
 .lvl-swatch{display:inline-block;width:8px;height:8px;margin-right:var(--sp-8);border-radius:var(--r-mark)}
-.lvl-swatch[data-tone="up"]{background:var(--up)}
-.lvl-swatch[data-tone="down"]{background:var(--down)}
-.lvl-swatch[data-tone="accent"]{background:var(--accent)}
-.lvl-swatch[data-tone="blue"]{background:var(--series-1)}
-.lvl-swatch[data-tone="muted"]{background:var(--ink-3)}
+/* a level's tone, on its swatch and on its line across `Candles` */
+:is(.lvl-swatch,.lvl-line)[data-tone="up"]{--lvl:var(--up)}
+:is(.lvl-swatch,.lvl-line)[data-tone="down"]{--lvl:var(--down)}
+:is(.lvl-swatch,.lvl-line)[data-tone="accent"]{--lvl:var(--accent)}
+:is(.lvl-swatch,.lvl-line)[data-tone="blue"]{--lvl:var(--series-1)}
+:is(.lvl-swatch,.lvl-line)[data-tone="muted"]{--lvl:var(--ink-3)}
+.lvl-swatch{background:var(--lvl)}
+.vw-rule.lvl-line{border-top-color:var(--lvl)}
 @container levels (width < 280px){
   .lvl-table,.lvl-table tbody{display:block}
   .lvl-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto}

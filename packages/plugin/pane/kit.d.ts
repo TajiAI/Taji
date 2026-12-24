@@ -62,12 +62,16 @@ export type Tone = "up" | "down" | "accent" | "blue" | "muted";
 export function Figure(p: { label: string; value: Binding; format?: Format; delta?: Binding; deltaFormat?: Format }): ReactElement;
 /** A figure whose moves flash. */
 export function Live(p: { value: Binding; format?: Format }): ReactElement;
+/** A paragraph, `{last}` in it printed as `figures.last`; one with no value reads `[no last]`, the reason its tip. */
+export function Words(p: { text: string; figures?: Record<string, { value: Binding; format?: Format }> }): ReactElement;
 /** `children` once a row, 24 at most. */
 export function Each(p: { of: Source; children: (row: Row) => ReactNode }): ReactElement;
 /** Rows as a sortable table, every column where `columns` is empty; a row's click shows its symbol. `sort` is the first sort, the sort itself beside an `onSort`. */
 export function Listing(p: { of: Source; columns: Column[]; sort?: Sort | null; onSort?(to: Sort | null): void; onShow?(symbol: string): unknown }): ReactElement;
 /** Columns of a product's rows as lines, a path fan's percentiles say, in the order served. */
 export function Lines(p: { of: Source; columns: Column[] }): ReactElement;
+/** One symbol's `bars` as candles, the newest 260, each level a line named with its price over them. */
+export function Candles(p: { of: Source; levels?: { label: string; tone?: Tone; value: Binding }[] }): ReactElement;
 export function Histogram(p: { of: Source; column: string }): ReactElement;
 /** The latest row's list columns as bars at its `price` list, the first left and the second right. */
 export function Profile(p: {
@@ -83,6 +87,8 @@ export function LevelTable(p: { last: number | null; item?: string; rows: { labe
 export function Payoff(p: { of: Source }): ReactElement;
 /** `options/surface`: implied volatility by strike; `tenors` adds more expiries and at the money by days. */
 export function Smile(p: { of: Source; tenors?: boolean }): ReactElement;
+/** A button showing `value` (`equity:NVDA`) as its ticker, which opens Taji's symbol search; `onValueChange` hears another item picked. */
+export function SymbolInput(p: { label: string; value: string; onValueChange(item: string): void; eid?: string }): ReactElement;
 export function Choice(p: { label: string; options: { value: string; label: string }[]; value: string; onChange(value: string): void }): ReactElement;
 export function Do(p: { eid: string; note?: string; onClick(): void; children: ReactNode }): ReactElement;
 /** Shows `symbol` on the pane's linked chart, or by `onShow`. */

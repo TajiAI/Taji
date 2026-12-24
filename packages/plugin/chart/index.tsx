@@ -1,4 +1,4 @@
-// `@taji/plugin/chart`: a pane's chart that is not a price chart. `Chart` draws the layer contract's `Shapes` as DOM,
+// `@taji/plugin/chart`: a pane's own chart. `Chart` draws the layer contract's `Shapes` as DOM,
 // positioned boxes and text, and its own marks (`Marks`) as one SVG over the boxes, not on a GPU canvas: a few thousand
 // shapes need none, and elements bring focus, keys, accessible names and capture with them (docs/plugins/pane.md).
 import { price } from "@taji/kit/book/rows";
