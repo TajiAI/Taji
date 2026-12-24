@@ -392,38 +392,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn twelve_bars_close_one_minute_on_the_55_bar() {
-        let mut minute = Minute::new("AAPL".into(), false);
-        let events: Vec<_> = (0..12)
-            .flat_map(|n| minute.step(&bar(OPEN + 5 * n, 100.0 + n as f64)))
-            .map(|e| snap(&e))
-            .collect();
-        assert_eq!(events.len(), 12);
-        assert!(
-            events[..11]
-                .iter()
-                .all(|&(t, closed, ..)| t == OPEN && !closed)
-        );
-        assert_eq!(events[11], (OPEN, true, 111.0, 120.0));
-        let closed = minute_of(&mut Minute::new("AAPL".into(), false));
-        assert_eq!(
-            closed,
-            OHLCV {
-                time: OPEN,
-                open: rust_decimal::Decimal::from(100),
-                high: rust_decimal::Decimal::from(112),
-                low: rust_decimal::Decimal::from(99),
-                close: rust_decimal::Decimal::from(111),
-                volume: rust_decimal::Decimal::from(120),
-                vwap: None,
-                ..OHLCV::default()
-            }
-        );
-        let next: Vec<_> = minute.step(&bar(OPEN + 60, 5.0)).iter().map(snap).collect();
-        assert_eq!(next, [(OPEN + 60, false, 5.0, 10.0)]);
-    }
-
     /// A 5 s bar reads its price exactly; a share's fractional volume rounds,
     /// a coin's keeps it, and IB's -1 (no volume) reads 0.
     #[test]
@@ -462,7 +430,36 @@ mod tests {
     }
 
     #[test]
-    fn a_missed_55_is_closed_by_the_next_minute_and_a_late_bar_is_dropped() {
+    fn a_minute_closes_on_its_55_bar_else_on_the_next_minute_and_drops_a_late_bar() {
+        let mut minute = Minute::new("AAPL".into(), false);
+        let events: Vec<_> = (0..12)
+            .flat_map(|n| minute.step(&bar(OPEN + 5 * n, 100.0 + n as f64)))
+            .map(|e| snap(&e))
+            .collect();
+        assert_eq!(events.len(), 12);
+        assert!(
+            events[..11]
+                .iter()
+                .all(|&(t, closed, ..)| t == OPEN && !closed)
+        );
+        assert_eq!(events[11], (OPEN, true, 111.0, 120.0));
+        let closed = minute_of(&mut Minute::new("AAPL".into(), false));
+        assert_eq!(
+            closed,
+            OHLCV {
+                time: OPEN,
+                open: rust_decimal::Decimal::from(100),
+                high: rust_decimal::Decimal::from(112),
+                low: rust_decimal::Decimal::from(99),
+                close: rust_decimal::Decimal::from(111),
+                volume: rust_decimal::Decimal::from(120),
+                vwap: None,
+                ..OHLCV::default()
+            }
+        );
+        let next: Vec<_> = minute.step(&bar(OPEN + 60, 5.0)).iter().map(snap).collect();
+        assert_eq!(next, [(OPEN + 60, false, 5.0, 10.0)]);
+
         let mut minute = Minute::new("AAPL".into(), false);
         minute.step(&bar(OPEN, 1.0));
         minute.step(&bar(OPEN + 50, 2.0));
@@ -473,7 +470,8 @@ mod tests {
             .collect();
         assert_eq!(
             events,
-            [(OPEN, true, 2.0, 20.0), (OPEN + 120, false, 3.0, 10.0)]
+            [(OPEN, true, 2.0, 20.0), (OPEN + 120, false, 3.0, 10.0)],
+            "a missed :55"
         );
         assert!(
             minute.step(&bar(OPEN + 55, 9.0)).is_empty(),
@@ -598,58 +596,17 @@ mod tests {
         );
     }
 
-    /// An option streams the same 5 s bars on its OPT contract.
+    /// Each class streams 5 s bars on its own contract, dialled for its class:
+    /// a pair's are AGGTRADES, folded into every minute, midnight included,
+    /// the others' TRADES. A continuous future is refused before any dial.
     #[tokio::test]
-    async fn an_option_streams_on_its_contract() {
-        let fake = Arc::new(FakeTws::default());
-        fake.details(vec![ContractDetails {
-            contract: crate::contract::contract_of(
-                &it("option:AAPL 261218C330"),
-                taji_plugin::vendor::brokerage::EquitySession::Regular,
-            )
-            .unwrap(),
-            ..ContractDetails::default()
-        }]);
-        let (live, _) = over(&fake);
-        let mut rx = live
-            .subscribe_bars(&it("option:AAPL 261218C330"), Timeframe::OneMinute, None)
-            .await
-            .unwrap();
-        assert_eq!(
-            fake.details_asked.lock().unwrap()[0].security_type,
-            Some(ibapi::contracts::SecurityType::Option)
-        );
-        assert!(fake.push_bar(Ok(SubscriptionItem::Data(bar(OPEN + 55, 2.0)))));
-        assert_eq!(snap(&rx.recv().await.unwrap()), (OPEN, true, 2.0, 10.0));
-    }
-
-    /// A dated future streams on its contract, dialled for its class; a
-    /// continuous one is refused before any dial.
-    #[tokio::test]
-    async fn a_dated_future_streams_and_a_continuous_one_is_refused() {
-        let fake = Arc::new(FakeTws::default());
-        fake.details(vec![ContractDetails {
-            contract: crate::contract::contract_of(
-                &it("future:MNQZ26"),
-                taji_plugin::vendor::brokerage::EquitySession::Regular,
-            )
-            .unwrap(),
-            ..ContractDetails::default()
-        }]);
-        let classes = Arc::new(Mutex::new(Vec::new()));
-        let (tws, seen) = (fake.clone(), classes.clone());
-        let live = IbkrLive::new(Arc::new(move |class| {
-            lock(&seen).push(class);
-            let tws: Arc<dyn Tws> = tws.clone();
-            Box::pin(async move { Ok(tws) })
-        }));
+    async fn each_class_streams_on_its_contract_and_a_continuous_future_is_refused() {
+        use ibapi::contracts::SecurityType;
+        let untyped = |symbol| crate::contract::untyped(symbol).unwrap();
+        let (live, dials) = over(&Arc::new(FakeTws::default()));
         for front in ["@MNQ", "MNQ1!"] {
             let refused = live
-                .subscribe_bars(
-                    &crate::contract::untyped(front).unwrap(),
-                    Timeframe::OneMinute,
-                    None,
-                )
+                .subscribe_bars(&untyped(front), Timeframe::OneMinute, None)
                 .await
                 .unwrap_err();
             assert!(
@@ -657,73 +614,77 @@ mod tests {
                 "{refused:?}"
             );
         }
-        assert!(lock(&classes).is_empty(), "no dial for a refusal");
-        let mut rx = live
-            .subscribe_bars(&it("future:MNQZ26"), Timeframe::OneMinute, None)
-            .await
-            .unwrap();
-        assert_eq!(*lock(&classes), [InstrumentClass::Future]);
-        assert_eq!(
-            *fake.streams.lock().unwrap(),
-            ["realtime_bars MNQ Extended TRADES"]
-        );
-        assert!(fake.push_bar(Ok(SubscriptionItem::Data(bar(OPEN + 55, 3.0)))));
-        assert_eq!(snap(&rx.recv().await.unwrap()), (OPEN, true, 3.0, 10.0));
-    }
+        assert_eq!(dials.load(Ordering::SeqCst), 0, "no dial for a refusal");
 
-    /// A future option's 5 s bars are TRADES on its own contract, folded as
-    /// a future's.
-    #[tokio::test]
-    async fn a_future_option_streams_trades() {
-        let fake = Arc::new(FakeTws::default());
-        let (live, _) = over(&fake);
-        let item = it("future_option:NQZ26 C28750");
-        fake.details(vec![ContractDetails {
-            contract: crate::contract::contract_of(
-                &item,
-                taji_plugin::vendor::brokerage::EquitySession::Regular,
-            )
-            .unwrap(),
-            ..ContractDetails::default()
-        }]);
-        let mut rx = live
-            .subscribe_bars(&item, Timeframe::OneMinute, None)
-            .await
-            .unwrap();
-        assert_eq!(
-            *fake.streams.lock().unwrap(),
-            ["realtime_bars NQ Extended TRADES"]
-        );
-        assert!(fake.push_bar(Ok(SubscriptionItem::Data(bar(OPEN + 55, 3.0)))));
-        assert_eq!(snap(&rx.recv().await.unwrap()), (OPEN, true, 3.0, 10.0));
-    }
-
-    /// A pair's 5 s bars are AGGTRADES, folded into every minute, midnight
-    /// included; an index's are TRADES.
-    #[tokio::test]
-    async fn a_pair_streams_aggtrades_and_an_index_trades() {
-        let fake = Arc::new(FakeTws::default());
-        let (live, _) = over(&fake);
-        for (symbol, streamed) in [
-            ("BTC/USD", "realtime_bars BTC Extended AGGTRADES"),
-            ("$SPX.X", "realtime_bars SPX Extended TRADES"),
+        for (item, class, asked, streamed) in [
+            (
+                it("option:AAPL 261218C330"),
+                InstrumentClass::Option,
+                SecurityType::Option,
+                "realtime_bars AAPL Extended TRADES",
+            ),
+            (
+                it("future:MNQZ26"),
+                InstrumentClass::Future,
+                SecurityType::Future,
+                "realtime_bars MNQ Extended TRADES",
+            ),
+            (
+                it("future_option:NQZ26 C28750"),
+                InstrumentClass::FutureOption,
+                SecurityType::FuturesOption,
+                "realtime_bars NQ Extended TRADES",
+            ),
+            (
+                untyped("BTC/USD"),
+                InstrumentClass::Crypto,
+                SecurityType::Crypto,
+                "realtime_bars BTC Extended AGGTRADES",
+            ),
+            (
+                untyped("$SPX.X"),
+                InstrumentClass::Index,
+                SecurityType::Index,
+                "realtime_bars SPX Extended TRADES",
+            ),
         ] {
+            eprintln!("case: {item}");
+            let fake = Arc::new(FakeTws::default());
             fake.details(vec![ContractDetails {
                 contract: crate::contract::contract_of(
-                    &crate::contract::untyped(symbol).unwrap(),
+                    &item,
                     taji_plugin::vendor::brokerage::EquitySession::Regular,
                 )
                 .unwrap(),
                 ..ContractDetails::default()
             }]);
-            live.subscribe_bars(
-                &crate::contract::untyped(symbol).unwrap(),
-                Timeframe::OneMinute,
-                None,
-            )
-            .await
-            .unwrap();
-            assert_eq!(fake.streams.lock().unwrap().last().unwrap(), streamed);
+            let classes = Arc::new(Mutex::new(Vec::new()));
+            let (tws, seen) = (fake.clone(), classes.clone());
+            let live = IbkrLive::new(Arc::new(move |class| {
+                lock(&seen).push(class);
+                let tws: Arc<dyn Tws> = tws.clone();
+                Box::pin(async move { Ok(tws) })
+            }));
+            let mut rx = live
+                .subscribe_bars(&item, Timeframe::OneMinute, None)
+                .await
+                .unwrap();
+            assert_eq!(*lock(&classes), [class], "{item}");
+            assert_eq!(
+                fake.details_asked.lock().unwrap()[0].security_type,
+                Some(asked),
+                "{item}"
+            );
+            assert_eq!(*fake.streams.lock().unwrap(), [streamed], "{item}");
+            assert!(
+                fake.push_bar(Ok(SubscriptionItem::Data(bar(OPEN + 55, 3.0)))),
+                "{item}"
+            );
+            assert_eq!(
+                snap(&rx.recv().await.unwrap()),
+                (OPEN, true, 3.0, 10.0),
+                "{item}"
+            );
         }
     }
 

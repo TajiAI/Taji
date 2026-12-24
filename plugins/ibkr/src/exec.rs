@@ -8524,80 +8524,181 @@ mod tests {
         assert_eq!(book.orders[&key].filled, 1.0);
     }
 
-    /// An option group is the equity group on its contract: a bracket's
-    /// exits the opposite side, an OCO's two on one OCA group.
+    /// A derivative's group is the equity group on its contract: a bracket's
+    /// and an OTO's children name the entry at place, an OCO's two share a
+    /// group; an IOC bracket and a stop entry are refused.
     #[tokio::test]
-    async fn an_option_group_goes_as_the_equity_group_on_its_contract() {
-        let (fake, broker) = option_broker().await;
-        let exit = || Tranche {
-            qty: Decimal::ONE,
-            take: Some(px(5)),
-            stop: Stop {
-                price: px(2),
-                limit: None,
-                adjust: None,
-            },
-            oca: OcaMode::default(),
-        };
-        let bracket = kind(OrderKind::Order {
-            instrument: leg(200, Side::Buy).instrument,
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(Exec::Limit(Decimal::new(35, 1))),
-            exits: vec![exit()],
-            tif: Tif::Day,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        });
-        broker.place_order("", &bracket).await.unwrap();
-        let rows = fake.placed.lock().unwrap().clone();
-        let sides: Vec<_> = rows
-            .iter()
-            .map(|(_, c, o)| {
-                (
-                    c.contract_id,
-                    o.action,
-                    type_code(&o.order_type),
-                    o.transmit,
-                )
-            })
-            .collect();
-        assert_eq!(
-            sides,
-            [
-                (900_200, Action::Buy, "LMT", false),
-                (900_200, Action::Sell, "LMT", false),
-                (900_200, Action::Sell, "STP", true)
-            ]
-        );
-        let oco = kind(OrderKind::Order {
-            instrument: leg(200, Side::Sell).instrument,
-            side: Side::Sell,
-            qty: Decimal::ONE,
-            entry: None,
-            exits: vec![exit()],
-            tif: Tif::Gtc,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        });
-        broker.place_order("", &oco).await.unwrap();
-        let rows = fake.placed.lock().unwrap().clone();
-        let key = oco.intent_id.to_string();
-        assert!(rows[3..].iter().all(|(_, c, o)| c.contract_id == 900_200
-            && o.oca_group == key
-            && o.action == Action::Sell));
-        let mut ioc = bracket.clone();
-        if let OrderKind::Order { tif, .. } = &mut ioc.kind {
-            *tif = Tif::Ioc;
+    async fn a_derivatives_group_goes_as_the_equity_group_on_its_contract() {
+        struct Row {
+            rig: (Arc<FakeTws>, IbkrBroker),
+            instrument: Instrument,
+            symbol: &'static str,
+            conid: i32,
+            /// The entry, the take and the stop, as asked and as sent.
+            asked: [Decimal; 3],
+            sent: [f64; 3],
+            bracket: (Tif, &'static str),
+            oto: (Exec, &'static str),
+            oco: Tif,
         }
-        assert!(broker.place_order("", &ioc).await.is_err());
-        assert_eq!(fake.placed.lock().unwrap().len(), 5);
+        for row in [
+            Row {
+                rig: option_broker().await,
+                instrument: leg(200, Side::Buy).instrument,
+                symbol: CALL,
+                conid: 900_200,
+                asked: [Decimal::new(35, 1), px(5), px(2)],
+                sent: [3.5, 5.0, 2.0],
+                bracket: (Tif::Day, "DAY"),
+                oto: (Exec::Limit(Decimal::new(35, 1)), "LMT"),
+                oco: Tif::Gtc,
+            },
+            Row {
+                rig: future_broker().await,
+                instrument: Instrument::Future {
+                    root: "MNQ".into(),
+                    year: 2026,
+                    month: 12,
+                },
+                symbol: "MNQZ26",
+                conid: 100_050,
+                asked: [px(14_000), px(27_000), px(12_000)],
+                sent: [14_000.0, 27_000.0, 12_000.0],
+                bracket: (Tif::Gtc, "GTC"),
+                oto: (Exec::Market, "MKT"),
+                oco: Tif::Gtc,
+            },
+            Row {
+                rig: future_option_broker().await,
+                instrument: Instrument::FutureOption {
+                    contract: "NQZ26 C30750".into(),
+                },
+                symbol: "NQZ26 C30750",
+                conid: 880_100,
+                asked: [px(30), px(300), px(15)],
+                sent: [30.0, 300.0, 15.0],
+                bracket: (Tif::Day, "DAY"),
+                oto: (Exec::Limit(px(30)), "LMT"),
+                oco: Tif::Day,
+            },
+        ] {
+            let case = row.symbol;
+            eprintln!("case: {case}");
+            let (fake, broker) = row.rig;
+            let conid = row.conid;
+            let [entry, take, stop] = row.asked;
+            let exit = |take: Option<Decimal>| Tranche {
+                qty: Decimal::ONE,
+                take,
+                stop: Stop {
+                    price: stop,
+                    limit: None,
+                    adjust: None,
+                },
+                oca: OcaMode::default(),
+            };
+            let group = |side: Side, entry: Option<Exec>, exit: Tranche, tif: Tif| {
+                kind(OrderKind::Order {
+                    instrument: row.instrument.clone(),
+                    side,
+                    qty: Decimal::ONE,
+                    entry,
+                    exits: vec![exit],
+                    tif,
+                    session: EquitySession::Regular,
+                    notional: None,
+                    effect: None,
+                    constraints: None,
+                    chase: None,
+                })
+            };
+            let (tif, tif_word) = row.bracket;
+            let bracket = group(Side::Buy, Some(Exec::Limit(entry)), exit(Some(take)), tif);
+            let placed = broker.place_order("", &bracket).await.unwrap();
+            assert_eq!(placed.asked.unwrap().symbol, row.symbol, "{case}");
+            let rows = fake.placed.lock().unwrap().clone();
+            let parent = rows[0].0;
+            let got: Vec<_> = rows
+                .iter()
+                .map(|(_, c, o)| {
+                    (
+                        c.contract_id,
+                        o.action,
+                        type_code(&o.order_type),
+                        o.limit_price.or(o.aux_price),
+                        o.tif.as_str(),
+                        o.transmit,
+                        o.parent_id,
+                    )
+                })
+                .collect();
+            let [entry_sent, take_sent, stop_sent] = row.sent.map(Some);
+            assert_eq!(
+                got,
+                [
+                    (conid, Action::Buy, "LMT", entry_sent, tif_word, false, 0),
+                    (
+                        conid,
+                        Action::Sell,
+                        "LMT",
+                        take_sent,
+                        tif_word,
+                        false,
+                        parent
+                    ),
+                    (
+                        conid,
+                        Action::Sell,
+                        "STP",
+                        stop_sent,
+                        tif_word,
+                        true,
+                        parent
+                    ),
+                ],
+                "{case}"
+            );
+
+            let (oto_entry, oto_word) = row.oto;
+            let oto = group(Side::Buy, Some(oto_entry), exit(None), Tif::Day);
+            broker.place_order("", &oto).await.unwrap();
+            let rows = fake.placed.lock().unwrap().clone();
+            assert_eq!(type_code(&rows[3].2.order_type), oto_word, "{case}");
+            assert!(!rows[3].2.transmit && rows[4].2.transmit, "{case}");
+            assert_eq!(rows[4].2.parent_id, rows[3].0, "{case}");
+
+            let oco = group(Side::Sell, None, exit(Some(take)), row.oco);
+            broker.place_order("", &oco).await.unwrap();
+            let rows = fake.placed.lock().unwrap().clone();
+            let key = oco.intent_id.to_string();
+            assert_eq!(rows.len(), 7, "{case}");
+            assert!(
+                rows[5..].iter().all(|(_, c, o)| c.contract_id == conid
+                    && o.oca_group == key
+                    && o.action == Action::Sell
+                    && o.parent_id == 0),
+                "{case}"
+            );
+
+            for bad in [
+                group(
+                    Side::Buy,
+                    Some(Exec::Limit(entry)),
+                    exit(Some(take)),
+                    Tif::Ioc,
+                ),
+                group(Side::Buy, Some(Exec::Stop(take)), exit(None), Tif::Day),
+            ] {
+                assert!(
+                    matches!(
+                        broker.place_order("", &bad).await,
+                        Err(BrokerageError::Unsupported(_))
+                    ),
+                    "{bad:?}"
+                );
+            }
+            assert_eq!(fake.placed.lock().unwrap().len(), 7, "{case}");
+        }
     }
 
     fn exercise_of(qty: Option<Decimal>, action: ExerciseAction, force: bool) -> ExerciseRequest {
@@ -8656,41 +8757,17 @@ mod tests {
         assert!(rows.is_empty(), "{rows:?}");
     }
 
-    /// IB's refusal answers in its words, a cancelled or inactive status
-    /// included, while a warning keeps waiting; a Gateway that never answers
-    /// is an error, never a taken; the whole holding is exercised when no quantity
-    /// is named, and nothing is sent for a contract not held or not OCC.
+    /// IB's refusal answers in its words, a cancelled or inactive status or
+    /// order row included, while a warning keeps waiting; a stream that breaks
+    /// is unconfirmed, never a refusal, which would be sent again: the exercise
+    /// left before it, so IB may hold it. A Gateway that never answers is an
+    /// error, never a taken; the whole holding is exercised when no quantity is
+    /// named, and nothing is sent for a contract not held or not OCC.
     #[tokio::test]
     async fn an_exercise_answers_ibs_first_frame_and_never_silence() {
+        type Frame = Result<SubscriptionItem<PlaceOrder>, IbkrError>;
         let (fake, broker) = option_broker().await;
-        fake.exercise_frames
-            .lock()
-            .unwrap()
-            .push(Ok(SubscriptionItem::Notice(ibapi::notices::Notice {
-                request_id: Some(150),
-                code: 322,
-                message: "exercise refused".into(),
-                error_time: None,
-                advanced_order_reject_json: None,
-            })));
-        let refused = broker
-            .exercise(&exercise_of(Some(px(1)), ExerciseAction::Exercise, false))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&refused, BrokerageError::OrderRejected(w) if w.contains("exercise refused")),
-            "{refused}"
-        );
-        let status = |status| {
-            Ok(SubscriptionItem::Data(
-                ibapi::orders::PlaceOrder::OrderStatus(ibapi::orders::OrderStatus {
-                    order_id: 151,
-                    status,
-                    ..ibapi::orders::OrderStatus::default()
-                }),
-            ))
-        };
-        let warning = |code: i32, message: &str| {
+        let said = |code: i32, message: &str| -> Frame {
             Ok(SubscriptionItem::Notice(ibapi::notices::Notice {
                 request_id: Some(151),
                 code,
@@ -8699,26 +8776,140 @@ mod tests {
                 advanced_order_reject_json: None,
             }))
         };
-        fake.exercise_frames.lock().unwrap().extend([
-            warning(2109, "outside regular trading hours"),
-            warning(399, "Warning: your order will not be placed until the open"),
-            status(OrderStatusKind::Submitted),
-        ]);
-        broker
-            .exercise(&exercise_of(Some(px(1)), ExerciseAction::Exercise, false))
-            .await
-            .expect("a warning keeps waiting for IB's answer");
-        for dead in [OrderStatusKind::Cancelled, OrderStatusKind::Inactive] {
-            let word = format!("{dead:?}");
-            fake.exercise_frames.lock().unwrap().push(status(dead));
-            let refused = broker
-                .exercise(&exercise_of(Some(px(1)), ExerciseAction::Exercise, false))
-                .await
-                .unwrap_err();
-            assert!(
-                matches!(&refused, BrokerageError::OrderRejected(w) if w.contains(&word)),
-                "{refused}"
-            );
+        let status = |status| -> Frame {
+            Ok(SubscriptionItem::Data(PlaceOrder::OrderStatus(
+                ibapi::orders::OrderStatus {
+                    order_id: 151,
+                    status,
+                    ..ibapi::orders::OrderStatus::default()
+                },
+            )))
+        };
+        let open = |status| -> Frame {
+            let mut row = OrderData::default();
+            row.order.order_id = 152;
+            row.order_state.status = status;
+            Ok(SubscriptionItem::Data(PlaceOrder::OpenOrder(row)))
+        };
+        let lost = crate::tws::synthesized(crate::tws::RECONNECT_CODE);
+        for (case, action, frames, outcome, words) in [
+            (
+                "a notice",
+                ExerciseAction::Exercise,
+                vec![said(322, "exercise refused")],
+                "refused",
+                "exercise refused",
+            ),
+            (
+                "warnings, then a status",
+                ExerciseAction::Exercise,
+                vec![
+                    said(2109, "outside regular trading hours"),
+                    said(399, "Warning: your order will not be placed until the open"),
+                    status(OrderStatusKind::Submitted),
+                ],
+                "taken",
+                "",
+            ),
+            (
+                "a cancelled status",
+                ExerciseAction::Exercise,
+                vec![status(OrderStatusKind::Cancelled)],
+                "refused",
+                "reads Cancelled",
+            ),
+            (
+                "an inactive status",
+                ExerciseAction::Exercise,
+                vec![status(OrderStatusKind::Inactive)],
+                "refused",
+                "reads Inactive",
+            ),
+            (
+                "an inactive row",
+                ExerciseAction::DoNotExercise,
+                vec![open(OrderStatusKind::Inactive)],
+                "refused",
+                "reads Inactive",
+            ),
+            (
+                "a cancelled row",
+                ExerciseAction::DoNotExercise,
+                vec![open(OrderStatusKind::Cancelled)],
+                "refused",
+                "reads Cancelled",
+            ),
+            (
+                "an API-cancelled row",
+                ExerciseAction::DoNotExercise,
+                vec![open(OrderStatusKind::ApiCancelled)],
+                "refused",
+                "reads ApiCancelled",
+            ),
+            (
+                "a live row",
+                ExerciseAction::DoNotExercise,
+                vec![open(OrderStatusKind::PreSubmitted)],
+                "taken",
+                "",
+            ),
+            (
+                "a gap",
+                ExerciseAction::Exercise,
+                vec![Ok(SubscriptionItem::Gap(
+                    ibapi::subscriptions::Gap::Lagged { skipped: 3 },
+                ))],
+                "unconfirmed",
+                "read the position before sending it again",
+            ),
+            (
+                "a reset",
+                ExerciseAction::Exercise,
+                vec![Err(IbkrError::Unreachable("connection reset".into()))],
+                "unconfirmed",
+                "connection reset",
+            ),
+            (
+                "a frame that parses to nothing",
+                ExerciseAction::Exercise,
+                vec![Err(IbkrError::Api("parse error".into()))],
+                "unconfirmed",
+                "parse error",
+            ),
+            (
+                "a reconnect",
+                ExerciseAction::Exercise,
+                vec![Err(IbkrError::Notice {
+                    code: lost.code,
+                    message: lost.message,
+                })],
+                "unconfirmed",
+                "read the position before sending it again",
+            ),
+            (
+                "IB's error on the stream",
+                ExerciseAction::Exercise,
+                vec![Err(IbkrError::Notice {
+                    code: 322,
+                    message: "no unlapsed position".into(),
+                })],
+                "refused",
+                "no unlapsed position",
+            ),
+        ] {
+            eprintln!("case: {case}");
+            fake.exercise_frames.lock().unwrap().extend(frames);
+            let answer = broker
+                .exercise(&exercise_of(Some(px(1)), action, false))
+                .await;
+            let (got, why) = match &answer {
+                Ok(()) => ("taken", ""),
+                Err(BrokerageError::OrderRejected(why)) => ("refused", why.as_str()),
+                Err(BrokerageError::AckedUnconfirmed(why)) => ("unconfirmed", why.as_str()),
+                Err(_) => ("another error", ""),
+            };
+            assert_eq!(got, outcome, "{case}: {answer:?}");
+            assert!(why.contains(words), "{case}: {answer:?}");
         }
         let silent = broker
             .exercise(&exercise_of(Some(px(1)), ExerciseAction::Exercise, false))
@@ -8762,91 +8953,6 @@ mod tests {
             "{not_occ}"
         );
         assert_eq!(fake.exercised.lock().unwrap().len(), sent_before);
-    }
-
-    /// An exercise's order row says its state: a dead one is IB's refusal, a
-    /// live one is taken.
-    #[tokio::test]
-    async fn an_exercises_order_row_is_taken_only_when_it_lives() {
-        let (fake, broker) = option_broker().await;
-        for (state, taken) in [
-            (OrderStatusKind::Inactive, false),
-            (OrderStatusKind::Cancelled, false),
-            (OrderStatusKind::ApiCancelled, false),
-            (OrderStatusKind::PreSubmitted, true),
-        ] {
-            let mut row = OrderData::default();
-            row.order.order_id = 152;
-            row.order_state.status = state.clone();
-            fake.exercise_frames
-                .lock()
-                .unwrap()
-                .push(Ok(SubscriptionItem::Data(PlaceOrder::OpenOrder(row))));
-            let answer = broker
-                .exercise(&exercise_of(
-                    Some(px(1)),
-                    ExerciseAction::DoNotExercise,
-                    false,
-                ))
-                .await;
-            match answer {
-                Ok(()) => assert!(taken, "{state:?}"),
-                Err(BrokerageError::OrderRejected(why)) => {
-                    assert!(!taken && why.contains(&format!("{state:?}")), "{why}");
-                }
-                other => panic!("{state:?}: {other:?}"),
-            }
-        }
-    }
-
-    /// The exercise left before its stream broke, so IB may hold it: never a
-    /// refusal, which would be sent again. IB's own error notice still is one.
-    #[tokio::test]
-    async fn an_exercise_whose_stream_breaks_is_unconfirmed() {
-        let (fake, broker) = option_broker().await;
-        let lost = |code| {
-            let n = crate::tws::synthesized(code);
-            Err(IbkrError::Notice {
-                code: n.code,
-                message: n.message,
-            })
-        };
-        for (frame, refused) in [
-            (
-                Ok(SubscriptionItem::Gap(ibapi::subscriptions::Gap::Lagged {
-                    skipped: 3,
-                })),
-                false,
-            ),
-            (
-                Err(IbkrError::Unreachable("connection reset".into())),
-                false,
-            ),
-            (Err(IbkrError::Api("parse error".into())), false),
-            (lost(crate::tws::RECONNECT_CODE), false),
-            (
-                Err(IbkrError::Notice {
-                    code: 322,
-                    message: "no unlapsed position".into(),
-                }),
-                true,
-            ),
-        ] {
-            let told = format!("{frame:?}");
-            fake.exercise_frames.lock().unwrap().push(frame);
-            let err = broker
-                .exercise(&exercise_of(Some(px(1)), ExerciseAction::Exercise, false))
-                .await
-                .unwrap_err();
-            assert!(
-                match &err {
-                    BrokerageError::OrderRejected(_) => refused,
-                    BrokerageError::AckedUnconfirmed(_) => !refused,
-                    _ => false,
-                },
-                "{told}: {err:?}"
-            );
-        }
     }
 
     /// `MNQZ26` listed on the fake as CME's FUT under conid 100_050.
@@ -8990,11 +9096,64 @@ mod tests {
         );
     }
 
-    /// The 2d words a future takes ride through `constrain`; an equity-only
-    /// one is refused by name before the wire.
+    /// A future trades in whole lots, a fraction refused before the wire, and
+    /// the 2d words it takes ride through `constrain`; an equity-only one is
+    /// refused by name before the wire.
     #[tokio::test]
-    async fn a_future_takes_the_2d_words_and_refuses_the_equity_ones() {
+    async fn a_future_takes_whole_lots_and_the_2d_words_and_refuses_the_equity_ones() {
         let (fake, broker) = future_broker().await;
+        let asked = fake.details_asked.lock().unwrap().len();
+        let stop = Stop {
+            price: px(12_000),
+            limit: None,
+            adjust: None,
+        };
+        let pair = Tranche {
+            qty: Decimal::ONE,
+            take: Some(px(27_000)),
+            stop: stop.clone(),
+            oca: OcaMode::default(),
+        };
+        let half = Decimal::new(5, 1);
+        let entry = || Some(Exec::Limit(px(14_000)));
+        for (shape, side, entry, exits) in [
+            ("an order", Side::Buy, entry(), vec![]),
+            ("a bracket", Side::Buy, entry(), vec![pair.clone()]),
+            (
+                "an OTO",
+                Side::Buy,
+                entry(),
+                vec![Tranche {
+                    qty: half,
+                    take: None,
+                    stop,
+                    oca: OcaMode::default(),
+                }],
+            ),
+            ("an OCO", Side::Sell, None, vec![pair]),
+        ] {
+            let fraction = kind(OrderKind::Order {
+                instrument: Instrument::of_symbol("MNQZ26").unwrap(),
+                side,
+                qty: half,
+                entry,
+                exits,
+                tif: Tif::Day,
+                session: EquitySession::Regular,
+                notional: None,
+                effect: None,
+                constraints: None,
+                chase: None,
+            });
+            let err = broker.place_order("", &fraction).await.unwrap_err();
+            assert!(
+                matches!(&err, BrokerageError::Unsupported(why) if why.contains("fractional qty 0.5 on a future")),
+                "{shape}: {err}"
+            );
+        }
+        assert!(fake.placed.lock().unwrap().is_empty());
+        assert_eq!(fake.details_asked.lock().unwrap().len(), asked);
+
         let at = jiff::Timestamp::from_second(1_800_000_000).unwrap();
         let order = sent(
             &broker,
@@ -9055,277 +9214,6 @@ mod tests {
             );
         }
         assert_eq!(fake.placed.lock().unwrap().len(), placed);
-    }
-
-    /// A future kind names a dated contract in whole lots: a stock, a root,
-    /// a continuous future or a fraction is refused before the wire.
-    #[tokio::test]
-    async fn a_future_kind_takes_a_dated_contract_in_whole_lots() {
-        let (fake, broker) = future_broker().await;
-        let asked = fake.details_asked.lock().unwrap().len();
-        let pair = Tranche {
-            qty: Decimal::ONE,
-            take: Some(px(27_000)),
-            stop: Stop {
-                price: px(12_000),
-                limit: None,
-                adjust: None,
-            },
-            oca: OcaMode::default(),
-        };
-        let on = |contract: &str, qty: Decimal| {
-            [
-                kind(OrderKind::Order {
-                    instrument: Instrument::of_symbol(contract).unwrap(),
-                    side: Side::Buy,
-                    qty,
-                    entry: Some(Exec::Limit(px(14_000))),
-                    exits: vec![],
-                    tif: Tif::Day,
-                    session: EquitySession::Regular,
-                    notional: None,
-                    effect: None,
-                    constraints: None,
-                    chase: None,
-                }),
-                kind(OrderKind::Order {
-                    instrument: Instrument::of_symbol(contract).unwrap(),
-                    side: Side::Buy,
-                    qty,
-                    entry: Some(Exec::Limit(px(14_000))),
-                    exits: vec![pair.clone()],
-                    tif: Tif::Day,
-                    session: EquitySession::Regular,
-                    notional: None,
-                    effect: None,
-                    constraints: None,
-                    chase: None,
-                }),
-                kind(OrderKind::Order {
-                    instrument: Instrument::of_symbol(contract).unwrap(),
-                    side: Side::Buy,
-                    qty,
-                    entry: Some(Exec::Limit(px(14_000))),
-                    exits: vec![Tranche {
-                        qty,
-                        take: None,
-                        stop: pair.stop.clone(),
-                        oca: OcaMode::default(),
-                    }],
-                    tif: Tif::Day,
-                    session: EquitySession::Regular,
-                    notional: None,
-                    effect: None,
-                    constraints: None,
-                    chase: None,
-                }),
-                kind(OrderKind::Order {
-                    instrument: Instrument::of_symbol(contract).unwrap(),
-                    side: Side::Sell,
-                    qty,
-                    entry: None,
-                    exits: vec![pair.clone()],
-                    tif: Tif::Day,
-                    session: EquitySession::Regular,
-                    notional: None,
-                    effect: None,
-                    constraints: None,
-                    chase: None,
-                }),
-            ]
-        };
-        for (contract, qty, word) in [(
-            "MNQZ26",
-            Decimal::new(5, 1),
-            "fractional qty 0.5 on a future",
-        )] {
-            for intent in on(contract, qty) {
-                let err = broker.place_order("", &intent).await.unwrap_err();
-                assert!(
-                    matches!(&err, BrokerageError::Unsupported(why) if why.contains(word)),
-                    "{word}: {err}"
-                );
-            }
-        }
-        assert!(fake.placed.lock().unwrap().is_empty());
-        assert_eq!(fake.details_asked.lock().unwrap().len(), asked);
-    }
-
-    /// A future group is the equity group on its contract: a bracket's and
-    /// an OTO's children name the entry at place, an OCO's two share a group.
-    #[tokio::test]
-    async fn a_future_group_goes_as_the_equity_group_on_its_contract() {
-        let (fake, broker) = future_broker().await;
-        let pair = Tranche {
-            qty: Decimal::ONE,
-            take: Some(px(27_000)),
-            stop: Stop {
-                price: px(12_000),
-                limit: None,
-                adjust: None,
-            },
-            oca: OcaMode::default(),
-        };
-        let bracket = kind(OrderKind::Order {
-            instrument: Instrument::Future {
-                root: "MNQ".into(),
-                year: 2026,
-                month: 12,
-            },
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(Exec::Limit(px(14_000))),
-            exits: vec![pair.clone()],
-            tif: Tif::Gtc,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        });
-        broker.place_order("", &bracket).await.unwrap();
-        let rows = fake.placed.lock().unwrap().clone();
-        let entry = rows[0].0;
-        let got: Vec<_> = rows
-            .iter()
-            .map(|(_, c, o)| {
-                (
-                    c.contract_id,
-                    o.action,
-                    type_code(&o.order_type),
-                    o.limit_price.or(o.aux_price),
-                    o.tif.as_str(),
-                    o.transmit,
-                    o.parent_id,
-                )
-            })
-            .collect();
-        assert_eq!(
-            got,
-            [
-                (100_050, Action::Buy, "LMT", Some(14_000.0), "GTC", false, 0),
-                (
-                    100_050,
-                    Action::Sell,
-                    "LMT",
-                    Some(27_000.0),
-                    "GTC",
-                    false,
-                    entry
-                ),
-                (
-                    100_050,
-                    Action::Sell,
-                    "STP",
-                    Some(12_000.0),
-                    "GTC",
-                    true,
-                    entry
-                ),
-            ]
-        );
-        let oto = kind(OrderKind::Order {
-            instrument: Instrument::Future {
-                root: "MNQ".into(),
-                year: 2026,
-                month: 12,
-            },
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(Exec::Market),
-            exits: vec![Tranche {
-                qty: Decimal::ONE,
-                take: None,
-                stop: pair.stop.clone(),
-                oca: OcaMode::default(),
-            }],
-            tif: Tif::Day,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        });
-        broker.place_order("", &oto).await.unwrap();
-        let rows = fake.placed.lock().unwrap().clone();
-        assert_eq!(type_code(&rows[3].2.order_type), "MKT");
-        assert!(!rows[3].2.transmit && rows[4].2.transmit);
-        assert_eq!(rows[4].2.parent_id, rows[3].0);
-        let oco = kind(OrderKind::Order {
-            instrument: Instrument::Future {
-                root: "MNQ".into(),
-                year: 2026,
-                month: 12,
-            },
-            side: Side::Sell,
-            qty: Decimal::ONE,
-            entry: None,
-            exits: vec![pair.clone()],
-            tif: Tif::Gtc,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        });
-        broker.place_order("", &oco).await.unwrap();
-        let rows = fake.placed.lock().unwrap().clone();
-        let key = oco.intent_id.to_string();
-        assert_eq!(rows.len(), 7);
-        assert!(rows[5..].iter().all(|(_, c, o)| c.contract_id == 100_050
-            && o.oca_group == key
-            && o.action == Action::Sell
-            && o.parent_id == 0));
-        for bad in [
-            kind(OrderKind::Order {
-                instrument: Instrument::Future {
-                    root: "MNQ".into(),
-                    year: 2026,
-                    month: 12,
-                },
-                side: Side::Buy,
-                qty: Decimal::ONE,
-                entry: Some(Exec::Limit(px(14_000))),
-                exits: vec![pair.clone()],
-                tif: Tif::Ioc,
-                session: EquitySession::Regular,
-                notional: None,
-                effect: None,
-                constraints: None,
-                chase: None,
-            }),
-            kind(OrderKind::Order {
-                instrument: Instrument::Future {
-                    root: "MNQ".into(),
-                    year: 2026,
-                    month: 12,
-                },
-                side: Side::Buy,
-                qty: Decimal::ONE,
-                entry: Some(Exec::Stop(px(27_000))),
-                exits: vec![Tranche {
-                    qty: Decimal::ONE,
-                    take: None,
-                    stop: pair.stop.clone(),
-                    oca: OcaMode::default(),
-                }],
-                tif: Tif::Day,
-                session: EquitySession::Regular,
-                notional: None,
-                effect: None,
-                constraints: None,
-                chase: None,
-            }),
-        ] {
-            assert!(
-                matches!(
-                    broker.place_order("", &bad).await,
-                    Err(BrokerageError::Unsupported(_))
-                ),
-                "{bad:?}"
-            );
-        }
-        assert_eq!(fake.placed.lock().unwrap().len(), 7);
     }
 
     /// `contract` listed on the fake on `exchange` under `conid`, held by the
@@ -9472,126 +9360,21 @@ mod tests {
         assert!(fake.placed.lock().unwrap().is_empty());
     }
 
-    /// A future option's groups go as the future's on its FOP conid: the
-    /// bracket's exits the entry's children, the OCO's two one OCA group.
-    #[tokio::test]
-    async fn a_future_option_group_goes_as_the_future_group_on_its_fop() {
-        let (fake, broker) = future_option_broker().await;
-        let pair = Tranche {
-            qty: Decimal::ONE,
-            take: Some(px(300)),
-            stop: Stop {
-                price: px(15),
-                limit: None,
-                adjust: None,
-            },
-            oca: OcaMode::default(),
-        };
-        let bracket = kind(OrderKind::Order {
-            instrument: Instrument::FutureOption {
-                contract: "NQZ26 C30750".into(),
-            },
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(Exec::Limit(px(30))),
-            exits: vec![pair.clone()],
-            tif: Tif::Day,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        });
-        let placed = broker.place_order("", &bracket).await.unwrap();
-        assert_eq!(placed.asked.unwrap().symbol, "NQZ26 C30750");
-        let rows = fake.placed.lock().unwrap().clone();
-        let entry = rows[0].0;
-        let got: Vec<_> = rows
-            .iter()
-            .map(|(_, c, o)| {
-                (
-                    c.contract_id,
-                    o.action,
-                    type_code(&o.order_type),
-                    o.limit_price.or(o.aux_price),
-                    o.transmit,
-                    o.parent_id,
-                )
-            })
-            .collect();
-        assert_eq!(
-            got,
-            [
-                (880_100, Action::Buy, "LMT", Some(30.0), false, 0),
-                (880_100, Action::Sell, "LMT", Some(300.0), false, entry),
-                (880_100, Action::Sell, "STP", Some(15.0), true, entry),
-            ]
-        );
-        let oto = kind(OrderKind::Order {
-            instrument: Instrument::FutureOption {
-                contract: "NQZ26 C30750".into(),
-            },
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(Exec::Limit(px(30))),
-            exits: vec![Tranche {
-                qty: Decimal::ONE,
-                take: None,
-                stop: pair.stop.clone(),
-                oca: OcaMode::default(),
-            }],
-            tif: Tif::Day,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        });
-        broker.place_order("", &oto).await.unwrap();
-        let rows = fake.placed.lock().unwrap().clone();
-        assert_eq!(rows[4].2.parent_id, rows[3].0);
-        let oco = kind(OrderKind::Order {
-            instrument: Instrument::FutureOption {
-                contract: "NQZ26 C30750".into(),
-            },
-            side: Side::Sell,
-            qty: Decimal::ONE,
-            entry: None,
-            exits: vec![pair],
-            tif: Tif::Day,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        });
-        broker.place_order("", &oco).await.unwrap();
-        let rows = fake.placed.lock().unwrap().clone();
-        let key = oco.intent_id.to_string();
-        assert!(
-            rows[5..].iter().all(|(_, c, o)| c.contract_id == 880_100
-                && o.oca_group == key
-                && o.parent_id == 0)
-        );
-        assert_eq!(rows.len(), 7);
-    }
-
-    /// A future option whose one listing is a class off its root's (CL's LO)
-    /// is refused on two tokens, naming the third, and placed on three: its
-    /// order, fill and held row key on that one spelling.
+    /// A three-token spelling places on its class's conid, never the
+    /// standard class's at the same strike. A future option whose one listing
+    /// is a class off its root's (CL's LO) is refused on two tokens, naming the
+    /// third, and placed on three: its order, fill and held row key on that one
+    /// spelling.
     #[tokio::test]
     async fn a_class_off_the_root_places_on_its_three_token_spelling() {
-        let (fake, broker) = future_option_broker().await;
-        let lo = fake.by_conid.lock().unwrap()[1].clone();
-        fake.details(vec![lo.clone()]);
-        let fop = |contract: &str| {
+        let fop = |contract: &str, limit: i64| {
             kind(OrderKind::Order {
                 instrument: Instrument::FutureOption {
                     contract: contract.into(),
                 },
                 side: Side::Buy,
                 qty: Decimal::ONE,
-                entry: Some(Exec::Limit(px(2))),
+                entry: Some(Exec::Limit(px(limit))),
                 exits: vec![],
                 tif: Tif::Day,
                 session: EquitySession::Regular,
@@ -9601,10 +9384,39 @@ mod tests {
                 chase: None,
             })
         };
-        let err = broker.place_order("", &fop("CLZ26 C80")).await.unwrap_err();
+        let (fake, broker) = broker().await;
+        let row = |class: &str, conid: i32| {
+            let mut contract = crate::contract::contract_of(
+                &it("future_option:NQZ26 C30500"),
+                EquitySession::Regular,
+            )
+            .unwrap();
+            contract.trading_class = class.into();
+            contract.exchange = "CME".into();
+            contract.contract_id = conid;
+            ContractDetails {
+                contract,
+                ..ContractDetails::default()
+            }
+        };
+        fake.details(vec![row("NQ", 880_400), row("Q1A", 880_300)]);
+        let placed = broker
+            .place_order("", &fop("NQZ26 C30500 Q1A", 5))
+            .await
+            .unwrap();
+        assert_eq!(fake.placed.lock().unwrap()[0].1.contract_id, 880_300);
+        assert_eq!(placed.asked.unwrap().symbol, "NQZ26 C30500 Q1A");
+
+        let (fake, broker) = future_option_broker().await;
+        let lo = fake.by_conid.lock().unwrap()[1].clone();
+        fake.details(vec![lo.clone()]);
+        let err = broker
+            .place_order("", &fop("CLZ26 C80", 2))
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("spell it CLZ26 C80 LO"), "{err}");
         assert!(fake.placed.lock().unwrap().is_empty());
-        let intent = fop("CLZ26 C80 LO");
+        let intent = fop("CLZ26 C80 LO", 2);
         let key = intent.intent_id.to_string();
         let placed = broker.place_order("", &intent).await.unwrap();
         assert_eq!(placed.asked.unwrap().symbol, "CLZ26 C80 LO");
@@ -9807,46 +9619,6 @@ mod tests {
                 (next_q.id("MNQ").as_str(), Side::Sell)
             ]
         );
-    }
-
-    /// A three-token spelling places on its class's conid, never the
-    /// standard class's at the same strike.
-    #[tokio::test]
-    async fn a_weekly_future_option_places_on_its_class() {
-        let (fake, broker) = broker().await;
-        let row = |class: &str, conid: i32| {
-            let mut contract = crate::contract::contract_of(
-                &it("future_option:NQZ26 C30500"),
-                EquitySession::Regular,
-            )
-            .unwrap();
-            contract.trading_class = class.into();
-            contract.exchange = "CME".into();
-            contract.contract_id = conid;
-            ContractDetails {
-                contract,
-                ..ContractDetails::default()
-            }
-        };
-        fake.details(vec![row("NQ", 880_400), row("Q1A", 880_300)]);
-        let weekly = kind(OrderKind::Order {
-            instrument: Instrument::FutureOption {
-                contract: "NQZ26 C30500 Q1A".into(),
-            },
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(Exec::Limit(px(5))),
-            exits: vec![],
-            tif: Tif::Day,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        });
-        let placed = broker.place_order("", &weekly).await.unwrap();
-        assert_eq!(fake.placed.lock().unwrap()[0].1.contract_id, 880_300);
-        assert_eq!(placed.asked.unwrap().symbol, "NQZ26 C30500 Q1A");
     }
 
     /// `NQZ26 C30750` listed on the fake as CME's FOP under conid 880_100.
@@ -10368,25 +10140,21 @@ mod tests {
     }
 
     /// A modify IB refuses fails the reprice in IB's words and leaves the
-    /// order resting at its old price, on an option and on a future.
+    /// order resting at its old price, on an option, on a future and by each
+    /// code IB refuses a change with, 10242 naming order id 0 and never the
+    /// order's.
     #[tokio::test(start_paused = true)]
     async fn a_refused_modify_leaves_the_order_working() {
-        let (fake, broker) = option_broker().await;
-        refused_modify(fake, broker, single(Exec::Limit(px(2)), None), 2, 110).await;
-        let (fake, broker) = future_broker().await;
-        let asked = future(Exec::Limit(px(21_000)), Tif::Day, None);
-        refused_modify(fake, broker, asked, 21_000, 110).await;
-    }
-
-    /// The codes IB refuses a change with, 10242 naming order id 0 and never
-    /// the order's.
-    #[tokio::test(start_paused = true)]
-    async fn a_change_ib_refuses_by_its_own_codes_never_reads_as_moved() {
         for code in [104, 105, 10067, 10241, 10242] {
             let (fake, broker) = broker().await;
             let asked = intent(Exec::Limit(px(100)), Tif::Day);
             refused_modify(fake, broker, asked, 100, code).await;
         }
+        let (fake, broker) = option_broker().await;
+        refused_modify(fake, broker, single(Exec::Limit(px(2)), None), 2, 110).await;
+        let (fake, broker) = future_broker().await;
+        let asked = future(Exec::Limit(px(21_000)), Tif::Day, None);
+        refused_modify(fake, broker, asked, 21_000, 110).await;
     }
 
     /// The same refusal after the replace's answer wait; a cancel's own
@@ -10502,8 +10270,8 @@ mod tests {
             other => panic!("{code}: {other:?}"),
         }
         let row = broker.order_status("", &placed.order_id).await.unwrap();
-        assert_eq!((row.state.as_str(), row.why), ("submitted", None));
-        assert_eq!(row.asked.unwrap().limit, Some(px(was)));
+        assert_eq!((row.state.as_str(), row.why), ("submitted", None), "{code}");
+        assert_eq!(row.asked.unwrap().limit, Some(px(was)), "{code}");
     }
 
     fn status_perm(id: i32, status: OrderStatusKind, perm_id: i64) -> OrderEvent {
@@ -10540,9 +10308,11 @@ mod tests {
         assert_eq!(placed.native_id.as_deref(), Some("4242"), "{placed:?}");
     }
 
-    /// Named after the place answered: the next read carries it.
+    /// Named after the place answered: the next read carries it. Our own
+    /// client's status names no perm id once the book knows it: it is still
+    /// ours, and applied.
     #[tokio::test]
-    async fn a_perm_id_named_late_reaches_the_next_read() {
+    async fn a_perm_id_named_late_reaches_the_next_read_and_a_status_without_it_applies() {
         let (fake, broker) = broker().await;
         let placed = broker
             .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
@@ -10554,6 +10324,11 @@ mod tests {
         settle().await;
         let row = broker.order_status("", &placed.order_id).await.unwrap();
         assert_eq!(row.native_id.as_deref(), Some("4243"));
+
+        fake.push(status_perm(id, OrderStatusKind::Cancelled, 0));
+        settle().await;
+        let row = broker.order_status("", &placed.order_id).await.unwrap();
+        assert_eq!(row.state, "canceled", "{row:?}");
     }
 
     /// A fresh adapter's `orders_since` lists a client-0 completed row whose
@@ -10592,23 +10367,6 @@ mod tests {
             !listed.iter().any(|o| o.order_id == "perm:888"),
             "{listed:?}"
         );
-    }
-
-    /// Our own client's status names no perm id once the book knows it: it
-    /// is still ours, and applied.
-    #[tokio::test]
-    async fn our_status_without_its_perm_id_is_applied() {
-        let (fake, broker) = broker().await;
-        let placed = broker
-            .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
-            .await
-            .unwrap();
-        let id = fake.placed.lock().unwrap()[0].0;
-        fake.push(status_perm(id, OrderStatusKind::Submitted, 111));
-        fake.push(status_perm(id, OrderStatusKind::Cancelled, 0));
-        settle().await;
-        let row = broker.order_status("", &placed.order_id).await.unwrap();
-        assert_eq!(row.state, "canceled", "{row:?}");
     }
 
     /// A terminal order short of its executions reaches back from its ack, not
