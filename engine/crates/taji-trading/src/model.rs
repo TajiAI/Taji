@@ -3846,7 +3846,7 @@ struct Outcomes {
     next: i64,
     /// Each order of ours, by intent id, as the last fold read its node.
     seen: BTreeMap<String, Value>,
-    /// Each order a refusal already said `rejected` for.
+    /// Each order a refusal already said `rejected` for, until it is placed again.
     refused: BTreeSet<String>,
     /// Each order an unresolved cancel landed on, and the words its end's
     /// row carries.
@@ -5066,6 +5066,10 @@ impl TradingModel {
         id: Uuid,
         mut place: std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'static>>,
     ) -> Option<T> {
+        // An earlier place of `id` may have been refused; what comes of this one is still to be said.
+        (self.outcomes.lock().unwrap_or_else(|e| e.into_inner()))
+            .refused
+            .remove(&id.to_string());
         let Some(handle) = self.root.handle(&self.account) else {
             return Some(place.await);
         };
@@ -12334,8 +12338,8 @@ impl TradingModel {
 
     /// An order's or a refusal's row of `kind`, its title `<shape> order <verb> on <symbol>`
     /// off the order's node when an intent names it, the draft's off the
-    /// draft, else a bare one. A `rejected` order is never said again by the
-    /// fold.
+    /// draft, else a bare one. A `rejected` order is said again by the fold
+    /// only once placed again.
     fn say_refused(&self, tail: &str, err: &str, kind: &str, verb: &str) {
         let order = tail.strip_prefix("orders/");
         let node = order
@@ -44122,6 +44126,45 @@ mod tests {
             model.read_tail(&format!("orders/{order}")).is_some(),
             "{row}"
         );
+    }
+
+    /// An id refused before its order was journaled, placed again: the venue's rejection is said.
+    #[tokio::test]
+    async fn a_retried_orders_rejection_is_said() {
+        use stadium::event::{EventKind, NewEvent, TerminalSource};
+        use stadium::journal::Journal as _;
+        let dir = tempfile::tempdir().unwrap();
+        let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
+        let (model, journal) =
+            launch_every(dir.path(), &ops, config(dir.path()).reconcile_cadence).await;
+        let id = taji_types::ids::mint("intent");
+        let place = async |qty: i64| {
+            let (placing, mut order) = (model.clone(), built(vec![]));
+            order.qty = d(qty, 0);
+            let place =
+                async move { (placing.place_built(order, false, Actor::Human, id, None)).await };
+            model.launch(id, Box::pin(place)).await
+        };
+        assert!(matches!(place(0).await, Some(Err(_))), "it sizes nothing");
+        assert!(!matches!(place(3).await, Some(Err(_))), "the limit rests");
+        model.settle().await;
+        let ended = EventKind::OrderTerminated {
+            intent_id: id,
+            order_id: id.to_string(),
+            state: TerminalState::Rejected,
+            terminal_source: TerminalSource::BrokerWire,
+            broker: "sim".into(),
+            why: Some("insufficient buying power".into()),
+        };
+        (journal
+            .append_money(&[NewEvent::new(ACCOUNT, taji_types::clock::now(), ended)])
+            .await)
+            .expect("the journal takes it");
+        model.settle().await;
+        let kinds: Vec<_> = (said_for(&model, id).into_iter())
+            .map(|said| said.0)
+            .collect();
+        assert_eq!(kinds, ["rejected", "placed", "rejected"]);
     }
 
     #[tokio::test]
