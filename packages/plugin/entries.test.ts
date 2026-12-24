@@ -106,13 +106,13 @@ test("chart/index.tsx exports exactly Chart, treemap, stepped, PlotTokens and Un
 
 // `@taji/plugin/kit`, a frame's as `index.ts` is: the kit's parts, the view and trading parts, Base UI namespaces and icons.
 const KIT = [
-    "ArrowDown", "ArrowUp", "AskAgent", "Atm", "Binding", "Calendar", "Camera", "Card", "CardProps", "Check", "ChevronLeft", "ChevronRight", "Choice",
+    "ArrowDown", "ArrowUp", "AskAgent", "Atm", "Binding", "Calendar", "Camera", "Candles", "Card", "CardProps", "Check", "ChevronLeft", "ChevronRight", "Choice",
     "CircleHelp", "Column", "Columns", "Dialog", "Do", "DraftNode", "DraftOrder", "Dropdown", "Each", "Eye", "EyeOff", "Figure", "Float", "Format",
     "Grid", "GridProps", "Histogram", "Info", "KernelInstrument", "LevelTable", "Levels", "Lines", "Listing", "Live", "Maximize2", "Menu", "Meta",
     "Minus", "NOT_YET", "Net", "NumberInput", "NumberInputProps", "Option", "Payoff", "Pencil", "Plus", "Popover", "Profile", "RotateCcw", "Said",
     "SaidValue", "Section", "SectionProps", "Segmented", "SegmentedOption", "Settings", "Show", "Slider", "SliderProps", "SlidersHorizontal", "Smile",
-    "Sort", "Source", "SpreadLeg", "Stack", "StackProps", "Stat", "StatProps", "SurfaceAnswer", "Switch", "TabBar", "TabItem", "Table", "Tabs",
-    "TakeawayRow", "TakeawayRowProps", "Tick", "Tone", "Trash2", "VolumeRow", "X", "axisTicks", "enter", "occOption", "percent", "printed", "runs",
+    "Sort", "Source", "SpreadLeg", "Stack", "StackProps", "Stat", "StatProps", "SurfaceAnswer", "Switch", "SymbolInput", "TabBar", "TabItem", "Table", "Tabs",
+    "TakeawayRow", "TakeawayRowProps", "Tick", "Tone", "Trash2", "VolumeRow", "Words", "X", "axisTicks", "enter", "occOption", "percent", "printed", "runs",
     "sortLine", "spell", "surfacePath", "useSaid", "useScoped",
 ];
 
