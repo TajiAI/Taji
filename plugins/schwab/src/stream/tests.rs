@@ -522,7 +522,7 @@ async fn a_screener_subscribes_on_its_key_and_its_rows_are_named() {
 }
 
 /// A chart row reads its price as the vendor's number's shortest text; a
-/// fractional volume drops the bar.
+/// fractional volume is rounded to whole shares.
 #[test]
 fn a_chart_row_reads_exactly_and_a_share_is_whole() {
     let read = |volume: f64| {
@@ -1036,7 +1036,12 @@ async fn the_prune_keeps_a_held_charts_level_one() {
     conn.logged_in().await;
     conn.request("CHART_EQUITY", "SUBS").await;
     drop(quotes);
-    tokio::time::sleep(PRUNE + Duration::from_secs(1)).await;
+    let pruned = async || {
+        tokio::time::pause();
+        tokio::time::advance(PRUNE).await;
+        tokio::time::resume();
+    };
+    pruned().await;
     conn.send(&trade("AAPL", 100.0, 1, 900));
     conn.send(&trade("AAPL", 100.0, 5, 1000));
     let forming = snapshot(&mut bars).await;
@@ -1053,6 +1058,7 @@ async fn the_prune_keeps_a_held_charts_level_one() {
         "the held chart keeps its level one"
     );
     drop(bars);
+    pruned().await;
     conn.request("CHART_EQUITY", "UNSUBS").await;
     assert_eq!(
         conn.request("LEVELONE_EQUITIES", "UNSUBS").await["parameters"]["keys"],

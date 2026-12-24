@@ -2778,6 +2778,18 @@ pub(crate) mod tests {
             }
             ns
         });
+        let twins = Look::of(|sent| {
+            let mut ns = chart(UNLINKED, "SPY");
+            if sent.iter().any(|m| m["params"]["type"] == "mousePressed") {
+                ns.push(search_box(40));
+                ns.extend(popped(classes()));
+            }
+            if sent.iter().any(|m| m["params"]["type"] == "keyDown") {
+                ns.push(node("menuitem", "F Ford Motor", 60));
+                ns.push(node("menuitem", "F Ford Motor", 61));
+            }
+            ns
+        });
         let btc = "BTC/USD:CXBITS";
         let mes = "/MES Micro E-mini S&P 500";
         let unlisted = || Err(Miss::NotThere("the symbol's row"));
@@ -2818,6 +2830,15 @@ pub(crate) mod tests {
                 Ok(()),
                 "f",
                 vec![SYMBOL, 43, 61],
+            ),
+            (
+                "two rows of its name",
+                twins,
+                "F",
+                true,
+                unlisted(),
+                "f",
+                vec![SYMBOL, 43],
             ),
             (
                 "a pair, by its base",

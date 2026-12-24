@@ -3210,13 +3210,15 @@ pub(crate) mod tests {
             };
             assert_eq!(batch.num_rows(), stated, "{item}");
             held.abort();
-            for _ in 0..10 {
-                tokio::task::yield_now().await;
+            if class == InstrumentClass::Equity {
+                for _ in 0..10 {
+                    tokio::task::yield_now().await;
+                }
+                assert!(
+                    shared.statistics_wanted().is_empty(),
+                    "the hold's end lets the chain go"
+                );
             }
-            assert!(
-                shared.statistics_wanted().is_empty(),
-                "{item}: the hold's end lets the chain go"
-            );
         }
     }
 

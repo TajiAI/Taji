@@ -1991,6 +1991,10 @@ mod tests {
                 .contains(&OrderWord::Bracket),
             "no entry carries a pair"
         );
+        assert_eq!(
+            caps.get(InstrumentClass::Equity).orders.sessions,
+            SessionSet::all()
+        );
         assert!(caps.get(InstrumentClass::Option).trade);
         assert!(caps.get(InstrumentClass::Option).multi_leg);
         assert!(
@@ -2419,6 +2423,14 @@ mod tests {
         let limit = aapl_limit();
         let stop = asking(Exec::Stop(Decimal::from(95)), Decimal::ONE, None);
         let dollars = asking(Exec::Market, Decimal::ZERO, Some(Decimal::new(50, 0)));
+        let stop_limited = asking(
+            Exec::StopLimit {
+                stop: Decimal::from(95),
+                limit: Decimal::from(96),
+            },
+            Decimal::ONE,
+            None,
+        );
 
         let limit_at = |id: &str, price: &str| {
             serde_json::json!({
@@ -2447,6 +2459,9 @@ mod tests {
             "quantity": "1", "type": "limit", "trigger": "stop", "stop_price": "95.00",
             "price": "96.00", "time_in_force": "gfd",
         });
+        let mut wrong_limit = stop_limit.clone();
+        wrong_limit["id"] = serde_json::json!("wrong-limit");
+        wrong_limit["price"] = serde_json::json!("97.00");
         let wrong_tif = serde_json::json!({
             "id": "wrong-tif", "state": "confirmed", "symbol": "AAPL", "side": "buy",
             "quantity": "1", "type": "market", "trigger": "stop", "stop_price": "95.00",
@@ -2491,8 +2506,20 @@ mod tests {
             (
                 "a stop beside all four",
                 &stop,
-                vec![wrong_stop, market, stop_limit, wrong_tif, ours_stop],
+                vec![wrong_stop, market, stop_limit.clone(), wrong_tif, ours_stop],
                 Some("ours-stop"),
+            ),
+            (
+                "a stop-limit against another limit",
+                &stop_limited,
+                vec![wrong_limit.clone()],
+                None,
+            ),
+            (
+                "a stop-limit beside another limit",
+                &stop_limited,
+                vec![wrong_limit, stop_limit.clone()],
+                Some("stop-limit"),
             ),
             (
                 "a dollar buy against other dollars",
@@ -2594,6 +2621,10 @@ mod tests {
             .place_impl(&aapl_limit(), thursday("10:00"))
             .await
             .expect("adopted off the read-back");
+        assert!(
+            started.elapsed() >= broker.readback_pause,
+            "read back before its pause was out"
+        );
         let ended = session.last_order_end().expect("a place ended");
         let quiet_until = ended + std::time::Duration::from_secs(2);
         assert_eq!(placed.order_id, "ours");

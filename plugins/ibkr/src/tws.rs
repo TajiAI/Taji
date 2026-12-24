@@ -1917,7 +1917,7 @@ async fn headlines(
 }
 
 /// One snapshot's ticks and the last notice code, until its end marker, a
-/// hard refusal or `timeout`. A data advisory (10167, 10089: not subscribed,
+/// hard refusal (10089: not subscribed) or `timeout`. A data advisory (10167:
 /// delayed follows) is read past, since the delayed ticks come after it.
 pub(crate) async fn read_snapshot(
     sub: impl futures_util::Stream<Item = Result<SubscriptionItem<TickTypes>, Error>>,

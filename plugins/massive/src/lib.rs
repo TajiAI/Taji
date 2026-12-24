@@ -1317,6 +1317,8 @@ mod tests {
                 .await
                 .is_err()
         );
+        let asked = server.received_requests().await.expect("recorded");
+        assert_eq!(asked.len(), 6, "a refusal sends no GET: {asked:?}");
     }
 
     /// A forex pair's daily bar is stamped at UTC midnight and its `v` is a

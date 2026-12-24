@@ -1196,13 +1196,13 @@ mod tests {
                 "a SIM URL on a live client",
                 client_for(Env::Live),
                 "https://sim-api.tradestation.com/v3/brokerage/accounts",
-                "api.tradestation.com",
+                "https://api.tradestation.com/v3/",
             ),
             (
                 "another host",
                 client(),
                 "https://evil.example.com/v3/marketdata/quotes/NQU26",
-                "/v3/",
+                "tradestation.com/v3/",
             ),
             ("a v2 path", client(), v2, "/v3/"),
             (

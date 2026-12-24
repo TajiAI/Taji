@@ -1368,7 +1368,7 @@ async fn played_with_nothing_cut_sends_nothing() {
         handshake(&mut ws).await;
         assert_eq!(hear(&mut ws).await["type"], "conversation.item.create");
         assert_eq!(hear(&mut ws).await["type"], "response.create");
-        answer(&mut ws, "resp_0", &[1, 2], "Ready.").await;
+        answer(&mut ws, "resp_0", &[0; 48_000], "Ready.").await;
         closed(&mut ws).await;
     });
 
@@ -1378,9 +1378,10 @@ async fn played_with_nothing_cut_sends_nothing() {
         recv_output(&mut says).await,
         Output::Began { spoken: false }
     );
-    assert_eq!(recv_output(&mut says).await, Output::Audio(vec![1, 2]));
+    assert_eq!(recv_output(&mut says).await, Output::Audio(vec![0; 48_000]));
     assert_eq!(recv_output(&mut says).await, Output::Spoke("Ready.".into()));
     assert_eq!(recv_output(&mut says).await, Output::Done);
+    // Half of the second of audio sent.
     hears.send(Input::Played { ms: 500 }).await.unwrap();
     finish(hears, says, handle).await;
     server.await.unwrap();

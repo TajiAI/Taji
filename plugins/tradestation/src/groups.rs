@@ -441,7 +441,10 @@ mod tests {
     async fn a_stream_that_ends_goes_away_or_errs_before_the_marker_is_an_error() {
         for (case, body) in [
             ("the response ends", TAPE.lines().next().unwrap()),
-            ("a go-away", "{\"StreamStatus\":\"GoAway\"}\n"),
+            (
+                "a go-away",
+                "{\"StreamStatus\":\"GoAway\"}\n{\"StreamStatus\":\"EndSnapshot\"}\n",
+            ),
             (
                 "an error frame",
                 "{\"Error\":\"Forbidden\",\"Message\":\"no\"}\n",

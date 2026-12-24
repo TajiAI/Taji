@@ -1433,8 +1433,9 @@ pub(crate) mod tests {
             let session = session_at(&server);
             let before = taji_plugin::clock::now().as_second();
             let got = session.access_token().await;
+            let granted_in = before..=taji_plugin::clock::now().as_second();
             let expires = *session.token.lock().await;
-            (server, session, got, expires.map(|at| at - before))
+            (server, session, got, expires, granted_in)
         };
         // `expires_in` is not constant across grants, and an absent or non-positive
         // one floors at the assumed 5.0-day minimum rather than at forever.
@@ -1481,11 +1482,11 @@ pub(crate) mod tests {
                 "refresh-1",
             ),
         ] {
-            let (server, session, got, lasts) = granted(body).await;
+            let (server, session, got, expires, granted_in) = granted(body).await;
             assert!(got.is_ok(), "{case}: {got:?}");
             assert!(
-                lasts.is_some_and(|s| (life..life + 2).contains(&s)),
-                "{case}: {lasts:?}"
+                expires.is_some_and(|at| granted_in.contains(&(at - life))),
+                "{case}: {expires:?} is not {life} s after {granted_in:?}"
             );
             *session.token.lock().await = None;
             session.access_token().await.expect("the second grant");
@@ -1508,7 +1509,7 @@ pub(crate) mod tests {
             ),
             ("no JSON", "<html>gateway error</html>"),
         ] {
-            let (_server, _session, got, _) = granted(body).await;
+            let (_server, _session, got, _, _) = granted(body).await;
             assert!(matches!(got, Err(McpError::Auth(_))), "{case}: {got:?}");
         }
     }

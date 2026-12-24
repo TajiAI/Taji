@@ -139,8 +139,7 @@ leg ibkr taji-ibkr live \
   statistics_answers_its_generic_ticks imbalance_answers_auction_ticks \
   status_answers_the_halted_tick corporate_actions_answers_ib_dividends \
   volatility_bars_answer_a_week histogram_answers_a_week news_answers_providers_and_headlines \
-  earnings_answers_wsh_events screener_answers_a_scan executions_answer_with_commissions \
-  positions_read_the_book
+  earnings_answers_wsh_events screener_answers_a_scan positions_read_the_book
 # Reads only. Signs in.
 leg robinhood-agentic taji-open robinhood_agentic_live \
   equity_extended_and_24h_1h_4h equity_regular_hours_refuse

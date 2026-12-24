@@ -3387,25 +3387,30 @@ mod tests {
             .await;
         mount_empty_open_orders(&server).await;
         mount_historical_orders(&server, serde_json::json!([])).await;
-        let out = broker_at(&server)
-            .place_future_order_with_budgets(
-                future_intent(1, Exec::Market, Tif::Ioc),
-                Duration::from_secs(30),
-                Duration::from_secs(10),
-            )
-            .await;
-        assert!(
-            !matches!(out, Err(BrokerageError::OrderRejected(_))),
-            "{out:?}"
+        let posts = async || {
+            let received = server.received_requests().await.unwrap();
+            (received.iter())
+                .filter(|r| r.method.as_str() == "POST")
+                .count()
+        };
+        let broker = broker_at(&server);
+        let place = broker.place_future_order_with_budgets(
+            future_intent(1, Exec::Market, Tif::Ioc),
+            Duration::from_secs(30),
+            Duration::from_secs(10),
         );
-        let posts = server
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .filter(|r| r.method.as_str() == "POST")
-            .count();
-        assert_eq!(posts, 1, "{out:?}");
+        // The POST's client timeout passes at once, the POST having landed.
+        let time_out = async {
+            while posts().await == 0 {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::pause();
+            tokio::time::advance(ORDER_CLIENT_TIMEOUT).await;
+            tokio::time::resume();
+        };
+        let (out, ()) = tokio::join!(place, time_out);
+        assert!(matches!(out, Err(BrokerageError::Provider(_))), "{out:?}");
+        assert_eq!(posts().await, 1, "{out:?}");
     }
 
     /// The end-to-end recovery path: a refusal whose rejected-attempt row's

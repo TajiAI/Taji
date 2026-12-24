@@ -2505,17 +2505,24 @@ mod tests {
             .await;
         mount_open_orders(&server, serde_json::json!([])).await;
         mount_historical_orders(&server, serde_json::json!([])).await;
-        let out = broker_at(&server)
-            .place_order_with_budgets(
-                &condor(NetPrice::Credit(Decimal::ONE)),
-                Duration::from_secs(30),
-                Duration::from_secs(10),
-            )
-            .await;
-        assert!(
-            !matches!(out, Err(BrokerageError::OrderRejected(_))),
-            "{out:?}"
+        let broker = broker_at(&server);
+        let intent = condor(NetPrice::Credit(Decimal::ONE));
+        let place = broker.place_order_with_budgets(
+            &intent,
+            Duration::from_secs(30),
+            Duration::from_secs(10),
         );
+        // The POST's client timeout passes at once, the POST having landed.
+        let time_out = async {
+            while post_count(&server).await == 0 {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::pause();
+            tokio::time::advance(ORDER_CLIENT_TIMEOUT).await;
+            tokio::time::resume();
+        };
+        let (out, ()) = tokio::join!(place, time_out);
+        assert!(matches!(out, Err(BrokerageError::Provider(_))), "{out:?}");
         assert_eq!(post_count(&server).await, 1, "{out:?}");
     }
 
@@ -3849,8 +3856,8 @@ mod tests {
                 Err(vec!["502", "MAY BE LIVE", "Do NOT resend"]),
             ),
             (
-                "the previous rung alone",
-                vec![previous],
+                "the previous rung alone, still working",
+                vec![("100000019", "ACK", "-1.4", 1, true)],
                 Err(vec!["MAY BE LIVE"]),
             ),
             (

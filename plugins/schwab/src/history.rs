@@ -864,7 +864,7 @@ mod tests {
     }
 
     /// A candle's price reads as its text; a fractional share volume is
-    /// refused, naming the vendor and the value.
+    /// rounded to whole shares.
     #[test]
     fn a_candle_reads_exactly_and_a_share_is_whole() {
         let row = |volume: f64| {

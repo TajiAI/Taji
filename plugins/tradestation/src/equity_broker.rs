@@ -3339,23 +3339,33 @@ mod tests {
     /// nothing is read back.
     #[tokio::test]
     async fn a_place_carries_the_staked_ref_and_replies_on_the_post() {
-        let server = MockServer::start().await;
-        mount_post(&server, "/v3/orderexecution/orders", json!({"Orders": [{"Message": "Sent order: Buy 1 F @ 5.00 Limit", "OrderID": "100000046"}]})).await;
-        let b = broker_at(&server);
-        let intent = equity_intent(Side::Buy, Exec::Limit(px("5")));
-        let staked = b.expected_ref(&intent).expect("this adapter stakes one");
-        let snap = b.place_order("token", &intent).await.expect("the ack");
-        assert_eq!(
-            sent(&server, wiremock::http::Method::POST).await[0].1["OrderConfirmID"],
-            staked
-        );
-        assert_eq!(snap.order_id, "100000046");
-        assert_eq!(snap.native_id.as_deref(), Some("100000046"));
-        assert!(snap.cancelable, "an acked order is working");
-        assert!(
-            sent(&server, wiremock::http::Method::GET).await.is_empty(),
-            "no confirming GET"
-        );
+        for ack in [
+            json!({"Message": "Sent order: Buy 1 F @ 5.00 Limit", "OrderID": "100000046"}),
+            json!({"OrderID": "100000046"}),
+        ] {
+            let server = MockServer::start().await;
+            mount_post(
+                &server,
+                "/v3/orderexecution/orders",
+                json!({"Orders": [ack]}),
+            )
+            .await;
+            let b = broker_at(&server);
+            let intent = equity_intent(Side::Buy, Exec::Limit(px("5")));
+            let staked = b.expected_ref(&intent).expect("this adapter stakes one");
+            let snap = b.place_order("token", &intent).await.expect("the ack");
+            assert_eq!(
+                sent(&server, wiremock::http::Method::POST).await[0].1["OrderConfirmID"],
+                staked
+            );
+            assert_eq!(snap.order_id, "100000046");
+            assert_eq!(snap.native_id.as_deref(), Some("100000046"));
+            assert!(snap.cancelable, "an acked order is working");
+            assert!(
+                sent(&server, wiremock::http::Method::GET).await.is_empty(),
+                "no confirming GET"
+            );
+        }
     }
 
     /// A named route is sent as `Route` and its echo is checked against it:

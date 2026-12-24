@@ -897,6 +897,16 @@ mod tests {
             tick(&mut s, &["x", "y"], &[], 95 * S).write,
             add("a", &["y"])
         );
+
+        let mut s = unrendered_y();
+        tick(&mut s, &["x", "y"], &[], 30 * S);
+        s.mounted(1, 40 * S);
+        let t = tick(&mut s, &["x", "y"], &[], 50 * S);
+        assert_eq!(
+            (t.write, t.refused),
+            (None, BTreeMap::from([(eq("y"), Cause::Unrendered)])),
+            "the other list's room is not offered while it is asked"
+        );
     }
 
     #[test]

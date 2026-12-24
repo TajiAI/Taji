@@ -3903,10 +3903,9 @@ pub(crate) mod tests {
         .iter()
         .map(|name| json!({"Name": name, "Category": "Future"}))
         .collect();
-        search.insert(
-            5,
-            json!({"Name": "MNQZ26 C30750", "Category": "FutureOption"}),
-        );
+        for name in ["MNQZ26 C30750", "MNQU26"] {
+            search.insert(5, json!({"Name": name, "Category": "FutureOption"}));
+        }
         assert_eq!(
             listed(&Value::from(search)),
             ["@MNQ", "MNQZ26", "MNQH27", "MNQM27", "MNQU27", "MNQZ27"]

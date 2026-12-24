@@ -1521,8 +1521,8 @@ mod tests {
 
     use super::*;
     use crate::http::tests::client;
-    use taji_plugin::vendor::brokerage::EquitySession;
     use taji_plugin::vendor::brokerage::intent::{Instrument, OcaMode, Stop, Tranche};
+    use taji_plugin::vendor::brokerage::{EquitySession, SessionSet};
 
     async fn listing(server: &MockServer, hash: &str, times: u64) {
         Mock::given(method("GET"))
@@ -3498,6 +3498,17 @@ mod tests {
         let caps = broker.capabilities();
         assert!(caps.equity.trade && caps.option.trade && caps.option.multi_leg);
         assert!(!caps.future.trade && !caps.crypto.trade);
+        assert_eq!(
+            caps.equity.orders.sessions,
+            SessionSet {
+                regular: true,
+                extended: true,
+                h24: false,
+                pre: true,
+                post: true,
+            }
+        );
+        assert_eq!(broker.broker_id(), "schwab");
     }
 
     /// A place that never left is `NotSent`, not the "sent, unconfirmed"

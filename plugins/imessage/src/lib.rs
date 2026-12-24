@@ -750,6 +750,30 @@ mod tests {
             ("mine", SELF_CHAT)
         );
         assert_eq!(heard[0].at_utc, APPLE_EPOCH + 800_000_000);
+
+        // `fetch`'s SQL drops each of the others first: `hear` refuses them by itself too.
+        let own = own_addresses(&reader).unwrap();
+        let hears = |change: fn(&mut Row)| {
+            let mut row = Row {
+                guid: "guid".into(),
+                text: Some("mine".into()),
+                body: None,
+                date: 0,
+                from_me: false,
+                service: Some("iMessage".into()),
+                handle: Some("Owner@example.com".into()),
+                chat: SELF_CHAT.into(),
+                style: Some(45),
+            };
+            change(&mut row);
+            hear(row, &own).is_some()
+        };
+        assert!(hears(|_| {}));
+        assert!(!hears(|r| r.handle = Some("+15550100".into())), "stranger");
+        assert!(!hears(|r| r.handle = None), "no handle");
+        assert!(!hears(|r| r.style = Some(43)), "a group");
+        assert!(!hears(|r| r.service = Some("SMS".into())), "an SMS");
+        assert!(!hears(|r| r.from_me = true), "a sent receipt");
     }
 
     #[test]
