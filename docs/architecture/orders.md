@@ -17,10 +17,11 @@ sequenceDiagram
   participant V as Venue
   C->>W: draft/place or orders/class/place
   opt approvals on, not sent by hand
-    W->>P: park, answer 202
-    P-->>W: approved in the window
+    W->>P: park the order as built, answer 202
+    P-->>W: that order, approved in the window
   end
   W->>R: place as Human or Agent
+  R->>R: judge its own terms again
   X->>R: place as Exit, a held level reached
   R->>G: submit
   G->>G: halt check, replay guard, risk gate
@@ -34,7 +35,7 @@ sequenceDiagram
   R->>J: fills booked
 ```
 
-Read it from the top. A client sends a place over the wire. If the account's approvals are on and the call was not made by hand in Taji's window, it parks until you approve it. The trading root hands the intent to the account's stadium actor, which checks it, writes it to the journal, checks for a halt once more, and only then calls the venue. Fills are not read from that answer: a later refresh pass lists the venue's orders and positions and books what it finds. A level Taji holds itself enters at the trading root, as an exit, and from there takes the same path.
+Read it from the top. A client sends a place over the wire. A `draft/place` names your ticket's draft by its `rev`, or states an order of its own as `draft`; either way the kernel builds the order once. If the account's approvals are on and the call was not made by hand in Taji's window, that order parks until you approve it. The trading root judges an order of its own terms once more against the position and the market, then hands the intent to the account's stadium actor, which checks it, writes it to the journal, checks for a halt once more, and only then calls the venue. Fills are not read from that answer: a later refresh pass lists the venue's orders and positions and books what it finds. A level Taji holds itself enters at the trading root, as an exit, and from there takes the same path.
 
 ## Who can send an order, and as whom?
 
@@ -44,10 +45,12 @@ Each wire request carries a token, and the token decides both whether a trading 
 |---|---|---|---|
 | `local` | Taji's main process, `taji link`, your scripts | admitted | `Human` |
 | `page` | the window's page, and Taji's own window by hand | admitted | `Human` |
-| `agent` | the MCP bridge your agent runs | admitted, but for the two places with no draft (`trading/orders/<class>/place`, `trading/<acct>/account/market`), refused `scope` | `Agent` |
+| `agent` | the MCP bridge your agent runs | admitted, but for the two raw places (`trading/orders/<class>/place`, `trading/<acct>/account/market`), refused `scope` | `Agent` |
 | `sheet` | the key sheet | refused `scope` | none |
 
 A pane a plugin draws holds no token, and its frame refuses every order verb with `scope` before the wire hears it (`packages/plugin/frame/host.test.ts`), but for the four draft verbs under `[ui] trades` (`trading/<acct>/draft/{stage,edit,clear,place}`), whose place always waits for your approval. A process plugin cannot be a venue: venues are compiled in.
+
+An account has one staged draft, its ticket, and the ticket is yours. Your agent's order is its own and says all of itself: `draft/place` with every term as `draft`, for which the kernel neither reads nor writes the ticket, so several agents and you can order on one account at once. A term left to Taji's choice (no `order_type`, a size as a percent, an exit as a distance) and one the order's type does not take are each refused `400 bad_ask` by name, before anything parks. Only `tif` and `session` may be left out: the class's default, and regular hours whatever the clock says. Your agent stages in the ticket only when you ask it to, and its `stage` or `clear` over a draft you or a pane staged, or its place of one, is refused `409 draft_occupied`. It may edit such a draft, short of flipping its side; the draft stays yours, and a press on the terms you saw before the edit is `409 stale_draft`.
 
 An agent's draft and order carry the `taji-agent` source (`AgentOrder` in `engine/crates/taji-trading/src/commands.rs`). They pass the same checks as yours, and the journal row says the agent sent them. The manual order and the approved proposal are exercised end to end on the sim in `engine/crates/taji/tests/trading_vs_code.rs`.
 
@@ -68,9 +71,20 @@ What parks, while approvals are on:
 
 Two calls park whatever the account's setting. Approving a live account for routing (`link/accounts/<handle>/approve`) parks for any token but the by-hand one. An agent's reprice or cancel of an order Taji did not place, or a cancel-all, close or reverse that would cancel one, parks for the agent alone.
 
-Nothing parks that approval could not make succeed. A body that does not parse, an order id nobody holds, a plan that does not exist, or a `draft/place` whose `rev` names no staged draft or that says `live: true` on an account that is not is refused at once. An `orders/<class>/place` is routed and previewed first, so a refused order parks nothing. Where a call would park from a plain page or the sheet, which cannot approve, it is refused `409 not_by_hand` instead.
+Nothing parks that approval could not make succeed. A body that does not parse, an order id nobody holds, a plan that does not exist, or a `draft/place` whose `rev` names no staged draft, whose own terms do not hold or that says `live: true` on an account that is not is refused at once. An `orders/<class>/place` is routed and previewed first, so a refused order parks nothing. Where a call would park from a plain page or the sheet, which cannot approve, it is refused `409 not_by_hand` instead.
 
-An approval lives in memory (`engine/crates/taji/src/wire/approvals.rs`) for an hour, or until the session its order is for ends where that is sooner: regular or extended hours, the auction it joins, a future's 17:00 ET. An unanswered one expires and sends nothing, and a restart drops every pending one. An account holds at most 20 pending; the next is refused `429 approvals_full`. An order asked for again, by its `intent_id` or its staged draft's `rev`, is that one approval as it stands: the card still waiting, or the order it sent. Once it is declined or expired, or its order was refused, the same `intent_id` is `409 state`, so a retry neither asks twice nor undoes a no, and a new one asks again. Approved, the held call is sent under the token that parked it, and its own checks run then: a draft's `rev`, a plan's `plan_rev`, `live`, funds. So an approval granted after the draft changed places nothing. An order of its own terms, sent at once or approved, is also judged against the position and the market as it goes: one shown to reduce the position that no longer would, counting the other entries still working, or whose stop the market has passed, is refused and sends nothing.
+What is approved is what is sent. The approval of an order of its own terms holds that order as it was built, and approving sends it, whatever the ticket holds by then. The approval of a staged draft holds the draft's `rev`: change the ticket and approving is `409 stale_draft`. Its card (`of_order` in `engine/crates/taji/src/trading/stakes.rs`) says every term the order has beyond a plain day limit's, the account and its side of the line, what the order does to the position with what is already working on its side, and calls sold past what covers them. The approval names who asks: the chat, the pane, or an outside agent by what it calls itself.
+
+An approval lives in memory (`engine/crates/taji/src/wire/approvals.rs`) for an hour, or until the session its order is for ends where that is sooner: regular or extended hours, the auction it joins, a future's 17:00 ET. An unanswered one then expires, says what ended and sends nothing, and a restart drops every pending one. With approvals off, a chat in a mode that asks shows a card of its own, which ends at the same moment. An account holds at most 20 pending; the next is refused `429 approvals_full`.
+
+An order asked for again, by its `intent_id` or its staged draft's `rev`, is that one approval as it stands: the card still waiting, or the order it sent. With approvals off it is that one order. The same `intent_id` with other terms is `422 intent_id_reused`. Once an order is declined, expired or refused, its `intent_id` is `409 state`, so a retry neither asks twice nor undoes a no, and a new one asks again.
+
+Approved, the held call is sent under the token that parked it, and its own checks run then: a draft's `rev`, a plan's `plan_rev`, `live`, funds. An order of its own terms, sent at once or approved, is also judged again as it goes, and refused where:
+
+- It reduced the position as its card was made and would not now, counting the other entries still working on its side, or what the account holds is not known: `409 moved`.
+- The market is past its stop, or past a market entry's take: `409 through_market`. The quote is the symbol's live stream, else one waited on for 2 s; with none, a delayed one or one over a minute old, the venue judges.
+
+A refusal is the approval's `result`, the caller's answer and one notice, all in the same words, and nothing is sent.
 
 ## Which account does an order go to?
 
@@ -216,7 +230,7 @@ Nothing above the trading root holds a broker handle or a credential: the kernel
 
 ## What does a placed order not do?
 
-- A draft with no session chosen takes its session when it is sent: a limit shown regular-hours at 15:59 goes extended-hours at 16:00:01. A limit staged off-hours with exits goes in the regular session instead, its bracket waiting for the open.
+- A staged draft with no session chosen takes its session when it is sent: a limit shown regular-hours at 15:59 goes extended-hours at 16:00:01. A limit staged off-hours with exits goes in the regular session instead, its bracket waiting for the open.
 - Held exits work only while Taji runs.
 - No real venue runs in the default tests: each adapter's suite runs against a mock unless you run its live suite with your own key, on a paper, sim or demo account. No suite runs on a live-money account.
 - No route sends a strategy's order: the wire sends no `OrderSource::Seat` intent. The routes under `/verb/strategies/<desk>/<id>/<name>/` arm, halt, resume and disarm a row. A lane reaches the strategy door for its own rows alone and holds or releases them only as their source; no lane sets rows. Those functions are exercised by the tests of `substrate/stadium`, `engine/crates/taji-trading` and `engine/crates/taji/src/strategies`, on `taji_sim`.
