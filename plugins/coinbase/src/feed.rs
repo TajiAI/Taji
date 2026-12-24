@@ -376,9 +376,19 @@ mod tests {
         assert_eq!(sent[999], "bid 99000 1");
     }
 
+    /// A book's subscription names its product and channel. A sequence gap
+    /// resubscribes and drops the book until a snapshot; a number already
+    /// seen is ignored, and a heartbeat counts in the sequence. An error is
+    /// its words.
     #[test]
-    fn a_sequence_gap_resubscribes_and_drops_the_book_until_a_snapshot() {
+    fn a_sequence_gap_resubscribes_and_drops_the_book_until_a_snapshot_a_heartbeat_none() {
         let mut feed = Feed::new(Channel::Level2, "BTC/USD");
+        let sent: Value = serde_json::from_str(&feed.control("subscribe")).unwrap();
+        assert_eq!(
+            sent,
+            json!({"type": "subscribe", "product_ids": ["BTC-USD"], "channel": "level2"})
+        );
+
         feed.take(&l2(4, "snapshot", &[("bid", "100", "1")]), 7);
         feed.take(&l2(5, "update", &[("offer", "101", "1")]), 7);
         assert!(matches!(
@@ -395,6 +405,16 @@ mod tests {
         assert!(feed.flush(8).is_none(), "an update before the new snapshot");
         feed.take(&l2(9, "snapshot", &[("bid", "98", "2")]), 7);
         assert_eq!(levels(feed.flush(9)), ["bid 98 2"]);
+
+        let beat = json!({"channel": "heartbeats", "sequence_num": 10,
+            "events": [{"current_time": "2026-12-10T12:00:02Z", "heartbeat_counter": 9}]});
+        assert!(matches!(feed.take(&beat, 7), Step::Nothing));
+        assert!(matches!(
+            feed.take(&l2(11, "update", &[]), 7),
+            Step::Nothing
+        ));
+        let error = json!({"type": "error", "message": "failure to subscribe"});
+        assert!(matches!(feed.take(&error, 7), Step::Error(why) if why == "failure to subscribe"));
     }
 
     /// A `market_trades` message as its schema lays it out, figures made up.
@@ -450,27 +470,5 @@ mod tests {
         assert_eq!(print.aggressor, Some(Aggressor::Sell));
         let bought = prints(feed.take(&trades(4, "update", "BTC-USD", "SELL"), 7));
         assert_eq!(bought[0].aggressor, Some(Aggressor::Buy));
-    }
-
-    #[test]
-    fn heartbeats_count_in_the_sequence_and_an_error_is_its_words() {
-        let mut feed = Feed::new(Channel::Level2, "BTC/USD");
-        feed.take(&l2(1, "snapshot", &[("bid", "100", "1")]), 7);
-        let beat = json!({"channel": "heartbeats", "sequence_num": 2,
-            "events": [{"current_time": "2026-12-10T12:00:02Z", "heartbeat_counter": 9}]});
-        assert!(matches!(feed.take(&beat, 7), Step::Nothing));
-        assert!(matches!(feed.take(&l2(3, "update", &[]), 7), Step::Nothing));
-        let error = json!({"type": "error", "message": "failure to subscribe"});
-        assert!(matches!(feed.take(&error, 7), Step::Error(why) if why == "failure to subscribe"));
-    }
-
-    #[test]
-    fn control_messages_name_the_product_and_channel() {
-        let feed = Feed::new(Channel::Level2, "BTC/USD");
-        let sent: Value = serde_json::from_str(&feed.control("subscribe")).unwrap();
-        assert_eq!(
-            sent,
-            json!({"type": "subscribe", "product_ids": ["BTC-USD"], "channel": "level2"})
-        );
     }
 }

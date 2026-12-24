@@ -751,10 +751,13 @@ p.run();
         )
     }
 
-    /// What a plugin chose to say is kept cut, as a throw's reason is: a
-    /// refused row's key in its fault's `message`, a throw's file in `where`.
+    /// A fault is kept on its own program's row: a child's end past a ceiling
+    /// is a `ceiling` fault on that child's, a sidecar turned off an `off`
+    /// fault on its own, neither on `main`. What a plugin chose to say is kept
+    /// cut, as a throw's reason is: a refused row's key in its fault's
+    /// `message`, a throw's file in `where`.
     #[test]
-    fn a_faults_text_the_plugin_chose_is_kept_cut() {
+    fn a_fault_is_kept_on_its_own_programs_row_what_the_plugin_chose_to_say_cut() {
         use taji_host::Told;
         let healths = super::Healths::default();
         let long = "x".repeat(1 << 20);
@@ -777,12 +780,55 @@ p.run();
             Told::Threw(threw, None),
             &std::sync::Weak::new(),
         );
-        let kept = crate::install::lock(&healths.0);
-        let faults = &kept["mine"].main.faults;
+        let tells = [
+            (
+                "child:3",
+                Told::Exited {
+                    status: "killed".into(),
+                    breach: Some("ceiling: children's memory past 8 GiB".into()),
+                },
+            ),
+            (
+                "sidecar:side",
+                Told::Off("its 5th exit in 10 minutes".into()),
+            ),
+        ];
+        for (name, told) in tells {
+            let told = Told::Program {
+                name: name.into(),
+                told: Box::new(told),
+            };
+            healths.told("kids", None, told, &std::sync::Weak::new());
+        }
+        let all = crate::install::lock(&healths.0);
+        let faults = &all["mine"].main.faults;
         assert_eq!(faults[0].message.chars().count(), 200);
         assert_eq!(
             faults[1].place.as_ref().map(|file| file.chars().count()),
             Some(200)
+        );
+
+        let kept = &all["kids"];
+        assert!(kept.main.faults.is_empty());
+        let fault = |name: &str| {
+            let fault = &kept.beside[name].faults[0];
+            (fault.kind, fault.message.clone(), fault.version)
+        };
+        assert_eq!(
+            fault("child:3"),
+            (
+                super::FaultKind::Ceiling,
+                "ceiling: children's memory past 8 GiB".into(),
+                None
+            )
+        );
+        assert_eq!(
+            fault("sidecar:side"),
+            (
+                super::FaultKind::Off,
+                "off after its 5th exit in 10 minutes".into(),
+                None
+            )
         );
     }
 
@@ -850,57 +896,6 @@ p.run();
                 .map(|first| first.faults.iter().map(|f| f.kind).collect::<Vec<_>>());
             assert_eq!(faults, ceilings, "{case}: child:1's faults");
         }
-    }
-
-    /// A child's end past a ceiling is a `ceiling` fault on its own row, and
-    /// a sidecar turned off an `off` fault on its own, neither on `main`.
-    #[test]
-    fn a_childs_ceiling_and_a_sidecars_off_are_faults_of_their_rows() {
-        use taji_host::Told;
-        let healths = super::Healths::default();
-        let tells = [
-            (
-                "child:3",
-                Told::Exited {
-                    status: "killed".into(),
-                    breach: Some("ceiling: children's memory past 8 GiB".into()),
-                },
-            ),
-            (
-                "sidecar:side",
-                Told::Off("its 5th exit in 10 minutes".into()),
-            ),
-        ];
-        for (name, told) in tells {
-            let told = Told::Program {
-                name: name.into(),
-                told: Box::new(told),
-            };
-            healths.told("kids", None, told, &std::sync::Weak::new());
-        }
-        let kept = crate::install::lock(&healths.0);
-        let kept = &kept["kids"];
-        assert!(kept.main.faults.is_empty());
-        let fault = |name: &str| {
-            let fault = &kept.beside[name].faults[0];
-            (fault.kind, fault.message.clone(), fault.version)
-        };
-        assert_eq!(
-            fault("child:3"),
-            (
-                super::FaultKind::Ceiling,
-                "ceiling: children's memory past 8 GiB".into(),
-                None
-            )
-        );
-        assert_eq!(
-            fault("sidecar:side"),
-            (
-                super::FaultKind::Off,
-                "off after its 5th exit in 10 minutes".into(),
-                None
-            )
-        );
     }
 
     /// Decision 5: a seated version whose environment is gone (its directory
@@ -1095,9 +1090,13 @@ p.run();
     /// over BOOM, or over FAKE and BOOM, and leaves one over FAKE `live`. Its
     /// row names the read, as `get/mine.level` asks it. The next read of the
     /// same product and words served clears it, framed; another read's does
-    /// not; a throw after it faults again.
+    /// not; a throw after it faults again, until the plugin is disabled,
+    /// whose pane is never `fault`. An enable is a seat for health, so the
+    /// throws before it are past; one refused at its start seats nothing, so
+    /// the seated version's throw stays past its seat: off or unseated, no
+    /// pane shows it, so the kept throws are read.
     #[test]
-    fn heavy_a_throw_faults_the_panes_over_its_read_alone_until_that_read_is_served() {
+    fn heavy_a_throw_faults_its_reads_panes_until_that_read_is_served_or_an_enable_starts() {
         use crate::recipe::State;
         let rig = Rig::new();
         let n = stored(&rig, "mine", plugin("mine", ""));
@@ -1137,18 +1136,7 @@ p.run();
         );
         threw(&rig, n, "BOOM");
         assert_eq!(pane_on(&rig, BOOM).state, State::Fault);
-    }
 
-    /// A disabled plugin's pane is never `fault`; enable is a seat for
-    /// health, so its throws before it are past. One refused at its start
-    /// seats nothing, so the seated version's throw stays past its seat: off
-    /// or unseated, no pane shows it, so the kept throws are read.
-    #[test]
-    fn heavy_a_disabled_plugin_is_never_fault_and_an_enable_that_starts_seats_its_health() {
-        use crate::recipe::State;
-        let rig = Rig::new();
-        let n = stored(&rig, "mine", plugin("mine", ""));
-        threw(&rig, n, "BOOM");
         rig.rt.block_on(rig.installed.disable("mine")).unwrap();
         assert_eq!(health(&rig, "mine")["state"], "off");
         assert_eq!(pane_on(&rig, BOOM).state, State::Ready, "off is as judged");
@@ -1375,9 +1363,12 @@ done
     /// Done-when: health lists `main`, each sidecar and each child, for a
     /// plugin no written record holds; a compiled-in plugin, which runs no
     /// process of its own, lists its sidecars alone. Each fault of a plugin
-    /// with no written version reads `version: null`.
+    /// with no written version reads `version: null`, on the row of the
+    /// program it is of: a sidecar that exits at each start is off at its
+    /// fifth exit in 10 minutes (decision 13), its row holding five `exit`
+    /// faults, then the `off` sentence, and `main` none.
     #[test]
-    fn heavy_health_lists_each_program_and_serves_the_agent_and_page_no_log_tail() {
+    fn heavy_health_lists_each_programs_faults_and_serves_the_agent_and_page_no_log_tail() {
         use taji_plugin::Scope;
         let (rig, _plugins) = booted();
         for scope in [Scope::Local, Scope::Agent, Scope::Page, Scope::Sheet] {
@@ -1422,14 +1413,7 @@ done
             .health("nobody", taji_plugin::Scope::Local)
             .unwrap_err();
         assert_eq!(refused.status, 404);
-    }
 
-    /// Decision 13: a process plugin's sidecar that exits at each start is
-    /// off at its fifth exit in 10 minutes: its row holds five `exit`
-    /// faults, then the `off` sentence, and `main` none.
-    #[test]
-    fn heavy_a_sidecars_fifth_exit_reads_off_on_its_row() {
-        let (rig, _plugins) = booted();
         let kinds = || {
             let read = health(&rig, "kids");
             let side = (read["processes"].as_array().unwrap().iter())
