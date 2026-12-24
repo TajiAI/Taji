@@ -659,24 +659,32 @@ mod tests {
     }
 
     #[test]
-    fn a_composite_frames_row_carries_its_venues_missing_and_worst_feed() {
+    fn a_row_carries_a_composites_venues_missing_and_worst_feed_or_one_providers_scopes_venues() {
         let facts = |feed: Option<&str>| serde_json::json!({"venues": "venue_a,venue_b", "missing": "venue_c", "feed": feed});
-        let rows = serde_json::json!([
-            level("bid", "100", facts(None)),
-            level("ask", "101", facts(Some("stale"))),
-            level("ask", "102", facts(Some("behind"))),
-        ]);
-        let row = heat(&frame(rows, None), 1000).unwrap();
-        assert_eq!(row.venues.as_deref(), Some("venue_a,venue_b"));
-        assert_eq!(row.missing.as_deref(), Some("venue_c"));
-        assert_eq!(row.feed.as_deref(), Some("stale"));
-    }
-
-    #[test]
-    fn one_providers_book_states_its_scopes_venues_and_no_missing() {
-        let rows = serde_json::json!([level("bid", "100", serde_json::json!({}))]);
-        let row = heat(&frame(rows, Some(&["XNAS", "BATS"])), 1000).unwrap();
-        assert_eq!(row.venues.as_deref(), Some("XNAS,BATS"));
-        assert_eq!((row.missing, row.feed), (None, None));
+        for (case, rows, scope, stated) in [
+            (
+                "a composite",
+                serde_json::json!([
+                    level("bid", "100", facts(None)),
+                    level("ask", "101", facts(Some("stale"))),
+                    level("ask", "102", facts(Some("behind"))),
+                ]),
+                None,
+                [Some("venue_a,venue_b"), Some("venue_c"), Some("stale")],
+            ),
+            (
+                "one provider",
+                serde_json::json!([level("bid", "100", serde_json::json!({}))]),
+                Some(&["XNAS", "BATS"][..]),
+                [Some("XNAS,BATS"), None, None],
+            ),
+        ] {
+            let row = heat(&frame(rows, scope), 1000).unwrap();
+            assert_eq!(
+                [&row.venues, &row.missing, &row.feed].map(|s| s.as_deref()),
+                stated,
+                "{case}"
+            );
+        }
     }
 }

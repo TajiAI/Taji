@@ -791,63 +791,45 @@ fn a_backfill_with_nothing_held_is_refused() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// A desk the kernel keeps no folder for (a stateless or snapshot boot) keeps
-/// no watch list and buys nothing: both verbs are refused before any ask.
+/// A desk whose records Taji does not keep, for want of its folder or on a
+/// boot that keeps none, has no watch list and buys nothing: both verbs are
+/// refused before any ask. Where an earlier boot made it a folder, as under a
+/// snapshot, the folder's records are left as they were.
 #[test]
-fn a_desk_without_its_folder_is_refused() {
-    let home = home("folderless", &[]);
-    let mut k = Kernel::started(&home, &["D1"]);
-    for (route, args) in [
-        (
-            "desk/{desk}/taji-gex/watch",
-            json!({ "symbols": ["equity:SPY"] }),
-        ),
-        (
-            "desk/{desk}/taji-gex/backfill",
-            json!({ "symbol": "equity:SPY", "from": ny(MON) }),
-        ),
-    ] {
-        let id = k.verb(route, "D1", args);
-        let answer = k.next();
-        assert_eq!(answer["id"], id, "{answer}");
-        assert_eq!(answer["refusal"]["status"], 409, "{answer}");
-        assert_eq!(answer["refusal"]["error"], "no_records", "{answer}");
+fn a_desk_whose_records_are_not_kept_is_refused_and_an_earlier_boots_folder_left_alone() {
+    let list = r#"{"symbols":["equity:SPY"]}"#;
+    let boots: [(&str, &[&str], bool, Value); 2] = [
+        ("folderless", &[], true, json!(["equity:SPY"])),
+        ("snapshot", &["D1"], false, json!([])),
+    ];
+    for (boot, folders, records, symbols) in boots {
+        let home = home(boot, folders);
+        let watch = home.join("desks/D1/watch.json");
+        if !folders.is_empty() {
+            std::fs::write(&watch, list).unwrap();
+        }
+        let mut k = Kernel::greeted(&home, &["D1"], records);
+        for (route, args) in [
+            ("desk/{desk}/taji-gex/watch", json!({ "symbols": symbols })),
+            (
+                "desk/{desk}/taji-gex/backfill",
+                json!({ "symbol": "equity:SPY", "from": ny(MON) }),
+            ),
+        ] {
+            let id = k.verb(route, "D1", args);
+            let answer = k.next();
+            assert_eq!(answer["id"], id, "{boot}: {answer}");
+            assert_eq!(answer["refusal"]["status"], 409, "{boot}: {answer}");
+            assert_eq!(answer["refusal"]["error"], "no_records", "{boot}: {answer}");
+        }
+        assert_eq!(k.quiet(300), None, "{boot}");
+        k.finish();
+        if !folders.is_empty() {
+            assert_eq!(std::fs::read_to_string(&watch).unwrap(), list, "{boot}");
+        }
+        assert!(!home.join("desks/D1/backfill.json").exists(), "{boot}");
+        let _ = std::fs::remove_dir_all(&home);
     }
-    assert_eq!(k.quiet(300), None);
-    k.finish();
-    let _ = std::fs::remove_dir_all(&home);
-}
-
-/// On a boot that keeps no records (a snapshot holding a desk an earlier
-/// boot made a folder for), both verbs are refused before any ask and the
-/// folder's records are left as they were.
-#[test]
-fn a_boot_keeping_no_records_leaves_an_earlier_boots_folder_alone() {
-    let home = home("snapshot", &["D1"]);
-    let watch = home.join("desks/D1/watch.json");
-    std::fs::write(&watch, r#"{"symbols":["equity:SPY"]}"#).unwrap();
-    let mut k = Kernel::greeted(&home, &["D1"], false);
-    for (route, args) in [
-        ("desk/{desk}/taji-gex/watch", json!({ "symbols": [] })),
-        (
-            "desk/{desk}/taji-gex/backfill",
-            json!({ "symbol": "equity:SPY", "from": ny(MON) }),
-        ),
-    ] {
-        let id = k.verb(route, "D1", args);
-        let answer = k.next();
-        assert_eq!(answer["id"], id, "{answer}");
-        assert_eq!(answer["refusal"]["status"], 409, "{answer}");
-        assert_eq!(answer["refusal"]["error"], "no_records", "{answer}");
-    }
-    assert_eq!(k.quiet(300), None);
-    k.finish();
-    assert_eq!(
-        std::fs::read_to_string(&watch).unwrap(),
-        r#"{"symbols":["equity:SPY"]}"#
-    );
-    assert!(!home.join("desks/D1/backfill.json").exists());
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 /// Every scan ask a read of `store`'s desk levels made reached only days each

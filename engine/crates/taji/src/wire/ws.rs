@@ -5553,54 +5553,43 @@ mod tests {
         (reply.status, serde_json::from_slice(&reply.body).unwrap())
     }
 
-    /// A document of a Desk the desks dir does not hold, or of no desks dir
-    /// at all, is `404 desk`, and a name the Desk does not list `404
-    /// not_found`; a listed one is its bytes and their sha256.
+    /// A process's `document` reads the desks root the kernel booted with,
+    /// never another: a document a Desk under it lists is its bytes and their
+    /// sha256, a name the Desk does not list `404 not_found`, and a Desk the
+    /// root does not hold `404 desk`, as every Desk is with no root, on a
+    /// snapshot boot or a stateless one.
     #[test]
-    fn a_document_of_an_unknown_desk_is_404() {
+    fn a_process_document_reads_the_kernels_own_desks_root() {
         let (desks, desk, dir) = one_desk();
         std::fs::write(dir.join("documents/plan.md"), b"buy the open").unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let read = |root: Option<&std::path::Path>, desk: &str, name: &str| {
+            let root = root.map(std::path::Path::to_path_buf);
+            let document = process_asks(Wired::default(), root, Arc::new(Vec::new)).document;
+            let (status, _, body) = runtime.block_on(document(desk.into(), name.into()));
+            (status, serde_json::from_slice::<Value>(&body).unwrap())
+        };
+        let at = Some(desks.path());
         let other = taji_types::DeskId::new().to_string();
-        for (desks, desk) in [(Some(desks.path()), other.as_str()), (None, desk.as_str())] {
-            let (status, body) = read_document(desks, desk, "plan.md");
+        for (root, desk) in [(at, other.as_str()), (None, desk.as_str())] {
+            let (status, body) = read(root, desk, "plan.md");
             assert_eq!((status, &body["error"]), (404, &json!("desk")), "{body}");
         }
-        let at = Some(desks.path());
         for name in ["gone.md", "../desk.json", "", "."] {
-            let (status, body) = read_document(at, &desk, name);
+            let (status, body) = read(at, &desk, name);
             assert_eq!(
                 (status, &body["error"]),
                 (404, &json!("not_found")),
                 "{name}: {body}"
             );
         }
-        let (status, body) = read_document(at, &desk, "plan.md");
+        let (status, body) = read(at, &desk, "plan.md");
         assert_eq!(status, 200, "{body}");
         assert_eq!(
             body,
             json!({ "name": "plan.md", "sha256": crate::install::sha256(b"buy the open"),
                 "bytes_b64": base64::engine::general_purpose::STANDARD.encode(b"buy the open") })
         );
-    }
-
-    /// A process's `document` reads the desks root the kernel booted with,
-    /// never another: a Desk under it is read, and with no root, as on a
-    /// snapshot boot or a stateless one, every Desk is `404 desk`.
-    #[test]
-    fn a_process_document_reads_the_kernels_own_desks_root() {
-        let (desks, desk, dir) = one_desk();
-        std::fs::write(dir.join("documents/plan.md"), b"buy the open").unwrap();
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let read = |root: Option<std::path::PathBuf>| {
-            let document = process_asks(Wired::default(), root, Arc::new(Vec::new)).document;
-            let (status, _, body) = runtime.block_on(document(desk.clone(), "plan.md".into()));
-            (status, serde_json::from_slice::<Value>(&body).unwrap())
-        };
-        let (status, body) = read(Some(desks.path().to_path_buf()));
-        assert_eq!(status, 200, "{body}");
-        assert_eq!(body["name"], json!("plan.md"));
-        let (status, body) = read(None);
-        assert_eq!((status, &body["error"]), (404, &json!("desk")), "{body}");
     }
 
     /// A process's hello lists the registry's desks as they stand when it greets: those

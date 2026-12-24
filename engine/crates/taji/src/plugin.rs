@@ -4671,58 +4671,85 @@ hosts = ["127.0.0.1:9"]
         said
     }
 
-    /// A venue's hosts are its own: a dev plugin naming one in `[sign_in]` or
-    /// `net.hosts`, exactly or under a wildcard, is a refused row.
+    /// A venue's hosts and a compiled-in one's local order endpoint are its
+    /// own: a dev plugin naming one in `[sign_in]` or `net.hosts`, a host
+    /// exactly or under a wildcard, is a refused row. Another domain, and the
+    /// endpoint's address on another port, are not.
     #[test]
-    fn a_venue_host_in_a_dev_plugins_sign_in_or_net_hosts_is_refused() {
-        let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        hosting(
-            plugins.path(),
-            "signs",
-            "\n[[sources]]\nid = \"signs\"\nreads = [{ class = \"index\", product = \"quotes\", span = \"live\", delay_s = 0 }]\n\n[sign_in]\nkind = \"key\"\nhosts = [\"api.brokery.example\"]\n",
-        );
-        hosting(
-            plugins.path(),
-            "reaches",
-            "\n[grants]\nnet.hosts = [\"*.brokery.example\"]\n",
-        );
-        hosting(
-            plugins.path(),
-            "elsewhere",
-            "\n[grants]\nnet.hosts = [\"brokery.example.org\"]\n",
-        );
-        let (wake, _) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
-        registry.add(Arc::new(Brokery), &wake, None);
-        registry.host(
-            plugins.path(),
-            state.path(),
-            &Err(String::new()),
-            &wake,
-            |_| Ok(taji_host::Backend::Unsandboxed),
-            crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
-        );
-        assert_eq!(
-            said(&registry),
-            [
-                (json!("brokery"), json!(true), Value::Null),
-                (json!("elsewhere"), json!(true), Value::Null),
-                (
-                    json!("reaches"),
-                    json!(false),
-                    json!(
-                        "plugin reaches: `*.brokery.example` names api.brokery.example, a host of the venue brokery, which only the venue reaches"
-                    )
-                ),
-                (
-                    json!("signs"),
-                    json!(false),
-                    json!(
-                        "plugin signs: `api.brokery.example` names api.brokery.example, a host of the venue brokery, which only the venue reaches"
-                    )
-                ),
-            ]
-        );
+    fn a_venues_host_or_local_endpoint_is_refused_to_a_dev_plugin() {
+        let loads = |id: &str| (json!(id), json!(true), Value::Null);
+        let refused = |id: &str, why: &str| (json!(id), json!(false), json!(why));
+        for (venue, dev, want) in [
+            (
+                Arc::new(Brokery) as Arc<dyn Plugin>,
+                [
+                    (
+                        "signs",
+                        "\n[[sources]]\nid = \"signs\"\nreads = [{ class = \"index\", product = \"quotes\", span = \"live\", delay_s = 0 }]\n\n[sign_in]\nkind = \"key\"\nhosts = [\"api.brokery.example\"]\n",
+                    ),
+                    (
+                        "reaches",
+                        "\n[grants]\nnet.hosts = [\"*.brokery.example\"]\n",
+                    ),
+                    (
+                        "elsewhere",
+                        "\n[grants]\nnet.hosts = [\"brokery.example.org\"]\n",
+                    ),
+                ],
+                [
+                    loads("brokery"),
+                    loads("elsewhere"),
+                    refused(
+                        "reaches",
+                        "plugin reaches: `*.brokery.example` names api.brokery.example, a host of the venue brokery, which only the venue reaches",
+                    ),
+                    refused(
+                        "signs",
+                        "plugin signs: `api.brokery.example` names api.brokery.example, a host of the venue brokery, which only the venue reaches",
+                    ),
+                ],
+            ),
+            (
+                Arc::new(taji_ibkr::Plugin) as Arc<dyn Plugin>,
+                [
+                    ("gateway", "\n[grants]\nnet.hosts = [\"127.0.0.1:4001\"]\n"),
+                    (
+                        "signs",
+                        "\n[[sources]]\nid = \"signs\"\nreads = [{ class = \"index\", product = \"quotes\", span = \"live\", delay_s = 0 }]\n\n[sign_in]\nkind = \"key\"\nhosts = [\"[::1]:4002\"]\n",
+                    ),
+                    ("beside", "\n[grants]\nnet.hosts = [\"127.0.0.1:4003\"]\n"),
+                ],
+                [
+                    loads("beside"),
+                    refused(
+                        "gateway",
+                        "plugin gateway: `127.0.0.1:4001` is where the venue ibkr takes orders, which no plugin reaches",
+                    ),
+                    loads("ibkr"),
+                    refused(
+                        "signs",
+                        "plugin signs: `[::1]:4002` is where the venue ibkr takes orders, which no plugin reaches",
+                    ),
+                ],
+            ),
+        ] {
+            let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            for (id, extra) in dev {
+                hosting(plugins.path(), id, extra);
+            }
+            let (wake, _) = crate::data::wake_lanes();
+            let mut registry = Registry::default();
+            registry.add(venue, &wake, None);
+            registry.host(
+                plugins.path(),
+                state.path(),
+                &Err(String::new()),
+                &wake,
+                |_| Ok(taji_host::Backend::Unsandboxed),
+                crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
+            );
+            assert_eq!(said(&registry), want);
+        }
     }
 
     /// A verb whose `schema` is no JSON Schema object refuses its manifest, so
@@ -4759,61 +4786,6 @@ hosts = ["127.0.0.1:9"]
                 "{refused:?}"
             );
         }
-    }
-
-    /// A compiled-in venue's local order endpoint is no process plugin's, a
-    /// dev one's included, in `net.hosts` or `[sign_in]`; the same address on
-    /// another port is.
-    #[test]
-    fn a_venues_local_endpoint_is_refused_to_a_dev_plugin() {
-        let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        hosting(
-            plugins.path(),
-            "gateway",
-            "\n[grants]\nnet.hosts = [\"127.0.0.1:4001\"]\n",
-        );
-        hosting(
-            plugins.path(),
-            "signs",
-            "\n[[sources]]\nid = \"signs\"\nreads = [{ class = \"index\", product = \"quotes\", span = \"live\", delay_s = 0 }]\n\n[sign_in]\nkind = \"key\"\nhosts = [\"[::1]:4002\"]\n",
-        );
-        hosting(
-            plugins.path(),
-            "beside",
-            "\n[grants]\nnet.hosts = [\"127.0.0.1:4003\"]\n",
-        );
-        let (wake, _) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
-        registry.add(Arc::new(taji_ibkr::Plugin), &wake, None);
-        registry.host(
-            plugins.path(),
-            state.path(),
-            &Err(String::new()),
-            &wake,
-            |_| Ok(taji_host::Backend::Unsandboxed),
-            crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
-        );
-        assert_eq!(
-            said(&registry),
-            [
-                (json!("beside"), json!(true), Value::Null),
-                (
-                    json!("gateway"),
-                    json!(false),
-                    json!(
-                        "plugin gateway: `127.0.0.1:4001` is where the venue ibkr takes orders, which no plugin reaches"
-                    )
-                ),
-                (json!("ibkr"), json!(true), Value::Null),
-                (
-                    json!("signs"),
-                    json!(false),
-                    json!(
-                        "plugin signs: `[::1]:4002` is where the venue ibkr takes orders, which no plugin reaches"
-                    )
-                ),
-            ]
-        );
     }
 
     /// A dev plugin reaches a loopback or private literal, and signs in at
@@ -5260,9 +5232,11 @@ reads = [{ class = "index", product = "quotes", span = "now" }]
 
     /// A bars read pinned to a refused plugin's source answers that plugin's
     /// refusal, as the hub answers any unseated source: a watch's, never
-    /// `not_linked; run taji-link`, and the wire's, 501 `not_served`.
+    /// `not_linked; run taji-link`, and the wire's, 501 `not_served`. The
+    /// refusal is its own registry's: a hub booted on another registry's
+    /// vendors reads the same provider as not linked.
     #[test]
-    fn a_read_pinned_to_a_refused_plugins_source_answers_its_refusal() {
+    fn a_read_pinned_to_a_refused_plugins_source_answers_its_own_registrys_refusal() {
         let state = tempfile::tempdir().unwrap();
         let shut = "no sandbox: the canary gave no answer in 60 s";
         let (registry, p) = refused_feed(shut, state.path());
@@ -5287,17 +5261,10 @@ reads = [{ class = "index", product = "quotes", span = "now" }]
             ),
             "{said}"
         );
-    }
 
-    /// A refusal belongs to the registry that listed it: a hub booted on
-    /// another registry's vendors reads the same provider as not linked.
-    #[test]
-    fn two_registries_do_not_see_each_others_refusals() {
-        let state = tempfile::tempdir().unwrap();
-        let (_refusing, p) = refused_feed("no sandbox", state.path());
-        let (_rt, hub) = booted(&Registry::default(), state.path());
-        assert_eq!(hub.unseated(), Vec::new());
-        let unread = pinned_read(&hub, p);
+        let (_rt, other) = booted(&Registry::default(), state.path());
+        assert_eq!(other.unseated(), Vec::new());
+        let unread = pinned_read(&other, p);
         assert_eq!(
             unread.why, "not_linked: refused-feed is not linked; run taji-link",
             "{unread:?}"

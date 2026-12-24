@@ -1275,24 +1275,11 @@ mod tests {
         assert_eq!(sight.listed_at, clock.now());
     }
 
-    /// Two sights asked together read one pass.
-    #[tokio::test(start_paused = true)]
-    async fn two_sights_at_once_run_one_pass() {
-        let dir = tempfile::tempdir().unwrap();
-        let (root, clock, _) = sight_root(dir.path()).await;
-        clock.advance(SIGHT_REUSE.as_secs());
-        let row = armed();
-        let door = root.door(&row);
-        let before = passes(&root).await;
-        let (one, two) = tokio::join!(door.sight(), door.sight());
-        assert_eq!(one.expect("a sight"), two.expect("a sight"));
-        assert_eq!(passes(&root).await - before, 1);
-    }
-
     /// A sight a second for 30 s runs a pass at 10, 20 and 30 s, the boot's
-    /// pass answering the first ten.
+    /// pass answering the first ten; two asked together past the last one's
+    /// ten read one pass.
     #[tokio::test(start_paused = true)]
-    async fn a_sight_loop_runs_one_pass_per_ten_seconds() {
+    async fn sights_share_a_pass_for_ten_seconds_and_when_asked_together() {
         let dir = tempfile::tempdir().unwrap();
         let (root, clock, _) = sight_root(dir.path()).await;
         let row = armed();
@@ -1304,6 +1291,12 @@ mod tests {
             clock.advance(1);
         }
         assert_eq!(passes(&root).await - before, 3);
+
+        clock.advance(SIGHT_REUSE.as_secs());
+        let before = passes(&root).await;
+        let (one, two) = tokio::join!(door.sight(), door.sight());
+        assert_eq!(one.expect("a sight"), two.expect("a sight"));
+        assert_eq!(passes(&root).await - before, 1);
     }
 
     /// A sim root on [`ACCOUNT`] over `hub`, booted with [`breakout`].

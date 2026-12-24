@@ -3114,7 +3114,9 @@ scopes = ["local"]
     /// consent, reading nothing and starting nothing; `plugins/enable` with
     /// its row's digest, by hand, records the consent and starts it, and
     /// every boot after starts it with no call; its row keeps the consent
-    /// given, so the window can draw its switch.
+    /// given, so the window can draw its switch. A new Taji whose bundled
+    /// plugin says another line than the one you consented to seats it not:
+    /// it waits for your consent again.
     #[test]
     fn heavy_a_bundled_plugin_with_a_widened_grant_starts_only_after_consent() {
         let mut rig = Rig::new();
@@ -3177,6 +3179,25 @@ scopes = ["local"]
             (&booted["enabled"], &booted["consent"]),
             (&json!(true), &row["consent"]),
             "{booted}"
+        );
+
+        early(&bundled, "0.2.0", "", &[]);
+        rig.reboot_bundled(&bundled);
+        let changed = rig.row("early").unwrap();
+        assert_eq!(
+            (&changed["enabled"], &changed["reason"]),
+            (&json!(false), &json!("consent")),
+            "{changed}"
+        );
+        assert_ne!(&changed["consent"]["digest"], digest, "{changed}");
+        assert!(
+            rig.registry.process("early").is_none(),
+            "nothing of it runs"
+        );
+        let refused = rig.consent("early", digest.as_str()).unwrap_err();
+        assert_eq!(
+            (refused.status, &body_of(&refused)["error"]),
+            (409, &json!("consent"))
         );
     }
 
@@ -3408,37 +3429,6 @@ label = "Board"
             (&consented["enabled"], &consented["consent"]),
             (&json!(true), &row["consent"]),
             "{consented}"
-        );
-    }
-
-    /// A new Taji whose bundled plugin says another line than the one you
-    /// consented to seats it not: it waits for your consent again.
-    #[test]
-    fn heavy_a_changed_widened_line_waits_again() {
-        let mut rig = Rig::new();
-        let bundled = rig.root.path().join("bundled");
-        early(&bundled, "0.1.0", "", &[]);
-        rig.reboot_bundled(&bundled);
-        let digest = rig.row("early").unwrap()["consent"]["digest"].clone();
-        rig.consent("early", digest.as_str()).unwrap();
-
-        early(&bundled, "0.2.0", "", &[]);
-        rig.reboot_bundled(&bundled);
-        let row = rig.row("early").unwrap();
-        assert_eq!(
-            (&row["enabled"], &row["reason"]),
-            (&json!(false), &json!("consent")),
-            "{row}"
-        );
-        assert_ne!(row["consent"]["digest"], digest, "{row}");
-        assert!(
-            rig.registry.process("early").is_none(),
-            "nothing of it runs"
-        );
-        let refused = rig.consent("early", digest.as_str()).unwrap_err();
-        assert_eq!(
-            (refused.status, &body_of(&refused)["error"]),
-            (409, &json!("consent"))
         );
     }
 
@@ -4366,11 +4356,16 @@ hint = "a symbol"
     const ORDERS: &str = "\n[orders]\nclasses = [\"option\", \"equity\"]\nkinds = [\"limit\", \"market\"]\nreprice = false\nruns = [\"child\"]\n";
 
     #[test]
-    fn a_trading_pane_or_a_plugin_with_orders_is_not_told_it_places_none() {
+    fn consent_lines_do_not_contradict_each_other() {
         let none = BTreeMap::new();
         let panes = "\n[[ui.panes]]\nkind = \"tiny.levels\"\nlabel = \"Levels\"\n";
         let trades = "Its panes read every account's positions, orders and fills, stage orders in your ticket and ask to send them; each send waits for your approval.";
         let reads = "Its panes read what Taji computes from market data: option scans and surfaces, calendars, seasonals and data status.";
+        let bare = lines(&Manifest::parse(&tiny("0.1.0", "")), "Acme", &none);
+        assert!(bare.iter().any(|l| l.starts_with("Places no order ")));
+        assert!(bare.contains(&"Has no network access.".to_string()));
+        assert!(bare.iter().all(|l| l != reads && l != trades), "{bare:#?}");
+
         let got = lines(
             &Manifest::parse(&tiny("0.1.0", &format!("\n[ui]\ntrades = true\n{panes}"))),
             "Acme",
@@ -4392,16 +4387,6 @@ hint = "a symbol"
         assert!(plain.contains(&reads.to_string()), "{plain:#?}");
         assert!(!plain.contains(&trades.to_string()), "{plain:#?}");
         assert!(plain.iter().any(|l| l.starts_with("Places no order ")));
-        let bare = lines(&Manifest::parse(&tiny("0.1.0", "")), "Acme", &none);
-        assert!(bare.iter().all(|l| l != reads && l != trades), "{bare:#?}");
-    }
-
-    #[test]
-    fn consent_lines_do_not_contradict_each_other() {
-        let none = BTreeMap::new();
-        let bare = lines(&Manifest::parse(&tiny("0.1.0", "")), "Acme", &none);
-        assert!(bare.iter().any(|l| l.starts_with("Places no order ")));
-        assert!(bare.contains(&"Has no network access.".to_string()));
 
         let key = EVERY.replace("hosts = [\"api.every.example\"]", "hosts = []");
         let got = lines(&Manifest::parse(&key), "Acme", &none);
@@ -4555,41 +4540,6 @@ hint = "a symbol"
             }
             assert_ne!(digest(&plain, &sha), digest(&got, &sha), "{key}");
         }
-    }
-
-    #[test]
-    fn heavy_an_indicator_script_is_shown_whole_its_text_moves_the_digest_and_it_installs() {
-        let rsi = include_str!("../../../../plugins/hello/indicators/hello_rsi.rs");
-        let row = "\n[[kernel.indicators]]\nname = \"tiny_rsi\"\nsource = \"rsi.rs\"\n";
-        let toml = tiny("0.1.0", row);
-        let m = Manifest::parse(&toml);
-        assert_eq!(shown(&m), ["rsi.rs"]);
-        let sha = sha256(b"artifact");
-        let [one, two] = [rsi, "export default {};\n"].map(|text| {
-            let texts = BTreeMap::from([("rsi.rs".to_string(), text.to_string())]);
-            digest(&lines(&m, "Acme", &texts), &sha)
-        });
-        assert_ne!(one, two, "a changed script");
-
-        let rig = Rig::new();
-        let dir = rig.dir("tiny", &toml, &[("rsi.rs", rsi)]);
-        rig.pack(&[dir]);
-        let line = format!(
-            "Adds the indicator tiny_rsi to the chart's catalog. Its script (rsi.rs):\n{rsi}"
-        );
-        assert!(
-            rig.offer("tiny")["lines"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(line))
-        );
-        rig.install("tiny", "0.1.0").expect("installed");
-        let (version, owner) = rig
-            .registry
-            .indicators()
-            .script("tiny_rsi")
-            .expect("listed");
-        assert_eq!((&*version.source, &*owner), (rsi, "tiny"));
     }
 
     #[test]
@@ -4982,17 +4932,20 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         assert_eq!(rig.call("tiny/say"), Some((200, json!({"said": "hi"}))));
     }
 
+    /// A compiled-in plugin with no card has no switch (a carded one's:
+    /// `a_compiled_in_plugin_switches_at_the_next_launch`): no verb moves it
+    /// under a record left from before this build held its id, and an off
+    /// record, which no switch wrote, leaves nothing out at the next launch.
     #[test]
-    fn a_compiled_in_id_is_not_installed() {
-        let mut rig = Rig::with(|registry, wake| {
+    fn a_compiled_in_plugin_with_no_card_is_switched_by_no_verb_and_no_record() {
+        let add = |registry: &mut Registry, wake: &crate::data::Wake| {
             let held = "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.0.1\"\n";
             registry.add(crate::plugin::tests::of(held), wake, None);
-        });
-        // A record left from before this build held the id.
+        };
+        let mut rig = Rig::with(add);
         let record = json!({"tiny": {"version": "0.1.0", "publisher": "Acme", "sha256": "00", "lines": [], "enabled": true}});
         std::fs::write(rig.state().join(RECORDS), record.to_string()).unwrap();
         rig.installed = Rig::open(&rig.rt, &rig.registry, rig.host(unsandboxed()));
-        // It has no card, so no switch (a carded one's: `a_compiled_in_plugin_switches_at_the_next_launch`).
         for (verb, id) in ["enable", "disable", "uninstall"]
             .into_iter()
             .flat_map(|verb| [(verb, "tiny"), (verb, "nobody")])
@@ -5005,17 +4958,7 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         }
         assert_eq!(rig.row("tiny").unwrap()["source"], json!("build"));
         assert_eq!(rig.records().unwrap()["tiny"]["enabled"], json!(true));
-    }
 
-    /// An off record under a compiled-in id with no card, which no switch
-    /// wrote, leaves nothing out.
-    #[test]
-    fn an_off_record_of_a_compiled_in_plugin_with_no_card_leaves_it_in() {
-        let add = |registry: &mut Registry, wake: &crate::data::Wake| {
-            let held = "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.0.1\"\n";
-            registry.add(crate::plugin::tests::of(held), wake, None);
-        };
-        let mut rig = Rig::with(add);
         let record = json!({ "tiny": Record::off() });
         std::fs::write(rig.state().join(RECORDS), record.to_string()).unwrap();
         rig.reboot_with(add);
@@ -5491,20 +5434,44 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
     }
 
     #[test]
-    fn heavy_disable_uninstall_and_update_leave_the_catalog_right() {
+    fn heavy_an_indicator_script_is_shown_whole_and_in_the_catalog_while_its_plugin_is_on() {
         let rsi = include_str!("../../../../plugins/hello/indicators/hello_rsi.rs");
         let row = "\n[[kernel.indicators]]\nname = \"tiny_rsi\"\nsource = \"rsi.rs\"\n";
+        let toml = tiny("0.1.0", row);
+        let m = Manifest::parse(&toml);
+        assert_eq!(shown(&m), ["rsi.rs"]);
+        let sha = sha256(b"artifact");
+        let [one, two] = [rsi, "export default {};\n"].map(|text| {
+            let texts = BTreeMap::from([("rsi.rs".to_string(), text.to_string())]);
+            digest(&lines(&m, "Acme", &texts), &sha)
+        });
+        assert_ne!(one, two, "a changed script");
+
         let rig = Rig::new();
         let source = |rig: &Rig| {
             (rig.registry.indicators().script("tiny_rsi"))
                 .map(|(version, _)| version.source.to_string())
         };
-        let one = rig.dir("tiny", &tiny("0.1.0", row), &[("rsi.rs", rsi)]);
+        let one = rig.dir("tiny", &toml, &[("rsi.rs", rsi)]);
         let changed = format!("{rsi}\n// 0.2.0\n");
         let two = rig.dir("tiny2", &tiny("0.2.0", row), &[("rsi.rs", &changed)]);
         rig.pack(&[one, two]);
+        let line = format!(
+            "Adds the indicator tiny_rsi to the chart's catalog. Its script (rsi.rs):\n{rsi}"
+        );
+        assert!(
+            rig.offer_at("tiny", "0.1.0")["lines"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(line))
+        );
         rig.install("tiny", "0.1.0").expect("installed");
-        assert_eq!(source(&rig).as_deref(), Some(rsi));
+        let (version, owner) = rig
+            .registry
+            .indicators()
+            .script("tiny_rsi")
+            .expect("listed");
+        assert_eq!((&*version.source, &*owner), (rsi, "tiny"));
         rig.life("disable", "tiny").expect("disabled");
         assert_eq!(source(&rig), None);
         rig.life("enable", "tiny").expect("enabled");
@@ -5624,44 +5591,11 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         );
     }
 
-    /// The catalog, the plugin listing and the registry's offers hold to
-    /// their types with a verb, a product and an installed plugin in them.
-    #[test]
-    fn heavy_the_catalog_and_the_plugin_listings_hold_to_their_types() {
-        let product = "\n[[kernel.verbs]]\nroute = \"tiny/{who}/hi\"\ndescription = \"Hi.\"\nschema = { type = \"object\" }\nscopes = [\"local\"]\n\n[[products]]\nname = \"levels\"\ndescription = \"Levels.\"\nwords = [{ name = \"side\", type = \"string\", default = \"bid\" }]\ncolumns = [{ name = \"price\", type = \"decimal\" }, { name = \"note\", type = \"string\", nullable = true }]\n";
-        let rig = Rig::new();
-        let dir = rig.dir("tiny", &tiny("0.1.0", product), &[]);
-        rig.pack(&[dir]);
-        rig.install("tiny", "0.1.0").expect("installed");
-        let conforms = |route: &str, answer: Value| {
-            crate::wire::answers::conforms(
-                "GET",
-                route,
-                "",
-                200,
-                "application/json",
-                &answer.to_string(),
-            )
-            .unwrap_or_else(|fault| panic!("{fault}"));
-        };
-        conforms(
-            "/read/routes",
-            crate::wire::to_wire(crate::wire::routes::catalog(&rig.registry)),
-        );
-        conforms(
-            "/read/plugins",
-            crate::wire::to_wire(listing(&rig.registry, &rig.installed)),
-        );
-        conforms(
-            "/read/plugins/index",
-            crate::wire::to_wire(rig.installed.index(&[]).expect("offers")),
-        );
-    }
-
     /// `GET /read/routes` lists an enabled plugin's verb and product, and
-    /// neither once it is disabled.
+    /// neither once it is disabled; it, the plugin listing and the registry's
+    /// offers hold to their types with the plugin in them.
     #[test]
-    fn heavy_the_catalog_follows_enable_and_disable() {
+    fn heavy_the_catalog_follows_enable_and_disable_and_every_listing_holds_to_its_type() {
         let product = "\n[[kernel.verbs]]\nroute = \"tiny/{who}/hi\"\ndescription = \"Hi.\"\nschema = { type = \"object\" }\nscopes = [\"local\"]\n\n[[products]]\nname = \"levels\"\ndescription = \"Levels.\"\nwords = [{ name = \"side\", type = \"string\", default = \"bid\" }]\ncolumns = [{ name = \"price\", type = \"decimal\" }, { name = \"note\", type = \"string\", nullable = true }]\n";
         let rig = Rig::new();
         let dir = rig.dir("tiny", &tiny("0.1.0", product), &[]);
@@ -5702,6 +5636,29 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         }
         assert!(
             (levels["doc"].as_str().unwrap()).ends_with("Columns: price decimal, note string?")
+        );
+        let conforms = |route: &str, answer: Value| {
+            crate::wire::answers::conforms(
+                "GET",
+                route,
+                "",
+                200,
+                "application/json",
+                &answer.to_string(),
+            )
+            .unwrap_or_else(|fault| panic!("{fault}"));
+        };
+        conforms(
+            "/read/routes",
+            crate::wire::to_wire(crate::wire::routes::catalog(&rig.registry)),
+        );
+        conforms(
+            "/read/plugins",
+            crate::wire::to_wire(listing(&rig.registry, &rig.installed)),
+        );
+        conforms(
+            "/read/plugins/index",
+            crate::wire::to_wire(rig.installed.index(&[]).expect("offers")),
         );
         rig.life("disable", "tiny").expect("disabled");
         assert_eq!(listed(&rig), Vec::<Value>::new());
@@ -5828,8 +5785,12 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         );
     }
 
+    /// Another publisher's package forgets the sealed link: refused while the
+    /// vault is locked, and with it open only once its artifact is the one its
+    /// index signs. A refusal keeps the record, the link and its place in
+    /// `link.prefer`; the same publisher's update keeps the link.
     #[test]
-    fn heavy_another_publisher_forgets_sealed_link_only_when_vault_is_open() {
+    fn heavy_only_a_switch_of_publisher_that_lands_forgets_the_sealed_link() {
         let _guard = crate::entitlements::vault::SESSION_LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
@@ -5886,6 +5847,22 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         );
 
         crate::entitlements::vault::seat_unlocked(&rig.state(), Arc::new(vault));
+        let artifact = other.join("artifacts/toy-l13-32-0.2.1.tar.gz");
+        let packed = std::fs::read(&artifact).unwrap();
+        std::fs::write(&artifact, b"not it").unwrap();
+        assert_eq!(error(rig.install(id, "0.2.1")), (502, "artifact".into()));
+        assert_eq!(rig.records().unwrap()[id]["publisher"], json!("Acme"));
+        assert!(
+            taji_secrets::VaultHandle::open(rig.state())
+                .unwrap()
+                .present(&record)
+        );
+        assert_eq!(
+            crate::entitlements::prefer::read_at(&rig.state()).data["equity"],
+            [id, "other"]
+        );
+        std::fs::write(&artifact, packed).unwrap();
+
         let switched = rig.install(id, "0.2.1").expect("installed from Other");
         assert_eq!(switched["publisher"], json!("Other"));
         assert!(
@@ -5901,42 +5878,6 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
             rig.life("uninstall", id).expect("uninstalled"),
             json!({ "id": id })
         );
-    }
-
-    #[test]
-    fn heavy_a_refused_switch_of_publisher_keeps_the_link() {
-        let _guard = crate::entitlements::vault::SESSION_LOCK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let _reset = SessionReset;
-        crate::entitlements::vault::lock_session();
-
-        let id = "toy-l13-33";
-        let rig = Rig::new();
-        rig.packed(&toy_source(id, "0.1.0"));
-        rig.install(id, "0.1.0").expect("installed");
-        let vault = seal_test_record(&rig.state(), id);
-        crate::entitlements::vault::seat_unlocked(&rig.state(), Arc::new(vault));
-        let record = taji_secrets::ProviderId::new(id).unwrap();
-
-        let other = rig.root.path().join("other");
-        let v2 = rig.dir("v2", &toy_source(id, "0.2.0"), &[]);
-        pack::pack(&other, &rig.root.path().join("key"), "Other", &[v2]).unwrap();
-        rig.point(&other);
-        std::fs::write(other.join("artifacts/toy-l13-33-0.2.0.tar.gz"), b"not it").unwrap();
-
-        assert_eq!(error(rig.install(id, "0.2.0")), (502, "artifact".into()));
-        assert_eq!(rig.records().unwrap()[id]["publisher"], json!("Acme"));
-        assert!(
-            taji_secrets::VaultHandle::open(rig.state())
-                .unwrap()
-                .present(&record)
-        );
-        assert_eq!(
-            crate::entitlements::prefer::read_at(&rig.state()).data["equity"],
-            [id, "other"]
-        );
-        rig.life("uninstall", id).expect("uninstalled");
     }
 
     #[test]

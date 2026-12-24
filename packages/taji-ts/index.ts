@@ -46,7 +46,7 @@
  *
  *     p.verb("acme/go", async (args, bindings) => answer);
  *     p.pull("desk/{desk}/acme/levels", (read) => value);  // read: {path, bindings, query}
- *     p.onDesk((kind, desk) => …);   // "made", "restored" or "deleted", in order; p.desks, p.records
+ *     p.onDesk((kind, desk) => …);   // "made", "restored" or "deleted", in order; p.desks, p.records, p.replay
  *     p.onEnded((ended) => …);       // a child's end, {child, status, why}
  *     p.set(node, value); p.changed(path); p.field(node, key, value); p.event(title, words?, node?);
  *     p.notice(title, words?, node?); p.search(desk, texts, found?); p.busy(items);
@@ -450,7 +450,7 @@ async function* lines(input: AsyncIterable<Uint8Array>): AsyncGenerator<string> 
 }
 
 /** The kernel's hello answer, from its first line; any other first line ends the session. */
-function hello(text: string): { login?: Login | null; desks?: string[]; records?: boolean } {
+function hello(text: string): { login?: Login | null; desks?: string[]; records?: boolean; replay?: boolean } {
   try {
     const kernel = JSON.parse(text);
     if (kernel?.hello === PROTOCOL) return kernel;
@@ -860,6 +860,8 @@ export class Plugin {
   login: Login | null = null;
   /** Whether the kernel keeps desk record folders on this boot: false on a snapshot or stateless one. */
   records = false;
+  /** Whether the feeds are played from fixtures, as fast as they are read (`taji plugin check`): wait for a batch or the feed's end, never a clock. */
+  replay = false;
   private readonly declared: Declared;
   /** The plugin's directory, its manifest's, real: where its own files are. */
   private readonly dir: string;
@@ -1136,6 +1138,7 @@ export class Plugin {
     this.login = kernel.login ?? null;
     for (const desk of kernel.desks ?? []) this.deskIds.add(desk);
     this.records = kernel.records === true;
+    this.replay = kernel.replay === true;
     for await (const text of input) void this.dispatch(JSON.parse(text));
     this.resubscribe([]);
   }

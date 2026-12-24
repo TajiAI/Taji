@@ -1702,9 +1702,11 @@ mod tests {
     /// own timer (asleep on the wall clock) reads it, is swept: the row is
     /// held `expired` and out of force, its entry resting is cancelled, the
     /// stop over its position works on, its place is refused, the hold is
-    /// told once, and no resume lifts it.
+    /// told once, and no resume lifts it. The row reads `expired` from the
+    /// instant the wall clock passes its expiry, as the gate refuses it, and
+    /// once swept and resumed still.
     #[test]
-    fn an_expired_rows_entry_is_cancelled_within_a_minute_of_a_wake() {
+    fn an_expired_row_reads_so_at_once_and_a_wakes_sweep_cancels_its_entry() {
         let clock = Arc::new(Mutex::new(taji_types::clock::now()));
         let read = clock.clone();
         let mut bench = Bench::with(as_is, move |strategies| {
@@ -1712,7 +1714,9 @@ mod tests {
         });
         trading(&mut bench, "buyer");
         let (stop, resting) = bought(&bench, "buyer");
+        let armed = listed_row(&bench, "buyer", false);
         *clock.lock().expect("the clock") += jiff::SignedDuration::from_hours(25);
+        let unswept = listed_row(&bench, "buyer", false);
         let applied = (bench.state).swept(Some(&bench.desk.vault), bench.desk.tokio());
         settled(&bench, applied);
 
@@ -1721,12 +1725,21 @@ mod tests {
         assert_eq!(bench.conditions("buyer"), Some(expired));
         stopped(&bench, stop, resting, (409, "held"));
         assert_eq!(told_once(&bench, stop), expired);
+        assert!(armed["expires"].is_string(), "{armed}");
+        assert_eq!(
+            (&unswept["state"], &unswept["conditions"]),
+            (&json!("expired"), &json!(["expired"])),
+            "before its sweep"
+        );
+        assert_eq!(listed_row(&bench, "buyer", false)["state"], "expired");
+        agrees_with_the_lane(&bench);
         let (status, resumed) = bench.asked(TOKEN, "buyer", "resume");
         assert_eq!(status, 200, "{resumed}");
         assert_eq!(
             (&resumed["conditions"], &resumed["state"]),
             (&json!(["expired"]), &json!("held"))
         );
+        assert_eq!(listed_row(&bench, "buyer", false)["state"], "expired");
     }
 
     /// Decision 11: a plugin whose own process turned off holds its
@@ -1941,33 +1954,6 @@ mod tests {
         let off = json!({"brokery": {"version": "", "publisher": "Taji", "sha256": "", "lines": [], "enabled": false, "written": null, "bundled": true}});
         std::fs::write(bench.desk.path().join("plugins.json"), off.to_string()).expect("recorded");
         assert!(conditions(&bench), "its brokerage left out");
-    }
-
-    /// A row past its expiry reads `expired` from the instant the wall clock
-    /// passes it, as the gate refuses it, and once swept still: a resume
-    /// leaves it so.
-    #[test]
-    fn an_expired_row_reads_expired() {
-        let clock = Arc::new(Mutex::new(taji_types::clock::now()));
-        let read = clock.clone();
-        let mut bench = Bench::with(as_is, move |strategies| {
-            strategies.clocked(Arc::new(move || *read.lock().expect("the clock")));
-        });
-        armed_process(&mut bench, "buyer");
-        let expires = listed_row(&bench, "buyer", false)["expires"].clone();
-        assert!(expires.is_string(), "{expires}");
-        *clock.lock().expect("the clock") += jiff::SignedDuration::from_hours(25);
-        let row = listed_row(&bench, "buyer", false);
-        assert_eq!(
-            (&row["state"], &row["conditions"]),
-            (&json!("expired"), &json!(["expired"]))
-        );
-        let applied = (bench.state).swept(Some(&bench.desk.vault), bench.desk.tokio());
-        settled(&bench, applied);
-        assert_eq!(listed_row(&bench, "buyer", false)["state"], "expired");
-        agrees_with_the_lane(&bench);
-        assert_eq!(bench.asked(TOKEN, "buyer", "resume").0, 200);
-        assert_eq!(listed_row(&bench, "buyer", false)["state"], "expired");
     }
 
     /// A proposal awaiting its arm is listed `proposed`, beside its key's

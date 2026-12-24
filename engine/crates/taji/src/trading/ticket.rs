@@ -2276,7 +2276,9 @@ pub(crate) mod tests {
 
     /// The ticket's figures are the kernel's: each pair's reward over risk and
     /// distances, the next pair's share, the default pair, the funds the size
-    /// spends and a trailing stop's line; unknown money is `null`.
+    /// spends and a trailing stop's line. Unknown money is `null`; where the
+    /// kernel knows no tick, a crypto pair's, no figure counts one and the money
+    /// figures stand.
     #[test]
     fn the_ticket_states_its_figures() {
         let mut draft = Draft::human(
@@ -2293,7 +2295,7 @@ pub(crate) mod tests {
             equity: Some(d(10_000, 0)),
             buying_power: Some(d(20_000, 0)),
         };
-        let face = |staged: &Draft, funds: &Funds| {
+        let face = |staged: &Draft, size: Size, funds: &Funds| {
             let order = staged.order(ACCOUNT);
             payload(
                 &order,
@@ -2306,7 +2308,7 @@ pub(crate) mod tests {
                 EquitySession::Regular,
             )
         };
-        let v = face(&staged, &funds);
+        let v = face(&staged, size, &funds);
         let prices = &v["prices"];
         assert_eq!(prices["pairs"][0]["reward_risk"], "3.00", "{prices}");
         assert_eq!(
@@ -2328,7 +2330,7 @@ pub(crate) mod tests {
         assert_eq!(v["trail"], Value::Null);
         assert_eq!(prices.get("trail"), None, "one trail key: the face's");
 
-        let unknown = face(&staged, &Funds::default());
+        let unknown = face(&staged, size, &Funds::default());
         assert_eq!(unknown["prices"]["funds_pct"], Value::Null);
         assert_eq!(unknown["prices"]["pairs"][0]["stop_by"]["usd"], Value::Null);
         assert_eq!(unknown["prices"]["defaults"]["stop_by"]["usd"], Value::Null);
@@ -2341,7 +2343,7 @@ pub(crate) mod tests {
         );
         trailing.inferred.exec = Exec::Trail(Trail::Amount(d(50, 2)));
         trailing.qty = d(10, 0);
-        let v = face(&trailing, &funds);
+        let v = face(&trailing, size, &funds);
         assert_eq!(v["trail"], json!({"amount": 0.5, "line": "49.60"}));
         assert_eq!(
             (
@@ -2351,6 +2353,24 @@ pub(crate) mod tests {
             (&json!("49.35"), &json!("50.35"))
         );
         assert_eq!(v["prices"]["next_pair_qty"], "10");
+
+        let mut crypto = Draft::human(
+            "crypto:BTC/USD".parse().unwrap(),
+            d(6_000_000, 2),
+            d(6_001_000, 2),
+            Side::Buy,
+        );
+        crypto.qty = d(1, 2);
+        crypto.pairs = vec![pair(d(6_010_000, 2), d(5_990_000, 2))];
+        let (staged, size) = seated(crypto);
+        let v = face(&staged, size, &funds);
+        let prices = &v["prices"];
+        assert_eq!(prices["defaults"], Value::Null, "{prices}");
+        assert_eq!(
+            prices["pairs"][0]["stop_by"],
+            json!({"ticks": null, "pct": "0.17", "usd": "1.00", "balance_pct": "0.01"})
+        );
+        assert_eq!(prices["pairs"][0]["reward_risk"], "1.00");
     }
 
     /// A pair's size reads in its base as the draft sends it (1.239 BTC is not
@@ -2492,44 +2512,6 @@ pub(crate) mod tests {
         assert_eq!(tif_word(gtd), "GTD 2026-10-30");
         assert_eq!(tif_word(Tif::EndOfWeek), "END OF WEEK");
         assert_eq!(tif_word(Tif::Day), "DAY");
-    }
-
-    /// A crypto pair has no tick the kernel knows, so no figure counts one: no
-    /// default pair, no ticks to an exit; the money figures stand.
-    #[test]
-    fn a_crypto_ticket_counts_no_ticks() {
-        let mut draft = Draft::human(
-            "crypto:BTC/USD".parse().unwrap(),
-            d(6_000_000, 2),
-            d(6_001_000, 2),
-            Side::Buy,
-        );
-        draft.qty = d(1, 2);
-        draft.pairs = vec![pair(d(6_010_000, 2), d(5_990_000, 2))];
-        let (staged, size) = seated(draft);
-        let funds = Funds {
-            per_point: Some(Decimal::ONE),
-            equity: Some(d(10_000, 0)),
-            buying_power: Some(d(20_000, 0)),
-        };
-        let order = staged.order(ACCOUNT);
-        let v = payload(
-            &order,
-            &staged,
-            size,
-            None,
-            routed(),
-            None,
-            &funds,
-            EquitySession::Regular,
-        );
-        let prices = &v["prices"];
-        assert_eq!(prices["defaults"], Value::Null, "{prices}");
-        assert_eq!(
-            prices["pairs"][0]["stop_by"],
-            json!({"ticks": null, "pct": "0.17", "usd": "1.00", "balance_pct": "0.01"})
-        );
-        assert_eq!(prices["pairs"][0]["reward_risk"], "1.00");
     }
 
     /// After the close a market, a stop and a spread wait for the next open as

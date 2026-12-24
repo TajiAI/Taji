@@ -3115,11 +3115,12 @@ mod tests {
         );
     }
 
-    /// `apply_switch` is active-desk scoped (v1) — a Switch routed to a
-    /// background thread rejects honestly; `set_visible_range` (pane-engine
-    /// only) still plans for the background thread.
+    /// A switch (`apply_switch`) and a structural verb are active-desk scoped
+    /// (v1): routed to a background thread each rejects honestly, while
+    /// `set_visible_range` (pane-engine only) and a focus (desk-local view
+    /// state) still plan for it.
     #[test]
-    fn plan_switch_requires_active_desk_but_visible_range_does_not() {
+    fn a_background_desk_refuses_a_switch_and_a_layout_and_plans_a_visible_range_and_a_focus() {
         let mut stack = stack_with_chart_pane();
         let original = stack.active_id().unwrap();
         mark_pane_ready(&stack, PANE);
@@ -3142,6 +3143,21 @@ mod tests {
                 "{rej:?}"
             );
         }
+        let rej = plan_agent_pane(
+            &stack,
+            original,
+            &set_layout_cmd(taji_chart_objects::AgentLayoutPreset::QuadGrid),
+            &|_| false,
+        )
+        .expect("classified")
+        .expect_err("background structural rejected");
+        match rej {
+            PaneRejection::Schema(r) => {
+                assert_eq!(r.violations[0].code, ViolationCode::UnsupportedCommand);
+                assert!(r.violations[0].message.contains("visible desk"));
+            }
+            other => panic!("expected schema rejection, got {other:?}"),
+        }
 
         // The fixture pane belongs to `original` — Ready was set above while
         // it was active; a viewport navigation needs no active coupling.
@@ -3149,6 +3165,17 @@ mod tests {
             .expect("nav classified")
             .expect("background-desk viewport nav plans");
         assert!(matches!(plan, NavPlan::VisibleRange { .. }));
+        let plan = plan_agent_pane(
+            &stack,
+            original,
+            &AgentCommand::FocusPane(taji_chart_objects::agent_command::FocusPaneCmd {
+                pane_id: PANE,
+            }),
+            &|_| false,
+        )
+        .expect("classified")
+        .expect("background focus plans");
+        assert_eq!(plan, PanePlan::FocusPane { pane_id: PANE });
     }
 
     // ── Visible-range rejection mapping + activity labels ─────────
@@ -3324,46 +3351,6 @@ mod tests {
             }
             other => panic!("expected SetLayout plan, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn plan_structural_verbs_require_active_desk_focus_does_not() {
-        let mut stack = stack_with_chart_pane();
-        let original = stack.active_id().unwrap();
-        stack
-            .add_below_active(PaneLayout::create())
-            .expect("second desk");
-        assert_ne!(stack.active_id().unwrap(), original);
-
-        // Structural verb routed to the now-background thread → rejected.
-        let rej = plan_agent_pane(
-            &stack,
-            original,
-            &set_layout_cmd(taji_chart_objects::AgentLayoutPreset::QuadGrid),
-            &|_| false,
-        )
-        .expect("classified")
-        .expect_err("background structural rejected");
-        match rej {
-            PaneRejection::Schema(r) => {
-                assert_eq!(r.violations[0].code, ViolationCode::UnsupportedCommand);
-                assert!(r.violations[0].message.contains("visible desk"));
-            }
-            other => panic!("expected schema rejection, got {other:?}"),
-        }
-
-        // focus_pane on the background desk is fine (desk-local view state).
-        let plan = plan_agent_pane(
-            &stack,
-            original,
-            &AgentCommand::FocusPane(taji_chart_objects::agent_command::FocusPaneCmd {
-                pane_id: PANE,
-            }),
-            &|_| false,
-        )
-        .expect("classified")
-        .expect("background focus plans");
-        assert_eq!(plan, PanePlan::FocusPane { pane_id: PANE });
     }
 
     #[test]

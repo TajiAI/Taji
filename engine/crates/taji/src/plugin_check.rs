@@ -1316,6 +1316,7 @@ async fn start(
     };
     let gate = taji_host::sandbox::probe(false);
     let process = Process::new(spec, &gate);
+    process.greet(|| serde_json::Map::from_iter([("replay".to_owned(), true.into())]));
     let played = Arc::new(Mutex::new(Played::default()));
     let moved = Arc::new(Notify::new());
     let fixtures = Arc::new(fixtures.clone());
@@ -3015,6 +3016,23 @@ columns = [
         let said = report.printed();
         assert!(said.iter().any(|l| l == "PASS prefix"), "{said:?}");
         assert_eq!(report.fails(), 0, "{said:?}");
+    }
+
+    /// `check` tells the process its feeds are played, so a wait in real time is no part of its rows.
+    #[cfg(unix)]
+    #[test]
+    fn heavy_plugin_check_says_its_feeds_are_played() {
+        let tmp = tempfile::tempdir().unwrap();
+        pushes_one(tmp.path(), &[100, 160]);
+        let script = std::fs::read_to_string(tmp.path().join("toy.sh")).unwrap();
+        let read = "IFS= read -r answer\ncase \"$answer\" in *'\"replay\":true'*) ;; *) exit 1 ;; esac\nwhile IFS=";
+        write_script(
+            tmp.path(),
+            "toy.sh",
+            &script.replacen("while IFS=", read, 1),
+        );
+        let report = report(tmp.path(), &With::default());
+        assert_eq!(report.fails(), 0, "{:?}", report.printed());
     }
 
     #[cfg(unix)]

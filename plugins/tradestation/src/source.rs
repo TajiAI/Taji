@@ -4411,16 +4411,13 @@ pub(crate) mod tests {
 
     /// SPY's `tickbars/SPY/1/1` shaped as the live host's 2026-09-28 23:38Z answer
     /// (figures made up): the one bar back, a print at its `TimeStamp`, then the session's end
-    /// on a zero bar.
+    /// on a zero bar. Tick bars are symbol-generic, so a future's fills the same columns.
     #[test]
     fn a_tick_bar_is_one_print() {
-        let spy = ("SPY", InstrumentClass::Equity);
-        let print = tickbar_print(
-            &json!({"Close": 500.5, "Status": 67108877, "TimeStamp": "/Date(1790625599000)/", "TotalVolume": 200}),
-            spy,
-            7,
-        )
-        .expect("a print");
+        use InstrumentClass::{Equity, Future};
+        let spy = ("SPY", Equity);
+        let bar = json!({"Close": 500.5, "Status": 67108877, "TimeStamp": "/Date(1790625599000)/", "TotalVolume": 200});
+        let print = tickbar_print(&bar, spy, 7).expect("a print");
         assert_eq!(
             (print.price, print.size, print.ts_event, print.ts_init),
             (
@@ -4434,6 +4431,10 @@ pub(crate) mod tests {
         let end = json!({"Close": 0.0, "Status": 872415253, "TimeStamp": "/Date(1790625600000)/", "TotalVolume": 0});
         assert_eq!(tickbar_print(&end, spy, 7), None);
         assert_eq!(tickbar_print(&json!({"Heartbeat": 1}), spy, 7), None);
+        for class in [Equity, Future] {
+            let print = tickbar_print(&bar, ("SPY", class), 7).expect("a print");
+            holds(class, DataProduct::Trades, &[print]);
+        }
     }
 
     /// `$SPX.X` shaped as SIM's 2026-09-23 answer, its figures made up.
@@ -4631,7 +4632,8 @@ pub(crate) mod tests {
     /// The vendor's aggregates frame is one row per price level, best first:
     /// `TotalSize` and `TotalOrderCount` as the level's size and count, stamped
     /// at `LatestTime`; a zero-size level is no level and a level without a
-    /// price or time is dropped.
+    /// price or time is dropped. Aggregates are symbol-generic, so every class's
+    /// book fills the same columns.
     #[test]
     fn a_levels_aggregate_is_one_row() {
         let level = |t: &str, price: &str, size: &str, count: i64| json!({"EarliestTime": "2022-06-28T12:00:00Z", "LatestTime": t, "Side": "Bid", "Price": price, "TotalSize": size, "BiggestSize": size, "SmallestSize": "1", "NumParticipants": 3, "TotalOrderCount": count});
@@ -4662,6 +4664,13 @@ pub(crate) mod tests {
             (2, dec("99.5"), Some(2))
         );
         assert_eq!((rows[3].side.as_deref(), rows[3].level), (Some("ask"), 0));
+        for class in [
+            InstrumentClass::Equity,
+            InstrumentClass::Future,
+            InstrumentClass::Option,
+        ] {
+            holds(class, DataProduct::Depth, &rows);
+        }
     }
 
     /// `AAPL 261202C307.5` shaped as the live host's 2026-12-02 18:01Z answer, its figures made up.
@@ -4704,27 +4713,6 @@ pub(crate) mod tests {
             DataProduct::Quotes,
             &[quote_ticks("BTCUSD", Crypto, &btc, now)],
         );
-    }
-
-    /// SPY's tick bar shaped as the live host's 2026-09-28 answer, and the book of
-    /// `a_levels_aggregate_is_one_row`; tick bars and aggregates are symbol-generic.
-    #[test]
-    fn prints_and_levels_fill_what_facts_declares() {
-        use InstrumentClass::{Equity, Future, Option};
-        let bar = json!({"Close": 500.5, "Status": 67108877, "TimeStamp": "/Date(1790625599000)/", "TotalVolume": 200});
-        for class in [Equity, Future] {
-            let print = tickbar_print(&bar, ("SPY", class), 7).expect("a print");
-            holds(class, DataProduct::Trades, &[print]);
-        }
-        let level = json!({"EarliestTime": "2022-06-28T12:00:00Z", "LatestTime": "2022-06-28T12:34:58Z", "Side": "Bid", "Price": "100.5", "TotalSize": "150", "BiggestSize": "150", "SmallestSize": "1", "NumParticipants": 3, "TotalOrderCount": 7});
-        let book = depth_rows(
-            &json!({"Bids": [level.clone()], "Asks": [level]}),
-            "AAPL",
-            SEEN,
-        );
-        for class in [Equity, Future, Option] {
-            holds(class, DataProduct::Depth, &book);
-        }
     }
 
     /// History's rows: the Weekly expiry, its strike and the `AAPL 261202C307.5`

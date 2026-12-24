@@ -2266,8 +2266,10 @@ mod tests {
         Some(option_flow::to_batch(&[row]).expect("an option flow row"))
     }
 
+    /// An option flow hold classes each print off the ones before it, and a
+    /// lag starts its tapes anew.
     #[tokio::test]
-    async fn a_live_option_print_reaches_a_feed_classed() {
+    async fn an_option_flow_hold_classes_its_prints_in_turn_and_anew_after_a_lag() {
         const SPY: &str = "SPY261218C00600000";
         let prints = [option_print(SPY, "9"), option_print(SPY, "10.05")];
         let (tx, mut feed) = option_flow_fed();
@@ -2280,15 +2282,7 @@ mod tests {
             flow_frames(feed.drain()),
             classed.into_iter().map(one_row).collect::<Vec<_>>()
         );
-    }
 
-    #[tokio::test]
-    async fn a_lagged_option_flow_hold_starts_its_tapes_anew() {
-        const SPY: &str = "SPY261218C00600000";
-        let (tx, mut feed) = option_flow_fed();
-        tx.send(TickEvent::OptionPrint(option_print(SPY, "9")))
-            .expect("held");
-        assert_eq!(flow_frames(feed.drain()).len(), 1);
         for _ in 0..TICK_DEPTH + 3 {
             tx.send(TickEvent::OptionPrint(option_print(SPY, "10.05")))
                 .expect("held");
@@ -2306,7 +2300,7 @@ mod tests {
             "{:?}",
             drained[0]
         );
-        // Over the 9 before the lag, the mid would be an uptick.
+        // On the tape from before the lag, the mid would still be an uptick.
         let mut anew = super::super::option_flow::Flow::default();
         let expected: Vec<_> = (0..2)
             .map(|_| one_row(anew.row(option_print(SPY, "10.05")).expect("a row")))

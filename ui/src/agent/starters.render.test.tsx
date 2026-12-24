@@ -65,6 +65,11 @@ async function draw({ installed = true, connected = undefined as boolean | undef
 
 const titles = () => [...mount.querySelectorAll('[data-eid="agent.starters"] b')].map((one) => one.textContent);
 const press = (eid: string) => act(async () => mount.querySelector<HTMLButtonElement>(`[data-eid="agent.starter.${eid}"]`)!.click());
+/** A pressed starter's prompt is answered. It emptied the composer, whose draft keeps on a 300 ms timer: kept now, its redraw lands inside the act. */
+async function sent() {
+  await until(() => mount.querySelector('[data-eid="test.said"]')!.textContent === "Sent");
+  await act(async () => flushDrafts());
+}
 
 afterEach(async () => {
   await act(async () => root.render(null));
@@ -76,9 +81,7 @@ test("an empty desk offers the three starters, and a press sends its title as th
   await draw();
   expect(titles()).toEqual(["Link my broker", "Paper-buy 1 SPY", "Build me a pane"]);
   await press("buy");
-  await until(() => mount.querySelector('[data-eid="test.said"]')!.textContent === "Sent");
-  // The send emptied the composer, whose draft keeps on a 300 ms timer: kept now, its redraw lands inside the act.
-  await act(async () => flushDrafts());
+  await sent();
   const agent = posted.filter((one) => one.path.startsWith("agent/"));
   expect(agent.map((one) => one.path)).toEqual(["agent/start", "agent/prompt"]);
   expect(agent[1]!.body).toMatchObject({ session: "s1", text: "Paper-buy 1 SPY" });
@@ -106,6 +109,7 @@ test("↑ in the empty box reaches the last starter, ↑/↓ step through them, 
   expect(document.activeElement).toBe(field);
   await press("pane");
   expect(document.activeElement).toBe(field);
+  await sent();
 });
 
 test("a linked non-sim account drops Link my broker", async () => {

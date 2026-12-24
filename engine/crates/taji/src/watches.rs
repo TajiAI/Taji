@@ -3647,6 +3647,14 @@ mod tests {
                 ][..],
             ),
             (
+                watch(When::Crosses, 100.0),
+                &[
+                    (101.0, 1, false, "the first poll only seeds"),
+                    (102.0, 2, false, "the same side is no crossing"),
+                    (99.0, 3, true, "the side changed"),
+                ][..],
+            ),
+            (
                 watch(When::CrossesUp, 100.0),
                 &[
                     (101.0, 1, false, "the first poll only seeds"),
@@ -5611,12 +5619,24 @@ mod tests {
     /// the extended spot.
     #[test]
     fn the_spot_is_the_newest_trade_and_a_mid_only_before_any() {
-        let quoted = |bid: i64, ask: i64| TickEvent::Quote(quote(bid, ask));
-        let traded = |price: i64| TickEvent::Trade(trade(price));
+        // Every price in cents.
+        let cents = |price: i64| rust_decimal::Decimal::new(price, 2);
+        let quoted = |bid: i64, ask: i64| {
+            TickEvent::Quote(taji_brokerage::QuoteTick {
+                bid_price: Some(cents(bid)),
+                ask_price: Some(cents(ask)),
+                ..quote(0, 0)
+            })
+        };
+        let print = |price: i64| taji_brokerage::TradeTick {
+            price: cents(price),
+            ..trade(0)
+        };
+        let traded = |price: i64| TickEvent::Trade(print(price));
         let at = |price: i64, secs: i64| {
             TickEvent::Trade(taji_brokerage::TradeTick {
                 ts_event: Some(secs * 1_000_000_000),
-                ..trade(price)
+                ..print(price)
             })
         };
         // 2026-09-15 16:00 and 18:16 ET.
@@ -5628,29 +5648,41 @@ mod tests {
                 true,
                 vec![
                     (
-                        vec![quoted(100, 102), traded(105), quoted(110, 112)],
-                        Some(105_i64),
+                        vec![
+                            quoted(10_000, 10_200),
+                            traded(10_500),
+                            quoted(11_000, 11_200),
+                        ],
+                        Some(10_500_i64),
                     ),
-                    (vec![quoted(110, 112)], Some(111)),
-                    (vec![traded(120)], Some(120)),
+                    (vec![quoted(11_000, 11_200)], Some(11_100)),
+                    (vec![traded(12_000)], Some(12_000)),
+                ],
+            ),
+            (
+                "a last of 100.01, then the same with a mid of 99.99 across a level of 100",
+                true,
+                vec![
+                    (vec![traded(10_001)], Some(10_001)),
+                    (vec![traded(10_001), quoted(9_998, 10_000)], Some(10_001)),
                 ],
             ),
             (
                 "quotes before and after the last",
                 false,
                 vec![
-                    (vec![quoted(100, 102)], Some(101)),
-                    (vec![traded(99)], Some(99)),
-                    (vec![quoted(100, 104)], None),
+                    (vec![quoted(10_000, 10_200)], Some(10_100)),
+                    (vec![traded(9_900)], Some(9_900)),
+                    (vec![quoted(10_000, 10_400)], None),
                 ],
             ),
             (
                 "a re-sent close, and a tie to the later arrival",
                 false,
                 vec![
-                    (vec![at(101, evening), at(100, close)], Some(101)),
-                    (vec![at(100, close)], None),
-                    (vec![at(102, evening)], Some(102)),
+                    (vec![at(10_100, evening), at(10_000, close)], Some(10_100)),
+                    (vec![at(10_000, close)], None),
+                    (vec![at(10_200, evening)], Some(10_200)),
                 ],
             ),
         ] {
@@ -5670,7 +5702,7 @@ mod tests {
                 }
                 assert_eq!(
                     latest_spot(&mut ticks, &mut newest),
-                    Ok(spot.map(rust_decimal::Decimal::from)),
+                    Ok(spot.map(cents)),
                     "{case}: drain {n}"
                 );
             }
@@ -5683,48 +5715,6 @@ mod tests {
                 "{case}: a closed upstream lapses"
             );
         }
-    }
-
-    /// A last of 100.01 and a mid of 99.99 straddle a level of 100: the mid
-    /// sent after the trade must not cross it.
-    #[test]
-    fn a_mid_after_a_trade_crosses_no_level() {
-        let (tx, mut ticks) = Feed::fed(
-            DataProduct::Quotes,
-            &crate::it("equity:AAPL"),
-            EquitySession::H24,
-            taji_alpaca::provider(),
-        );
-        let last = TickEvent::Trade(taji_brokerage::TradeTick {
-            price: rust_decimal::Decimal::new(10_001, 2),
-            ..trade(0)
-        });
-        let book = TickEvent::Quote(taji_brokerage::QuoteTick {
-            bid_price: Some(rust_decimal::Decimal::new(9_998, 2)),
-            ask_price: Some(rust_decimal::Decimal::new(10_000, 2)),
-            ..quote(0, 0)
-        });
-        let mut w = watch(When::Crosses, 100.0);
-        tx.send(last.clone()).expect("held");
-        let spot = px::to_f64(
-            latest_spot(&mut ticks, &mut i64::MIN.clone())
-                .expect("held")
-                .expect("a spot"),
-        );
-        assert_eq!(trip_(&mut w, spot, 1), None, "the first poll only seeds");
-        tx.send(last).expect("held");
-        tx.send(book).expect("held");
-        let spot = px::to_f64(
-            latest_spot(&mut ticks, &mut i64::MIN.clone())
-                .expect("held")
-                .expect("a spot"),
-        );
-        assert_eq!(spot, 100.01);
-        assert_eq!(
-            trip_(&mut w, spot, 2),
-            None,
-            "no cross between last and mid"
-        );
     }
 
     #[test]
