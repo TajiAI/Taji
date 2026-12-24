@@ -591,24 +591,32 @@ pub fn admit(id: &str, files: &Files, registry: &Registry) -> Result<Manifest, S
     Ok(m)
 }
 
-/// Refuses `m`, written on `held`, where a column of the same name starts or
-/// stops counting a percent: a sum stored over it ([`crate::calc`]) would divide
-/// it by 100 once more, or no longer, and answer in the same unit as before.
+/// Refuses `m`, written over the versions `kept`, newest first, where a column
+/// starts or stops counting a percent since the newest that had it: a sum stored
+/// over it ([`crate::calc`]) would divide it by 100 once more, or no longer, and
+/// answer in the same unit as before.
 ///
 /// # Errors
 /// The product, the column, both units and what to do.
-fn rescaled(held: &Manifest, m: &Manifest) -> Result<(), String> {
-    let was = |product: &ProductDecl, column: &ColumnDecl| {
-        let was = held.products.iter().find(|p| p.name == product.name)?;
-        Some((was.columns.iter().find(|c| c.name == column.name)?).unit)
-    };
-    for product in &m.products {
-        for column in &product.columns {
-            let units = [was(product, column).unwrap_or(column.unit), column.unit];
+fn rescaled(mut kept: impl Iterator<Item = (u32, Manifest)>, m: &Manifest) -> Result<(), String> {
+    let mut unmet: Vec<(&ProductDecl, &ColumnDecl)> = (m.products.iter())
+        .flat_map(|product| product.columns.iter().map(move |column| (product, column)))
+        .collect();
+    while !unmet.is_empty()
+        && let Some((n, held)) = kept.next()
+    {
+        for (product, column) in std::mem::take(&mut unmet) {
+            let was = (held.products.iter().find(|p| p.name == product.name))
+                .and_then(|p| p.columns.iter().find(|c| c.name == column.name));
+            let Some(was) = was else {
+                unmet.push((product, column));
+                continue;
+            };
+            let units = [was.unit, column.unit];
             if units[0] != units[1] && units.contains(&Some(Unit::Percent)) {
                 let [was, now] = units.map(|unit| unit.map_or("no unit", Unit::word));
                 return Err(format!(
-                    "product {}: `{}` states {now}, where the version before states {was}: a sum over it that a view holds would come out 100 times over or under, so serve the new figure as a column of another name",
+                    "product {}: `{}` states {now}, where version {n} states {was}: a sum over it that a view holds would come out 100 times over or under, so serve the new figure as a column of another name",
                     product.name, column.name
                 ));
             }
@@ -2008,12 +2016,12 @@ impl Installed {
         let m = admit(id, &files, &self.registry).map_err(refused)?;
         m.runs_on(taji_plugin::API).map_err(refused)?;
         self.hosted(&m, &files).map_err(refused)?;
-        let head = self.written(id).and_then(|w| w.head());
-        if let Some(held) = head.and_then(|n| self.stored(id, n).ok())
-            && let Ok(held) = Manifest::try_parse(held.manifest())
-        {
-            rescaled(&held, &m).map_err(refused)?;
-        }
+        let versions = self.written(id).into_iter().flat_map(|w| w.versions);
+        let kept = versions.rev().filter_map(|v| {
+            let text = std::fs::read_to_string(self.dir(id, v.n).join(MANIFEST)).ok()?;
+            Some((v.n, Manifest::try_parse(&text).ok()?))
+        });
+        rescaled(kept, &m).map_err(refused)?;
         Ok((files, m))
     }
 
@@ -2043,8 +2051,9 @@ impl Installed {
             .stored_checked(id, head, &files, &m, note, from)
             .await?;
         let expected_changed = crate::expected::moved(&answers, &self.expected(id, n));
-        let (serves, added) = self.followed(id, n, m, &expected_changed).await?;
-        self.retire(floating, id, serves);
+        let followed = self.followed(id, n, m, &expected_changed).await;
+        self.retire(floating, id);
+        let (serves, added) = followed?;
         Ok(PluginWritten {
             name: format!("{id}@{n}"),
             version: n,
@@ -3750,23 +3759,32 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 );
                 Files::parse(vec![file("main.ts", ""), file(MANIFEST, &text)]).unwrap()
             };
-            let one = level("");
-            let m = Manifest::try_parse(one.manifest()).unwrap();
-            (rig.installed.store("mine", &one, &m, "", None)).unwrap();
+            let store = |files: Files| {
+                let m = Manifest::try_parse(files.manifest()).unwrap();
+                (rig.installed.store("mine", &files, &m, "", None)).unwrap()
+            };
+            store(level(""));
             let parsed = |unit: &str| {
                 let files = level(unit).0.into_iter();
                 let files = files.map(|(path, text)| File { path, text });
                 (rig.installed.parsed("mine", files.collect())).map(drop)
             };
             assert_eq!(parsed(", unit = \"ratio\"").map_err(|r| r.status), Ok(()));
-            let refusal =
-                parsed(", unit = \"percent\"").expect_err("a sum over it is 100 times under");
-            let body: Value = serde_json::from_slice(&refusal.body).unwrap();
-            assert_eq!(body["error"], "manifest");
-            assert_eq!(
-                body["reason"],
-                "product level: `level` states percent, where the version before states no unit: a sum over it that a view holds would come out 100 times over or under, so serve the new figure as a column of another name"
-            );
+            let left_out =
+                manifest("mine", "").replace("name = \"level\", type", "name = \"other\", type");
+            let left_out = vec![file("main.ts", ""), file(MANIFEST, &left_out)];
+            for newest in ["the version that had it", "one that left it out"] {
+                let refusal = (parsed(", unit = \"percent\"").err())
+                    .unwrap_or_else(|| panic!("on {newest}, a sum over it is 100 times under"));
+                let body: Value = serde_json::from_slice(&refusal.body).unwrap();
+                assert_eq!(body["error"], "manifest", "{newest}");
+                assert_eq!(
+                    body["reason"],
+                    "product level: `level` states percent, where version 1 states no unit: a sum over it that a view holds would come out 100 times over or under, so serve the new figure as a column of another name",
+                    "{newest}"
+                );
+                store(Files::parse(left_out.clone()).unwrap());
+            }
         }
 
         /// `mine` reaching `hosts`, a TOML array's items.

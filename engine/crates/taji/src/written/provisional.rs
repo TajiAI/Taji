@@ -10,7 +10,7 @@
 //! (`App::answers_ended`), unseats it and removes its directory, and a write
 //! of `<id>` (what `layout/keep` on its answer sends) checks its files in
 //! full, stores `@1`, and seats it in the provisional's place, which is then
-//! removed.
+//! removed, whether or not that seat started.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -301,13 +301,13 @@ impl Installed {
         Ok(())
     }
 
-    /// Where a write of `id` stored and placed its version, the provisional
-    /// plugin it replaces retired: unseated where the version does not serve, and removed.
-    pub(super) fn retire(&self, at: Option<PathBuf>, id: &str, serves: bool) {
+    /// Where a write of `id` stored its version, the provisional plugin it
+    /// replaces retired: unseated where the version did not take its seat, and removed.
+    pub(super) fn retire(&self, at: Option<PathBuf>, id: &str) {
         let Some(at) = at else {
             return;
         };
-        if !serves {
+        if self.registry.draft(id).is_some() {
             self.registry.unseat(id);
         }
         drop(Scratch(Some(at)));
@@ -465,6 +465,71 @@ pub(crate) mod heavy_tests {
         let why = body["reason"].as_str().unwrap_or_default();
         assert!(why.contains("is a written plugin's"), "{body}");
         assert_eq!(left(&rig), ["1"], "nothing of the draft is left");
+    }
+
+    /// A version is stored though its seat then fails, so its draft, which no
+    /// Keep could store again, ends; one seated all the same stays seated.
+    #[test]
+    fn a_draft_ends_once_its_version_is_stored_though_its_seat_fails() {
+        const SERVES: &str = r#"
+id = "mine"
+name = "Mine"
+version = "0.1.0"
+taji = ">=0.4, <0.5"
+
+[process]
+run = ["main.ts"]
+
+[process.bun]
+
+[[ui.panes]]
+kind = "mine.pane"
+label = "Mine"
+
+[[sources]]
+id = "mine"
+reads = [{ class = "equity", product = "mine.level", span = "history" }]
+
+[[products]]
+name = "level"
+description = "A level."
+shape = "values"
+columns = [{ name = "ts_utc", type = "int" }, { name = "level", type = "float" }]
+"#;
+        for (case, unrecorded, status) in [
+            ("its process does not start", false, 502),
+            ("its record is not written", true, 500),
+        ] {
+            let rig = Rig::new();
+            draft(&rig, drafted("<p>one</p>")).expect("drafted");
+            let floating = rig.registry.draft("mine").expect("the draft floats");
+            let mut files = super::files(&rig.registry, "mine").expect("its files");
+            if !unrecorded {
+                let toml = files.iter_mut().find(|f| f.path == super::MANIFEST);
+                toml.expect("its manifest").text = SERVES.into();
+                files.push(super::File {
+                    path: "main.ts".into(),
+                    text: "throw new Error(\"no start\");\n".into(),
+                });
+            }
+            let (parsed, m) = rig.installed.parsed("mine", files.clone()).expect("parses");
+            (rig.installed.store("mine", &parsed, &m, "kept", None)).expect("stored");
+            let bundle = rig.state().join("plugins/mine/1/.pane");
+            std::fs::rename(floating.join(".pane"), bundle).expect("its bundle");
+            if unrecorded {
+                let record = rig.state().join("plugins.json");
+                std::fs::remove_file(&record).expect("the record");
+                std::fs::create_dir_all(record.join("in the way")).expect("a directory");
+            }
+
+            let write = rig.installed.write("mine", Some(1), files, "kept", None);
+            let refused = rig.rt.block_on(write).expect_err(case);
+            let said = String::from_utf8_lossy(&refused.body);
+            assert_eq!(refused.status, status, "{case}: {said}");
+            assert!(rig.registry.draft("mine").is_none(), "{case}: it floats on");
+            assert!(!floating.exists(), "{case}: its directory is left");
+            assert_eq!(rig.registry.ui("mine").is_some(), unrecorded, "{case}");
+        }
     }
 
     /// Keep's write: the draft's files checked whole and stored `@1`, which

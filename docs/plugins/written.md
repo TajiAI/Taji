@@ -115,7 +115,7 @@ A checker that cannot run answers `500 checker` naming why, as does a lay on a h
 
 ## How is a version held to an answer you know?
 
-The steps above say a plugin is well behaved, not that it computes what you meant. So a version may carry expected answers: `expected/<case>/answer.json` names a product, an item, a span and the rows somebody knows. Beside it, a source keeps what its vendor answered (`bodies/`, handed to the handler as `ask["bodies"]`, since the check has no network), and a backend keeps its own `fixtures/` ([the form](../../agent/skills/taji/references/written.md#expected-answers)). A case shows that a source reads and computes its vendor's answer rightly, not that its fetch works.
+The steps above say a plugin is well behaved, not that it computes what you meant. So a version may carry expected answers: `expected/<case>/answer.json` names a product, an item, a span and the rows somebody knows: a figure as text (`"1.50"`), so its last digit is kept, or a whole number, and an instant as an integer. Beside it, a source keeps what its vendor answered (`bodies/`, handed to the handler as `ask["bodies"]`, since the check has no network), and a backend keeps its own `fixtures/` ([the form](../../agent/skills/taji/references/written.md#expected-answers)). A case shows that a source reads and computes its vendor's answer rightly, not that its fetch works.
 
 Every new version runs its cases before it is stored, and one that answers otherwise is `422 check` and stores nothing, its `reason` naming the case, the instant, both figures and who gave the answer:
 

@@ -9,7 +9,8 @@ use std::str::FromStr;
 
 use rust_decimal::Decimal;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use taji_brokerage::Subject;
 use taji_plugin::{ColumnDecl, ColumnType, ProductDecl};
@@ -27,6 +28,8 @@ pub const MAX_LISTED_CELLS: usize = 10;
 const MAX_MOVED_ROWS: usize = 10;
 /// The least slack of an expected 0 with no `tol`: a share of it is 0, which float rounding alone is past.
 const ZERO_SLACK: f64 = 1e-9;
+/// The columns holding a row's instant, and whether each counts milliseconds.
+const INSTANTS: [(&str, bool); 2] = [("ts_ms", true), ("ts_utc", false)];
 /// Most bytes in an indicator's `expected` JSON payload (256 KiB).
 pub const MAX_INDICATOR_BYTES: usize = 256 << 10;
 
@@ -97,7 +100,7 @@ pub struct PluginAnswer {
     /// Explicit numeric tolerance; unset uses half a unit of the finest fractional digit in that column.
     #[serde(default)]
     pub tol: Option<Decimal>,
-    /// Expected rows; unnamed rows and columns are not judged.
+    /// Expected rows; unnamed rows and columns are not judged. A figure is text (`"1.50"`), whose last digit is kept, or a whole number; an instant is an integer.
     pub rows: Vec<BTreeMap<String, Value>>,
 }
 
@@ -133,8 +136,44 @@ impl ExpectedBar {
 pub struct ExpectedValue {
     /// The bar's open, UTC seconds; for a daily or longer bar, any time on its UTC date.
     pub at: i64,
-    /// Expected numeric value, or `null` for na.
+    /// Expected value: text (`"1.50"`), whose last digit is kept, or a whole number; `null` for na.
+    #[serde(default, deserialize_with = "as_written")]
+    #[schemars(!default, transform = whole)]
     pub value: Option<Decimal>,
+}
+
+fn as_written<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Decimal>, D::Error> {
+    let figure = Value::deserialize(deserializer)?;
+    if let Some(why) = clipped(&figure) {
+        return Err(D::Error::custom(why));
+    }
+    Option::deserialize(figure).map_err(D::Error::custom)
+}
+
+/// `figure`'s schema, whose JSON number is a whole one.
+fn whole(figure: &mut schemars::Schema) {
+    if let Some(Value::Array(types)) = figure.get_mut("type") {
+        for one in types.iter_mut().filter(|one| *one == "number") {
+            *one = "integer".into();
+        }
+    }
+}
+
+/// Why `figure` is refused: a JSON number drops a fraction's last 0, and with it
+/// how closely the answer is held.
+fn clipped(figure: &Value) -> Option<String> {
+    figure.is_f64().then(|| {
+        format!(
+            "{figure} is a JSON number: write a figure with a fraction as text (\"1.50\"), so its last digit is kept"
+        )
+    })
+}
+
+/// `value`'s figures: a list's, else itself.
+fn figures(value: &Value) -> &[Value] {
+    value
+        .as_array()
+        .map_or(std::slice::from_ref(value), Vec::as_slice)
 }
 
 /// One expected-answer case for a written indicator, an item of `expected` in its `<N>.expected.json`.
@@ -264,6 +303,11 @@ impl PluginAnswer {
             if row.is_empty() {
                 return Err(format!("row {i} names no column"));
             }
+            for (name, value) in row {
+                if let Some(why) = figures(value).iter().find_map(clipped) {
+                    return Err(format!("row {i}: `{name}`: {why}"));
+                }
+            }
         }
         Ok(())
     }
@@ -343,8 +387,8 @@ pub fn validate_plugin_against(answer: &PluginAnswer, decl: &ProductDecl) -> Res
     }
     let cols: HashMap<&str, &ColumnDecl> =
         decl.columns.iter().map(|c| (c.name.as_str(), c)).collect();
-    let instants: Vec<&str> = (["ts_ms", "ts_utc"].into_iter())
-        .filter(|name| cols.contains_key(name))
+    let instants: Vec<&str> = (INSTANTS.into_iter())
+        .filter_map(|(name, _)| cols.contains_key(name).then_some(name))
         .collect();
     for (i, row) in answer.rows.iter().enumerate() {
         for (col_name, value) in row {
@@ -359,6 +403,11 @@ pub fn validate_plugin_against(answer: &PluginAnswer, decl: &ProductDecl) -> Res
                     return Err(format!("row {i}: column `{col_name}` is not nullable"));
                 }
                 continue;
+            }
+            if instants.contains(&col_name.as_str()) && value.as_i64().is_none() {
+                return Err(format!(
+                    "row {i}: `{col_name}` is an instant: write it as an integer, not {value}"
+                ));
             }
             if !expected_value_fits(col.r#type, value) {
                 return Err(format!(
@@ -475,11 +524,8 @@ fn fmt_safe_scalar(v: &Value) -> Option<String> {
 fn finest(rows: &[BTreeMap<String, Value>]) -> BTreeMap<&str, u32> {
     let mut columns: BTreeMap<&str, Option<u32>> = BTreeMap::new();
     for (name, value) in rows.iter().flatten() {
-        let items = value
-            .as_array()
-            .map_or(std::slice::from_ref(value), Vec::as_slice);
         let held = columns.entry(name).or_insert(Some(0));
-        for item in items.iter().filter(|item| !item.is_null()) {
+        for item in figures(value).iter().filter(|item| !item.is_null()) {
             *held = (held.zip(value_decimal(item))).map(|(finest, d)| finest.max(d.scale()));
         }
     }
@@ -530,10 +576,10 @@ fn scalar_agrees(
             let Some((e, g)) = value_decimal(exp).zip(value_decimal(got)) else {
                 return false;
             };
-            if tol.is_none() && finest == 0 && !e.is_zero() {
-                e == g
-            } else {
-                number_agrees(px::to_f64(g), e, tol, finest)
+            match tol {
+                Some(tol) => e.checked_sub(g).is_some_and(|off| off.abs() <= tol),
+                None if finest == 0 && !e.is_zero() => e == g,
+                None => number_agrees(px::to_f64(g), e, None, finest),
             }
         }
         ColumnType::Float => {
@@ -579,13 +625,6 @@ pub fn compare_plugin(
         .map(|c| (c.name.as_str(), c.r#type))
         .collect();
     let scales = finest(&answer.rows);
-    let instant_col: Option<(&str, bool)> = if decl.columns.iter().any(|c| c.name == "ts_ms") {
-        Some(("ts_ms", true))
-    } else if decl.columns.iter().any(|c| c.name == "ts_utc") {
-        Some(("ts_utc", false))
-    } else {
-        None
-    };
 
     let mut listed = Vec::new();
     let mut total_diffs = 0usize;
@@ -597,26 +636,24 @@ pub fn compare_plugin(
     };
 
     for (row_idx, exp_row) in answer.rows.iter().enumerate() {
-        let (candidates, place): (Vec<&Value>, String) = match instant_col.and_then(|(icol, ms)| {
-            exp_row
-                .get(icol)
-                .and_then(Value::as_i64)
-                .map(|at| (icol, ms, at))
-        }) {
-            Some((icol, is_ms, at)) => {
-                let matching = got_rows
-                    .iter()
-                    .filter(|r| r.get(icol).and_then(Value::as_i64) == Some(at))
-                    .collect();
-                (matching, format!("at {}", format_instant(at, is_ms)))
-            }
-            None => (got_rows.iter().collect(), format!("row {row_idx}")),
+        let instants: Vec<(&str, bool, i64)> = (INSTANTS.into_iter())
+            .filter(|(name, _)| cols.contains_key(name))
+            .filter_map(|(name, ms)| Some((name, ms, exp_row.get(name)?.as_i64()?)))
+            .collect();
+        let of = |row: &&Value| {
+            (instants.iter())
+                .all(|&(name, _, at)| row.get(name).and_then(Value::as_i64) == Some(at))
+        };
+        let candidates: Vec<&Value> = got_rows.iter().filter(of).collect();
+        let place = match instants.first() {
+            Some(&(_, ms, at)) => format!("at {}", format_instant(at, ms)),
+            None => format!("row {row_idx}"),
         };
 
         if candidates.is_empty() {
             let first_col = exp_row
                 .iter()
-                .find(|(k, _)| instant_col.is_none_or(|(icol, _)| k.as_str() != icol));
+                .find(|(name, _)| instants.iter().all(|(instant, ..)| name != instant));
             match first_col {
                 Some((col, val)) => push_diff(format!(
                     "`{col}` {place} expected {}, got no row",
@@ -1298,6 +1335,7 @@ mod tests {
         let d = decl(&[
             ("ts_utc", ColumnType::Int, false),
             ("score", ColumnType::Float, false),
+            ("px", ColumnType::Decimal, false),
             ("count", ColumnType::Int, false),
             ("a", ColumnType::Int, false),
             ("b", ColumnType::Int, false),
@@ -1306,8 +1344,8 @@ mod tests {
         let whole = json!([{"ts_utc": 1_769_731_200, "score": 1, "count": 1500}]);
         // The finest digit of the two is 0.01, half of it 0.005.
         let fine = json!([
-            {"ts_utc": 1_769_644_800, "score": 31.4},
-            {"ts_utc": 1_769_731_200, "score": 31.42}
+            {"ts_utc": 1_769_644_800, "score": "31.4"},
+            {"ts_utc": 1_769_731_200, "score": "31.42"}
         ]);
         let both = json!([{"ts_utc": 1_769_731_200, "a": 1, "b": 2}]);
         for (case, rows, tol, got, differs) in [
@@ -1347,10 +1385,17 @@ mod tests {
             ),
             (
                 "a tol over the finest digit",
-                &json!([{"ts_utc": 1_769_731_200, "score": 31.42}]),
+                &json!([{"ts_utc": 1_769_731_200, "score": "31.42"}]),
                 Some("0.5"),
                 json!([{"ts_utc": 1_769_731_200, "score": 31.9}]),
                 None,
+            ),
+            (
+                "2 past a tol of 1, less than a float's own steps there",
+                &json!([{"ts_utc": 1_769_731_200, "count": "4500000000000000"}]),
+                Some("1"),
+                json!([{"ts_utc": 1_769_731_200, "count": 4_500_000_000_000_002_i64}]),
+                Some("`count` at 2026-01-30 expected 4500000000000000, got 4500000000000002"),
             ),
             (
                 "two rows of the instant, each right in one column",
@@ -1386,25 +1431,58 @@ mod tests {
         let base = two_bar_mean();
         let dust = std::hint::black_box(0.1_f64) + 0.2 - 0.3;
         for (tol, expected, got, agrees) in [
-            (None, 1, 1.0, true),
-            (None, 1, 1.4, false),
-            (None, 0, dust, true),
-            (None, 0, 1e-6, false),
-            (Some("0"), 0, dust, false),
+            (None, "1", 1.0, true),
+            (None, "1", 1.4, false),
+            (None, "0", dust, true),
+            (None, "0", 1e-6, false),
+            (Some("0"), "0", dust, false),
+            (None, "1.50", 1.504, true),
+            (None, "1.50", 1.54, false),
+            // Exactly `tol` off, whatever a float makes of either.
+            (Some("0.01"), "1.50", 1.51, true),
+            (Some("0.1"), "100.10", 100.2, true),
+            (Some("0.01"), "1.50", 1.5101, false),
         ] {
             let case = format!("{expected} within {tol:?}, got {got}");
-            let answer = plugin_answer(json!([{"ts_utc": 1_769_731_200, "score": expected}]), tol);
-            let row = json!({"ts_utc": 1_769_731_200, "score": got});
-            let held = compare_plugin("figure", &answer, &d, &[row]);
-            assert_eq!(held.is_ok(), agrees, "{case}: {held:?}");
+            for column in ["score", "px"] {
+                let answer =
+                    plugin_answer(json!([{"ts_utc": 1_769_731_200, column: expected}]), tol);
+                let row = json!({"ts_utc": 1_769_731_200, column: got});
+                let held = compare_plugin("figure", &answer, &d, &[row]);
+                assert_eq!(held.is_ok(), agrees, "{column} {case}: {held:?}");
+            }
             let mut answer = base.clone();
             answer.tol = tol.and_then(parse_decimal);
             answer.values = vec![ExpectedValue {
                 at: 1_767_623_400,
-                value: Some(Decimal::from(expected)),
+                value: parse_decimal(expected),
             }];
             let held = compare_indicator(&answer, &[1_767_623_400], &[got], false);
             assert_eq!(held.is_ok(), agrees, "{case}: {held:?}");
+        }
+
+        // An instant is matched whole whatever the `tol`, by the name of its two that a row gives.
+        let stamped = decl(&[
+            ("ts_ms", ColumnType::Int, false),
+            ("ts_utc", ColumnType::Int, false),
+            ("cap", ColumnType::Decimal, false),
+        ]);
+        let cap = "4500000000000";
+        let year_before =
+            json!({"ts_ms": 1_738_195_200_000_i64, "ts_utc": 1_738_195_200, "cap": cap});
+        for instant in [
+            json!({"ts_utc": 1_769_731_200, "cap": cap}),
+            json!({"ts_ms": 1_769_731_200_000_i64, "cap": cap}),
+        ] {
+            let answer = plugin_answer(json!([instant]), Some("1000000000000"));
+            let held = compare_plugin("cap", &answer, &stamped, std::slice::from_ref(&year_before));
+            assert_eq!(
+                held.err().as_deref(),
+                Some(
+                    "cap: `cap` at 2026-01-30 expected 4500000000000, got no row (the trader said so: 1,500 short on 30 January)"
+                ),
+                "{instant}"
+            );
         }
 
         // An expected null is na, and no figure.
@@ -1460,12 +1538,12 @@ mod tests {
         said.answer.said = "another sentence".into();
         let added = json!([
             {"ts_utc": 1_769_731_200, "short_interest": 100},
-            {"ts_utc": 1_769_817_600, "short_interest": 0.5}
+            {"ts_utc": 1_769_817_600, "short_interest": "0.5"}
         ]);
         let after = [
             case("value", row(json!(3000)), None, was),
             case("input", row(json!(100)), None, "a,b\n1,9\n"),
-            case("tol", row(json!(100.0)), Some("0.5"), was),
+            case("tol", row(json!("100.0")), Some("0.5"), was),
             case("added-row", added, None, was),
             case("respelt", row(json!("100.00")), None, was),
             case("tolerated", row(json!("100.00")), Some("5"), was),
@@ -1603,23 +1681,45 @@ mod tests {
             ("v", ColumnType::Int, false),
         ]);
         let untimed = decl(&[("v", ColumnType::Int, false)]);
-        for (decl, rows, unnamed) in [
+        for (decl, rows, why) in [
             (&timed, json!([{"ts_utc": 86_400, "v": 1}]), None),
-            (&timed, json!([{"v": 1}]), Some("row 0")),
+            (
+                &timed,
+                json!([{"v": 1}]),
+                Some("row 0 names no `ts_utc`: say the instant it is of, or any row's would pass"),
+            ),
             (
                 &timed,
                 json!([{"ts_utc": 86_400, "v": 1}, {"ts_utc": null, "v": 1}]),
-                Some("row 1"),
+                Some("row 1 names no `ts_utc`: say the instant it is of, or any row's would pass"),
+            ),
+            (
+                &timed,
+                json!([{"ts_utc": "86400", "v": 1}]),
+                Some("row 0: `ts_utc` is an instant: write it as an integer, not \"86400\""),
             ),
             (&untimed, json!([{"v": 1}]), None),
         ] {
-            let why = unnamed.map(|row| {
-                format!(
-                    "{row} names no `ts_utc`: say the instant it is of, or any row's would pass"
-                )
-            });
             let held = validate_plugin_against(&plugin_answer(rows.clone(), None), decl);
-            assert_eq!(held.err(), why, "{rows}");
+            assert_eq!(held.err().as_deref(), why, "{rows}");
+        }
+
+        // JSON drops a fraction's last 0, and with it how closely the answer is held.
+        let drops = "is a JSON number: write a figure with a fraction as text (\"1.50\"), so its last digit is kept";
+        for (figure, why) in [
+            (json!("1.50"), None),
+            (json!(2), None),
+            (json!(1.50), Some(format!("1.5 {drops}"))),
+            (json!(2.0), Some(format!("2.0 {drops}"))),
+        ] {
+            for v in [figure.clone(), json!([1, figure])] {
+                let answer = plugin_answer(json!([{"ts_utc": 86_400, "v": v}]), None);
+                let why = why.as_ref().map(|why| format!("row 0: `v`: {why}"));
+                assert_eq!(answer.validate().err(), why, "{v}");
+            }
+            let value = json!({"at": 0, "value": figure});
+            let read = serde_json::from_value::<ExpectedValue>(value);
+            assert_eq!(read.err().map(|why| why.to_string()), why, "{figure}");
         }
 
         let case = |name: &str, times: &[i64]| -> IndicatorAnswer {

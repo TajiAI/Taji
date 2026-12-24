@@ -19353,7 +19353,7 @@
             "type": "integer"
           },
           "value": {
-            "description": "Expected numeric value, or `null` for na.",
+            "description": "Expected value: text (`\"1.50\"`), whose last digit is kept, or a whole number; `null` for na.",
             "pattern": "^-?\\d+(\\.\\d+)?$",
             "type": [
               "string",
@@ -19377,11 +19377,11 @@
             "type": "integer"
           },
           "value": {
-            "description": "Expected numeric value, or `null` for na.",
+            "description": "Expected value: text (`\"1.50\"`), whose last digit is kept, or a whole number; `null` for na.",
             "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
             "type": [
               "string",
-              "number",
+              "integer",
               "null"
             ]
           }
@@ -50325,7 +50325,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Columns drawn as lines over a product's rows, as served.",
+            "description": "Columns drawn as lines over one symbol's rows of a product, as served.",
             "properties": {
               "columns": {
                 "items": {

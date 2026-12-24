@@ -585,7 +585,7 @@ pub enum ViewNode {
         /// `options/surface`, `GET /read/options/surface` with these words.
         source: ProductRead,
     },
-    /// Columns drawn as lines over a product's rows, as served.
+    /// Columns drawn as lines over one symbol's rows of a product, as served.
     Paths {
         source: ProductRead,
         #[schemars(length(min = 1))]
@@ -1046,14 +1046,21 @@ impl ViewProps {
     fn never(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for placed in self.nodes() {
-            if let ViewNode::Candles { source, .. } = placed.node
+            let drawn = match placed.node {
+                ViewNode::Candles { source, .. } => Some(("candles", source)),
+                ViewNode::Paths { source, .. } => Some(("paths", source)),
+                _ => None,
+            };
+            if let Some((part, source)) = drawn
                 && let Some(Ok(symbols)) =
                     (source.words.get("symbols")).map(|symbols| self.substituted(symbols))
                 // A spread's legs are one item.
                 && symbols.contains(',')
                 && item_of(&symbols).is_err()
             {
-                let why = format!("candles draw one symbol, not {symbols}");
+                let why = format!(
+                    "{part} draw one symbol, not {symbols}: put one a symbol in a `grid`, or all of them in a `table`"
+                );
                 out.push((placed.id.clone(), why));
             }
             for read in placed.reads().unwrap_or_default() {
@@ -3631,40 +3638,62 @@ mod tests {
 
     /// A `select` the trader moves can make a list too: the part says so, and the pick stands.
     #[test]
-    fn candles_over_a_list_are_refused_the_agent_alone() {
-        let candles = |symbols: &str, picked: &str| {
+    fn candles_and_paths_over_a_list_are_refused_the_agent_alone() {
+        let part = |kind: &str, symbols: &str| {
+            let mut part = json!({"type": kind, "source": {"product": "bars",
+                "words": {"symbols": symbols, "timeframe": "D", "limit": "20"}}});
+            if kind == "paths" {
+                part["columns"] = json!([{"column": "close"}]);
+            }
+            part
+        };
+        let of = |picked: &str, root: Value| {
             json!({"params": {
                     "pick": {"type": "select", "default": picked, "options": [
                         {"value": "equity:SPY"}, {"value": "equity:SPY,equity:QQQ"}]},
                     "strike": {"type": "number", "default": 560}},
-                "root": {"type": "candles", "source": {"product": "bars",
-                    "words": {"symbols": symbols, "timeframe": "D", "limit": "20"}}}})
+                "root": root})
         };
         let list = "equity:SPY,equity:QQQ";
-        let held = candles("$pick", list);
-        for (props, not) in [
-            (candles(list, "equity:SPY"), list),
-            (candles("$pick,equity:QQQ", "equity:SPY"), list),
-            (
-                candles("$pick,equity:SPY", "equity:SPY"),
-                "equity:SPY,equity:SPY",
-            ),
-            (held.clone(), list),
-        ] {
-            assert_eq!(check(VIEW, &props), Ok(()), "{props}");
-            assert_eq!(
-                answerable(VIEW, &props, &Value::Null),
-                Err(Refused::Bad(format!(
-                    "root: candles draw one symbol, not {not}"
-                )))
-            );
+        for kind in ["candles", "paths"] {
+            let drawn = |symbols: &str, picked: &str| of(picked, part(kind, symbols));
+            let held = drawn("$pick", list);
+            for (props, not) in [
+                (drawn(list, "equity:SPY"), list),
+                (drawn("$pick,equity:QQQ", "equity:SPY"), list),
+                (
+                    drawn("$pick,equity:SPY", "equity:SPY"),
+                    "equity:SPY,equity:SPY",
+                ),
+                (held.clone(), list),
+            ] {
+                assert_eq!(check(VIEW, &props), Ok(()), "{props}");
+                assert_eq!(
+                    answerable(VIEW, &props, &Value::Null),
+                    Err(Refused::Bad(format!(
+                        "root: {kind} draw one symbol, not {not}: put one a symbol in a `grid`, or all of them in a `table`"
+                    )))
+                );
+            }
+            let spread = "spread:buy:1:SPY270115C00$strike000,sell:1:SPY270115C00570000";
+            for symbols in ["$pick", spread] {
+                let props = drawn(symbols, "equity:SPY");
+                let held = answerable(VIEW, &props, &Value::Null);
+                assert_eq!(held, Ok(()), "{kind} of {symbols}");
+            }
+            assert_eq!(answerable(VIEW, &held, &held), Ok(()), "{kind}");
+
+            // What the refusal says to write.
+            let each = ["equity:SPY", "equity:QQQ"].map(|one| part(kind, one));
+            let mut table = part("table", list);
+            table["columns"] = json!([{"column": "symbol"}, {"column": "close"}]);
+            for root in [json!({"type": "grid", "children": each}), table] {
+                let props = of(list, root);
+                assert_eq!(check(VIEW, &props), Ok(()), "{props}");
+                let held = answerable(VIEW, &props, &Value::Null);
+                assert_eq!(held, Ok(()), "{props}");
+            }
         }
-        let spread = "spread:buy:1:SPY270115C00$strike000,sell:1:SPY270115C00570000";
-        for symbols in ["$pick", spread] {
-            let props = candles(symbols, "equity:SPY");
-            assert_eq!(answerable(VIEW, &props, &Value::Null), Ok(()), "{symbols}");
-        }
-        assert_eq!(answerable(VIEW, &held, &held), Ok(()));
     }
 
     #[test]

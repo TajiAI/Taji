@@ -5743,11 +5743,11 @@
           "type": "integer"
         },
         "value": {
-          "description": "Expected numeric value, or `null` for na.",
+          "description": "Expected value: text (`\"1.50\"`), whose last digit is kept, or a whole number; `null` for na.",
           "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
           "type": [
             "string",
-            "number",
+            "integer",
             "null"
           ]
         }
@@ -5852,7 +5852,7 @@
           "type": "string"
         },
         "rows": {
-          "description": "Expected rows; unnamed rows and columns are not judged.",
+          "description": "Expected rows; unnamed rows and columns are not judged. A figure is text (`\"1.50\"`), whose last digit is kept, or a whole number; an instant is an integer.",
           "items": {
             "additionalProperties": true,
             "type": "object"

@@ -5766,14 +5766,14 @@ export interface components {
         ExpectedValue: {
             /** The bar's open, UTC seconds; for a daily or longer bar, any time on its UTC date. */
             at: number;
-            /** Expected numeric value, or `null` for na. */
+            /** Expected value: text (`"1.50"`), whose last digit is kept, or a whole number; `null` for na. */
             value: (string | null);
         };
         /** One bar's expected value in an indicator's expected answer. */
         ExpectedValueAsk: {
             /** The bar's open, UTC seconds; for a daily or longer bar, any time on its UTC date. */
             at: number;
-            /** Expected numeric value, or `null` for na. */
+            /** Expected value: text (`"1.50"`), whose last digit is kept, or a whole number; `null` for na. */
             value?: (string | number | null);
         };
         ExpiryType: ("regular" | "weekly" | "quarterly" | "daily");

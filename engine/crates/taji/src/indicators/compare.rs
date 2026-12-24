@@ -188,9 +188,10 @@ impl Column {
 /// [`IndicatorCompare::tol`] says, `slack` the coarser side's.
 pub(crate) fn agree(a: f64, b: f64, tol: Option<f64>, slack: f64) -> bool {
     let larger = a.abs().max(b.abs());
-    // A value exactly half a unit off is a few float steps past it.
-    let unset = (1e-9 * larger).max(slack + 4.0 * f64::EPSILON * larger);
-    (a - b).abs() <= tol.unwrap_or(unset)
+    // Two values exactly as far apart as they may be are a few float steps past it.
+    let steps = 4.0 * f64::EPSILON * larger;
+    let within = tol.map_or_else(|| (1e-9 * larger).max(slack + steps), |tol| tol + steps);
+    (a - b).abs() <= within
 }
 
 /// `a` against `b`, both by bar over the bars opening at `opens`. A bar
@@ -564,6 +565,10 @@ mod tests {
                 Some(0.0),
                 (0, 1),
             ),
+            // Exactly `tol` off, whatever a float makes of either.
+            (computed(&[1.51]), digits(&["1.50"]), Some(0.01), (1, 0)),
+            (computed(&[100.2]), digits(&["100.10"]), Some(0.1), (1, 0)),
+            (computed(&[1.5101]), digits(&["1.50"]), Some(0.01), (0, 1)),
             (computed(&[31.404]), digits(&["31.40"]), None, (1, 0)),
             (computed(&[31.405]), digits(&["31.40"]), None, (1, 0)),
             (computed(&[31.406]), digits(&["31.40"]), None, (0, 1)),

@@ -295,7 +295,7 @@ pub fn check(recipe: &Recipe, ground: &Ground) -> Result<Checked, Vec<Refusal>> 
 /// defaulted): its tools the playbook's own steps where it names none, each
 /// study with `each_event` where the playbook's card leads with it
 /// ([`playbooks::each_event`]), each `$name` substituted through the whole
-/// block.
+/// block, a view's own aside ([`bound_view`]).
 ///
 /// # Errors
 /// A block that is no recipe once substituted.
@@ -316,7 +316,40 @@ pub fn played(
         }
     }
     let value = serde_json::to_value(&desk).map_err(|e| e.to_string())?;
-    serde_json::from_value(playbooks::substituted(&value, bound)).map_err(|e| e.to_string())
+    let mut played: Recipe =
+        serde_json::from_value(playbooks::substituted(&value, bound)).map_err(|e| e.to_string())?;
+    for (pane, written) in played.panes_mut().into_iter().zip(desk.panes_mut()) {
+        if stock_panes::word(&pane.kind) == stock_panes::VIEW {
+            pane.props = written.props.as_ref().map(|props| bound_view(props, bound));
+        }
+    }
+    Ok(played)
+}
+
+/// A view's `props` with `bound` in them: a `$name` one of its own params has
+/// is that param's, whose `default` alone takes the value `bound` has for it.
+fn bound_view(props: &Value, bound: &Map<String, Value>) -> Value {
+    let own = props.get("params").and_then(Value::as_object);
+    let mut rest = bound.clone();
+    rest.retain(|name, _| !own.is_some_and(|own| own.contains_key(name)));
+    let mut out = playbooks::substituted(props, &rest);
+    for (name, param) in own.into_iter().flatten() {
+        if let Some(default) = param.get("default") {
+            out["params"][name]["default"] = playbooks::substituted(default, bound);
+        }
+    }
+    out
+}
+
+impl Recipe {
+    /// Its layouts' panes, in order.
+    fn panes_mut(&mut self) -> Vec<&mut Pane> {
+        let mut panes = Vec::new();
+        for tree in self.layouts.iter_mut().filter_map(|l| l.tree.as_mut()) {
+            tree.panes_mut(&mut panes);
+        }
+        panes
+    }
 }
 
 /// Route words a playbook id would shadow under `desk/<id>/playbooks/`.
@@ -405,11 +438,7 @@ impl Checking<'_> {
     fn unbound(&mut self, recipe: &Recipe) {
         let mut recipe = recipe.clone();
         // A view declares its own params, which its check holds each `$name` to.
-        let mut panes = Vec::new();
-        for tree in recipe.layouts.iter_mut().filter_map(|l| l.tree.as_mut()) {
-            tree.panes_mut(&mut panes);
-        }
-        for pane in panes {
+        for pane in recipe.panes_mut() {
             if stock_panes::word(&pane.kind) == stock_panes::VIEW {
                 pane.props = None;
             }
@@ -2473,6 +2502,69 @@ pub(crate) mod tests {
             why.iter().any(|w| w.starts_with("playbooks.ranked.desk.")),
             "{why:?}"
         );
+    }
+
+    /// Put in the view's own words, the playbook's value leaves a control that moves nothing.
+    #[test]
+    fn a_views_name_is_its_own_params_though_the_playbook_has_one_of_that_name() {
+        let desk = |own: &Value, words: &Value| -> Recipe {
+            let view = json!({"params": {"own": own}, "root": {"type": "tick",
+                "value": {"product": "bars", "words": words, "column": "close"}}});
+            serde_json::from_value(json!({"layouts": [{"name": "Main", "tree": {"stack": {
+                "panes": [{"kind": "taji.view", "props": view}]}}}]}))
+            .expect("a recipe")
+        };
+        let playbook = playbooks::Recipe {
+            params: BTreeMap::new(),
+            steps: Vec::new(),
+            card: Default::default(),
+        };
+        let symbol = |default: &str| json!({"type": "symbol", "default": default});
+        let number = |default: Value| json!({"type": "number", "default": default});
+        let picked = |bars: &str| json!({"symbols": "$own", "timeframe": bars, "limit": "5"});
+        let slid =
+            |bars: &str| json!({"symbols": "equity:SIMA", "timeframe": bars, "limit": "$own"});
+        let (sima, simb) = ("equity:SIMA", "equity:SIMB");
+        for (case, given, own, words, played_own, played_words) in [
+            (
+                "a symbol",
+                json!(simb),
+                symbol(sima),
+                picked("$bars"),
+                symbol(sima),
+                picked("D"),
+            ),
+            (
+                "the playbook's its default",
+                json!(simb),
+                symbol("$own"),
+                picked("$bars"),
+                symbol(simb),
+                picked("D"),
+            ),
+            (
+                "a number",
+                json!(20),
+                number(json!(5)),
+                slid("$bars"),
+                number(json!(5)),
+                slid("D"),
+            ),
+            (
+                "the playbook's number its default",
+                json!(20),
+                number(json!("$own")),
+                slid("$bars"),
+                number(json!(20)),
+                slid("D"),
+            ),
+        ] {
+            let bound = json!({"own": given, "bars": "D"});
+            let got = played(&desk(&own, &words), &playbook, bound.as_object().unwrap());
+            assert_eq!(got, Ok(desk(&played_own, &played_words)), "{case}");
+            checked(serde_json::to_value(got.unwrap()).unwrap())
+                .unwrap_or_else(|why| panic!("{case}: {why:?}"));
+        }
     }
 }
 

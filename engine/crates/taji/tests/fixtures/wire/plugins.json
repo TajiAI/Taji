@@ -2945,7 +2945,7 @@
                 },
                 {
                   "additionalProperties": false,
-                  "description": "Columns drawn as lines over a product's rows, as served.",
+                  "description": "Columns drawn as lines over one symbol's rows of a product, as served.",
                   "properties": {
                     "columns": {
                       "items": {

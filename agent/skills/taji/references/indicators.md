@@ -212,7 +212,7 @@ In order; the first that fails refuses the write and stores nothing:
 ```
 
 - Before the first write, tell the user the guess about their words that would change the most answers, ask for one answer they know, and keep it as `by: "trader"`: it alone shows the indicator does what they meant, and it changes on their word alone. `hand` is your own working, in `said`; `last` is what the last version answered, never proof.
-- A bar is `[open time in UTC seconds, open, high, low, close, volume]`; `value: null` is na. A value is held to half a unit of the finest digit given, whole ones exactly (0 to 1e-9), or to `tol`. `plot` may be left out where there is one.
+- A bar is `[open time in UTC seconds, open, high, low, close, volume]`; `value: null` is na. A value is text (`"1.50"`) or a whole number; a JSON number with a fraction loses its last 0 and is refused. It is held to half a unit of the finest digit given, whole ones exactly (0 to 1e-9), or to `tol`. `plot` may be left out where there is one.
 - A write without `expected` keeps the newest version's cases; a list replaces them all, `[]` drops them. At most 16, 256 KiB.
 - `expected_changed`, on the answer and in `versions`, says each case the write changed or dropped, and on a `seat` of an older version each it changes of the newest's: relay every sentence to the user. Taji shows them the same.
 - A case covers its own bars: an indicator that reads another plot, a `data` product or another timeframe takes none.
