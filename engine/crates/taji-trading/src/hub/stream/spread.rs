@@ -486,48 +486,56 @@ mod tests {
     }
 
     /// No vendor prints a complex order: a leg's trade is never the spread's,
-    /// so its row's `last` stays null; the leg's lapse is, naming it.
+    /// so its row's `last` stays null; the leg's lapse is, naming it, after the
+    /// row its prices make, even where it is queued right behind them.
     #[tokio::test]
     async fn a_legs_trade_is_never_the_spreads_and_its_lapse_is_naming_the_leg() {
-        for leg in [LONG, SHORT] {
-            eprintln!("case: {leg}");
+        for (case, leg, traded) in [
+            ("the long's trade, then its lapse", LONG, true),
+            ("the short's trade, then its lapse", SHORT, true),
+            ("a lapse right behind the prices", SHORT, false),
+        ] {
+            eprintln!("case: {case}");
             let (hub, opens) = faked(&[taji_ibkr::provider()]);
             let mut feed = composed(&hub, &opens).await;
             priced(&opens);
-            let mut updates = drained(&mut feed, nets_of(1)).await;
-            let trade = TradeTick {
-                symbol: leg.into(),
-                class: InstrumentClass::Option,
-                provider: taji_ibkr::provider(),
-                price: Decimal::new(510, 2),
-                size: Some(Decimal::ONE),
-                exchange: None,
-                conditions: Vec::new(),
-                ts_event: Some(30),
-                ts_init: 30,
-                delayed: None,
-                last_eligible: None,
-                aggressor: None,
-                off_exchange: None,
-                bid: None,
-                ask: None,
-                side: None,
-            };
-            send(&opens, leg, TickEvent::Trade(trade));
+            let mut updates = Vec::new();
+            if traded {
+                updates.extend(drained(&mut feed, nets_of(1)).await);
+                let trade = TradeTick {
+                    symbol: leg.into(),
+                    class: InstrumentClass::Option,
+                    provider: taji_ibkr::provider(),
+                    price: Decimal::new(510, 2),
+                    size: Some(Decimal::ONE),
+                    exchange: None,
+                    conditions: Vec::new(),
+                    ts_event: Some(30),
+                    ts_init: 30,
+                    delayed: None,
+                    last_eligible: None,
+                    aggressor: None,
+                    off_exchange: None,
+                    bid: None,
+                    ask: None,
+                    side: None,
+                };
+                send(&opens, leg, TickEvent::Trade(trade));
+            }
             // The lapse follows the trade on its leg's upstream: a trade the spread carried would be heard before it.
             send(&opens, leg, TickEvent::Lapsed("closed".into()));
             updates.extend(drained(&mut feed, lapsed).await);
-            assert_eq!(nets(&updates).len(), 1, "{leg}");
+            assert_eq!(nets(&updates).len(), 1, "{case}");
             assert!(
                 updates
                     .iter()
                     .all(|u| matches!(u, Update::Quote(_) | Update::Lapsed { .. })),
-                "{leg}: {updates:?}"
+                "{case}: {updates:?}"
             );
             assert!(
                 matches!(updates.last(), Some(Update::Lapsed { reason, .. })
                     if *reason == format!("{leg}: its quotes lapsed: closed")),
-                "{leg}: {updates:?}"
+                "{case}: {updates:?}"
             );
         }
     }
