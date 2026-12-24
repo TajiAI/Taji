@@ -1824,7 +1824,9 @@ mod tests {
 
     /// A space (the real captured option spelling) and the `$` of an index
     /// symbol are not legal raw in a path segment; the comma stays, as the batch
-    /// separator.
+    /// separator, so one inside a symbol refuses rather than shifting the batch.
+    /// A literal `%` must not be able to forge an escape: encoding it first is
+    /// what stops `"A%20B"` and `"A B"` becoming the same request.
     #[test]
     fn the_quote_urls_are_v3_comma_joined_and_encode_each_symbol() {
         type Url = fn(&[String]) -> Result<String>;
@@ -1840,6 +1842,16 @@ mod tests {
                 "https://api.tradestation.com/v3/marketdata/quotes/%24SPX.X",
             ),
             (
+                quotes_url as Url,
+                &["A%20B"][..],
+                "https://api.tradestation.com/v3/marketdata/quotes/A%2520B",
+            ),
+            (
+                quotes_url as Url,
+                &["A B"][..],
+                "https://api.tradestation.com/v3/marketdata/quotes/A%20B",
+            ),
+            (
                 stream_url as Url,
                 &["MNQU26"][..],
                 "https://api.tradestation.com/v3/marketdata/stream/quotes/MNQU26",
@@ -1853,6 +1865,9 @@ mod tests {
             let symbols: Vec<String> = symbols.iter().map(|s| s.to_string()).collect();
             assert_eq!(url(&symbols).unwrap(), want);
         }
+        assert!(quotes_url(&["A,B".to_string()]).is_err());
+        assert!(stream_url(&["A,B".to_string()]).is_err());
+        assert!(quotes_url(&[]).is_err());
     }
 
     /// The chain and pair URLs are the ones the SIM host answered 2026-09-24.
@@ -1908,23 +1923,6 @@ mod tests {
         }
     }
 
-    /// A literal `%` must not be able to forge an escape: encoding it first is
-    /// what stops `"A%20B"` and `"A B"` becoming the same request.
-    #[test]
-    fn a_literal_percent_is_escaped_before_anything_else_so_two_symbols_cannot_collide() {
-        let literal = quotes_url(&["A%20B".to_string()]).unwrap();
-        let spaced = quotes_url(&["A B".to_string()]).unwrap();
-        assert_ne!(literal, spaced);
-        assert!(literal.ends_with("/A%2520B"), "{literal}");
-    }
-
-    #[test]
-    fn a_comma_in_a_symbol_refuses_rather_than_shifting_the_batch() {
-        assert!(quotes_url(&["A,B".to_string()]).is_err());
-        assert!(stream_url(&["A,B".to_string()]).is_err());
-        assert!(quotes_url(&[]).is_err());
-    }
-
     /// `n` distinct dummy symbols -- enough to exercise a cap boundary without
     /// caring what they spell.
     fn n_symbols(n: usize) -> Vec<String> {
@@ -1936,6 +1934,10 @@ mod tests {
     /// 400 rather than a silent truncation, so what this buys is an error that
     /// names the count, the cap and its OWN endpoint: "they're both 100 anyway"
     /// is true today, and not a fact this crate has evidence will stay true.
+    ///
+    /// The conflation this guard exists for, from the quotes side: a 51-symbol
+    /// batch is a perfectly legal quote request and an ILLEGAL symbol-details
+    /// request. One path segment apart.
     #[test]
     fn a_quote_batch_over_one_hundred_refuses_at_the_boundary_on_both_endpoints() {
         assert!(
@@ -1960,13 +1962,7 @@ mod tests {
             format!("{stream}"),
             "two endpoints, two messages"
         );
-    }
 
-    /// The conflation this guard exists for, from the quotes side: a 51-symbol
-    /// batch is a perfectly legal quote request and an ILLEGAL symbol-details
-    /// request. One path segment apart.
-    #[test]
-    fn fifty_one_symbols_is_legal_for_quotes_and_illegal_for_symbol_details() {
         let batch = n_symbols(51);
         assert!(quotes_url(&batch).is_ok(), "100 is the quotes cap");
         assert!(
@@ -1979,9 +1975,10 @@ mod tests {
 
     /// Normal quote delta classification, and the symbol is carried on the
     /// event even for a delta that omits `Symbol` (via the FoldState's
-    /// already-established key), not read back out of the book.
+    /// already-established key), not read back out of the book. A frame naming no
+    /// symbol, heartbeat or status refuses rather than guessing.
     #[test]
-    fn a_quote_delta_classifies_as_a_quote_event_and_folds() {
+    fn a_quote_delta_folds_into_its_symbols_event_and_one_of_no_symbol_refuses() {
         let mut fold = FoldState::new();
         classify_and_fold(&mut fold, json!({"Symbol":"W","Bid":1.20,"BidSize":10})).unwrap();
         let ev = classify_and_fold(&mut fold, json!({"Symbol":"W","Ask":1.30})).unwrap();
@@ -1994,14 +1991,11 @@ mod tests {
             Some(&json!(1.20)),
             "the fold is real, not a pass-through"
         );
-    }
 
-    #[test]
-    fn a_frame_with_no_symbol_and_no_heartbeat_or_status_key_refuses_rather_than_guessing() {
-        let mut fold = FoldState::new();
         // No symbol supplied, and this is (deliberately) a fresh FoldState
         // with no prior single symbol to fall back to -- the multi-symbol
         // case this module is built for.
+        let mut fold = FoldState::new();
         let err = classify_and_fold(&mut fold, json!({"Bid": 1.0})).unwrap_err();
         assert!(matches!(err, TsError::InvalidRequest(_)));
     }
@@ -2097,14 +2091,11 @@ mod spread_tests {
         }
     }
 
+    /// Refused before a request can be built.
     #[test]
-    fn an_empty_leg_set_is_refused_before_a_request_can_be_built() {
+    fn an_empty_leg_set_and_an_empty_or_non_ascii_leg_symbol_are_refused() {
         let err = SpreadLegs::new(Vec::new()).unwrap_err();
         assert!(matches!(err, TsError::InvalidRequest(_)), "{err:?}");
-    }
-
-    #[test]
-    fn an_empty_or_non_ascii_leg_symbol_is_refused() {
         assert!(SpreadLeg::new(SpreadLegDirection::Long, "   ").is_err());
         assert!(SpreadLeg::new(SpreadLegDirection::Long, "").is_err());
         // The query encoder is byte-oriented, so a multi-byte character would

@@ -3874,16 +3874,12 @@ pub(crate) mod tests {
         assert!(ask.narrows(&row(7410, 'C')));
     }
 
-    #[test]
-    fn a_roots_futures_are_searched_under_fu() {
-        assert_eq!(futures_criteria(" mnq "), "C=FU&R=MNQ");
-    }
-
     /// The 14 `Future` rows `C=FU&R=MNQ` answered on SIM (2026-10-08): the
     /// root's continuous `@MNQ` stays; `@MNQZ26`, the `.D` day-session
     /// variants and the root's options are no contract.
     #[test]
     fn a_roots_listing_is_its_dated_contracts_only() {
+        assert_eq!(futures_criteria(" mnq "), "C=FU&R=MNQ");
         let mut search: Vec<Value> = [
             "@MNQ",
             "@MNQ.D",
@@ -3911,23 +3907,6 @@ pub(crate) mod tests {
             ["@MNQ", "MNQZ26", "MNQH27", "MNQM27", "MNQU27", "MNQZ27"]
         );
         assert!(listed(&json!({"Error": "none"})).is_empty());
-    }
-
-    /// A `Schedule` `PriceFormat` (v3 spec: `Increment` "applies to the `Simple`
-    /// Increment Style only") prices each price by its schedule row: a 0.5523
-    /// limit under $1 and a 2.53 one are on tick, a 1.005 is not.
-    #[test]
-    fn a_scheduled_increment_is_weighed_by_its_schedule() {
-        let symbol = json!({"Symbol": "XYZ", "Root": "XYZ", "AssetType": "STOCK",
-            "PriceFormat": {"Format": "Decimal", "Decimals": "4", "IncrementStyle": "Schedule",
-                "Increment": "0.01", "PointValue": "1", "IncrementSchedule": [
-                    {"Increment": "0.0001", "StartsAt": "0"},
-                    {"Increment": "0.01", "StartsAt": "1"}]}});
-        let body = instrument(&json!({"Symbols": [symbol], "Errors": []}), None, 7).unwrap();
-        let facts = taji_trading::route::AssetFacts::of(&body["rows"][0]);
-        let on = |px: &str| facts.on_tick(rust_decimal::Decimal::from_str_exact(px).unwrap());
-        assert!(on("0.5523") && on("2.53") && on("1"));
-        assert!(!on("1.005") && !on("0.00005"));
     }
 
     #[test]
@@ -4172,30 +4151,28 @@ pub(crate) mod tests {
         }
     }
 
-    /// A connection that panics lapses its members rather than leaving them
-    /// waiting on a channel nothing feeds.
+    /// A panic never leaves a member waiting on a channel nothing feeds. A connection's lapses
+    /// its members; a manager's takes its connections down with it, so a member's stream ends
+    /// rather than flowing on with no manager to leave it.
     #[tokio::test(start_paused = true)]
-    async fn a_panicking_connection_lapses_its_members() {
-        let open: Opener = Arc::new(|_| Box::pin(async { panic!("the opener broke") }));
-        let groups = spawn_groups(&here);
-        let (_a, mut ra) = member(&groups, &open, "A");
-        window().await;
-        assert!(
-            matches!(ra.try_recv(), Ok(TickEvent::Lapsed(why)) if why.contains("panicked")),
-            "the member was left waiting"
-        );
-    }
-
-    /// A manager that panics takes its connections down with it: a member's
-    /// stream ends rather than flowing on with no manager to leave it.
-    #[tokio::test(start_paused = true)]
-    async fn a_panicking_manager_ends_its_members_streams() {
+    async fn a_panicking_connection_or_manager_leaves_no_member_waiting() {
         struct Boom;
         impl Drop for Boom {
             fn drop(&mut self) {
                 panic!("the manager broke");
             }
         }
+        {
+            let open: Opener = Arc::new(|_| Box::pin(async { panic!("the opener broke") }));
+            let groups = spawn_groups(&here);
+            let (_a, mut ra) = member(&groups, &open, "A");
+            window().await;
+            assert!(
+                matches!(ra.try_recv(), Ok(TickEvent::Lapsed(why)) if why.contains("panicked")),
+                "the member was left waiting"
+            );
+        }
+
         let (open, conns) = fake();
         let groups = spawn_groups(&here);
         let (_a, mut ra) = member(&groups, &open, "A");
@@ -4539,24 +4516,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn a_pair_search_filters_the_vendors_list() {
-        let pairs = json!({"SymbolNames": ["ETHUSD", "LTCUSD", "BCHUSD", "BTCUSD"]});
-        assert_eq!(
-            pairs_found(&pairs, "btc"),
-            json!({"rows": [{"symbol": "BTCUSD", "tradable": false}]})
-        );
-        assert_eq!(pairs_found(&pairs, "")["rows"].as_array().unwrap().len(), 4);
-    }
-
-    #[test]
-    fn a_suggest_answer_is_its_rows_and_a_non_array_is_refused() {
-        let rows = json!([{"Name": "AAPL", "Category": "Stock"}]);
-        assert_eq!(suggested(rows.clone()).unwrap(), json!({ "rows": rows }));
-        let err = suggested(json!({"Message": "no"})).expect_err("not an array");
-        assert!(err.to_string().contains("non-array"), "{err}");
-    }
-
     const SEEN: i64 = 1_790_000_000;
 
     fn dec(text: &str) -> Option<rust_decimal::Decimal> {
@@ -4579,6 +4538,9 @@ pub(crate) mod tests {
     /// the rungs ordered by price, and the strike and right are the contract's.
     /// A schedule with a rung that does not parse states no ladder and no
     /// tick, never a partial one.
+    ///
+    /// Each price is weighed by its schedule row (v3 spec: `Increment` "applies to the `Simple`
+    /// Increment Style only"): a 0.5523 limit under $1 and a 2.53 one are on tick, a 1.005 is not.
     #[test]
     fn a_scheduled_increment_is_the_instruments_tick_schedule() {
         let body = json!({"Symbols": [spxw_put()]});
@@ -4627,6 +4589,17 @@ pub(crate) mod tests {
                 {"Increment": "n/a", "StartsAt": "0"}, {"Increment": "0.10", "StartsAt": "3"}]}}]});
         let row = instrument_rows(&body, SEEN).remove(0);
         assert!(row.tick_schedule.is_empty() && row.tick_size.is_none());
+
+        let symbol = json!({"Symbol": "XYZ", "Root": "XYZ", "AssetType": "STOCK",
+            "PriceFormat": {"Format": "Decimal", "Decimals": "4", "IncrementStyle": "Schedule",
+                "Increment": "0.01", "PointValue": "1", "IncrementSchedule": [
+                    {"Increment": "0.0001", "StartsAt": "0"},
+                    {"Increment": "0.01", "StartsAt": "1"}]}});
+        let body = instrument(&json!({"Symbols": [symbol], "Errors": []}), None, 7).unwrap();
+        let facts = taji_trading::route::AssetFacts::of(&body["rows"][0]);
+        let on = |px: &str| facts.on_tick(rust_decimal::Decimal::from_str_exact(px).unwrap());
+        assert!(on("0.5523") && on("2.53") && on("1"));
+        assert!(!on("1.005") && !on("0.00005"));
     }
 
     /// The vendor's aggregates frame is one row per price level, best first:
@@ -4885,8 +4858,22 @@ pub(crate) mod tests {
         searched(&body)
     }
 
+    /// A suggest answer is its rows, one that is no array refused; a pair search filters the
+    /// vendor's whole list itself.
     #[test]
-    fn each_search_answers_its_own_class() {
+    fn each_search_answers_its_rows_in_its_own_class() {
+        let rows = json!([{"Name": "AAPL", "Category": "Stock"}]);
+        assert_eq!(suggested(rows.clone()).unwrap(), json!({ "rows": rows }));
+        let err = suggested(json!({"Message": "no"})).expect_err("not an array");
+        assert!(err.to_string().contains("non-array"), "{err}");
+
+        let pairs = json!({"SymbolNames": ["ETHUSD", "LTCUSD", "BCHUSD", "BTCUSD"]});
+        assert_eq!(
+            pairs_found(&pairs, "btc"),
+            json!({"rows": [{"symbol": "BTCUSD", "tradable": false}]})
+        );
+        assert_eq!(pairs_found(&pairs, "")["rows"].as_array().unwrap().len(), 4);
+
         let list = json!([{"Name": "AAA", "Exchange": "NASDAQ", "Description": "Aaa Corp"},
             {"Name": "BBB", "Exchange": "NYSE", "Description": "Bbb Corp"}]);
         let members = searched_as(InstrumentClass::Equity, &[("members", "QQQ")], &list);
@@ -5010,36 +4997,33 @@ pub(crate) mod tests {
         }
     }
 
-    /// A stream that opens and heartbeats, then fails, has proved nothing:
-    /// it waits to reconnect, said, rather than redialling at once.
-    #[tokio::test]
-    async fn a_stream_failing_after_a_heartbeat_waits_to_reconnect() {
-        use taji_plugin::vendor::brokerage::Update;
-
-        let body = [
-            json!({"Heartbeat": 1, "Timestamp": "2026-11-30T15:00:00Z"}),
-            json!({"Error": "InternalServerError", "Message": "Failed to retrieve quote(s)."}),
-        ]
-        .map(|frame| format!("{frame}\n"))
-        .concat();
-        let (hub, server, _) =
-            seated(wiremock::ResponseTemplate::new(200).set_body_string(body)).await;
-        let mut feed = quotes_of(&hub, SPREAD);
-        let seen = until(&mut feed, |u| matches!(u, Update::Shut { .. })).await;
-        assert!(
-            matches!(seen.last(), Some(Update::Shut { reason, .. }) if reason.starts_with("reconnecting: ")),
-            "{seen:?}"
-        );
-        let opens = server.received_requests().await.expect("recorded").len();
-        assert_eq!(opens, 1, "the first end waits; it does not redial at once");
-    }
-
-    /// A spread stream waiting to reconnect (a 429) is shut, said, until its
-    /// next row.
+    /// A spread stream waiting to reconnect is shut, said, until its next row. One that opens and
+    /// heartbeats, then fails, has proved nothing: it waits too, rather than redialling at once.
     #[tokio::test]
     async fn a_spread_stream_waiting_to_reconnect_is_shut() {
         use taji_plugin::vendor::brokerage::Update;
 
+        {
+            eprintln!("case: a failure after a heartbeat");
+            let body = [
+                json!({"Heartbeat": 1, "Timestamp": "2026-11-30T15:00:00Z"}),
+                json!({"Error": "InternalServerError", "Message": "Failed to retrieve quote(s)."}),
+            ]
+            .map(|frame| format!("{frame}\n"))
+            .concat();
+            let (hub, server, _) =
+                seated(wiremock::ResponseTemplate::new(200).set_body_string(body)).await;
+            let mut feed = quotes_of(&hub, SPREAD);
+            let seen = until(&mut feed, |u| matches!(u, Update::Shut { .. })).await;
+            assert!(
+                matches!(seen.last(), Some(Update::Shut { reason, .. }) if reason.starts_with("reconnecting: ")),
+                "{seen:?}"
+            );
+            let opens = server.received_requests().await.expect("recorded").len();
+            assert_eq!(opens, 1, "the first end waits; it does not redial at once");
+        }
+
+        eprintln!("case: a 429");
         let (hub, _server, _) = seated(wiremock::ResponseTemplate::new(429)).await;
         let mut feed = quotes_of(&hub, SPREAD);
         let seen = until(&mut feed, |u| matches!(u, Update::Shut { .. })).await;
