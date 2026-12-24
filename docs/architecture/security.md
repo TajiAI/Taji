@@ -106,7 +106,7 @@ A compiled-in venue's. A plugin that could reach a venue's host could place orde
 - a venue arm beside an agent-callable verb;
 - to every process plugin, a compiled-in venue's local order endpoint: the IB Gateway's default ports on loopback, at boot and at the proxy's `CONNECT`, and the Gateway a link sealed, at `CONNECT` once the vault opens.
 
-The tests: `engine/crates/taji/src/install.rs`: `a_venue_host_in_sign_in_or_net_hosts_is_claim`, `a_loopback_or_private_literal_is_refused_to_an_installed_plugin`; `engine/crates/taji/src/plugin.rs`: `a_venue_arm_beside_an_agent_verb_is_refused`, `a_venues_local_endpoint_is_refused_to_a_dev_plugin`; `engine/crates/taji-host/src/proxy.rs`: `a_venue_endpoint_is_refused_on_its_port_by_any_local_address`; `engine/crates/taji/src/kernel.rs`: `a_sealed_gateway_is_refused_at_connect`.
+The tests: `engine/crates/taji/src/install.rs`: `a_venue_host_in_sign_in_or_net_hosts_is_claim`, `a_loopback_or_private_literal_is_refused_to_an_installed_plugin`; `engine/crates/taji/src/plugin.rs`: `a_venue_arm_beside_an_agent_verb_is_refused`, `a_venues_host_or_local_endpoint_is_refused_to_a_dev_plugin`; `engine/crates/taji-host/src/proxy.rs`: `a_venue_endpoint_is_refused_on_its_port_by_any_local_address`; `engine/crates/taji/src/kernel.rs`: `a_sealed_gateway_is_refused_at_connect`.
 
 ### What can a plugin keep, buy and show on a desk?
 

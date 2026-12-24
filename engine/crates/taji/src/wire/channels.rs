@@ -3027,69 +3027,6 @@ mod tests {
     }
 
     #[test]
-    fn an_alert_note_goes_to_every_linked_channel() {
-        let rig = rig(
-            &[
-                ("hook", false, None),
-                ("chat", true, Some("me")),
-                ("idle", true, None),
-            ],
-            no_script,
-        );
-        post(&rig, "link", json!({ "channel": "hook" }));
-        post(&rig, "link", json!({ "channel": "chat" }));
-        rig.notes
-            .lock()
-            .unwrap()
-            .push(json!({ "at_utc": 100, "author": "watch:w1", "text": "old" }));
-        rig.channels.start();
-        while rig.reads.recv_timeout(HANG).unwrap() != "/read/desk/d1/notes" {}
-        rig.notes.lock().unwrap().extend([
-            json!({ "at_utc": 200, "author": "watch:w1", "text": "AAPL crossed 200" }),
-            json!({ "at_utc": 250, "author": "claude-code", "text": "a thought" }),
-            json!({ "at_utc": 300, "author": "watch:w2", "text": "muted" }),
-        ]);
-        rig.changes.send(ModelEvent::Changed {
-            path: "desk/d1/notes".into(),
-        });
-        let mut got = vec![
-            rig.sent.recv_timeout(HANG).unwrap(),
-            rig.sent.recv_timeout(HANG).unwrap(),
-        ];
-        got.sort();
-        assert_eq!(
-            got,
-            [
-                ("chat", "me".into(), "AAPL crossed 200".into()),
-                ("hook", String::new(), "AAPL crossed 200".into())
-            ]
-        );
-        rig.changes.send(ModelEvent::Changed {
-            path: "desk/d1/notes".into(),
-        });
-        // A later note, told next: a second send of the first would arrive before it.
-        rig.notes
-            .lock()
-            .unwrap()
-            .push(json!({ "at_utc": 400, "author": "watch:w1", "text": "AAPL crossed 210" }));
-        rig.changes.send(ModelEvent::Changed {
-            path: "desk/d1/notes".into(),
-        });
-        let mut next = vec![
-            rig.sent.recv_timeout(HANG).unwrap(),
-            rig.sent.recv_timeout(HANG).unwrap(),
-        ];
-        next.sort();
-        assert_eq!(
-            next,
-            [
-                ("chat", "me".into(), "AAPL crossed 210".into()),
-                ("hook", String::new(), "AAPL crossed 210".into())
-            ]
-        );
-    }
-
-    #[test]
     fn a_slow_channel_does_not_hold_an_alert_to_the_next() {
         let rig = rig(
             &[("slow", false, None), ("chat", true, Some("me"))],
@@ -3517,74 +3454,91 @@ mod tests {
         }
     }
 
+    /// A changed notes or events frame sends its new rows to every linked
+    /// channel once: a watch's note unless its fire was muted, never an
+    /// agent's, and an event of a told kind.
     #[test]
-    fn a_changed_events_frame_reaches_every_linked_channel_once() {
-        let rig = rig(
-            &[
-                ("hook", false, None),
-                ("chat", true, Some("me")),
-                ("idle", true, None),
-            ],
-            no_script,
-        );
-        post(&rig, "link", json!({ "channel": "hook" }));
-        post(&rig, "link", json!({ "channel": "chat" }));
-        rig.channels.start();
-        while rig.reads.recv_timeout(HANG).unwrap() != "/read/desk/d1/notes" {}
-        let mut fill = event(
-            "filled",
-            account_row(false),
-            json!({ "title": "Market order executed on AAPL", "side": "buy", "qty": "1",
-                "price": "190.00", "who": "you" }),
-        );
-        fill["seq"] = json!(1001);
+    fn a_note_or_an_event_reaches_every_linked_channel_once() {
+        let note = |at_utc: i64, author: &str, text: &str| json!({ "at_utc": at_utc, "author": author, "text": text });
+        let filled = |seq: u64, qty: &str| {
+            let mut fill = event(
+                "filled",
+                account_row(false),
+                json!({ "title": "Market order executed on AAPL", "side": "buy", "qty": qty,
+                    "price": "190.00", "who": "you" }),
+            );
+            fill["seq"] = json!(seq);
+            fill
+        };
         let mut placed = event("placed", account_row(false), json!({ "title": "Placed" }));
         placed["seq"] = json!(1002);
-        rig.events.lock().unwrap().extend([fill, placed]);
-        rig.changes.send(ModelEvent::Changed {
-            path: "events".into(),
-        });
-        let text = "Paper: Market order executed on AAPL, Buy 1 at 190\nMain ····0000, by you";
-        let mut got = vec![
-            rig.sent.recv_timeout(HANG).unwrap(),
-            rig.sent.recv_timeout(HANG).unwrap(),
-        ];
-        got.sort();
-        assert_eq!(
-            got,
-            [
-                ("chat", "me".into(), text.into()),
-                ("hook", String::new(), text.into())
-            ]
-        );
-        rig.changes.send(ModelEvent::Changed {
-            path: "events".into(),
-        });
-        // A later fill, told next: a second send of the first would arrive before it.
-        let mut later = event(
-            "filled",
-            account_row(false),
-            json!({ "title": "Market order executed on AAPL", "side": "buy", "qty": "2",
-                "price": "190.00", "who": "you" }),
-        );
-        later["seq"] = json!(1003);
-        rig.events.lock().unwrap().push(later);
-        rig.changes.send(ModelEvent::Changed {
-            path: "events".into(),
-        });
-        let text = "Paper: Market order executed on AAPL, Buy 2 at 190\nMain ····0000, by you";
-        let mut next = vec![
-            rig.sent.recv_timeout(HANG).unwrap(),
-            rig.sent.recv_timeout(HANG).unwrap(),
-        ];
-        next.sort();
-        assert_eq!(
-            next,
-            [
-                ("chat", "me".into(), text.into()),
-                ("hook", String::new(), text.into())
-            ]
-        );
+        for (path, before, first, later, told) in [
+            (
+                "desk/d1/notes",
+                vec![note(100, "watch:w1", "old")],
+                vec![
+                    note(200, "watch:w1", "AAPL crossed 200"),
+                    note(250, "claude-code", "a thought"),
+                    note(300, "watch:w2", "muted"),
+                ],
+                note(400, "watch:w1", "AAPL crossed 210"),
+                ["AAPL crossed 200", "AAPL crossed 210"],
+            ),
+            (
+                "events",
+                Vec::new(),
+                vec![filled(1001, "1"), placed],
+                filled(1003, "2"),
+                [
+                    "Paper: Market order executed on AAPL, Buy 1 at 190\nMain ····0000, by you",
+                    "Paper: Market order executed on AAPL, Buy 2 at 190\nMain ····0000, by you",
+                ],
+            ),
+        ] {
+            eprintln!("case: {path}");
+            let rig = rig(
+                &[
+                    ("hook", false, None),
+                    ("chat", true, Some("me")),
+                    ("idle", true, None),
+                ],
+                no_script,
+            );
+            let rows = match path {
+                "events" => &rig.events,
+                _ => &rig.notes,
+            };
+            let changed = || {
+                rig.changes.send(ModelEvent::Changed { path: path.into() });
+            };
+            let both = || {
+                let mut got = vec![
+                    rig.sent.recv_timeout(HANG).unwrap(),
+                    rig.sent.recv_timeout(HANG).unwrap(),
+                ];
+                got.sort();
+                got
+            };
+            let reaching = |text: &str| {
+                [
+                    ("chat", "me".to_string(), text.to_string()),
+                    ("hook", String::new(), text.to_string()),
+                ]
+            };
+            post(&rig, "link", json!({ "channel": "hook" }));
+            post(&rig, "link", json!({ "channel": "chat" }));
+            rows.lock().unwrap().extend(before);
+            rig.channels.start();
+            while rig.reads.recv_timeout(HANG).unwrap() != "/read/desk/d1/notes" {}
+            rows.lock().unwrap().extend(first);
+            changed();
+            assert_eq!(both(), reaching(told[0]), "{path}");
+            changed();
+            // A later row, told next: a second send of the first would arrive before it.
+            rows.lock().unwrap().push(later);
+            changed();
+            assert_eq!(both(), reaching(told[1]), "{path}");
+        }
     }
 
     #[test]

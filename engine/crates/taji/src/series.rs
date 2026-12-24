@@ -483,9 +483,11 @@ mod tests {
         }
     }
 
+    /// A handle stands until the bars move: told by the pane's `history_rev`
+    /// and count, or, with no rev, by the bars' own handle.
     #[test]
     fn a_stepped_series_is_one_handle_until_the_bars_move() {
-        let bound = Bound {
+        let fresh = || Bound {
             dataset_id: "x".to_string(),
             available: None,
             arrived: Vec::new(),
@@ -497,6 +499,7 @@ mod tests {
             released: Arc::default(),
             stepped: Stepped::default(),
         };
+        let bound = fresh();
         let mut bars: Vec<Bar> = (1..=4).map(|n| bar(n * HOUR)).collect();
         let handle: Arc<[Bar]> = bars.clone().into();
         let (first, drawn) = stepped("vix.high", &bound, &handle, Some(7));
@@ -521,22 +524,8 @@ mod tests {
         );
         assert_eq!((later[0].points.len(), drawn), (4, 4));
         assert_eq!(later[0], step_series("vix.high", &bound, &bars));
-    }
 
-    #[test]
-    fn a_stepped_series_with_no_rev_draws_again_over_another_handle() {
-        let bound = Bound {
-            dataset_id: "x".to_string(),
-            available: None,
-            arrived: Vec::new(),
-            table: Table {
-                columns: vec!["high".to_string()],
-                rows: vec![(2 * HOUR, vec![10.0])],
-            },
-            column: 0,
-            released: Arc::default(),
-            stepped: Stepped::default(),
-        };
+        let bound = fresh();
         let gappy: Vec<Bar> = [1, 3, 4, 5].map(|n| bar(n * HOUR)).to_vec();
         let other: Vec<Bar> = [1, 2, 4, 5].map(|n| bar(n * HOUR)).to_vec();
         let gappy: Arc<[Bar]> = gappy.into();
