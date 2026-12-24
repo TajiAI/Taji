@@ -2647,22 +2647,6 @@ async fn the_root_answers_its_desk_its_trading_and_what_is_linked() {
     );
 }
 
-/// A bound row has no `limits` node: the gate holds a person's order to no
-/// bound of Taji's.
-#[tokio::test]
-async fn a_row_answers_no_limits() {
-    let (_dir, model) = sim_model().await;
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let trading = Some(TradingNode::live(vec![model], BTreeMap::new()));
-    let addr = trading_wire(Some((id, Tree::new(id))), trading, &changes, unspawned());
-    assert_eq!(
-        get(addr, &format!("/read/trading/{ACCOUNT}/account")).0,
-        200
-    );
-    assert_eq!(get(addr, &format!("/read/trading/{ACCOUNT}/limits")).0, 404);
-}
-
 /// With the vault locked after a relaunch, a linked row's `orders` is not a
 /// 404, which would say the account does not exist. A row `link.accounts`
 /// holds unbound is 409 `not_bound` with its reason; a handle no row has stays 404.
@@ -3241,6 +3225,8 @@ fn an_agents_stage_after_a_plugins_read_names_the_plugin() {
     );
 }
 
+/// A read and a describe walk one tree, and a node it does not hold is 404: a bound
+/// row has no `limits`, the gate holding a person's order to no bound of Taji's.
 #[tokio::test]
 async fn a_read_and_a_describe_walk_the_same_tree() {
     let (_dir, model) = sim_model().await;
@@ -3264,6 +3250,11 @@ async fn a_read_and_a_describe_walk_the_same_tree() {
 
     assert_eq!(get(addr, &format!("/read/desk/{id}/nothing")).0, 404);
     assert_eq!(get(addr, "/read/desk/OTHER").0, 404);
+    assert_eq!(
+        get(addr, &format!("/read/trading/{ACCOUNT}/account")).0,
+        200
+    );
+    assert_eq!(get(addr, &format!("/read/trading/{ACCOUNT}/limits")).0, 404);
 }
 
 /// `POST /verb/trading/orders/<class>/route`: where an order would land,
@@ -3343,15 +3334,21 @@ async fn a_route_answers_where_an_order_would_land() {
     );
 }
 
-/// A size or price past the ceiling is 400 on every order door and the kernel
-/// stands: the drill's crypto limit of 1e26 at 1000, and two shares at the
-/// Decimal maximum, overflowed qty × limit and ended the process.
+/// A size or price past the ceiling is 400 on every order door and on the draft's
+/// stage and edit, and the kernel stands: the drill's crypto limit of 1e26 at 1000,
+/// two shares at the Decimal maximum, and a draft's 28-digit qty times its price each
+/// overflowed a figure and ended the process.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_order_past_the_ceiling_is_400_on_every_door() {
     let (_dir, model) = sim_model().await;
     let id = desk_id();
     let changes = Stamper::booted();
-    let addr = trading_wire(Some((id, Tree::new(id))), live(&model), &changes, spawner());
+    let addr = trading_wire(
+        Some((id, Tree::new(id))),
+        live(&model),
+        &changes,
+        unspawned(),
+    );
     let crypto = json!({"Order": {"instrument": {"Crypto": {"pair": "BTC/USD"}}, "side": "Buy",
         "qty": "100000000000000000000000000", "entry": {"Limit": "1000"}, "tif": "Gtc"}});
     let equity = equity_kind("Buy", "2", json!({ "Limit": Decimal::MAX.to_string() }));
@@ -3367,21 +3364,7 @@ async fn an_order_past_the_ceiling_is_400_on_every_door() {
             assert!(reason_has(&body, words), "{door}: {body}");
         }
     }
-}
 
-/// A draft's size or price past the ceiling is 400 on stage and on edit: a
-/// 28-digit qty times the price overflowed the ticket's figures.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_draft_past_the_ceiling_is_400() {
-    let (_dir, model) = sim_model().await;
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let addr = trading_wire(
-        Some((id, Tree::new(id))),
-        live(&model),
-        &changes,
-        unspawned(),
-    );
     let stage = format!("/verb/trading/{ACCOUNT}/draft/stage");
     let huge = "9999999999999999999999999999";
     let body = json!({"symbol": "equity:RKLB", "price": "10", "spot": "10.05", "side": "buy"});
@@ -3569,10 +3552,12 @@ fn landed(addr: SocketAddr, events: &mut Events) -> (String, Option<String>) {
     }
 }
 
-/// `orders/equity/place` sends every kind word the sim declares for equity and
-/// lands its answer on the order's node, an OCO among them. The sim runs on the
-/// wall clock, so an auction shape may be refused in its dead window or miss its
-/// cutoff — never "does not send".
+/// The row's `capability` node is the arm's declaration, read over the transport the
+/// MCP bridge describes its trading tools from: the sim holds a pair over a position
+/// and re-prices a limit or a stop in place. `orders/equity/place` sends every kind
+/// word it declares for equity and lands its answer on the order's node, an OCO among
+/// them. The sim runs on the wall clock, so an auction shape may be refused in its
+/// dead window or miss its cutoff — never "does not send".
 #[tokio::test(flavor = "multi_thread")]
 async fn orders_place_every_kind_the_sim_declares() {
     let (_dir, model) = sim_model().await;
@@ -3591,7 +3576,22 @@ async fn orders_place_every_kind_the_sim_declares() {
     let mut events = stream(addr);
     let place = "/verb/trading/orders/equity/place";
 
-    let capability = json(&get(addr, &format!("/read/trading/{ACCOUNT}/capability")).1);
+    let path = format!("trading/{ACCOUNT}/capability");
+    let (status, body) = get(addr, &format!("/describe/{path}"));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        json(&body)["line"],
+        "PairOnPosition · replace lmt Yes stp Yes"
+    );
+    let (status, body) = get(addr, &format!("/read/{path}"));
+    assert_eq!(status, 200, "{body}");
+    let capability = json(&body);
+    assert_eq!(
+        capability["protection"]["native_bracket"], "PairOnPosition",
+        "{capability}"
+    );
+    assert_eq!(capability["replace"]["stp"], "Yes", "{capability}");
+    assert_eq!(capability["capabilities"]["trade"], true, "{capability}");
     assert_eq!(
         capability["capabilities"]["orders"]["kinds"],
         json!([
@@ -3970,6 +3970,9 @@ async fn a_stop_with_no_live_stream_passes() {
     assert_eq!((answer.as_str(), failed), ("PLACED BUY STOP", None));
 }
 
+/// A stage changes the draft's node and the stream says so. The draft names the
+/// drawing that staged it until the next stage, an edit keeping the name, and a
+/// clear leaves none.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_verb_changes_a_node_and_the_stream_says_so() {
     let (_dir, model) = sim_model().await;
@@ -3983,16 +3986,15 @@ async fn a_verb_changes_a_node_and_the_stream_says_so() {
     );
     forward(&model, &changes);
     let draft = format!("trading/{ACCOUNT}/draft");
+    let read = || json(&get(addr, &format!("/read/{draft}")).1);
+    let stage = |body: &str| {
+        let (status, body) = post(addr, &format!("/verb/{draft}/stage"), body);
+        assert_eq!(status, 200, "{body}");
+    };
     let mut events = stream(addr);
 
-    let (status, body) = post(
-        addr,
-        &format!("/verb/{draft}/stage"),
-        r#"{"symbol":"equity:RKLB","price":"12.50","spot":"12.60","side":"buy"}"#,
-    );
-    assert_eq!(status, 200, "{body}");
-
-    let staged = json(&get(addr, &format!("/read/{draft}")).1);
+    stage(r#"{"symbol":"equity:RKLB","price":"12.50","spot":"12.60","side":"buy"}"#);
+    let staged = read();
     assert_eq!(staged["symbol"], "equity:RKLB", "{staged}");
     assert!(
         staged["qty"]
@@ -4001,13 +4003,21 @@ async fn a_verb_changes_a_node_and_the_stream_says_so() {
             .is_some_and(|qty| qty > 0.0),
         "the clamp seated no size: {staged}",
     );
-
     let (kind, data) = event(&mut events);
     assert_eq!(kind, "changed", "{data}");
     assert_eq!(data["path"], format!("trading/{ACCOUNT}/draft"), "{data}",);
 
+    stage(r#"{"symbol":"equity:RKLB","price":"12.50","spot":"12.60","side":"buy","object":"o1"}"#);
+    assert_eq!(read()["object"], "o1", "the drawing that staged it");
+    let (status, body) = edit_shown(addr, r#"{"price":"12.40"}"#);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(read()["object"], "o1", "an edit keeps the name");
+    stage(r#"{"symbol":"equity:RKLB","price":"12.50","spot":"12.60","side":"buy"}"#);
+    let staged = read();
+    assert_eq!(staged["object"], Value::Null, "the next stage: {staged}");
+
     assert_eq!(post(addr, &format!("/verb/{draft}/clear"), "").0, 200);
-    assert_eq!(json(&get(addr, &format!("/read/{draft}")).1), Value::Null);
+    assert_eq!(read(), Value::Null);
 }
 
 /// A stage naming an `actor` is refused, and one without is the hand's: only
@@ -4033,43 +4043,6 @@ async fn a_stage_naming_an_actor_is_the_hands() {
     let staged = json(&get(addr, &format!("/read/{draft}")).1);
     assert_eq!(staged["actor"], "human", "{staged}");
     assert_eq!(staged["exec"], "LMT", "{staged}");
-}
-
-/// The draft names the drawing that staged it until the next stage; an edit
-/// keeps the name.
-#[tokio::test(flavor = "multi_thread")]
-async fn stage_names_its_drawing() {
-    let (_dir, model) = sim_model().await;
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let addr = trading_wire(
-        Some((id, Tree::new(id))),
-        live(&model),
-        &changes,
-        unspawned(),
-    );
-    let draft = format!("trading/{ACCOUNT}/draft");
-    let object = || json(&get(addr, &format!("/read/{draft}")).1)["object"].clone();
-
-    let (status, body) = post(
-        addr,
-        &format!("/verb/{draft}/stage"),
-        r#"{"symbol":"equity:RKLB","price":"12.50","spot":"12.60","side":"buy","object":"o1"}"#,
-    );
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(object(), "o1");
-
-    let (status, body) = edit_shown(addr, r#"{"price":"12.40"}"#);
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(object(), "o1");
-
-    let (status, body) = post(
-        addr,
-        &format!("/verb/{draft}/stage"),
-        r#"{"symbol":"equity:RKLB","price":"12.50","spot":"12.60","side":"buy"}"#,
-    );
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(object(), Value::Null);
 }
 
 /// A stage reads its side in whatever case the client typed it, and its order
@@ -4262,8 +4235,8 @@ async fn stage_with_fields_then_edit_reaches_the_draft_node() {
 /// 202 means the order is journaled or its place has ended, so a place names
 /// the draft it was shown or is refused on the request, not on the stream:
 /// nothing staged is 409 `nothing_staged`, no `rev` or one that is no uuid 400,
-/// and another stage since 409 `stale_draft`, nothing placed, the later draft
-/// still staged.
+/// and another client's stage since 409 `stale_draft`, as an edit naming the
+/// replaced `rev` is: nothing placed, the later draft as it was staged.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_place_names_the_draft_it_was_shown_or_places_nothing() {
     let (_dir, model) = sim_model().await;
@@ -4274,112 +4247,57 @@ async fn a_place_names_the_draft_it_was_shown_or_places_nothing() {
     );
     let id = desk_id();
     let changes = Stamper::booted();
-    let addr = trading_wire(Some((id, Tree::new(id))), live(&model), &changes, spawner());
+    let (spawn, running) = counted_spawner();
+    let addr = trading_wire(Some((id, Tree::new(id))), live(&model), &changes, spawn);
+    forward(&model, &changes);
     let node = format!("trading/{ACCOUNT}");
-    let stage = |price: &str| {
-        let (status, body) = post(
-            addr,
-            &format!("/verb/{node}/draft/stage"),
-            &format!(r#"{{"symbol":"equity:RKLB","price":"{price}","spot":"12.60","side":"buy"}}"#),
-        );
+    let verb = |verb: &str, body: &str| post(addr, &format!("/verb/{node}/draft/{verb}"), body);
+    let stage = |body: &str| {
+        let (status, body) = verb("stage", body);
         assert_eq!(status, 200, "{body}");
         json(&body)["rev"].clone()
     };
-    let place = |body: &str| post(addr, &format!("/verb/{node}/draft/place"), body);
+    let orders = || json(&get(addr, &format!("/read/{node}/orders/history")).1);
+    let before = orders().as_array().map_or(0, Vec::len);
 
-    let (status, body) = place("{}");
+    let (status, body) = verb("place", "{}");
     assert_eq!(status, 409, "{body}");
     assert_eq!(json(&body)["error"], "nothing_staged", "{body}");
 
-    let shown = stage("12.50");
+    let shown = stage(r#"{"symbol":"equity:RKLB","price":"12.50","spot":"12.60","side":"buy"}"#);
     for unnamed in ["{}", r#"{"rev":"draft"}"#] {
-        let (status, body) = place(unnamed);
+        let (status, body) = verb("place", unnamed);
         assert_eq!(status, 400, "{unnamed}: {body}");
         assert_eq!(json(&body)["error"], "bad_ask", "{body}");
     }
 
-    let staged = stage("12.40");
-    let (status, body) = place(&json!({ "rev": shown }).to_string());
-    assert_eq!(status, 409, "{body}");
-    assert_eq!(json(&body)["error"], "stale_draft", "{body}");
+    let staged =
+        stage(r#"{"symbol":"equity:RKLB","price":"12.40","spot":"12.60","side":"buy","qty":"1"}"#);
     assert_ne!(shown, staged, "a new draft is a new rev");
-    let draft = json(&get(addr, &format!("/read/{node}/draft")).1);
+    let (status, body) = verb("edit", r#"{"qty":"5"}"#);
+    assert_eq!(status, 400, "an edit naming no rev: {body}");
+    for (word, body) in [
+        ("edit", json!({ "rev": shown, "qty": "5" })),
+        ("place", json!({ "rev": shown })),
+    ] {
+        let (status, body) = verb(word, &body.to_string());
+        assert_eq!(status, 409, "{word}: {body}");
+        assert_eq!(json(&body)["error"], "stale_draft", "{word}: {body}");
+        let draft = json(&get(addr, &format!("/read/{node}/draft")).1);
+        assert_eq!(
+            (&draft["price"], &draft["qty"], &draft["rev"]),
+            (&json!("12.40"), &json!("1"), &staged),
+            "{word}: {draft}"
+        );
+    }
+    sends_settled(&running, &model).await;
+    let working = json(&get(addr, &format!("/read/{node}/orders?working=1")).1);
+    assert_eq!(working["rows"], json!([]), "{working}");
     assert_eq!(
-        (&draft["price"], &draft["rev"]),
-        (&json!("12.40"), &staged),
-        "{draft}"
+        orders().as_array().map_or(0, Vec::len),
+        before,
+        "nothing sent"
     );
-    let orders = json(&get(addr, &format!("/read/{node}/orders?working=1")).1);
-    assert_eq!(orders["rows"], json!([]), "{orders}");
-}
-
-/// Arming a plan over the staged entry names the draft it was shown, as a
-/// place does; an edit since mints the rev the arm must name.
-#[tokio::test(flavor = "multi_thread")]
-async fn arming_a_staged_entry_names_its_rev() {
-    let (_dir, model) = sim_model().await;
-    model.mark(
-        "RKLB",
-        rust_decimal::Decimal::new(1260, 2),
-        taji_types::clock::now(),
-    );
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let addr = trading_wire(Some((id, Tree::new(id))), live(&model), &changes, spawner());
-    let verb = format!("/verb/trading/{ACCOUNT}");
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/draft/stage"),
-        r#"{"symbol":"equity:RKLB","price":"12.50","spot":"12.60","side":"buy","qty":"2","session":"regular"}"#,
-    );
-    assert_eq!(status, 200, "{body}");
-    let shown = json(&body)["rev"].clone();
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/plans/open"),
-        r#"{"symbol":"equity:RKLB","stop":"12.00","takes":["13.00"],"runner":false}"#,
-    );
-    assert_eq!(status, 200, "{body}");
-    let node = format!("trading/{ACCOUNT}");
-
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/plans/arm"),
-        &arming(addr, &node, json!({ "symbol": "equity:RKLB" })),
-    );
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(
-        json(&body)["reason"],
-        "arming a staged entry names the draft's rev",
-        "{body}"
-    );
-
-    let (status, body) = edit_shown(addr, r#"{"tif":"GTC"}"#);
-    assert_eq!(status, 200, "{body}");
-    let edited = json(&body)["rev"].clone();
-    assert_ne!(edited, shown, "an edit mints a rev");
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/plans/arm"),
-        &arming(
-            addr,
-            &node,
-            json!({ "symbol": "equity:RKLB", "rev": shown }),
-        ),
-    );
-    assert_eq!(status, 409, "{body}");
-    assert_eq!(json(&body)["error"], "stale_draft", "{body}");
-
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/plans/arm"),
-        &arming(
-            addr,
-            &node,
-            json!({ "symbol": "equity:RKLB", "rev": edited }),
-        ),
-    );
-    assert_eq!(status, 202, "{body}");
 }
 
 type HeldWork = Arc<Mutex<Vec<Pin<Box<dyn Future<Output = ()> + Send>>>>>;
@@ -4476,12 +4394,13 @@ async fn a_plan_in_flight_is_neither_armed_again_nor_rewritten() {
     assert_eq!(prices, ["12.00", "13.00"], "{plan}");
 }
 
-/// An arm names the plan it read, or arms nothing. One sent before its plan was
-/// opened, or naming the rev read before a rewrite (the draft's stays, the
-/// plan's moves), is 409 `rev`, and one naming no `plan_rev` 400. The rev read
-/// after the rewrite arms the rewritten exits, its entry the only one.
+/// An arm names the draft and the plan it was shown, or arms nothing. One naming no
+/// draft `rev` or no `plan_rev` is 400; one naming the draft as it was before an edit
+/// is 409 `stale_draft`; one sent before its plan was opened, or naming the rev read
+/// before a rewrite (the draft's stays, the plan's moves), is 409 `rev`. The revs read
+/// after both arm the rewritten exits, the entry the only one.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_arm_names_the_plan_it_read_or_arms_nothing() {
+async fn an_arm_names_the_draft_and_the_plan_it_read_or_arms_nothing() {
     let (_dir, model) = sim_model().await;
     let held = HeldWork::default();
     model.mark("RKLB", Decimal::new(1260, 2), taji_types::clock::now());
@@ -4493,58 +4412,61 @@ async fn an_arm_names_the_plan_it_read_or_arms_nothing() {
         &Stamper::booted(),
         move |fut| hold.lock().unwrap().push(fut),
     );
-    let verb = format!("/verb/trading/{ACCOUNT}");
-    let plan = || {
-        let node = format!("/read/trading/{ACCOUNT}/plans/equity:RKLB");
-        json(&get(addr, &node).1)
-    };
+    let node = format!("trading/{ACCOUNT}");
+    let plan = || json(&get(addr, &format!("/read/{node}/plans/equity:RKLB")).1);
     let open = |stop: &str, take: &str| {
         let body = format!(
             r#"{{"symbol":"equity:RKLB","stop":"{stop}","takes":["{take}"],"runner":false}}"#
         );
-        let (status, answer) = post(addr, &format!("{verb}/plans/open"), &body);
+        let (status, answer) = post(addr, &format!("/verb/{node}/plans/open"), &body);
         assert_eq!(status, 200, "{answer}");
         plan()["rev"].clone()
     };
-    let arm = |body: &Value| post(addr, &format!("{verb}/plans/arm"), &body.to_string());
-    let refuses = |body: Value, status: u16, error: &str| {
-        let (got, answer) = arm(&body);
+    let arm = |body: &str| post(addr, &format!("/verb/{node}/plans/arm"), body);
+    let refuses = |body: &str, status: u16, error: &str| {
+        let (got, answer) = arm(body);
+        let answer = json(&answer);
         assert_eq!(
-            (got, json(&answer)["error"].clone()),
+            (got, answer["error"].clone()),
             (status, json!(error)),
             "{body}: {answer}"
         );
+        answer["reason"].clone()
     };
 
     let (status, body) = post(
         addr,
-        &format!("{verb}/draft/stage"),
+        &format!("/verb/{node}/draft/stage"),
         r#"{"symbol":"equity:RKLB","price":"12.50","spot":"12.60","side":"buy","qty":"2","session":"regular"}"#,
     );
     assert_eq!(status, 200, "{body}");
-    let draft = json(&body)["rev"].clone();
-    refuses(
-        json!({ "symbol": "equity:RKLB", "rev": draft, "plan_rev": 1 }),
-        409,
-        "rev",
-    );
+    let staged = json(&body)["rev"].clone();
+    let unopened = json!({ "symbol": "equity:RKLB", "rev": staged, "plan_rev": 1 });
+    refuses(&unopened.to_string(), 409, "rev");
 
     let shown = open("12.00", "13.00");
+    let undrafted = arming(addr, &node, json!({ "symbol": "equity:RKLB" }));
+    assert_eq!(
+        refuses(&undrafted, 400, "bad_ask"),
+        "arming a staged entry names the draft's rev"
+    );
+    let (status, body) = edit_shown(addr, r#"{"tif":"GTC"}"#);
+    assert_eq!(status, 200, "{body}");
+    let draft = json(&body)["rev"].clone();
+    assert_ne!(draft, staged, "an edit mints a rev");
+    let unedited = json!({ "symbol": "equity:RKLB", "rev": staged });
+    refuses(&arming(addr, &node, unedited), 409, "stale_draft");
+
     let read = open("11.50", "13.75");
     assert_ne!(read, shown, "the rewrite moves the plan's rev");
-    refuses(
-        json!({ "symbol": "equity:RKLB", "rev": draft }),
-        400,
-        "bad_ask",
-    );
-    refuses(
-        json!({ "symbol": "equity:RKLB", "rev": draft, "plan_rev": shown }),
-        409,
-        "rev",
-    );
+    let unplanned = json!({ "symbol": "equity:RKLB", "rev": draft });
+    refuses(&unplanned.to_string(), 400, "bad_ask");
+    let rewritten = json!({ "symbol": "equity:RKLB", "rev": draft, "plan_rev": shown });
+    refuses(&rewritten.to_string(), 409, "rev");
     assert_eq!(plan()["armed"], false);
 
-    let (status, body) = arm(&json!({ "symbol": "equity:RKLB", "rev": draft, "plan_rev": read }));
+    let named = json!({ "symbol": "equity:RKLB", "rev": draft, "plan_rev": read });
+    let (status, body) = arm(&named.to_string());
     assert_eq!(status, 202, "{body}");
     // Together: an arm refused above, had it been sent, would place a second entry.
     let work: Vec<_> = held.lock().unwrap().drain(..).collect();
@@ -5259,17 +5181,19 @@ async fn placed_bracket(place: &str) -> (tempfile::TempDir, SocketAddr, Events, 
 }
 
 /// The keyless root's own sim row carries a ticket's pairs: the entry goes as
-/// one plain order, framed on its own node as a direct place is (the window's
-/// notices hear `orders/<id>` and nothing coarser), and the legs are the armed
-/// plan's to work.
+/// one plain order of the hand's, framed on its own node as a direct place is (the
+/// window's notices hear `orders/<id>` and nothing coarser), a place naming an
+/// `actor` sends no other, and the legs are the armed plan's to work: one Taji
+/// holds, dragged, frames its own node, which reads its new price and who moved it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_placed_bracket_frames_its_one_entry_and_arms_its_pairs() {
+async fn a_placed_bracket_is_the_hands_one_entry_and_its_legs_are_the_plans() {
     let (_dir, addr, mut events, node) = placed_bracket("{}").await;
     let orders = format!("{node}/orders/");
+    let working = || json(&get(addr, &format!("/read/{node}/orders?working=1")).1);
     // The place's own frame, sent once the arm has settled; the stage frames
     // `plan` too, and `armed` is written before the settle.
     let framed = std::collections::BTreeSet::from([until(&mut events, "changed", &orders)]);
-    let listed = json(&get(addr, &format!("/read/{node}/orders?working=1")).1);
+    let listed = working();
     let rows = listed["rows"].as_array().expect("the orders");
     assert_eq!(rows.len(), 1, "one entry for every pair: {listed}");
     let ids: std::collections::BTreeSet<String> = rows
@@ -5281,9 +5205,10 @@ async fn a_placed_bracket_frames_its_one_entry_and_arms_its_pairs() {
         assert_eq!(row["intent"]["source"], "Human", "the window's Send: {row}");
     }
 
-    let plan = json(&get(addr, &format!("/read/{node}/plans/equity:RKLB")).1);
-    assert_eq!(plan["armed"], true, "{plan}");
-    let stops: Vec<&Value> = plan["tranches"]
+    let plan = format!("{node}/plans/equity:RKLB");
+    let armed = json(&get(addr, &format!("/read/{plan}")).1);
+    assert_eq!(armed["armed"], true, "{armed}");
+    let stops: Vec<&Value> = armed["tranches"]
         .as_array()
         .expect("the tranches")
         .iter()
@@ -5292,28 +5217,34 @@ async fn a_placed_bracket_frames_its_one_entry_and_arms_its_pairs() {
     assert_eq!(
         stops,
         [&json!("12.00"), &json!("11.90")],
-        "each pair its own stop: {plan}"
+        "each pair its own stop: {armed}"
     );
-}
 
-/// A place naming an `actor` is refused, and one without is the hand's.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_place_naming_an_actor_is_the_hands() {
-    let (_dir, addr, _events, node) = placed_bracket("{}").await;
     refuses_actor(addr, &format!("/verb/{node}/draft/place"), "{}");
-    let mut listed = Value::Null;
-    until_async("one order working", || {
-        listed = json(&get(addr, &format!("/read/{node}/orders?working=1")).1);
-        listed["rows"]
-            .as_array()
-            .is_some_and(|rows| rows.len() == 1)
-    })
-    .await;
+    let listed = working();
     let rows = listed["rows"].as_array().expect("the orders");
-    assert_eq!(rows.len(), 1, "{listed}");
+    assert_eq!(rows.len(), 1, "a place naming an actor: {listed}");
     for row in rows {
         assert_eq!(row["intent"]["source"], "Human", "{row}");
     }
+
+    let leg = armed["legs"]
+        .as_array()
+        .and_then(|legs| legs.iter().find(|leg| leg["price"] == "13.00"))
+        .unwrap_or_else(|| panic!("the 13.00 target: {armed}"));
+    assert_eq!(leg["state"], "SUPERVISED", "{leg}");
+    let id = leg["id"].as_str().expect("an id");
+    let (status, body) = post(
+        addr,
+        &format!("/verb/{node}/orders/{id}/reprice"),
+        r#"{"price":"13.10"}"#,
+    );
+    assert_eq!(status, 202, "{body}");
+    let framed = until(&mut events, "changed", &format!("{plan}/legs/"));
+    let moved = json(&get(addr, &format!("/read/{framed}")).1);
+    assert_eq!(moved["price"], "13.10", "{moved}");
+    assert_eq!(moved["leg"], "Take", "{moved}");
+    assert_eq!(moved["by"], "Human", "{moved}");
 }
 
 /// One filled and one working order: bare `orders` is both, newest first;
@@ -5381,39 +5312,6 @@ async fn bare_orders_is_every_order_newest_first() {
             "{bad}"
         );
     }
-}
-
-/// A leg Taji holds, dragged, frames its own node, which reads the old price
-/// gone, the new one in, and who moved it.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_supervised_leg_moved_by_its_id_frames_the_leg() {
-    let (_dir, addr, mut events, node) = placed_bracket("{}").await;
-    let plan = format!("{node}/plans/equity:RKLB");
-    let mut armed = Value::Null;
-    until_async("the plan armed", || {
-        armed = json(&get(addr, &format!("/read/{plan}")).1);
-        armed["armed"] == true
-    })
-    .await;
-    let leg = armed["legs"]
-        .as_array()
-        .and_then(|legs| legs.iter().find(|leg| leg["price"] == "13.00"))
-        .unwrap_or_else(|| panic!("the 13.00 target: {armed}"))
-        .clone();
-    assert_eq!(leg["state"], "SUPERVISED", "{leg}");
-    let id = leg["id"].as_str().expect("an id");
-
-    let (status, body) = post(
-        addr,
-        &format!("/verb/{node}/orders/{id}/reprice"),
-        r#"{"price":"13.10"}"#,
-    );
-    assert_eq!(status, 202, "{body}");
-    let framed = until(&mut events, "changed", &format!("{plan}/legs/"));
-    let moved = json(&get(addr, &format!("/read/{framed}")).1);
-    assert_eq!(moved["price"], "13.10", "{moved}");
-    assert_eq!(moved["leg"], "Take", "{moved}");
-    assert_eq!(moved["by"], "Human", "{moved}");
 }
 
 /// `{stop, takes}` is sugar for the pairs it names, with a stop-only runner
@@ -5633,10 +5531,11 @@ async fn an_edit_to_what_its_field_does_not_take_is_400_and_moves_nothing() {
     );
 }
 
-/// What the model refuses on the caller's session is answered in the model's
-/// own words, and a refused edit seats nothing.
+/// What the kernel cannot read or price, and what the model refuses on the caller's
+/// session, is answered in words and seats nothing, a refused edit included; a verb no
+/// node takes, or on a node no account or order has, is 404.
 #[tokio::test]
-async fn a_models_refusal_is_answered_in_its_own_words() {
+async fn a_refused_verb_is_answered_in_words_and_seats_nothing() {
     let (_dir, model) = sim_model().await;
     let id = desk_id();
     let changes = Stamper::booted();
@@ -5646,22 +5545,26 @@ async fn a_models_refusal_is_answered_in_its_own_words() {
         &changes,
         unspawned(),
     );
-    let draft = format!("trading/{ACCOUNT}/draft");
+    let trading = format!("trading/{ACCOUNT}");
+    let draft = format!("{trading}/draft");
+    let says = |body: &str, words: &str| {
+        assert!(
+            json(body)["reason"]
+                .as_str()
+                .is_some_and(|err| err.contains(words)),
+            "{body}",
+        );
+    };
 
     let nil = json!({"tif": "GTC", "rev": uuid::Uuid::nil()}).to_string();
     let (status, body) = post(addr, &format!("/verb/{draft}/edit"), &nil);
     assert_eq!(status, 409, "{body}");
     assert_eq!(json(&body)["error"], "nothing_staged", "{body}");
-    assert!(
-        json(&body)["reason"]
-            .as_str()
-            .is_some_and(|err| err.contains("no draft")),
-        "{body}",
-    );
+    says(&body, "no draft");
 
     let (status, body) = post(
         addr,
-        &format!("/verb/trading/{ACCOUNT}/plans/draft"),
+        &format!("/verb/{trading}/plans/draft"),
         r#"{"symbol":"equity:ZZZZ"}"#,
     );
     assert_eq!(status, 409, "{body}");
@@ -5671,6 +5574,32 @@ async fn a_models_refusal_is_answered_in_its_own_words() {
         "nothing on equity:ZZZZ to write a plan over",
         "{body}",
     );
+
+    let (status, body) = post(
+        addr,
+        &format!("/verb/{draft}/stage"),
+        r#"{"symbol":"equity:RKLB","price":"0","spot":"12.60","side":"buy"}"#,
+    );
+    assert_eq!(status, 400, "{body}");
+    says(&body, "price");
+    assert_eq!(
+        json(&get(addr, &format!("/read/{draft}")).1),
+        Value::Null,
+        "a refused draft was seated anyway",
+    );
+    assert_eq!(
+        post(addr, &format!("/verb/{draft}/stage"), "{not json").0,
+        400
+    );
+    for (path, body) in [
+        (format!("{draft}/explode"), "{}"),
+        ("trading/OTHER/draft/stage".to_string(), "{}"),
+        (format!("{trading}/orders/not-a-uuid/cancel"), ""),
+        (format!("{trading}/orders/{}/cancel", uuid::Uuid::nil()), ""),
+        (format!("{trading}/plans/explode"), "{}"),
+    ] {
+        assert_eq!(post(addr, &format!("/verb/{path}"), body).0, 404, "{path}");
+    }
 
     assert_eq!(
         post(
@@ -5683,12 +5612,7 @@ async fn a_models_refusal_is_answered_in_its_own_words() {
     );
     let (status, body) = edit_shown(addr, r#"{"stop":"0"}"#);
     assert_eq!(status, 400, "{body}");
-    assert!(
-        json(&body)["reason"]
-            .as_str()
-            .is_some_and(|err| err.contains("not a price")),
-        "{body}",
-    );
+    says(&body, "not a price");
     assert_eq!(
         json(&get(addr, &format!("/read/{draft}")).1)["pairs"],
         json!([]),
@@ -5797,55 +5721,6 @@ async fn the_account_reads_its_money_and_its_day() {
     assert_eq!(day["pct"], Value::Null, "the sim answers no equity");
 }
 
-/// A stage the kernel cannot read or price seats nothing, and a verb no node
-/// takes, or on a node no account or order has, is 404.
-#[tokio::test]
-async fn a_bad_verb_is_refused_not_seated() {
-    let (_dir, model) = sim_model().await;
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let addr = trading_wire(
-        Some((id, Tree::new(id))),
-        live(&model),
-        &changes,
-        unspawned(),
-    );
-    let trading = format!("trading/{ACCOUNT}");
-    let draft = format!("{trading}/draft");
-
-    let (status, body) = post(
-        addr,
-        &format!("/verb/{draft}/stage"),
-        r#"{"symbol":"equity:RKLB","price":"0","spot":"12.60","side":"buy"}"#,
-    );
-    assert_eq!(status, 400, "{body}");
-    assert!(
-        json(&body)["reason"]
-            .as_str()
-            .is_some_and(|err| err.contains("price")),
-        "{body}",
-    );
-    assert_eq!(
-        json(&get(addr, &format!("/read/{draft}")).1),
-        Value::Null,
-        "a refused draft was seated anyway",
-    );
-
-    assert_eq!(
-        post(addr, &format!("/verb/{draft}/stage"), "{not json").0,
-        400
-    );
-    for (path, body) in [
-        (format!("{draft}/explode"), "{}"),
-        ("trading/OTHER/draft/stage".to_string(), "{}"),
-        (format!("{trading}/orders/not-a-uuid/cancel"), ""),
-        (format!("{trading}/orders/{}/cancel", uuid::Uuid::nil()), ""),
-        (format!("{trading}/plans/explode"), "{}"),
-    ] {
-        assert_eq!(post(addr, &format!("/verb/{path}"), body).0, 404, "{path}");
-    }
-}
-
 /// The model is not fixed for the process — a vault unlock reboots the bridge
 /// (`TradingState::vault_opened`) and seats a new one — so the stream is
 /// the app's, not any model's: one opened before anything is seated carries the
@@ -5932,12 +5807,14 @@ async fn a_place_and_its_cancel_answer_202_and_land_on_changes() {
 /// The same mistake answers alike on every verb, at once and in its own
 /// words: a cancel of an ended order is 409 `not_working` as its reprice is,
 /// never a 202 that moves nothing, a reprice to no price is 400 before anything
-/// is sent, and an id no order has says so.
+/// is sent, an id no order has says so, and a reprice of an order with a fill of
+/// its own is 409 `partly_filled`, not a 202 that then frames `failed`.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_order_verb_refuses_its_mistake_at_once_in_words() {
     let (_dir, model) = sim_model().await;
     let id = desk_id();
     model.mark("AMD", Decimal::new(21310, 2), taji_types::clock::now());
+    model.mark("RKLB", Decimal::new(1260, 2), taji_types::clock::now());
     let filled = model
         .place_at_market(
             &"equity:AMD".parse().unwrap(),
@@ -5949,6 +5826,8 @@ async fn an_order_verb_refuses_its_mistake_at_once_in_words() {
         .expect("the sim fills at market");
     let changes = Stamper::booted();
     let addr = trading_wire(Some((id, Tree::new(id))), live(&model), &changes, spawner());
+    forward(&model, &changes);
+    let mut events = stream(addr);
     let orders = format!("/verb/trading/{ACCOUNT}/orders");
 
     for (verb, body) in [("reprice", r#"{"price":"210.00"}"#), ("cancel", "")] {
@@ -5979,6 +5858,36 @@ async fn an_order_verb_refuses_its_mistake_at_once_in_words() {
     assert_eq!(
         json(&body)["reason"],
         format!("no order not-an-id on {ACCOUNT}"),
+        "{body}"
+    );
+
+    let node = resting(addr, &mut events);
+    let placed = uuid::Uuid::parse_str(node.rsplit('/').next().unwrap()).expect("a uuid");
+    model
+        .seed_fill(
+            placed,
+            "RKLB",
+            Decimal::ONE,
+            Decimal::new(1250, 2),
+            "partial",
+        )
+        .await;
+    until_async("a partial fill", || {
+        model.partly_filled(placed, None).is_some()
+    })
+    .await;
+
+    let (status, body) = post(
+        addr,
+        &format!("/verb/{node}/reprice"),
+        r#"{"price":"12.40"}"#,
+    );
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(json(&body)["error"], "partly_filled", "{body}");
+    assert!(
+        json(&body)["reason"]
+            .as_str()
+            .is_some_and(|r| r.ends_with("; cancel it instead")),
         "{body}"
     );
 }
@@ -6174,48 +6083,6 @@ async fn successor_of(addr: SocketAddr, id: &str) -> String {
     })
     .await;
     successor.as_str().expect("an id").to_string()
-}
-
-/// An order of ours with a fill of its own is refused `partly_filled` in the
-/// reprice's own answer, not a 202 that then frames `failed`.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_partly_filled_order_of_ours_is_refused_reprice_at_the_wire() {
-    let (_dir, model) = sim_model().await;
-    model.mark("RKLB", Decimal::new(1260, 2), taji_types::clock::now());
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let addr = trading_wire(Some((id, Tree::new(id))), live(&model), &changes, spawner());
-    forward(&model, &changes);
-    let mut events = stream(addr);
-    let node = resting(addr, &mut events);
-    let placed = uuid::Uuid::parse_str(node.rsplit('/').next().unwrap()).expect("a uuid");
-    model
-        .seed_fill(
-            placed,
-            "RKLB",
-            Decimal::ONE,
-            Decimal::new(1250, 2),
-            "partial",
-        )
-        .await;
-    until_async("a partial fill", || {
-        model.partly_filled(placed, None).is_some()
-    })
-    .await;
-
-    let (status, body) = post(
-        addr,
-        &format!("/verb/{node}/reprice"),
-        r#"{"price":"12.40"}"#,
-    );
-    assert_eq!(status, 409, "{body}");
-    assert_eq!(json(&body)["error"], "partly_filled", "{body}");
-    assert!(
-        json(&body)["reason"]
-            .as_str()
-            .is_some_and(|r| r.ends_with("; cancel it instead")),
-        "{body}"
-    );
 }
 
 /// An order the venue holds and this app did not place reprices by the
@@ -6509,13 +6376,15 @@ async fn a_multibrackets_repriced_exits_read_on_held() {
     assert!(gone["held"].is_null(), "{gone}");
 }
 
-/// An order id left empty (`orders//cancel`, a client that lost the id) binds
-/// no route: 404 `unknown_route` before the app hears it, so the book is never
-/// asked and the order working beside it is as it was.
+/// A target no route binds is 404 `unknown_route` before the app hears it, so the book
+/// is never asked, and the order working and the position held are as they were: an
+/// order id left empty (`orders//cancel`, a client that lost the id), and flatten,
+/// which is not on the wire, a whole position closing on `positions/<symbol>/close`.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_empty_order_id_is_no_route() {
+async fn a_target_no_route_binds_is_refused_and_moves_nothing() {
     let (_dir, _root, model) = crate::tree::tests::sim_root().await;
     model.mark("RKLB", Decimal::new(1260, 2), taji_types::clock::now());
+    buy_ten_amd(&model).await;
     let id = desk_id();
     let changes = Stamper::booted();
     let addr = trading_wire(Some((id, Tree::new(id))), live(&model), &changes, spawner());
@@ -6524,81 +6393,43 @@ async fn an_empty_order_id_is_no_route() {
     resting(addr, &mut events);
     taji_types::testing::until("an order working", || !model.working().is_empty());
     let (working, orders) = (model.working(), format!("{:?}", model.orders()));
-    for verb in ["cancel", "reprice"] {
-        let (status, body) = post(
-            addr,
-            &format!("/verb/trading/{ACCOUNT}/orders//{verb}"),
-            r#"{"price": "1.00"}"#,
-        );
-        assert_eq!(status, 404, "{verb}: {body}");
-        assert_eq!(json(&body)["error"], "unknown_route", "{verb}: {body}");
-    }
-    assert_eq!(model.working(), working);
-    assert_eq!(format!("{:?}", model.orders()), orders);
-}
-
-/// Flatten is not on the wire; a whole position closes on
-/// `positions/<symbol>/close`. Both words answer what any target no route
-/// binds answers: 404 `unknown_route`, before the app hears it.
-#[tokio::test(flavor = "multi_thread")]
-async fn flatten_is_not_a_verb() {
-    let (_dir, model) = sim_model().await;
-    let id = desk_id();
-    model.mark(
-        "AMD",
-        rust_decimal::Decimal::new(21310, 2),
-        taji_types::clock::now(),
-    );
-    model
-        .place_at_market(
-            &"equity:AMD".parse().unwrap(),
-            taji_brokerage::intent::Side::Buy,
-            rust_decimal::Decimal::new(10, 0),
-            false,
-        )
-        .await
-        .expect("the sim fills at market");
-    let changes = Stamper::booted();
-    let addr = trading_wire(
-        Some((id, Tree::new(id))),
-        live(&model),
-        &changes,
-        unspawned(),
-    );
-    let verb = format!("/verb/trading/{ACCOUNT}");
-    let refused = |tail: &str, word: &str| {
-        let (status, body) = post(addr, &format!("{verb}/{tail}/{word}"), "{}");
-        assert_eq!(status, 404, "{body}");
-        assert_eq!(json(&body)["error"], "unknown_route", "{body}");
+    let refused = |target: &str, body: &str| {
+        let (status, body) = post(addr, &format!("/verb/{target}"), body);
+        assert_eq!(status, 404, "{target}: {body}");
+        assert_eq!(json(&body)["error"], "unknown_route", "{target}: {body}");
         json(&body)["reason"]
             .as_str()
             .unwrap_or_else(|| panic!("the refusal names itself: {body}"))
             .to_string()
     };
 
+    for verb in ["cancel", "reprice"] {
+        refused(
+            &format!("trading/{ACCOUNT}/orders//{verb}"),
+            r#"{"price": "1.00"}"#,
+        );
+    }
+
     // The position is held, so there is a node to post to — it just takes no
     // verb.
-    assert_eq!(
-        get(
-            addr,
-            &format!("/read/trading/{ACCOUNT}/account/positions/AMD")
-        )
-        .0,
-        200,
-    );
-    for word in ["flatten", "nonesuch"] {
-        assert_eq!(
-            refused("account/positions/AMD", word),
-            format!("no route answers `trading/{ACCOUNT}/account/positions/AMD/{word}`"),
-        );
-    }
+    let position = format!("trading/{ACCOUNT}/account/positions/AMD");
+    assert_eq!(get(addr, &format!("/read/{position}")).0, 200);
     // The account keeps `market` alone: no row binds another word there.
-    for word in ["flatten_all", "nonesuch"] {
-        assert_eq!(
-            refused("account", word),
-            format!("no route answers `trading/{ACCOUNT}/account/{word}`"),
-        );
+    let account = format!("trading/{ACCOUNT}/account");
+    for (node, words) in [
+        (position, ["flatten", "nonesuch"]),
+        (account, ["flatten_all", "nonesuch"]),
+    ] {
+        for word in words {
+            let target = format!("{node}/{word}");
+            assert_eq!(
+                refused(&target, "{}"),
+                format!("no route answers `{target}`")
+            );
+        }
     }
+    assert_eq!(model.working(), working);
+    assert_eq!(format!("{:?}", model.orders()), orders);
 }
 
 /// The drill's journal: an `equity:BRK/B` order received and refused before
@@ -6879,71 +6710,6 @@ async fn cancel_all_and_close_are_one_call_each() {
     assert_eq!(status, 404, "{body}");
 }
 
-/// Reverse closes the position, then once flat sends the same quantity the
-/// other way at market: long 10 becomes short 10. Flat is refused in words.
-#[tokio::test(flavor = "multi_thread")]
-async fn reverse_turns_long_ten_into_short_ten() {
-    let (_dir, model) = sim_model().await;
-    let id = desk_id();
-    model.mark(
-        "AMD",
-        rust_decimal::Decimal::new(21310, 2),
-        taji_types::clock::now(),
-    );
-    model
-        .place_at_market(
-            &"equity:AMD".parse().unwrap(),
-            taji_brokerage::intent::Side::Buy,
-            rust_decimal::Decimal::new(10, 0),
-            false,
-        )
-        .await
-        .expect("the sim fills at market");
-    let changes = Stamper::booted();
-    let addr = linked_wire(
-        Some(sim_link()),
-        Some((id, Tree::new(id))),
-        live(&model),
-        &changes,
-        spawner(),
-    );
-    let verb = format!("/verb/trading/{ACCOUNT}");
-    let position = format!("/read/trading/{ACCOUNT}/account/positions/AMD");
-
-    let (status, body) = post(addr, &format!("{verb}/positions/AMD/reverse"), "");
-    assert_eq!(status, 202, "{body}");
-    assert_eq!(
-        json(&body)["node"],
-        format!("trading/{ACCOUNT}/positions/AMD")
-    );
-    let mut net = None;
-    until_async("AMD's net -10", || {
-        let (status, body) = get(addr, &position);
-        net = (status == 200).then(|| json(&body)["net"].as_str().unwrap_or_default().to_string());
-        net.as_deref() == Some("-10")
-    })
-    .await;
-    assert_eq!(net.as_deref(), Some("-10"));
-    let closing = json(&body)["intent_id"].as_str().unwrap().to_string();
-    let (status, row) = get(addr, &format!("/read/trading/{ACCOUNT}/orders/{closing}"));
-    assert_eq!(
-        status, 200,
-        "the closing order goes out as the 202 named it: {row}"
-    );
-    assert_eq!(
-        json(&row)["intent"]["kind"]["Order"]["side"],
-        "Sell",
-        "{row}"
-    );
-
-    let (status, body) = post(addr, &format!("{verb}/positions/MSFT/reverse"), "");
-    assert_eq!(status, 409, "{body}");
-    assert_eq!(
-        json(&body),
-        json!({"error": "flat", "reason": format!("nothing is held on MSFT on {ACCOUNT}")})
-    );
-}
-
 /// A close or a reverse that sends nothing says why, whether it is refused past
 /// its first checks (a break open, shares held at no known basis) or at them
 /// (the sim takes no option market order): it answered 202 with the id of an
@@ -7083,54 +6849,71 @@ async fn a_position_is_named_by_its_item_as_by_its_symbol() {
     until_async("AMD flat", || get(addr, &read).0 == 404).await;
 }
 
-/// A reverse names the net its sender showed: the same body again once Long
-/// 10 has flipped to Short 10 is 409 `moved`, and nothing flips it back.
+/// A reverse closes the position, then once flat sends the same quantity the other way
+/// at market: Long 10 becomes Short 10. A reverse or a close whose `expect` is not the
+/// net is 409 `moved` before anything is sent or withdrawn, so the same body again
+/// flips nothing back and an order resting stays working. Flat is refused in words.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_repeated_reverse_is_refused_moved() {
+async fn a_reverse_or_close_acts_on_the_net_its_sender_was_shown() {
     let (_dir, model, addr, running) = long_ten_amd().await;
-    let path = format!("/verb/trading/{ACCOUNT}/positions/AMD/reverse");
-    let (status, body) = post(addr, &path, r#"{"expect":10}"#);
+    let node = format!("trading/{ACCOUNT}/positions/AMD");
+    let reverse = format!("/verb/{node}/reverse");
+    let moved = |answer: (u16, String), now: &str, shown: &str| {
+        assert_eq!(
+            (answer.0, json(&answer.1)),
+            (
+                409,
+                json!({"error": "moved", "reason": format!("AMD on {ACCOUNT} is now {now}, not {shown} as shown; nothing was sent")})
+            ),
+        );
+    };
+    let unlatched = || !matches!(model.closing("AMD", false), Err(taji_trading::TradingError::Config(w)) if w == "closing");
+
+    let (status, body) = post(addr, &reverse, r#"{"expect":10}"#);
     assert_eq!(status, 202, "{body}");
+    assert_eq!(json(&body)["node"], node);
     assert_eq!(amd_net(addr, "-10").as_deref(), Some("-10"));
-    until_async("the reverse's latch dropped", || {
-        !matches!(model.closing("AMD", false), Err(taji_trading::TradingError::Config(w)) if w == "closing")
-    })
-    .await;
-    let (status, body) = post(addr, &path, r#"{"expect":10}"#);
+    let closing = json(&body)["intent_id"].as_str().unwrap().to_string();
+    let (status, row) = get(addr, &format!("/read/trading/{ACCOUNT}/orders/{closing}"));
     assert_eq!(
-        (status, json(&body)),
-        (
-            409,
-            json!({"error": "moved", "reason": format!("AMD on {ACCOUNT} is now -10, not 10 as shown; nothing was sent")})
-        ),
+        status, 200,
+        "the closing order goes out as the 202 named it: {row}"
     );
+    assert_eq!(
+        json(&row)["intent"]["kind"]["Order"]["side"],
+        "Sell",
+        "{row}"
+    );
+    until_async("the reverse's latch dropped", unlatched).await;
+    moved(post(addr, &reverse, r#"{"expect":10}"#), "-10", "10");
     sends_settled(&running, &model).await;
     assert_eq!(amd_net(addr, "-10").as_deref(), Some("-10"));
-}
 
-/// A close whose `expect` is not the net is 409 `moved` before anything is
-/// withdrawn: the resting sell stays working and the position held.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_close_of_a_net_not_shown_is_refused_moved() {
-    let (_dir, model, addr, running) = long_ten_amd().await;
+    let (status, body) = post(addr, &reverse, "");
+    assert_eq!(status, 202, "a reverse naming no net: {body}");
+    assert_eq!(amd_net(addr, "10").as_deref(), Some("10"));
+    until_async("the second reverse's latch dropped", unlatched).await;
+    sends_settled(&running, &model).await;
+
     let limit = r#"{"kind":{"Order":{"instrument":{"Equity":{"symbol":"AMD"}},"side":"Sell","qty":"10","entry":{"Limit":"420.00"},"tif":"Day"}}}"#;
     let (status, body) = post_as(addr, HAND, "/verb/trading/orders/equity/place", limit);
     assert_eq!(status, 202, "{body}");
     taji_types::testing::until("an order resting", || !model.working().is_empty());
     let resting = model.working();
     assert_eq!(resting.len(), 1, "{resting:?}");
-    let path = format!("/verb/trading/{ACCOUNT}/positions/AMD/close");
-    let (status, body) = post(addr, &path, r#"{"expect":"-10"}"#);
-    assert_eq!(
-        (status, json(&body)),
-        (
-            409,
-            json!({"error": "moved", "reason": format!("AMD on {ACCOUNT} is now 10, not -10 as shown; nothing was sent")})
-        ),
-    );
+    let close = format!("/verb/{node}/close");
+    moved(post(addr, &close, r#"{"expect":"-10"}"#), "10", "-10");
     sends_settled(&running, &model).await;
     assert_eq!(model.working(), resting);
     assert_eq!(amd_net(addr, "10").as_deref(), Some("10"));
+
+    let flat = format!("/verb/trading/{ACCOUNT}/positions/MSFT/reverse");
+    let (status, body) = post(addr, &flat, "");
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        json(&body),
+        json!({"error": "flat", "reason": format!("nothing is held on MSFT on {ACCOUNT}")})
+    );
 }
 
 /// The sender's Unix millisecond `by` from now.
@@ -7239,13 +7022,15 @@ async fn an_act_outside_its_expiry_window_is_refused_and_sends_nothing() {
 }
 
 /// `expires_ms` is judged as the request arrives: late, it is 409 `expired`
-/// and nothing parks; on time, it parks and is sent when approved after it.
+/// and nothing parks; on time, a place or a close parks and is sent when approved
+/// after it. The wire's clock starts ten seconds behind the kernel's, so an expiry it
+/// reads as still to come is past by the clock a close is judged on as it is sent.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_parked_place_is_sent_on_approval_after_its_expiry() {
+async fn a_parked_act_is_sent_on_approval_after_its_expiry() {
     use std::sync::atomic::{AtomicI64, Ordering};
-    let at = Arc::new(AtomicI64::new(ms_from_now(0)));
+    let at = Arc::new(AtomicI64::new(ms_from_now(-10_000)));
     let clock = at.clone();
-    let (_dir, _model, addr, _events) = approvals_wire_at(
+    let (_dir, model, addr, _events) = approvals_wire_at(
         true,
         Arc::new(move || {
             jiff::Timestamp::from_millisecond(clock.load(Ordering::SeqCst)).expect("a timestamp")
@@ -7268,6 +7053,19 @@ async fn a_parked_place_is_sent_on_approval_after_its_expiry() {
     let (status, sent) = post_as(addr, HAND, &approve(&id), "");
     assert_eq!(status, 202, "{sent}");
     assert_eq!(book_orders(addr, 1).len(), 1);
+
+    buy_ten_amd(&model).await;
+    let close = json!({ "expires_ms": at.load(Ordering::SeqCst) + 1_000 }).to_string();
+    let id = agent_parks(addr, &format!("{verb}/positions/AMD/close"), &close);
+    at.fetch_add(2_000, Ordering::SeqCst);
+    let (status, sent) = post_as(addr, HAND, &approve(&id), "");
+    assert_eq!(status, 202, "{sent}");
+    let position = format!("/read/trading/{ACCOUNT}/account/positions/AMD");
+    until_async("AMD closed", || {
+        let (status, body) = get(addr, &position);
+        status == 404 || json(&body)["net"] == "0"
+    })
+    .await;
 }
 
 /// The kernel's clock, and an `expires_ms` past by it that a wire
@@ -7313,25 +7111,6 @@ async fn a_close_whose_expiry_passes_as_it_waits_is_refused_expired() {
     }
     assert_eq!(book_window(addr).len(), sent);
     assert_eq!(amd_net(addr, "10").as_deref(), Some("10"));
-}
-
-/// A close held for approval was judged as it arrived: approved past its
-/// `expires_ms`, it is sent.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_parked_close_is_sent_on_approval_after_its_expiry() {
-    let (clock, body) = passing();
-    let (_dir, model, addr, _events) = approvals_wire_at(true, clock).await;
-    buy_ten_amd(&model).await;
-    let path = format!("/verb/trading/{ACCOUNT}/positions/AMD/close");
-    let id = agent_parks(addr, &path, &body);
-    let (status, sent) = post_as(addr, HAND, &approve(&id), "");
-    assert_eq!(status, 202, "{sent}");
-    let position = format!("/read/trading/{ACCOUNT}/account/positions/AMD");
-    until_async("AMD closed", || {
-        let (status, body) = get(addr, &position);
-        status == 404 || json(&body)["net"] == "0"
-    })
-    .await;
 }
 
 /// The other door into a plan takes the same word: `runner` on `plans/draft`
@@ -8157,11 +7936,12 @@ async fn spx_sim(
 
 /// A stop on another symbol is `{on, le|ge, judge?}`; a malformed one is 400
 /// in a stop's words, a bad level in its own, and a good one reads back on
-/// its leg.
+/// its leg. Armed where only a delayed source streams that symbol, it is 409
+/// `no_feed`, nothing armed.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stop_on_another_symbol_reads_back_and_refuses_bad_shapes() {
+async fn a_stop_on_another_symbol_reads_back_or_is_refused_in_words() {
     const STOP_WORDS: &str = "a stop is a price, {unit, value} or {on, le or ge, judge?}";
-    let (_dir, _model, addr, _hub) = spx_sim(5800).await;
+    let (_dir, _model, addr, hub) = spx_sim(5800).await;
     let verb = format!("/verb/trading/{ACCOUNT}");
     for (stop, words) in [
         (r#"{"on":5,"le":"5800"}"#, STOP_WORDS),
@@ -8215,8 +7995,46 @@ async fn a_stop_on_another_symbol_reads_back_and_refuses_bad_shapes() {
         json!({"symbol": "index:$SPX", "judge": {"quote": "bid"}, "predicate": "le"}),
         "{leg}"
     );
-    let plan = json(&get(addr, &format!("/read/trading/{ACCOUNT}/plans/equity:RKLB")).1);
-    assert_eq!(plan["risk_partial"], true, "{plan}");
+    let plan = || json(&get(addr, &format!("/read/trading/{ACCOUNT}/plans/equity:RKLB")).1);
+    let written = plan();
+    assert_eq!(written["risk_partial"], true, "{written}");
+
+    hub.seat_grants(
+        taji_tradestation::provider(),
+        BTreeMap::from([(
+            taji_brokerage::InstrumentClass::Index,
+            Some(taji_trading::hub::grants::ClassGrant {
+                access: Some(taji_brokerage::data_request::Access::Delayed { late_s: 900 }),
+                ..Default::default()
+            }),
+        )]),
+    );
+    let (status, answer) = post(
+        addr,
+        &format!("{verb}/plans/open"),
+        r#"{"symbol":"equity:RKLB","stop":{"on":"index:SPX","le":"5790"}}"#,
+    );
+    assert_eq!(status, 200, "{answer}");
+    let (status, answer) = post(
+        addr,
+        &format!("{verb}/plans/arm"),
+        &arming(
+            addr,
+            &format!("trading/{ACCOUNT}"),
+            json!({ "symbol": "equity:RKLB", "held": true }),
+        ),
+    );
+    assert_eq!(status, 409, "{answer}");
+    let refused = json(&answer);
+    assert_eq!(refused["error"], "no_feed", "{refused}");
+    assert!(
+        refused["reason"]
+            .as_str()
+            .is_some_and(|why| why.contains("only a delayed source streams it")),
+        "{refused}"
+    );
+    let plan = plan();
+    assert_eq!(plan["armed"], false, "{plan}");
 }
 
 /// An arm whose stop on another symbol is already past that symbol's live
@@ -8320,50 +8138,6 @@ async fn an_on_stop_past_the_live_price_is_refused_at_arm_and_at_a_move() {
         "5790",
         "the level unchanged"
     );
-}
-
-/// An arm whose stop on another symbol only a delayed source streams is 409
-/// `no_feed`, nothing armed.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_on_stop_on_a_delayed_only_feed_is_no_feed() {
-    let (_dir, _model, addr, hub) = spx_sim(5800).await;
-    hub.seat_grants(
-        taji_tradestation::provider(),
-        BTreeMap::from([(
-            taji_brokerage::InstrumentClass::Index,
-            Some(taji_trading::hub::grants::ClassGrant {
-                access: Some(taji_brokerage::data_request::Access::Delayed { late_s: 900 }),
-                ..Default::default()
-            }),
-        )]),
-    );
-    let verb = format!("/verb/trading/{ACCOUNT}");
-    let (status, answer) = post(
-        addr,
-        &format!("{verb}/plans/open"),
-        r#"{"symbol":"equity:RKLB","stop":{"on":"index:SPX","le":"5790"}}"#,
-    );
-    assert_eq!(status, 200, "{answer}");
-    let (status, answer) = post(
-        addr,
-        &format!("{verb}/plans/arm"),
-        &arming(
-            addr,
-            &format!("trading/{ACCOUNT}"),
-            json!({ "symbol": "equity:RKLB", "held": true }),
-        ),
-    );
-    assert_eq!(status, 409, "{answer}");
-    let refused = json(&answer);
-    assert_eq!(refused["error"], "no_feed", "{refused}");
-    assert!(
-        refused["reason"]
-            .as_str()
-            .is_some_and(|why| why.contains("only a delayed source streams it")),
-        "{refused}"
-    );
-    let plan = json(&get(addr, &format!("/read/trading/{ACCOUNT}/plans/equity:RKLB")).1);
-    assert_eq!(plan["armed"], false, "{plan}");
 }
 
 /// The raw `chart.add_annotation` tool input the agent emits, minus the
@@ -13706,12 +13480,16 @@ fn the_process_is_asked_to_quit_over_the_wire() {
     assert_eq!(json(&body)["quit"], true, "{body}");
 }
 
+/// The window's display zone, by its IANA name, and its stage, which the account picked
+/// in the book chip sets and which boots `paper`, are each set over the wire: the page
+/// reads the new word off `ui` and hears its path, and a word it does not take is 400.
 #[test]
-fn the_display_zone_is_set_over_the_wire_by_its_iana_name() {
+fn the_display_zone_and_the_stage_are_set_over_the_wire() {
     let id = desk_id();
     let changes = Stamper::booted();
     let (addr, _app) = app_wire(&changes, Some(id));
     let mut events = stream(addr);
+    let ui = || json(&get(addr, "/read/ui").1);
 
     let (status, body) = post(
         addr,
@@ -13721,16 +13499,11 @@ fn the_display_zone_is_set_over_the_wire_by_its_iana_name() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(json(&body)["display_tz"], "Europe/London", "{body}");
     assert_eq!(event(&mut events).1["path"], "ui/display_tz");
-
-    assert_eq!(
-        json(&get(addr, "/read/ui").1)["display_tz"],
-        "Europe/London"
-    );
+    assert_eq!(ui()["display_tz"], "Europe/London");
     assert_eq!(
         json(&get(addr, "/describe/ui").1)["line"],
         "Europe/London, paper",
     );
-
     let (status, body) = post(
         addr,
         "/verb/ui/display_tz",
@@ -13740,6 +13513,19 @@ fn the_display_zone_is_set_over_the_wire_by_its_iana_name() {
     assert_eq!(
         json(&body)["reason"],
         "display_tz is an IANA name",
+        "{body}"
+    );
+
+    assert_eq!(ui()["stage"], "paper");
+    let (status, body) = post(addr, "/verb/ui/stage", r#"{"stage":"live"}"#);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json(&body)["stage"], "live", "{body}");
+    assert_eq!(event(&mut events).1["path"], "ui/stage");
+    assert_eq!(ui()["stage"], "live");
+    let (status, body) = post(addr, "/verb/ui/stage", r#"{"stage":"maybe"}"#);
+    assert_eq!(
+        (status, &json(&body)["error"]),
+        (400, &json!("bad_ask")),
         "{body}"
     );
 }
@@ -14769,31 +14555,6 @@ fn set_view_takes_the_axis_picks_and_settings_at_their_own_words() {
     assert_eq!(
         settings.map(serde_json::Value::Object),
         Some(json!({"grid_v": false, "body_up": "#ABCDEF"}))
-    );
-}
-
-/// The window's stage, set by the account picked in the book chip, boots `paper`; the page reads it off `ui` and hears
-/// `ui/stage`.
-#[test]
-fn the_stage_is_set_over_the_wire_to_paper_or_live() {
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(id));
-    let mut events = stream(addr);
-
-    assert_eq!(json(&get(addr, "/read/ui").1)["stage"], "paper");
-
-    let (status, body) = post(addr, "/verb/ui/stage", r#"{"stage":"live"}"#);
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["stage"], "live", "{body}");
-    assert_eq!(event(&mut events).1["path"], "ui/stage");
-    assert_eq!(json(&get(addr, "/read/ui").1)["stage"], "live");
-
-    let (status, body) = post(addr, "/verb/ui/stage", r#"{"stage":"maybe"}"#);
-    assert_eq!(
-        (status, &json(&body)["error"]),
-        (400, &json!("bad_ask")),
-        "{body}"
     );
 }
 
@@ -16104,40 +15865,6 @@ fn walk(addr: SocketAddr) -> Vec<String> {
         assert_eq!(child[&key], named, "{path} reads back as another row");
     }
     paths
-}
-
-/// What the MCP bridge describes its trading tools from: the arm's declaration,
-/// read over the same transport the tools post to. The sim holds a pair over a
-/// position and re-prices a limit or a stop in place.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_capability_node_answers_over_tcp() {
-    let (_dir, model) = sim_model().await;
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let addr = trading_wire(
-        Some((id, Tree::new(id))),
-        live(&model),
-        &changes,
-        unspawned(),
-    );
-
-    let path = format!("trading/{ACCOUNT}/capability");
-    let (status, body) = get(addr, &format!("/read/{path}"));
-    assert_eq!(status, 200, "{body}");
-    let node = json(&body);
-    assert_eq!(
-        node["protection"]["native_bracket"], "PairOnPosition",
-        "{node}"
-    );
-    assert_eq!(node["replace"]["stp"], "Yes", "{node}");
-    assert_eq!(node["capabilities"]["trade"], true, "{node}");
-
-    let (status, body) = get(addr, &format!("/describe/{path}"));
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(
-        json(&body)["line"],
-        "PairOnPosition · replace lmt Yes stp Yes"
-    );
 }
 
 /// The proof the surface is whole, over both trees the app serves: a live one
@@ -20478,7 +20205,8 @@ async fn approval_and_explicit_routing_reach_both_doors() {
 }
 
 /// A route says who holds an order's `activate` rules: Taji on the sim,
-/// which holds none itself, for one price rule; two are refused by name.
+/// which holds none itself, for one price rule; two are refused by name, and one
+/// naming both the venue's `trigger` and Taji's `judge` is a 400.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_route_names_who_holds_the_activation() {
     let (_dir, model) = sim_model().await;
@@ -20512,6 +20240,13 @@ async fn a_route_names_who_holds_the_activation() {
     let plain = r#"{"kind":{"Order":{"instrument":{"Equity":{"symbol":"SPY"}},"side":"Sell","qty":"1","entry":{"Limit":"400"},"tif":"Day"}}}"#;
     let (_, body) = post(addr, route, plain);
     assert!(json(&body).get("held_by").is_none(), "{body}");
+
+    let both = r#"{"kind":{"Order":{"instrument":{"Equity":{"symbol":"SPY"}},"side":"Buy","qty":"1","entry":{"Limit":"1.00"},"tif":"Day","constraints":{"activate":[{"symbol":"SPY","predicate":"Lt","price":"400","trigger":"last","judge":"tick"}]}}}}"#;
+    for verb in ["route", "place"] {
+        let (status, body) = post(addr, &format!("/verb/trading/orders/equity/{verb}"), both);
+        assert_eq!(status, 400, "{verb}: {body}");
+        assert!(body.contains("name one"), "{verb}: {body}");
+    }
 }
 
 /// [`ACCOUNT`] booted on `armed` over `hub`; the directory holds its journal.
@@ -20654,27 +20389,6 @@ async fn judged_rule_place_is_held_by_taji() {
         exits["rows"][0]["activations"][0]["intent_id"], row["intent_id"],
         "{exits}"
     );
-}
-
-/// A price rule naming both the venue's `trigger` and Taji's `judge` is a 400.
-#[tokio::test(flavor = "multi_thread")]
-async fn judged_rule_with_trigger_is_400() {
-    let (_dir, model) = sim_model().await;
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let addr = linked_wire(
-        Some(sim_link()),
-        Some((id, Tree::new(id))),
-        live(&model),
-        &changes,
-        spawner(),
-    );
-    let ask = r#"{"kind":{"Order":{"instrument":{"Equity":{"symbol":"SPY"}},"side":"Buy","qty":"1","entry":{"Limit":"1.00"},"tif":"Day","constraints":{"activate":[{"symbol":"SPY","predicate":"Lt","price":"400","trigger":"last","judge":"tick"}]}}}}"#;
-    for verb in ["route", "place"] {
-        let (status, body) = post(addr, &format!("/verb/trading/orders/equity/{verb}"), ask);
-        assert_eq!(status, 400, "{verb}: {body}");
-        assert!(body.contains("name one"), "{verb}: {body}");
-    }
 }
 
 /// The sim row's venue half: a preview answers the route plus `venue.unsupported`,
@@ -23854,21 +23568,54 @@ async fn an_arm_naming_an_actor_is_the_hands() {
     );
 }
 
-/// A market order refused after its 202 (a symbol nothing prices, a quantity
-/// the gate refuses) named no id and was absent from `orders`.
-/// The 202 names the intent, and `orders` lists it `Rejected` with the reason.
+/// An order refused after its 202 is in the `orders` read, `Rejected` with the reason:
+/// one the sim refuses (a gtd through a Saturday), its refusal framed, and a market
+/// order nothing sends (a symbol nothing prices, a quantity the gate refuses), listed
+/// under the intent its 202 names.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refused_market_order_is_named_and_listed_rejected() {
+async fn an_order_refused_after_its_202_is_listed_rejected() {
     let (_dir, model) = sim_model().await;
-    model.mark(
-        "AMD",
-        rust_decimal::Decimal::new(21310, 2),
-        taji_types::clock::now(),
-    );
+    model.mark("RKLB", Decimal::new(1260, 2), taji_types::clock::now());
+    model.mark("AMD", Decimal::new(21310, 2), taji_types::clock::now());
     let id = desk_id();
     let changes = Stamper::booted();
-    let addr = trading_wire(Some((id, Tree::new(id))), live(&model), &changes, spawner());
+    let addr = linked_wire(
+        Some(sim_link()),
+        Some((id, Tree::new(id))),
+        live(&model),
+        &changes,
+        spawner(),
+    );
+    forward(&model, &changes);
+    let mut events = stream(addr);
     let node = format!("trading/{ACCOUNT}");
+    let orders = || json(&get(addr, &format!("/read/{node}/orders")).1);
+
+    let saturday = taji_types::clock::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .date()
+        .nth_weekday(1, jiff::civil::Weekday::Saturday)
+        .expect("a Saturday ahead");
+    let body = json!({"kind": {"Order": {"instrument": {"Equity": {"symbol": "RKLB"}}, "side": "Buy", "qty": "1", "entry": {"Limit": "10"}, "tif": {"Gtd": saturday.to_string()}}}, "ref_price": "12.60"});
+    let (status, answer) = post_as(
+        addr,
+        HAND,
+        "/verb/trading/orders/equity/place",
+        &body.to_string(),
+    );
+    assert_eq!(status, 202, "{answer}");
+    let (_, failed) = landed(addr, &mut events);
+    assert!(failed.is_some(), "the refusal is framed");
+    let all = orders();
+    let row = &all["rows"][0];
+    assert_eq!(row["state"], "Rejected", "{all}");
+    assert!(
+        row["why"]
+            .as_str()
+            .is_some_and(|why| why.starts_with("sim: ") && why.contains("not a session day")),
+        "{row}"
+    );
+
     for (body, why) in [
         (
             r#"{"symbol":"equity:ZZZZQ","side":"buy","qty":"1"}"#,
@@ -23888,8 +23635,7 @@ async fn a_refused_market_order_is_named_and_listed_rejected() {
             .expect("the 202 names the intent");
         let mut row = None;
         until_async(&format!("{intent_id} listed"), || {
-            let all = json(&get(addr, &format!("/read/{node}/orders")).1);
-            row = all["rows"]
+            row = orders()["rows"]
                 .as_array()
                 .expect("the rows")
                 .iter()
@@ -23945,49 +23691,6 @@ async fn a_draft_qty_at_or_under_zero_is_400_and_records_nothing() {
     }
     let orders = json(&get(addr, &format!("/read/{node}/orders")).1);
     assert_eq!(orders["rows_total"], 0, "{orders}");
-}
-
-/// A place the sim refuses after its 202 (a gtd through a Saturday) is an
-/// order in the `orders` read, `Rejected` with the sim's reason.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_venue_rejection_after_the_202_is_listed_rejected() {
-    let (_dir, model) = sim_model().await;
-    model.mark("RKLB", Decimal::new(1260, 2), taji_types::clock::now());
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let addr = linked_wire(
-        Some(sim_link()),
-        Some((id, Tree::new(id))),
-        live(&model),
-        &changes,
-        spawner(),
-    );
-    forward(&model, &changes);
-    let mut events = stream(addr);
-    let saturday = taji_types::clock::now()
-        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
-        .date()
-        .nth_weekday(1, jiff::civil::Weekday::Saturday)
-        .expect("a Saturday ahead");
-    let body = json!({"kind": {"Order": {"instrument": {"Equity": {"symbol": "RKLB"}}, "side": "Buy", "qty": "1", "entry": {"Limit": "10"}, "tif": {"Gtd": saturday.to_string()}}}, "ref_price": "12.60"});
-    let (status, answer) = post_as(
-        addr,
-        HAND,
-        "/verb/trading/orders/equity/place",
-        &body.to_string(),
-    );
-    assert_eq!(status, 202, "{answer}");
-    let (_, failed) = landed(addr, &mut events);
-    assert!(failed.is_some(), "the refusal is framed");
-    let all = json(&get(addr, &format!("/read/trading/{ACCOUNT}/orders")).1);
-    let row = &all["rows"][0];
-    assert_eq!(row["state"], "Rejected", "{all}");
-    assert!(
-        row["why"]
-            .as_str()
-            .is_some_and(|why| why.starts_with("sim: ") && why.contains("not a session day")),
-        "{row}"
-    );
 }
 
 /// A sim order for a symbol no source prices answers 202, then is an order
@@ -26533,39 +26236,18 @@ async fn a_send_goes_at_once_where_approvals_are_off() {
     );
 }
 
-/// With approvals on, the agent's place parks and nothing is sent; its
-/// cancel is not held, and the by-hand place never is.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_agents_send_is_held_where_approvals_are_on() {
-    let (_dir, model, addr, mut events) = approvals_wire(true).await;
-    let verb = format!("/verb/trading/{ACCOUNT}");
-    let (status, staged) = post_as(addr, AGENT, &format!("{verb}/draft/stage"), STAGE);
-    assert_eq!(status, 200, "{staged}");
-    let place = json!({ "rev": json(&staged)["rev"] }).to_string();
-    agent_parks(addr, &format!("{verb}/draft/place"), &place);
-    assert!(model.draft().is_some(), "the parked place claimed nothing");
-    let (status, placed) = post_as(addr, HAND, &format!("{verb}/draft/place"), &place);
-    assert_eq!(status, 202, "{placed}");
-    let order = until(
-        &mut events,
-        "changed",
-        &format!("trading/{ACCOUNT}/orders/"),
-    );
-    let (status, cancelled) = post_as(addr, AGENT, &format!("/verb/{order}/cancel"), "");
-    assert_eq!(status, 202, "{cancelled}");
-}
-
-/// With approvals on, the local token's place, market order and adopt park
-/// as the agent's do, a door place naming no account too, and nothing is sent.
+/// With approvals on, the local token's place, market order and adopt park,
+/// a door place naming no account too, and nothing is sent. The agent's place
+/// parks as they do; its cancel is not held, and the by-hand place never is.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_local_send_is_held_where_approvals_are_on() {
-    let (_dir, model, addr, _events) = approvals_wire(true).await;
+    let (_dir, model, addr, mut events) = approvals_wire(true).await;
     let verb = format!("/verb/trading/{ACCOUNT}");
     let (status, staged) = post(addr, &format!("{verb}/draft/stage"), STAGE);
     assert_eq!(status, 200, "{staged}");
     let place = json!({ "rev": json(&staged)["rev"] }).to_string();
     let (status, said) = post(addr, &format!("{verb}/draft/place"), &place);
-    parked(status, &said);
+    let drafted = parked(status, &said);
     assert!(model.draft().is_some(), "the parked place claimed nothing");
     for account in [Some(ACCOUNT), None] {
         let (status, said) = post(addr, DOOR, &door_place(account).to_string());
@@ -26580,6 +26262,27 @@ async fn a_local_send_is_held_where_approvals_are_on() {
     let listed = json(&get(addr, "/read/approvals").1);
     assert_eq!(listed.as_array().map(Vec::len), Some(5), "{listed}");
     assert!(book_window(addr).is_empty());
+
+    // Five pending is the most an account holds.
+    withdrawn(addr, &drafted);
+    let (status, staged) = post_as(addr, AGENT, &format!("{verb}/draft/stage"), STAGE);
+    assert_eq!(status, 200, "{staged}");
+    let place = json!({ "rev": json(&staged)["rev"] }).to_string();
+    agent_parks(addr, &format!("{verb}/draft/place"), &place);
+    assert!(
+        model.draft().is_some(),
+        "the agent's parked place claimed nothing"
+    );
+    assert!(book_window(addr).is_empty(), "the agent's sent nothing");
+    let (status, placed) = post_as(addr, HAND, &format!("{verb}/draft/place"), &place);
+    assert_eq!(status, 202, "{placed}");
+    let order = until(
+        &mut events,
+        "changed",
+        &format!("trading/{ACCOUNT}/orders/"),
+    );
+    let (status, cancelled) = post_as(addr, AGENT, &format!("/verb/{order}/cancel"), "");
+    assert_eq!(status, 202, "{cancelled}");
 }
 
 /// With approvals on, a page bought without the window key is refused its
@@ -27006,26 +26709,12 @@ async fn a_declined_approval_sends_nothing() {
     assert!(book_window(addr).is_empty());
 }
 
-/// Five pending on an account is the most: the sixth is 429 `pending`, and
-/// one withdrawn makes room.
+/// Five pending on an account is the most: the sixth is 429 `approvals_full`, and
+/// one withdrawn makes room. A place refused before it waits parks nothing: a handle
+/// no `link.accounts` row has is 404 `account`, so it opens no cap of its own, and one
+/// its preview refuses answers that refusal.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sixth_pending_approval_is_429() {
-    let (_dir, _model, addr, _events) = approvals_wire(true).await;
-    let body = door_place(Some(ACCOUNT)).to_string();
-    let ids: Vec<String> = (0..5).map(|_| parks_as(addr, TOKEN, DOOR, &body)).collect();
-    assert_eq!(
-        refused(addr, TOKEN, DOOR, &body),
-        (429, json!("approvals_full"))
-    );
-    withdrawn(addr, &ids[0]);
-    parks_as(addr, TOKEN, DOOR, &body);
-}
-
-/// A place refused before it waits parks nothing: a handle no `link.accounts`
-/// row has is 404 `account`, so it opens no cap of its own, and one its preview
-/// refuses answers that refusal.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_place_refused_before_it_waits_parks_nothing() {
+async fn five_places_wait_on_an_account_and_a_refused_one_never_does() {
     let (_dir, _model, addr, _events) = approvals_wire(true).await;
     let listed = || json(&get(addr, "/read/approvals").1);
     for n in 1..=6 {
@@ -27049,8 +26738,19 @@ async fn a_place_refused_before_it_waits_parks_nothing() {
     assert_eq!((status, json(&said)), (preview.0, json(&preview.1)));
     assert_eq!(listed(), json!([]), "a refused preview");
 
-    let id = parks_as(addr, TOKEN, DOOR, &door_place(Some(ACCOUNT)).to_string());
-    assert_eq!(listed()[0]["id"], json!(id), "a place that waits is listed");
+    let body = door_place(Some(ACCOUNT)).to_string();
+    let ids: Vec<String> = (0..5).map(|_| parks_as(addr, TOKEN, DOOR, &body)).collect();
+    assert_eq!(
+        listed()[0]["id"],
+        json!(ids[0]),
+        "a place that waits is listed"
+    );
+    assert_eq!(
+        refused(addr, TOKEN, DOOR, &body),
+        (429, json!("approvals_full"))
+    );
+    withdrawn(addr, &ids[0]);
+    parks_as(addr, TOKEN, DOOR, &body);
 }
 
 /// `park` over a kernel that answers `answers` (`(method, path, status,
@@ -28529,57 +28229,6 @@ async fn an_intent_id_is_refused_reused_in_flight_or_not_v7() {
         (status, &json(&said)["reason"]),
         (400, &json!("intent_id is a UUIDv7 the sender mints")),
         "{said}"
-    );
-}
-
-/// Another client restages between the window's read and its edit: the edit,
-/// naming the rev the window read, is refused `stale_draft` as a place naming
-/// it is, the foreign draft stays as staged, and nothing is sent.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_edit_naming_a_rev_a_foreign_stage_replaced_is_refused_stale() {
-    let (_dir, model) = sim_model().await;
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (spawn, running) = counted_spawner();
-    let addr = trading_wire(Some((id, Tree::new(id))), live(&model), &changes, spawn);
-    forward(&model, &changes);
-    let verb =
-        |verb: &str, body: &str| post(addr, &format!("/verb/trading/{ACCOUNT}/draft/{verb}"), body);
-    let stage = |price: &str| {
-        verb(
-            "stage",
-            &format!(
-                r#"{{"symbol":"equity:RKLB","price":"{price}","spot":"12.60","side":"buy","qty":"1"}}"#
-            ),
-        )
-    };
-    let orders = || json(&get(addr, &format!("/read/trading/{ACCOUNT}/orders/history")).1);
-    let before = orders().as_array().map_or(0, Vec::len);
-
-    let (status, answer) = stage("12.40");
-    assert_eq!(status, 200, "{answer}");
-    let read = json(&answer)["rev"].clone();
-    let (status, answer) = stage("12.30");
-    assert_eq!(status, 200, "{answer}");
-    let (status, answer) = verb("edit", r#"{"qty":"5"}"#);
-    assert_eq!(status, 400, "{answer}");
-    let (status, answer) = verb("edit", &json!({"rev": read, "qty": "5"}).to_string());
-    assert_eq!(status, 409, "{answer}");
-    assert_eq!(json(&answer)["error"], "stale_draft", "{answer}");
-    let shown = json(&get(addr, &format!("/read/trading/{ACCOUNT}/draft")).1);
-    assert_eq!(
-        (shown["price"].as_str(), shown["qty"].as_str()),
-        (Some("12.30"), Some("1")),
-        "{shown}"
-    );
-
-    let (status, answer) = verb("place", &json!({"rev": read}).to_string());
-    assert_eq!(status, 409, "{answer}");
-    sends_settled(&running, &model).await;
-    assert_eq!(
-        orders().as_array().map_or(0, Vec::len),
-        before,
-        "nothing sent"
     );
 }
 
