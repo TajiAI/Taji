@@ -88,7 +88,7 @@ Whoever sends it and however, an order is refused where:
 - The symbol's live stream is past the stop it waits at: `409 through_market`.
 - It is a `draft/place` of its own terms and the market is past an exit's stop (only once bid and ask both are) or a market entry's take, off that stream, or a spread's net is past its exit's: `409 through_market`. A delayed quote, one undated or one over a minute old judges nothing, and neither does an order that waits for the open: the venue does.
 
-A refusal is the approval's `result`, the caller's answer and one notice, all in the same words, and nothing is sent.
+A refusal is the approval's `result`, the caller's answer and one notice, all in the same words, and nothing is sent. The venue's own no is a refusal at `draft/place` alone: `orders/<class>/place` and `account/market` answer `202` with the order, which reads `Rejected`.
 
 ## Which account does an order go to?
 
