@@ -133,10 +133,32 @@ fn values(role: Role) -> Option<releases::Values> {
     }
 }
 
+fn calendar(role: Role) -> Option<Names> {
+    match role {
+        Role::Calendar(names) => Some(names),
+        Role::Values(_) => None,
+    }
+}
+
 /// The source an unpinned `get/economic` takes release values from.
 #[must_use]
 pub fn values_source() -> Option<ProviderId> {
     (holders(&sources(), None, values).first()).map(|(p, _)| *p)
+}
+
+/// The sources that list the calendar, then those that state release values,
+/// each in the order an unpinned `get/economic` tries them.
+#[must_use]
+pub fn by_role() -> [Vec<ProviderId>; 2] {
+    let sources = sources();
+    [
+        (holders(&sources, None, calendar).iter())
+            .map(|(p, _)| *p)
+            .collect(),
+        (holders(&sources, None, values).iter())
+            .map(|(p, _)| *p)
+            .collect(),
+    ]
 }
 
 const PCT: &str = "percent";
@@ -442,16 +464,7 @@ impl Ask {
             return Err(bad(format!("get/economic spans at most {MAX_DAYS} days")));
         }
         let sources = sources();
-        let mut calendars =
-            VecDeque::from(holders_among(
-                &sources,
-                usable,
-                g.provider,
-                |role| match role {
-                    Role::Calendar(names) => Some(names),
-                    Role::Values(_) => None,
-                },
-            ));
+        let mut calendars = VecDeque::from(holders_among(&sources, usable, g.provider, calendar));
         Ok(Self {
             days,
             chosen: releases(word("releases")).map_err(bad)?,

@@ -5271,6 +5271,8 @@ export interface components {
             reads: components["schemas"]["EconomicReads"];
             /** The headline releases `get/economic` answers. */
             releases: string[];
+            /** Each source of the calendar or of its values, in the order an unpinned `get/economic` tries them, the calendar's first. */
+            serves: components["schemas"]["EconomicSource"][];
             /** The vendor spec that says what it offers. */
             source: string;
         };
@@ -5293,6 +5295,17 @@ export interface components {
             live: string[];
             /** The class-less products it answers live on request. */
             realtime: string[];
+        };
+        /** One source of `get/economic`; pinned, it answers with what it holds alone. */
+        EconomicSource: {
+            /** Whether it lists the calendar. */
+            calendar: boolean;
+            /** Whether the provider is linked on this device. */
+            linked: boolean;
+            /** The provider's word, as a read's `provider` takes it. */
+            provider: string;
+            /** Whether it states the headline releases' values. */
+            values: boolean;
         };
         /** The trade the hit implies (`up`, or closes above: long; `down`, or closes below: short): before costs, and after them in `net` where quotes were read. */
         Edge: {

@@ -33,8 +33,8 @@
 //! `economic` is the one read with no class, the calendar
 //! source's rows valued by the values source: whether that source is linked,
 //! the headline releases `get/economic` answers, and its offered
-//! (`Offer::classless`) and read cells; both pages
-//! render it under `## Class-less data`.
+//! (`Offer::classless`) and read cells, which both pages
+//! render under `## Class-less data`; and every source of either (`serves`).
 //!
 //! A third half, `no_adapter`, is each vendor the build audits and has no
 //! adapter for ([`no_adapter`]): what its docs, specs and SDKs offer. Its
@@ -245,6 +245,21 @@ pub struct EconomicCoverage {
     pub as_of: &'static str,
     pub offered_data: EconomicOffered,
     pub reads: EconomicReads,
+    /// Each source of the calendar or of its values, in the order an unpinned `get/economic` tries them, the calendar's first.
+    pub serves: Vec<EconomicSource>,
+}
+
+/// One source of `get/economic`; pinned, it answers with what it holds alone.
+#[derive(Serialize, JsonSchema)]
+pub struct EconomicSource {
+    /// The provider's word, as a read's `provider` takes it.
+    pub provider: &'static str,
+    /// Whether the provider is linked on this device.
+    pub linked: bool,
+    /// Whether it lists the calendar.
+    pub calendar: bool,
+    /// Whether it states the headline releases' values.
+    pub values: bool,
 }
 
 /// What the values source's spec offers: history alone.
@@ -585,7 +600,22 @@ fn economic(linked: &[ProviderId]) -> Option<EconomicCoverage> {
             live: reads(Span::Live),
             realtime: reads(Span::Now),
         },
+        serves: economic_sources(linked),
     })
+}
+
+/// `economic.serves`.
+fn economic_sources(linked: &[ProviderId]) -> Vec<EconomicSource> {
+    let [calendar, values] = economic::by_role();
+    let source = |p: &ProviderId, calendar| EconomicSource {
+        provider: p.wire(),
+        linked: linked.contains(p),
+        calendar,
+        values: !calendar,
+    };
+    (calendar.iter().map(|p| source(p, true)))
+        .chain(values.iter().map(|p| source(p, false)))
+        .collect()
 }
 
 /// `no_adapter`'s two halves, one row per vendor × class in the built rows'

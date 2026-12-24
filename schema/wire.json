@@ -17413,6 +17413,13 @@
             },
             "type": "array"
           },
+          "serves": {
+            "description": "Each source of the calendar or of its values, in the order an unpinned `get/economic` tries them, the calendar's first.",
+            "items": {
+              "$ref": "#/components/schemas/EconomicSource"
+            },
+            "type": "array"
+          },
           "source": {
             "description": "The vendor spec that says what it offers.",
             "type": "string"
@@ -17425,7 +17432,8 @@
           "source",
           "as_of",
           "offered_data",
-          "reads"
+          "reads",
+          "serves"
         ],
         "type": "object"
       },
@@ -17495,6 +17503,34 @@
           "history",
           "live",
           "realtime"
+        ],
+        "type": "object"
+      },
+      "EconomicSource": {
+        "description": "One source of `get/economic`; pinned, it answers with what it holds alone.",
+        "properties": {
+          "calendar": {
+            "description": "Whether it lists the calendar.",
+            "type": "boolean"
+          },
+          "linked": {
+            "description": "Whether the provider is linked on this device.",
+            "type": "boolean"
+          },
+          "provider": {
+            "description": "The provider's word, as a read's `provider` takes it.",
+            "type": "string"
+          },
+          "values": {
+            "description": "Whether it states the headline releases' values.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "provider",
+          "linked",
+          "calendar",
+          "values"
         ],
         "type": "object"
       },

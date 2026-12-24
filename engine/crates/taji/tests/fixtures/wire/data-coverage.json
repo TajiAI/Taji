@@ -8719,6 +8719,26 @@
       "industrial_production",
       "fomc"
     ],
+    "serves": [
+      {
+        "calendar": true,
+        "linked": false,
+        "provider": "fmp",
+        "values": false
+      },
+      {
+        "calendar": true,
+        "linked": true,
+        "provider": "yahoo",
+        "values": false
+      },
+      {
+        "calendar": false,
+        "linked": false,
+        "provider": "fred",
+        "values": true
+      }
+    ],
     "source": "https://fred.stlouisfed.org/docs/api/fred/"
   },
   "execution": [

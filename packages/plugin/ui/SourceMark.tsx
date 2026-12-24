@@ -30,7 +30,7 @@ type Schemas = components["schemas"];
 /** In `by`, what the kernel worked out. */
 export const TAJI = "taji";
 const AUTO = "auto";
-/** The calendar's source holds a role of its own: no ranking orders it (`link/prefer` refuses the product). */
+/** The calendar's sources hold roles of their own: no ranking orders them (`link/prefer` refuses the product). */
 const UNRANKED = "economic";
 
 const AND = new Intl.ListFormat("en", { type: "conjunction" });
@@ -41,11 +41,17 @@ export function sourceWords(by: readonly (string | null | undefined)[]): string 
   return who.length ? AND.format(who) : null;
 }
 
+/** Why a linked provider's `row` answers nothing now, switched off or unseated; null where it answers. */
+function idle(row: Schemas["SourceCoverage"], link: LinkNode | undefined): string | null {
+  if (link?.data?.[row.provider]?.enabled === false) return "Off in Connections";
+  return row.unseated ? said(row.unseated) : null;
+}
+
 /** Why a linked provider's `row` cannot serve `product` now; null where it can. */
 function whyNot(row: Schemas["SourceCoverage"], product: string, link: LinkNode | undefined): string | null {
+  const why = idle(row, link);
+  if (why) return why;
   const held = link?.data?.[row.provider];
-  if (held?.enabled === false) return "Off in Connections";
-  if (row.unseated) return said(row.unseated);
   // The coverage row names the option whether or not it is on.
   const option = row.with_option[product];
   if (option && !held?.options?.some((one) => one.on && option === `with ${one.label} on`)) return `Only ${option}`;
@@ -55,18 +61,22 @@ function whyNot(row: Schemas["SourceCoverage"], product: string, link: LinkNode 
 /** The class a chain's coverage row is of, by its underlying's. */
 const CHAINED: Record<string, string> = { equity: "option", index: "option", future: "future_option" };
 
-type Server = { id: string; linked: boolean; why: string | null };
+type Server = { id: string; linked: boolean; why: string | null; part: string | null };
 
-/** Each provider that serves `product` of a `cls` item (of any, with none), in the coverage's order; `why` a linked one cannot now. */
+/** Each provider that serves `product` of a `cls` item (of any, with none), in the coverage's order; `why` a linked one cannot now, and
+ *  the `part` one that serves less than the whole has. */
 function servers(coverage: Schemas["Coverage"], link: LinkNode | undefined, product: string, cls: string | null): Server[] {
-  const { economic } = coverage;
-  if (product === UNRANKED) return economic ? [{ id: economic.provider, linked: economic.linked, why: null }] : [];
   const off = turnedOff(link);
+  if (product === UNRANKED)
+    return (coverage.economic?.serves ?? []).map(({ provider, linked, calendar }) => {
+      const row = coverage.data.find((one) => one.provider === provider);
+      return { id: provider, linked: off.has(provider) || linked, why: row ? idle(row, link) : null, part: calendar ? null : "Headline values, no calendar" };
+    });
   const of = cls && product === "chains" ? (CHAINED[cls] ?? cls) : cls;
   const rows = coverage.data.filter((row) => (of === null || row.class === of) && [row.reads.history, row.reads.live, row.reads.realtime].some((words) => words.includes(product)));
   return [...Map.groupBy(rows, (row) => row.provider)].map(([id, on]) => {
     const whys = on.map((row) => whyNot(row, product, link));
-    return { id, linked: off.has(id) || on.some((row) => row.linked), why: whys.includes(null) ? null : whys[0]! };
+    return { id, linked: off.has(id) || on.some((row) => row.linked), why: whys.includes(null) ? null : whys[0]!, part: null };
   });
 }
 
@@ -144,7 +154,7 @@ function Sources({ eid, product, item, now, at }: { eid: string; product: string
             Auto
           </Row>
           {linked.map((one) => (
-            <Row key={one.id} value={one.id} eid={`${eid}.pick.${one.id}`} note={one.why} disabled={one.why !== null}>
+            <Row key={one.id} value={one.id} eid={`${eid}.pick.${one.id}`} note={one.why ?? one.part} disabled={one.why !== null}>
               {named(one.id)}
             </Row>
           ))}
@@ -159,10 +169,10 @@ function Sources({ eid, product, item, now, at }: { eid: string; product: string
         <Menu.Group>
           <Menu.GroupLabel className="tb-cap">Not linked</Menu.GroupLabel>
           {unlinked.map((one) => (
-            <Menu.Item key={one.id} className="tb-item" data-eid={`${eid}.link.${one.id}`} aria-label={`Link ${named(one.id)}`} onClick={() => door.open(one.id)}>
+            <Menu.Item key={one.id} className="tb-item" data-eid={`${eid}.link.${one.id}`} aria-label={[`Link ${named(one.id)}`, one.part].filter(Boolean).join(", ")} onClick={() => door.open(one.id)}>
               <span className="tb-check" data-unchecked="" />
               <span>{named(one.id)}</span>
-              <span className="source-note">Link</span>
+              <span className="source-note">{one.part ? `${one.part} · Link` : "Link"}</span>
             </Menu.Item>
           ))}
         </Menu.Group>

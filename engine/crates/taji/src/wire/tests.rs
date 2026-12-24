@@ -17638,6 +17638,21 @@ fn coverage_answers_both_halves_on_a_keyless_launch() {
             .all(|row| row["linked"] == false),
         "{body}"
     );
+    let source = |provider: &str, calendar: bool| {
+        json!({
+            "provider": provider, "linked": false, "calendar": calendar, "values": !calendar,
+        })
+    };
+    assert_eq!(
+        body["economic"]["serves"],
+        json!([
+            source("fmp", true),
+            source("yahoo", true),
+            source("fred", false)
+        ]),
+        "each source of the calendar or its values, as an unpinned read tries them: {}",
+        body["economic"]
+    );
 
     let row = |rows: &[Value], key: &str, who: &str, class: &str| {
         rows.iter()

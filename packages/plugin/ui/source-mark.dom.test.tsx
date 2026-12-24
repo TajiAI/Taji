@@ -25,7 +25,18 @@ const COVERAGE = {
     row("exchange", { class: "future_option" }),
     row("other", { reads: { history: ["news"], live: [], realtime: [], more: [] } }),
   ],
-  economic: { provider: "one", linked: true },
+  economic: {
+    provider: "values",
+    linked: true,
+    serves: [
+      { provider: "one", linked: true, calendar: true, values: false },
+      { provider: "bare", linked: true, calendar: true, values: false },
+      { provider: "shut", linked: false, calendar: true, values: false },
+      { provider: "far", linked: false, calendar: true, values: false },
+      { provider: "values", linked: true, calendar: false, values: true },
+      { provider: "worth", linked: false, calendar: false, values: true },
+    ],
+  },
   execution: [],
   no_adapter: {},
   unclassed: [],
@@ -110,6 +121,31 @@ test("a future's chain lists who serves options on futures", async () => {
   await press($("x")!);
   await until(() => $("x.pick.exchange") !== null);
   expect(rows().map((one) => one.getAttribute("data-eid"))).toEqual(["x.auto", "x.pick.exchange"]);
+});
+
+test("the calendar lists each provider of its dates or its values in the kernel's order, one with values alone saying so, and a pick pins the pane", async () => {
+  setProviders(["one", "bare", "shut", "far", "values", "worth"].map((id) => ({ id, name: `${id[0]!.toUpperCase()}${id.slice(1)} Data` })));
+  await mountIn(
+    <QueryClientProvider client={queryClient}>
+      <PaneSource value={{ ...pane(null), product: "economic" }}>
+        <SourceMark eid="x" product="economic" by={["one"]} />
+      </PaneSource>
+    </QueryClientProvider>,
+  );
+  await press($("x")!);
+  await until(() => $("x.pick.values") !== null);
+  expect(rows().map((one) => `${one.textContent}${one.hasAttribute("data-disabled") ? " (off)" : ""}`)).toEqual([
+    "AutoOne Data",
+    "One Data",
+    "Bare DataBare is not running (off)",
+    "Shut DataOff in Connections (off)",
+    "Values DataHeadline values, no calendar",
+    "Far DataLink",
+    "Worth DataHeadline values, no calendar · Link",
+  ]);
+  await press($("x.pick.values")!);
+  await until(() => posts.length > 0);
+  expect(posts).toEqual([{ path: "desk/d/chart/4/set_provider", body: { pane_id: 4, provider: "values" } }]);
 });
 
 test("Link opens the provider's own form, or Connections where it has none", async () => {
