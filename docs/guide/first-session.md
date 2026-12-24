@@ -224,7 +224,7 @@ Press `⌘K` and type:
 
 > Buy 1 share of SPY on `taji_sim` at market, then tell me its state and, once it fills, the price and why.
 
-Your agent stages and places the order on the same account the ticket uses, and the window shows its work as it goes.
+Your agent places the order on the same account, stating every term itself, so your ticket stays as it was. The window shows its work as it goes.
 
 - The order is not held for your approval, because **Agent approvals** is off on `taji_sim` ([Trade](trading.md)).
 - The same prompt works from your own agent app once it is connected ([Connect your agent](agent.md)).

@@ -31,7 +31,7 @@ Every group but Advanced reads bars and quotes, which the Plugins recipe serves 
 | Recipe | What it does | What it teaches |
 | --- | --- | --- |
 | [Have your agent write an indicator](agent-writes-an-indicator.md) | Your agent writes, checks, binds and reads back an indicator from one prompt | The `call` and `read` tools and the routes each makes, in order |
-| [Have your agent place a `taji_sim` order](agent-sim-order.md) | Your agent stages and places a simulated order, which waits for your approval | Agent approvals: the stage, place and approval reads that park an order until you approve it |
+| [Have your agent place a `taji_sim` order](agent-sim-order.md) | Your agent places a simulated order, which waits for your approval | Agent approvals: an order that states every term, and the approval that parks it until you approve it |
 | [Ask whether a signal is real](is-this-real.md) | Your agent runs a playbook that replays a signal on past bars and returns the kernel's card | A playbook run, the card's counts and verdict, and the floor under which no rate is claimed |
 
 ## The wire

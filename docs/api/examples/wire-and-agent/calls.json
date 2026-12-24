@@ -9,24 +9,19 @@
     "route": "/get/bars?symbols=equity:SPY&timeframe=D&limit=1"
   },
   {
-    "name": "stage",
-    "method": "POST",
-    "route": "/verb/trading/taji_sim/draft/stage",
-    "body": {
-      "symbol": "equity:SPY",
-      "side": "buy",
-      "qty": 10,
-      "order_type": "limit",
-      "price": 140,
-      "spot": "{bars.[-1].close}"
-    }
-  },
-  {
     "name": "place",
     "method": "POST",
     "route": "/verb/trading/taji_sim/draft/place",
     "body": {
-      "rev": "{stage.rev}"
+      "draft": {
+        "symbol": "equity:SPY",
+        "side": "buy",
+        "qty": 10,
+        "order_type": "limit",
+        "price": 140,
+        "spot": "{bars.[-1].close}"
+      },
+      "intent_id": "01a241ad-34c0-7000-8000-000000000001"
     }
   },
   {

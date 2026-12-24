@@ -1,6 +1,6 @@
 # Have your agent place a `taji_sim` order
 
-You ask your agent to buy a share on `taji_sim`. It stages the order and places it, the kernel parks the place until you approve it in the window, and the agent reads back that nothing is placed yet.
+You ask your agent to buy a share on `taji_sim`. It places the order, stating every term; the kernel parks it until you approve it in the window; and the agent reads back that nothing is placed yet.
 
 You need your agent [connected to Taji over MCP](../guide/agent.md). The quickstart's [first order](../guide/first-session.md#3-place-a-simulated-order) shows the same order from the ticket.
 
@@ -10,14 +10,13 @@ You need your agent [connected to Taji over MCP](../guide/agent.md). The quickst
 [
   {"name": "approvals_on", "method": "POST", "route": "/verb/link/accounts/taji_sim/approvals", "body": {"on": true}},
   {"name": "bars", "method": "GET", "route": "/get/bars?symbols=equity:SPY&timeframe=D&limit=1"},
-  {"name": "stage", "method": "POST", "route": "/verb/trading/taji_sim/draft/stage", "body": {"symbol": "equity:SPY", "side": "buy", "qty": 1, "order_type": "market", "price": "{bars.[-1].close}", "spot": "{bars.[-1].close}"}},
-  {"name": "place", "method": "POST", "route": "/verb/trading/taji_sim/draft/place", "body": {"rev": "{stage.rev}"}, "shot": true},
+  {"name": "place", "method": "POST", "route": "/verb/trading/taji_sim/draft/place", "body": {"draft": {"symbol": "equity:SPY", "side": "buy", "qty": 1, "order_type": "market", "price": "{bars.[-1].close}", "spot": "{bars.[-1].close}"}, "intent_id": "01a241ad-34c0-7000-8000-000000000001"}, "shot": true},
   {"name": "approval", "method": "GET", "route": "/read/approvals/{place.approval}"},
   {"name": "order", "method": "GET", "route": "/read/trading/taji_sim/orders?limit=1"}
 ]
 ```
 
-![Chart 1 of SPY with the agent's 1-share market buy staged on the price scale, the order ticket on the right, and the approval card over the chart: Your agent, Place order, what is at stake, Decline and Place order](examples/agent-sim-order/shot.png)
+![Chart 1 of SPY, no ticket open, and the approval card over it: Your agent, Place order, what is at stake, Decline and Place order; the order's faded line reads Awaiting approval behind the card](examples/agent-sim-order/shot.png)
 
 You type:
 
@@ -25,11 +24,10 @@ You type:
 
 Each tool call is one request to the [wire](../reference/wire.md#the-mcp-tools). The bridge adds the leading `/`, URL-encodes a `query` and sends every request with the agent token. The first request, `approvals_on`, is `POST /verb/link/accounts/taji_sim/approvals` with `{on: true}`: it answers the account's row, whose `approvals` reads `true`.
 
-1. **`read {route: "get/bars", query: {symbols: "equity:SPY", timeframe: "D", limit: 1}}`** is `GET /get/bars?symbols=equity:SPY&timeframe=D&limit=1`, the price the agent stages against.
-2. **`stage {route: "verb/trading/taji_sim/draft/stage", body: {symbol: "equity:SPY", side: "buy", qty: 1, order_type: "market", price: 142.62, spot: 142.62}}`** is `POST /verb/trading/taji_sim/draft/stage`. `stage` sends a trading route no venue hears, so nothing waits for you. The answer's `rev` is the draft's version, which placing it needs.
-3. **`order {route: "verb/trading/taji_sim/draft/place", body: {rev: "<the stage's rev>"}}`** is `POST /verb/trading/taji_sim/draft/place`. `order` sends a trading route a venue hears. With Agent approvals on, the kernel does not send it: it parks it and answers 202.
-4. **`read {route: "read/approvals/<id>"}`** is `GET /read/approvals/{place.approval}`, the approval the place answered with.
-5. **`read {route: "read/trading/taji_sim/orders", query: {limit: 1}}`** is `GET /read/trading/taji_sim/orders?limit=1`, the account's newest order.
+1. **`read {route: "get/bars", query: {symbols: "equity:SPY", timeframe: "D", limit: 1}}`** is `GET /get/bars?symbols=equity:SPY&timeframe=D&limit=1`, SPY's last daily close, the order's `spot`.
+2. **`order {route: "verb/trading/taji_sim/draft/place", body: {draft: {symbol: "equity:SPY", side: "buy", qty: 1, order_type: "market", price: 142.62, spot: 142.62}}}`** is `POST /verb/trading/taji_sim/draft/place`. `draft` is the whole order, and your ticket is neither read nor changed. A term left for Taji to choose is refused by name: leave out `qty`, and the answer is 400 `draft states one size: qty, sizes, risk_budget or notional`. The bridge adds the `intent_id`, under which a retry is the same order and never a second one. With Agent approvals on, the kernel does not send the order: it parks it and answers 202.
+3. **`read {route: "read/approvals/<id>"}`** is `GET /read/approvals/{place.approval}`, the approval the place answered with.
+4. **`read {route: "read/trading/taji_sim/orders", query: {limit: 1}}`** is `GET /read/trading/taji_sim/orders?limit=1`, the account's newest order.
 
 The wire answers the bars read in Arrow IPC; the bridge hands your agent these rows:
 
@@ -53,15 +51,6 @@ The wire answers the bars read in Arrow IPC; the bridge hands your agent these r
 ]
 ```
 
-The answer to the stage:
-
-```json file="examples/agent-sim-order/stage.json"
-{
-  "node": "trading/taji_sim/draft",
-  "rev": "01a241ad-34c0-7053-986f-9c8e00000001"
-}
-```
-
 The answer to the place, 202:
 
 ```json file="examples/agent-sim-order/place.json"
@@ -73,7 +62,7 @@ The answer to the place, 202:
 }
 ```
 
-- `approval` is the parked place's id, and `summary` is the order in the ticket's words.
+- `approval` is the parked order's id, and `summary` is the order in the ticket's words.
 - `expires_at` is the Unix second an hour after it parked, or the end of the order's session where that is sooner. A card unanswered by then expires and sends nothing, and so does a restart.
 - `window` is `false` because no page held the live feed open when this was captured. With Taji's window open it is `true`, and a card appears at the canvas's top centre: the agent, **Place order** and one sentence of what is at stake, the account, the minutes left, **Decline** and **Place order**.
 
@@ -84,7 +73,15 @@ The answer to the approval read:
   "id": "01a241ad-34c0-7b9e-8ddf-2d0500000001",
   "route": "trading/taji_sim/draft/place",
   "body": {
-    "rev": "01a241ad-34c0-7053-986f-9c8e00000001"
+    "draft": {
+      "order_type": "market",
+      "price": 142.62,
+      "qty": 1,
+      "side": "buy",
+      "spot": 142.62,
+      "symbol": "equity:SPY"
+    },
+    "intent_id": "01a241ad-34c0-7000-8000-000000000001"
   },
   "account": "taji_sim",
   "act": "SPY · BUY · MARKET · 1 shares · DAY",
@@ -192,9 +189,9 @@ The answer to the approval read:
 }
 ```
 
-- `state` is `pending`: the place has not been sent. `route` and `body` are the held request, the draft's `rev` among them.
+- `state` is `pending`: the order has not been sent. `route` and `body` are the held request, and `stakes` is what the card says of the order built from it, which is the order approving sends.
 - `why` is the gate's sentence for the account. `by` and `result` are `null` until someone answers it.
-- `agent` names the chat whose bridge parked it, as `{session, agent, name}`, and is `null` here because the capture sends the requests from a script with your token, not from a chat. The gate parks every token but the by-hand one, so your agent's place parks the same way.
+- `agent` names the chat whose bridge parked it, as `{session, agent, name}`, and `client` what an agent outside Taji calls itself. Both are `null` here because the capture sends the requests from a script with your token. The gate parks every token but the by-hand one, so your agent's place parks the same way.
 
 The answer to the orders read:
 
@@ -207,18 +204,18 @@ The answer to the orders read:
 
 *Captured 2026-12-04 on a headless kernel reading a made-up daily series for SPY.*
 
-- `rows` is empty: a parked place has placed nothing, so your agent can tell you the order is waiting for you and no more.
-- You decide in the window. The card's **Place order** sends the held place as your agent's, its own checks run then, and the approval turns `done` with the place's answer as its `result`. **Decline** turns it `declined` and sends nothing.
+- `rows` is empty: a parked order is not placed, so your agent can tell you it is waiting for you and no more.
+- You decide in the window. The card's **Place order** sends that order as your agent's, and the approval turns `done` with the answer as its `result`: the order's id, or why it was [refused as it was sent](../architecture/orders.md#when-does-an-order-wait-for-your-approval). **Decline** turns it `declined` and sends nothing.
 - Approving is by hand, in Taji's own window: no agent token and no script can do it, which is why the capture stops here.
 - After you approve, your agent reads the same orders route again and finds the row, as the quickstart's [order read](../guide/first-session.md#3-place-a-simulated-order) shows it: `state` `Acked` and `line_state` `WORKING`, then **Filled** when it fills. The fill is simulated.
 
 ## Change it
 
-Ask for a limit order, and your agent stages one at 140; the place parks the same way:
+Ask for a limit order, and your agent states its type and price; it parks the same way:
 
 ```diff
--  {"name": "stage", "method": "POST", "route": "/verb/trading/taji_sim/draft/stage", "body": {"symbol": "equity:SPY", "side": "buy", "qty": 1, "order_type": "market", "price": "{bars.[-1].close}", "spot": "{bars.[-1].close}"}},
-+  {"name": "stage", "method": "POST", "route": "/verb/trading/taji_sim/draft/stage", "body": {"symbol": "equity:SPY", "side": "buy", "qty": 1, "order_type": "limit", "price": 140, "spot": "{bars.[-1].close}"}},
+-  {"name": "place", "method": "POST", "route": "/verb/trading/taji_sim/draft/place", "body": {"draft": {"symbol": "equity:SPY", "side": "buy", "qty": 1, "order_type": "market", "price": "{bars.[-1].close}", "spot": "{bars.[-1].close}"}, "intent_id": "01a241ad-34c0-7000-8000-000000000001"}, "shot": true},
++  {"name": "place", "method": "POST", "route": "/verb/trading/taji_sim/draft/place", "body": {"draft": {"symbol": "equity:SPY", "side": "buy", "qty": 1, "order_type": "limit", "price": 140, "spot": "{bars.[-1].close}"}, "intent_id": "01a241ad-34c0-7000-8000-000000000001"}, "shot": true},
 ```
 
 Ask your agent to withdraw the order. It declines its own approval, which sends nothing and turns the approval `declined`:

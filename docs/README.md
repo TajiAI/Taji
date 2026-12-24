@@ -88,7 +88,7 @@ Recipes: each one a short task, its full source, the picture it draws and its re
 ### Your agent
 
 - [Have your agent write an indicator](cookbook/agent-writes-an-indicator.md): one prompt, then the write, check, bind and read your agent makes over MCP, each with the kernel's answer.
-- [Have your agent place a `taji_sim` order](cookbook/agent-sim-order.md): stage and place an order over MCP, the approval that parks it until you approve in the window, and the orders read that shows nothing placed yet.
+- [Have your agent place a `taji_sim` order](cookbook/agent-sim-order.md): place an order over MCP by its own terms, the approval that parks it until you approve in the window, and the orders read that shows nothing placed yet.
 - [Ask whether a signal is real](cookbook/is-this-real.md): your agent runs the `is-this-real` playbook, and the kernel's card says whether a signal's events were followed by an edge, with its counts, floor and verdict.
 
 ### The wire

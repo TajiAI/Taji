@@ -16,7 +16,7 @@ Taji's stance that your agent is a first-class user: every piece of data and eve
 
 ## Approval
 
-A call that can send an order, parked while the account's approvals are on; it is sent only when you click Approve in the window. On by default for a live account. [When does an order wait for your approval?](../architecture/orders.md#when-does-an-order-wait-for-your-approval)
+A call that can send an order, parked while the account's approvals are on; it is sent, as its card shows it, only when you approve it in the window. On by default for a live account. [When does an order wait for your approval?](../architecture/orders.md#when-does-an-order-wait-for-your-approval)
 
 ## Basis
 

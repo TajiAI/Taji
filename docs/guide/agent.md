@@ -1,6 +1,6 @@
 # Connect your agent
 
-Your AI app reads Taji's charts and data, and stages orders that wait for your approval. You need Taji [installed](app.md) and Claude Code signed in; [Other setups](#other-setups) covers other apps and a source checkout.
+Your AI app reads Taji's charts and data, and places orders, which on a live account wait for your approval. You need Taji [installed](app.md) and Claude Code signed in; [Other setups](#other-setups) covers other apps and a source checkout.
 
 ## 1. Add Taji to Claude Code
 
@@ -61,14 +61,14 @@ Each chat starts in an empty directory, without your settings, MCP servers or pl
 
 ## Bound your agent
 
-- **It can** read data and the desk, drive the window (desks, layouts, panes, charts, indicators, alerts, watchlists, notes and most settings), and stage, place and cancel orders. Removing a drawing an alert rides disarms that alert.
+- **It can** read data and the desk, drive the window (desks, layouts, panes, charts, indicators, alerts, watchlists, notes and most settings), place and cancel orders, and stage one in your ticket when you ask. Removing a drawing an alert rides disarms that alert.
 - **It waits for you** to approve an order while its account's Agent approvals is on, as a live account's is until you turn it off ([Trade](trading.md)). A cancel or disarm that strips an exit over held shares waits too.
 - **These always wait**, whatever the account:
   - linking, unlinking, renaming or preferring an account or provider, and the vault's timer and lock (`link/…`);
   - connecting or disconnecting an agent app (`agent/{detect,connect,disconnect}`) and an account's `approve`;
   - a `ui/settings/set` of `taji.trading`, `taji.plugins.registry`, `taji.keys`, `taji.open_at_login`, `taji.agent.wakes`, `update_url` or `report_url`;
   - an alert that starts your agent.
-- **It cannot** seal, unlock or erase the vault, start a conversation, search your chats, set the data budget, install or remove a plugin, or switch an account's approvals.
+- **It cannot** seal, unlock or erase the vault, start a conversation, search your chats, set the data budget, install or remove a plugin, switch an account's approvals, or replace, clear or send an order you staged in your ticket.
 - **It never sees a key you hold.** You type keys into the link sheet, and no read returns one ([0005](../decisions/0005-no-key-reaches-a-client.md)).
 
 Given a shell, your agent runs as you and can read `wire-token`, which reaches the vault and plugin installs ([Security](../architecture/security.md)). Only your hand in Taji's window approves its acts or turns approvals off.
@@ -237,7 +237,7 @@ Message the agent from a chat app, or open the whole window on your phone: [Reac
 
 ## Watch a session reach the wire
 
-Each tool call is one request to Taji's local API, the wire, so anything your agent does you can send yourself. This session reads a chart, adds an RSI, stages a `taji_sim` order and reads the voice providers. `{desk}` stands for the desk's id.
+Each tool call is one request to Taji's local API, the wire, so anything your agent does you can send yourself. This session reads a chart, adds an RSI, puts a `taji_sim` order in your ticket, as you asked, and reads the voice providers. `{desk}` stands for the desk's id.
 
 ```json file="examples/agent/calls.json" title="calls.json"
 [
@@ -254,8 +254,8 @@ Each tool call is one request to Taji's local API, the wire, so anything your ag
 1. **`read {route: "read/desk/<id>/chart/1/view"}`** is `GET /read/desk/{desk}/chart/1/view`: the chart's symbol, timeframe, style and settings.
 2. **`describe {route: "verb/desk/<id>/chart/add_indicator"}`** answers from the bridge's copy of `GET /read/routes`: the route's summary, scopes, body and refusals. `calls.json` does not make it.
 3. **`call {route: "verb/desk/<id>/chart/add_indicator", body: {pane_id: 1, definition: "rsi", params: {}}}`** adds the indicator with its defaults, the `RSI 14` in the picture.
-4. **`read {route: "get/quotes", query: {symbols: "equity:SPY"}}`** is the price the agent stages against.
-5. **`stage {route: "verb/trading/taji_sim/draft/stage", body: {…}}`** stages a draft no venue hears. Its `rev` is the version that placing it needs.
+4. **`read {route: "get/quotes", query: {symbols: "equity:SPY"}}`** is the last price, the order's `spot`.
+5. **`stage {route: "verb/trading/taji_sim/draft/stage", body: {…}}`** fills the ticket, which no venue hears: you change it and send it.
 
 <details>
 <summary>The kernel's answers</summary>
@@ -481,7 +481,7 @@ Each tool call is one request to Taji's local API, the wire, so anything your ag
 
 *Captured 2026-12-04 on a headless kernel reading a made-up daily series and quote for SPY.*
 
-To send the draft, the agent calls `order` with the stage's `rev`. While the account's Agent approvals is on, Taji parks it and waits for you in the window ([Bound your agent](#bound-your-agent)).
+Ask it to place an order instead, and it calls `order` with every term in the call, your ticket untouched: [Have your agent place a `taji_sim` order](../cookbook/agent-sim-order.md).
 
 ## Other setups
 

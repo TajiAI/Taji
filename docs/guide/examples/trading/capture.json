@@ -1,16 +1,16 @@
 {
   "date": "2026-12-04",
-  "commit": "1cf3b7aaa398d9608593df38ff2ecbc07a21d26f",
-  "ran": "Darwin 27.2.0 arm64",
+  "commit": "a0a3aceba6920b56920436b1d9f52c77006a74ca",
+  "ran": "Darwin 27.3.0 arm64",
   "sources": {
-    "calls.json": "6c419610d6e9ba38b3c414e8b4ac9c17f516c407be8c0d783a659cddd7aa2cc6"
+    "calls.json": "13148c04746050b53d16f61d7aa05f7a84077a9c04eb26aa616a1b56ef2ac7f5"
   },
   "outputs": {
     "accounts.json": "79ae7a52c07e6ef9064242c4e936a34aadedc71040a798b60c8b80755bb3b98a",
     "approvals_on.json": "1e635a2dd505300398521ebb719bff47fcc8af1a6dcbe27d1377eecbc4fcb116",
     "bars.json": "d8770bdb46cc237cb2bb8e75c86b2c9afefc679829a65609ec48d58c574afb9d",
     "place.json": "c1fa4bbf7c445927ee3cf6b64e3debf9d615dc5dc8d362e94462656001df7bc9",
-    "shot.png": "b750c081e519011e3d89f1117c7bb9f2075aa4c14408981ce8a9c84aba898c4f",
+    "shot.png": "fba385f722ea3e9574bee6b6f0a13ff3692beee879c04043902d635a016cc45c",
     "stage.json": "517fa58c946c1a9a2742b5df849c1b33c715d224c9a94fd6a9b3e9ae0545eb73"
   }
 }
