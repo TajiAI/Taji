@@ -29026,6 +29026,11 @@ async fn a_draft_that_leaves_a_choice_is_refused_by_name() {
             own(json!({ "qty": null, "risk_budget": "0.10", "stop": "12.00" })),
             "the draft sizes nothing to send",
         ),
+        (
+            "part of a combo",
+            spread(json!({ "qty": "1.5" })),
+            "qty is whole contracts or combos",
+        ),
     ];
     for on in [true, false] {
         let (_dir, _model, addr, _events) = approvals_wire(on).await;

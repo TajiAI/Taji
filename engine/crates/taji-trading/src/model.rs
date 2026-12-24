@@ -1541,10 +1541,18 @@ pub fn stop_distance(draft: &Draft) -> Option<Decimal> {
 /// sized by shares.
 ///
 /// # Errors
-/// [`Refusal::Shape`] for a size past [`intent::MAX_SIZE`]: a budget over a
-/// stop distance, or dollars over a price, near zero derives one, past
-/// Decimal's range at worst.
+/// [`Refusal::Shape`] for part of a contract or a combo, and for a size past
+/// [`intent::MAX_SIZE`]: a budget over a stop distance, or dollars over a
+/// price, near zero derives one, past Decimal's range at worst.
 pub fn size_draft(draft: &Draft, per_point: Option<Decimal>) -> Result<Size, Refusal> {
+    let whole = !draft.legs.is_empty()
+        || matches!(
+            draft.symbol.class(),
+            Some(InstrumentClass::Option | InstrumentClass::Future | InstrumentClass::FutureOption)
+        );
+    if whole && !draft.qty.fract().is_zero() {
+        return Err(Refusal::Shape("qty is whole contracts or combos"));
+    }
     if !draft.legs.is_empty() {
         return Ok(Size {
             qty: if draft.qty.is_zero() {
@@ -26969,6 +26977,33 @@ mod tests {
                 "a spread is a limit of one combo",
                 spread(&|_| ()),
                 Ok(Decimal::ONE),
+            ),
+            (
+                "part of a share",
+                amd(Exec::Lmt, &|draft| draft.qty = d(15, 1)),
+                Ok(d(15, 1)),
+            ),
+            (
+                "part of a combo",
+                spread(&|draft| draft.qty = d(15, 1)),
+                Err("qty is whole contracts or combos"),
+            ),
+            (
+                "part of an option contract",
+                on(
+                    "option:SPY261016C00500000",
+                    d(200, 2),
+                    Exec::Lmt,
+                    &|draft| draft.qty = d(15, 1),
+                ),
+                Err("qty is whole contracts or combos"),
+            ),
+            (
+                "part of a future",
+                on("future:XYZZ26", d(200, 0), Exec::Lmt, &|draft| {
+                    draft.qty = d(15, 1)
+                }),
+                Err("qty is whole contracts or combos"),
             ),
             (
                 "a price at zero",

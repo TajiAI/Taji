@@ -4553,7 +4553,7 @@ export interface components {
             pairs?: (components["schemas"]["PairPoints"][] | null);
             /** The entry price, on the instrument's tick; `null` is 400 `price is a price`. An `edit` of it carries every pair by the entry's delta. */
             price: (string | number | null);
-            /** Shares, contracts, or a spread's combos (default 1); above zero. */
+            /** Shares, contracts, or a spread's combos (default 1), contracts and combos whole; above zero. */
             qty: (string | number | null);
             /** The agent's, as `stage`'s; absent keeps it. An edit of a draft the user staged keeps none. */
             rationale: (string | null);
@@ -4643,7 +4643,7 @@ export interface components {
             pairs?: (components["schemas"]["PairPoints"][] | null);
             /** The entry price, on the instrument's tick; `null` is 400 `price is a price`. An `edit` of it carries every pair by the entry's delta. */
             price: (string | number | null);
-            /** Shares, contracts, or a spread's combos (default 1); above zero. */
+            /** Shares, contracts, or a spread's combos (default 1), contracts and combos whole; above zero. */
             qty: (string | number | null);
             /** The agent's reason for staging this, plain text up to 500 characters, which the ticket serves as its `actor`'s. */
             rationale: (string | null);
