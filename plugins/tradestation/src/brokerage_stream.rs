@@ -1027,9 +1027,13 @@ mod tests {
         )
     }
 
-    /// The `changes=true` decision, enforced at the URL rather than documented.
+    /// The `changes=true` decision and the vendor's "1 to 25 Account IDs", enforced
+    /// at the URL rather than documented. Every caller in this repo passes one
+    /// account, so the cap is a margin guard -- what it buys is a named error
+    /// instead of a bare vendor 400, and a place where 25 is written down as NOT
+    /// the market-data caps.
     #[test]
-    fn a_stream_url_is_v3_on_the_clients_own_env_and_cannot_reach_the_partial_position_stream() {
+    fn a_stream_url_is_v3_on_the_clients_own_env_for_one_to_25_accounts_and_no_partial_stream() {
         let c = client(crate::http::Env::Sim);
         for (url, exact) in [
             (
@@ -1070,16 +1074,7 @@ mod tests {
             positions_stream_url(&c, &["00002", "bad?x"]).is_err(),
             "every entry is validated, not just the first"
         );
-    }
 
-    /// The vendor's "1 to 25 Account IDs" on both stream paths, enforced at both
-    /// ends. 25 builds; 26 refuses naming the count and the cap. Every caller in
-    /// this repo passes one account, so this is a margin guard -- what it buys
-    /// is a named error instead of a bare vendor 400, and a place where 25 is
-    /// written down as NOT the market-data caps.
-    #[test]
-    fn an_account_list_over_twenty_five_refuses_on_both_streams() {
-        let c = client(crate::http::Env::Sim);
         let ids: Vec<String> = (0..=MAX_STREAM_ACCOUNTS)
             .map(|i| format!("ACCT{i}"))
             .collect();

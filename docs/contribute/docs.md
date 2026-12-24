@@ -121,8 +121,7 @@ All in `engine/crates/taji-docs/tests/docs.rs`; `cargo test -p taji-docs` runs t
 | Test | Fails when |
 |---|---|
 | `paths_resolve` | a relative link or a code-span path does not exist |
-| `every_page_is_indexed` | a page under `docs/` is not linked from the index, or a file there is neither Markdown nor part of an example |
-| `llms_txt_indexes_the_docs` | the root `llms.txt` misses a page the index links |
+| `every_page_is_indexed` | a page under `docs/` is not linked from the index, a file there is neither Markdown nor part of an example, or the root `llms.txt` misses a page the index links |
 | `examples_are_captured` | an example has no `capture.json`, holds a file that is neither a source nor a named output, a hash does not match (an output edited by hand, a source changed and not recaptured), a `file=` fence differs from its file, a page shows an image that is not an example's `shot.png`, a `Captured <date>` or `*Captured` caption is not the date of an example the page links, or no page uses an example |
 | `pages_follow_their_template` | a page listed in its `TEMPLATED` table breaks its type's checks above (numbered steps, the closing heading, a Mermaid fence, a "Where " heading, a source of truth, `file=` on every fence but `sh`, `diff` and `mermaid`, a recipe's first other fence from its own example) |
 | `decisions` | an ADR breaks its template or is not indexed |
