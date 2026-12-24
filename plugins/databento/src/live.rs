@@ -997,7 +997,7 @@ mod tests {
     /// A DBN frame through the live path's decode: encoded with the
     /// vendor's own encoder, decoded with its own decoder, no network.
     #[test]
-    fn an_ohlcv_1m_frame_decodes_to_a_closed_bar() {
+    fn an_ohlcv_1m_frame_decodes_to_a_closed_bar_and_a_trade_to_no_event() {
         let mut msg = OhlcvMsg::default_for_schema(Schema::Ohlcv1M);
         msg.hd = RecordHeader::new::<OhlcvMsg>(rtype::OHLCV_1M, 1, 42, 1_704_205_860_000_000_000);
         msg.open = 100_000_000_000;
@@ -1033,10 +1033,7 @@ mod tests {
                 ..OHLCV::default()
             }
         );
-    }
 
-    #[test]
-    fn a_record_that_is_not_a_bar_is_no_event() {
         let msg = databento::dbn::TradeMsg::default();
         let mut frame = Vec::new();
         databento::dbn::encode::dbn::RecordEncoder::new(&mut frame)
@@ -1066,9 +1063,10 @@ mod tests {
     }
 
     /// ESZ6 GLBX.MDP3 rows, their figures made up, as live frames: each reads as
-    /// its record does.
+    /// its record does, and a status frame as its fields, the three states as
+    /// their characters.
     #[test]
-    fn each_record_schema_decodes_as_its_record_reads() {
+    fn each_record_and_status_frame_decodes_as_its_record_reads() {
         let trade = databento::dbn::TradeMsg {
             hd: RecordHeader::new::<databento::dbn::TradeMsg>(
                 rtype::MBP_0,
@@ -1135,31 +1133,7 @@ mod tests {
             (consolidated.levels[0].bid_pb, consolidated.levels[0].bid_ct),
             (Some(24), None)
         );
-    }
 
-    #[test]
-    fn records_stream_the_four_record_schemas_alone() {
-        let stream = DatabentoStream::new(crate::tests::login(
-            "test-databento-key-zero-0000000000",
-            LOOPBACK,
-        ));
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .expect("runtime");
-        for schema in ["ohlcv-1m", "definition", "tbbo"] {
-            let refused =
-                runtime.block_on(stream.subscribe_records("GLBX.MDP3", schema, "ESZ6", None));
-            assert!(
-                matches!(refused, Err(BrokerageError::Provider(_))),
-                "{schema}"
-            );
-        }
-    }
-
-    /// A status frame through the vendor's own encoder and decoder reads as
-    /// its fields, the three states as their characters.
-    #[test]
-    fn a_status_frame_decodes_to_its_fields() {
         let msg = StatusMsg {
             hd: RecordHeader::new::<StatusMsg>(rtype::STATUS, 2, 38, 1_790_056_800_000_000_000),
             ts_recv: 1_790_056_800_000_100_000,
@@ -1188,6 +1162,31 @@ mod tests {
                 is_quoting: "Y".into(),
                 is_short_sell_restricted: "~".into(),
             }
+        );
+    }
+
+    #[test]
+    fn a_schema_or_a_timeframe_no_session_streams_is_refused() {
+        let stream = DatabentoStream::new(crate::tests::login(
+            "test-databento-key-zero-0000000000",
+            LOOPBACK,
+        ));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        for schema in ["ohlcv-1m", "definition", "tbbo"] {
+            let refused =
+                runtime.block_on(stream.subscribe_records("GLBX.MDP3", schema, "ESZ6", None));
+            assert!(
+                matches!(refused, Err(BrokerageError::Provider(_))),
+                "{schema}"
+            );
+        }
+        let refused =
+            runtime.block_on(stream.subscribe_bars(&it("equity:AAPL"), Timeframe::Daily, None));
+        assert!(
+            matches!(refused, Err(BrokerageError::Provider(_))),
+            "{refused:?}"
         );
     }
 
@@ -1291,23 +1290,6 @@ mod tests {
         assert!(replay_start(now - 60, now).is_ok());
         assert!(replay_start(now - REPLAY_SECS - 1, now).is_err());
         assert!(replay_start(now + 1, now).is_err());
-    }
-
-    #[test]
-    fn only_one_minute_streams() {
-        let stream = DatabentoStream::new(crate::tests::login(
-            "test-databento-key-zero-0000000000",
-            LOOPBACK,
-        ));
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .expect("runtime");
-        let refused =
-            runtime.block_on(stream.subscribe_bars(&it("equity:AAPL"), Timeframe::Daily, None));
-        assert!(
-            matches!(refused, Err(BrokerageError::Provider(_))),
-            "{refused:?}"
-        );
     }
 
     /// The vendor's client refuses any key not 32 characters long.
