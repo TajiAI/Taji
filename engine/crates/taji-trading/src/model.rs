@@ -2609,8 +2609,9 @@ pub struct Plan {
     /// What the plan's risk is measured against: the position's blended fill
     /// price, or the staged entry's limit.
     pub basis: Decimal,
-    /// Recompiled on every edit, because the confirm states its crash numbers
-    /// BEFORE the click and Taji holds the same value's legs after.
+    /// Recompiled on every edit but an armed leg's new price, because the confirm
+    /// states its crash numbers BEFORE the click and Taji holds the same value's
+    /// legs after.
     pub split: ResidencySplit,
     /// `false` until the confirm. Writing a plan is free; arming is the money.
     pub armed: bool,
@@ -2837,7 +2838,13 @@ impl Plan {
         if let Some(words) = refused {
             return Err(words);
         }
-        Ok(self.edit(cap, |plan| plan.reprice(tranche, leg, to)))
+        let split = self.split.clone();
+        let moved = self.edit(cap, |plan| plan.reprice(tranche, leg, to));
+        // Armed, the split is who holds each leg, and a price changes no holder.
+        if self.armed {
+            self.split = split;
+        }
+        Ok(moved)
     }
 
     /// Remove one pair and re-split its shares evenly over the pairs left, the
@@ -3191,13 +3198,14 @@ impl SavedDraft {
     }
 }
 
-/// A written plan as a FILE: its inputs and nothing else.
+/// A written plan as a FILE: its inputs, and who holds each leg once armed.
 ///
-/// The split, the legs, their labels and the caption are all derived, so
-/// storing them would be a second copy of a fact the compile already answers —
-/// and the copy is the one that would go stale. What cannot be derived is what
-/// the trader chose: the anchor, the side, the tranche prices, and the orders
-/// the plan placed.
+/// An unarmed plan's split, the legs, their labels and the caption are all
+/// derived, so storing them would be a second copy of a fact the compile already
+/// answers — and the copy is the one that would go stale. What cannot be derived
+/// is what the trader chose: the anchor, the side, the tranche prices, and the
+/// orders the plan placed; and an armed plan's split, as Taji may hold a pair the
+/// venue refused.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SavedPlan {
     symbol: Subject,
@@ -3212,6 +3220,9 @@ struct SavedPlan {
     orders: BTreeMap<Uuid, Vec<String>>,
     #[serde(default)]
     sent_by: Option<String>,
+    /// `Some` once armed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    split: Option<ResidencySplit>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -3266,12 +3277,13 @@ impl SavedPlan {
                 .collect(),
             orders: orders.clone(),
             sent_by: m.sent_by.clone(),
+            split: plan.armed.then(|| plan.split.clone()),
         }
     }
 
-    /// The plan back, recompiled against `cap`. `Err` for a file that parsed but
-    /// does not describe a partition — an unknown anchor word, or tranches
-    /// `ExitPlan` refuses.
+    /// The plan back, compiled against `cap` where no split was saved. `Err` for
+    /// a file that parsed but does not describe a partition — an unknown anchor
+    /// word, or tranches `ExitPlan` refuses.
     fn plan(&self, cap: &ProtectionCapability) -> Result<Plan, TradingError> {
         let qty = self.anchor.qty;
         let anchor = match self.anchor.kind.as_str() {
@@ -3297,7 +3309,7 @@ impl SavedPlan {
             })
             .collect();
         let plan = ExitPlan::from_tranches(anchor, self.side, lot(), tranches)?;
-        let split = compile(&plan, cap, &self.symbol.key());
+        let split = (self.split.clone()).unwrap_or_else(|| compile(&plan, cap, &self.symbol.key()));
         Ok(Plan {
             symbol: self.symbol.clone(),
             plan,
@@ -22094,6 +22106,85 @@ mod tests {
             .find(|l| l.tranche_id == "tp2" && l.leg == Leg::Take)
             .expect("Taji holds tp2's take");
         assert_eq!(take.level, d(23500, 2));
+    }
+
+    /// A drag moves a price, never who holds a leg: of a filled bracket's two
+    /// pairs Taji keeps each one it holds, the far one beside the venue's seat or
+    /// both in place of a seat refused, also where the targets change places, and
+    /// a relaunch reads the same.
+    #[tokio::test]
+    async fn a_drag_never_changes_who_holds_a_leg() {
+        for (seated, tranche, leg, to) in [
+            (true, "tp2", Leg::Take, d(23500, 2)),
+            (true, "tp2", Leg::Take, d(21900, 2)),
+            (true, "tp1", Leg::Take, d(23500, 2)),
+            (false, "tp1", Leg::Stop, d(20100, 2)),
+            (false, "tp1", Leg::Take, d(21900, 2)),
+            (false, "tp2", Leg::Stop, d(20100, 2)),
+        ] {
+            let row = format!("{tranche}'s {leg:?} to {to}, tp1 seated: {seated}");
+            let refuses = if seated {
+                crate::arms::Refuses::Nothing
+            } else {
+                crate::arms::Refuses::Group
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let (sim, ops) = crate::arms::Refusing::arm(refuses);
+            let config = || TradingConfig {
+                carry: Some(crate::config::Carry::hub(crate::hub::tests::hub_over(
+                    crate::hub::tests::FakeStream::new(),
+                ))),
+                ..config(dir.path())
+            };
+            let (model, _) = launch_on(&ops, config()).await;
+            let mut draft = draft();
+            draft.qty = d(6, 0);
+            draft.tif = Tif::Gtc;
+            draft.session = Some(EquitySession::Regular);
+            draft.pairs = ladder(d(20000, 2), &[d(22000, 2), d(23000, 2)], false);
+            model.stage(draft).expect("a staged draft");
+            let entry = model.place(false).await.expect("the entry places");
+            fill_entry(&model, &sim, &ops, entry).await;
+            let drawn = |model: &TradingModel| {
+                (model.plan_legs("AMD").into_iter())
+                    .map(|l| ((l.tranche, l.leg == Leg::Stop), (l.price, l.state)))
+                    .collect::<BTreeMap<_, _>>()
+            };
+            let held = |model: &TradingModel| {
+                (model.root.exits().held(ACCOUNT, "AMD").into_iter())
+                    .flat_map(|(_, levels)| levels)
+                    .map(|l| {
+                        let at = (l.level, LineState::Supervised);
+                        ((l.tranche_id, l.leg == Leg::Stop), at)
+                    })
+                    .collect::<BTreeMap<_, _>>()
+            };
+            let mut want = drawn(&model);
+            assert_eq!(want.len(), 4, "{row}: {want:?}");
+            (want.get_mut(&(tranche.to_string(), leg == Leg::Stop)))
+                .expect("its line")
+                .0 = to;
+
+            let dragged = PlanLeg::id_of("AMD", tranche, leg);
+            (model.reprice(dragged, None, to, false, Actor::Human).await)
+                .unwrap_or_else(|err| panic!("{row}: {err}"));
+            model.settle().await;
+
+            let mut taji = want.clone();
+            taji.retain(|_, (_, state)| *state == LineState::Supervised);
+            assert_eq!(
+                (drawn(&model), held(&model)),
+                (want.clone(), taji.clone()),
+                "{row}"
+            );
+            drop(model);
+            let (model, _) = launch_on(&ops, config()).await;
+            assert_eq!(
+                (drawn(&model), held(&model)),
+                (want, taji),
+                "{row}: relaunched"
+            );
+        }
     }
 
     /// A draft whose pair the venue seats only once its entry is done names
