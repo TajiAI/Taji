@@ -1075,38 +1075,7 @@ steps = [
     }
 
     #[test]
-    fn a_linked_channel_is_done_and_its_kernel_tables_open_by_label() {
-        let form = channel("chat", decl("chat", "start", CHAT));
-        let flow = of(&form, &unlocked(), "linked", (None, None));
-        assert_eq!(flow["done"], true);
-        assert!(flow["at"].is_null());
-        assert_eq!(
-            kinds(&flow),
-            [
-                ("access", "do", true),
-                ("chat", "do", true),
-                ("send", "do", true)
-            ]
-        );
-        let labels: Vec<_> = (flow["steps"].as_array().unwrap().iter())
-            .map(|s| s["open"]["label"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            labels,
-            [
-                "Open System Settings",
-                "Open Messages",
-                "Open System Settings"
-            ]
-        );
-        assert_eq!(
-            of(&form, &unlocked(), "pairing", (None, None))["done"],
-            false
-        );
-    }
-
-    #[test]
-    fn a_flows_brief_is_its_why_its_act_and_its_fields_in_order() {
+    fn a_flow_serves_its_forms_brief_its_after_its_opens_by_label_and_the_names_it_carries() {
         let fields = "[[link.fields]]\nname = \"key\"\nlabel = \"API key\"\nkind = \"secret\"\n\
                       [[link.fields]]\nname = \"host\"\nlabel = \"Host\"\nkind = \"text\"\n";
         let form = channel("keyed", decl("keyed", "fields", fields));
@@ -1121,97 +1090,226 @@ steps = [
                 ],
             })
         );
-    }
 
-    #[test]
-    fn a_kept_word_stands_on_the_step_it_fails_with_its_sentence() {
+        for (extra, after) in [
+            ("after = \"Message the bot.\"", json!("Message the bot.")),
+            ("", Value::Null),
+        ] {
+            let form = channel("chat", decl("chat", "start", extra));
+            assert_eq!(
+                of(&form, &unlocked(), "linked", (None, None))["after"],
+                after
+            );
+        }
+
         let form = channel("chat", decl("chat", "start", CHAT));
-        let kept = Some(("no_chat".to_string(), Some("access".to_string())));
-        let flow = of(&form, &unlocked(), "linked", (None, kept));
+        let flow = of(&form, &unlocked(), "linked", (None, None));
+        let labels: Vec<_> = (flow["steps"].as_array().unwrap().iter())
+            .map(|s| s["open"]["label"].as_str().unwrap())
+            .collect();
         assert_eq!(
-            flow["at"],
-            json!({ "step": "chat", "word": "no_chat", "say": "No chat with yourself yet.", "detail": null, "until_utc": null })
-        );
-        assert_eq!(flow["done"], true);
-        assert_eq!(
-            kinds(&flow),
+            labels,
             [
-                ("access", "do", true),
-                ("chat", "do", false),
-                ("send", "do", false)
+                "Open System Settings",
+                "Open Messages",
+                "Open System Settings"
             ]
         );
-        // A word no step fails stands on the step last said, else the first.
-        let flow = of(
-            &form,
-            &unlocked(),
-            "unlinked",
-            (None, Some(("odd".into(), Some("send".into())))),
-        );
-        assert_eq!(
-            flow["at"],
-            json!({ "step": "send", "word": "odd", "say": "odd", "detail": null, "until_utc": null })
-        );
-        let flow = of(
-            &form,
-            &unlocked(),
-            "unlinked",
-            (None, Some(("odd".into(), None))),
-        );
-        assert_eq!(flow["at"]["step"], "access");
+
+        let form = channel("bot", decl("bot", "fields", PAIRING));
+        for carried in [&[][..], &["token"][..]] {
+            assert_eq!(
+                of_carried(&form, &unlocked(), "unlinked", (None, None), carried)["carried"],
+                json!(carried)
+            );
+        }
     }
 
-    #[test]
-    fn a_pending_link_stands_on_its_said_step_with_no_word() {
-        let form = channel("chat", decl("chat", "start", CHAT));
-        let kept = Some(("no_chat".to_string(), Some("chat".to_string())));
-        let flow = of(&form, &unlocked(), "unlinked", (Some("send".into()), kept));
-        assert_eq!(
-            flow["at"],
-            json!({ "step": "send", "word": null, "say": null, "detail": null, "until_utc": null })
-        );
-        assert_eq!(
-            kinds(&flow),
-            [
-                ("access", "do", true),
-                ("chat", "do", true),
-                ("send", "do", false)
-            ]
-        );
+    /// An `at` with no vendor's words and no time: its step, and a refusal's word and sentence.
+    fn stands(step: &str, refusal: Option<(&str, &str)>) -> Value {
+        let (word, say) = refusal.unzip();
+        json!({ "step": step, "word": word, "say": say, "detail": null, "until_utc": null })
     }
 
+    /// The first that holds: the step the arm last said, the vault, a carried field, a kept refusal,
+    /// the pairing, else nowhere.
     #[test]
-    fn a_sealing_form_on_a_shut_vault_stands_on_vault() {
-        let fields = format!(
+    fn a_channels_flow_stands_on_the_first_that_holds() {
+        let chat = channel("chat", decl("chat", "start", CHAT));
+        let bot = channel("bot", decl("bot", "fields", PAIRING));
+        let token = format!(
             "{CHAT}\n[[link.fields]]\nname = \"token\"\nlabel = \"Token\"\nkind = \"secret\"\n"
         );
-        let keyed = channel("keyed", decl("keyed", "fields", &fields));
-        let mut link = unlocked();
-        link["vault"]["state"] = json!("locked");
-        let flow = of(&keyed, &link, "unlinked", (None, None));
-        assert_eq!(
-            kinds(&flow),
-            [
-                ("vault", "vault", false),
-                ("access", "do", false),
-                ("chat", "do", false),
-                ("send", "do", false),
-                ("type", "type", false),
-            ]
-        );
-        assert_eq!(
-            flow["at"],
-            json!({ "step": "vault", "word": null, "say": null, "detail": null, "until_utc": null })
-        );
-        // A form that seals nothing has no vault step.
-        let open = of(
-            &channel("chat", decl("chat", "start", CHAT)),
-            &link,
-            "unlinked",
-            (None, None),
-        );
-        assert!(open["at"].is_null());
-        assert_eq!(open["steps"][0]["id"], "access");
+        let keyed = channel("keyed", decl("keyed", "fields", &token));
+        let kept = |word: &str, last: Option<&str>| -> Option<KeptFailure> {
+            Some((word.into(), last.map(str::to_string)))
+        };
+        let chats = &["access", "chat", "send"][..];
+        let bots = &["app", "install", "type", "pair"][..];
+        // Each row: the vault, the channel's row, `(in-flight step, kept failure)`, the carried names; then
+        // `at`, whether the flow is done, its steps and how many of them are.
+        for (case, form, vault, state, standing, carried, at, done, steps, past) in [
+            (
+                "linked, nothing kept",
+                &chat,
+                "unlocked",
+                "linked",
+                (None, None),
+                &[][..],
+                Value::Null,
+                true,
+                chats,
+                3,
+            ),
+            (
+                "pairing, on a form with no pair step",
+                &chat,
+                "unlocked",
+                "pairing",
+                (None, None),
+                &[][..],
+                Value::Null,
+                false,
+                chats,
+                0,
+            ),
+            (
+                "a kept word, on the step it fails, over a linked row",
+                &chat,
+                "unlocked",
+                "linked",
+                (None, kept("no_chat", Some("access"))),
+                &[][..],
+                stands("chat", Some(("no_chat", "No chat with yourself yet."))),
+                true,
+                chats,
+                1,
+            ),
+            (
+                "a kept word no step fails, on the step last said",
+                &chat,
+                "unlocked",
+                "unlinked",
+                (None, kept("odd", Some("send"))),
+                &[][..],
+                stands("send", Some(("odd", "odd"))),
+                false,
+                chats,
+                2,
+            ),
+            (
+                "a kept word no step fails, none said, on the first",
+                &chat,
+                "unlocked",
+                "unlinked",
+                (None, kept("odd", None)),
+                &[][..],
+                stands("access", Some(("odd", "odd"))),
+                false,
+                chats,
+                0,
+            ),
+            (
+                "a link in flight, on its said step over the refusal kept before it",
+                &chat,
+                "unlocked",
+                "unlinked",
+                (Some("send".to_string()), kept("no_chat", Some("chat"))),
+                &[][..],
+                stands("send", None),
+                false,
+                chats,
+                2,
+            ),
+            (
+                "a sealing form on a shut vault",
+                &keyed,
+                "locked",
+                "unlinked",
+                (None, None),
+                &[][..],
+                stands("vault", None),
+                false,
+                &["vault", "access", "chat", "send", "type"][..],
+                0,
+            ),
+            (
+                "a form that seals nothing has no vault step",
+                &chat,
+                "locked",
+                "unlinked",
+                (None, None),
+                &[][..],
+                Value::Null,
+                false,
+                chats,
+                0,
+            ),
+            (
+                "a carried field, over a kept refusal and the pairing",
+                &bot,
+                "unlocked",
+                "pairing",
+                (None, kept("invalid_key", Some("type"))),
+                &["token"][..],
+                stands("type", None),
+                false,
+                bots,
+                2,
+            ),
+            (
+                "a shut vault, over a carried field and a kept refusal",
+                &bot,
+                "locked",
+                "unlinked",
+                (None, kept("invalid_key", Some("type"))),
+                &["token"][..],
+                stands("vault", None),
+                false,
+                &["vault", "app", "install", "type", "pair"][..],
+                0,
+            ),
+            (
+                "pairing",
+                &bot,
+                "unlocked",
+                "pairing",
+                (None, None),
+                &[][..],
+                stands("pair", None),
+                false,
+                bots,
+                3,
+            ),
+            (
+                "a kept refusal, over the pairing",
+                &bot,
+                "unlocked",
+                "pairing",
+                (None, kept("invalid_key", Some("type"))),
+                &[][..],
+                stands("type", Some(("invalid_key", "Refused."))),
+                false,
+                bots,
+                2,
+            ),
+        ] {
+            let mut link = unlocked();
+            link["vault"]["state"] = json!(vault);
+            let flow = of_carried(form, &link, state, standing, carried);
+            assert_eq!(flow["at"], at, "{case}");
+            assert_eq!(flow["done"], done, "{case}");
+            let want: Vec<(&str, &str, bool)> = (steps.iter().enumerate())
+                .map(|(i, step)| {
+                    let kind = match *step {
+                        "vault" | "type" | "pair" => *step,
+                        _ => "do",
+                    };
+                    (*step, kind, i < past)
+                })
+                .collect();
+            assert_eq!(kinds(&flow), want, "{case}");
+        }
     }
 
     #[test]
@@ -1254,81 +1352,54 @@ invalid_key = "Refused."
 "#;
 
     #[test]
-    fn yours_follows_the_step_kind_and_manifest() {
-        let mut shut = unlocked();
-        shut["vault"]["state"] = json!("locked");
-        let paired = of(
-            &channel("bot", decl("bot", "fields", PAIRING)),
-            &shut,
-            "unlinked",
-            (None, None),
-        );
-        let yours: Vec<_> = (paired["steps"].as_array().unwrap().iter())
-            .map(|s| (s["id"].as_str().unwrap(), s["yours"].as_bool().unwrap()))
-            .collect();
-        assert_eq!(
-            yours,
-            [
-                ("vault", true),
-                ("app", false),
-                ("install", true),
-                ("type", false),
-                ("pair", true),
-            ]
-        );
-        let oauth = of(
-            &channel("hi", decl("hi", "oauth", "")),
-            &unlocked(),
-            "unlinked",
-            (None, None),
-        );
-        assert_eq!(oauth["steps"][0]["id"], "sign_in");
-        assert_eq!(oauth["steps"][0]["yours"], true);
-    }
-
-    #[test]
-    fn carried_field_names_are_served() {
-        let form = channel("bot", decl("bot", "fields", PAIRING));
-        assert_eq!(
-            of(&form, &unlocked(), "unlinked", (None, None))["carried"],
-            json!([])
-        );
-        assert_eq!(
-            of_carried(&form, &unlocked(), "unlinked", (None, None), &["token"])["carried"],
-            json!(["token"])
-        );
-    }
-
-    #[test]
-    fn pair_is_appended_only_when_pairs_is_set_and_done_matches_flow() {
-        let plain = of(
-            &channel(
-                "plain",
-                decl(
-                    "plain",
-                    "fields",
-                    "fields = [{ name = \"key\", label = \"Key\", kind = \"secret\" }]",
-                ),
+    fn a_flows_steps_are_the_vault_its_manifests_type_pair_and_sign_in_each_yours_by_its_kind() {
+        let key = "fields = [{ name = \"key\", label = \"Key\", kind = \"secret\" }]";
+        let plain = channel("plain", decl("plain", "fields", key));
+        let bot = channel("bot", decl("bot", "fields", PAIRING));
+        let oauth = channel("hi", decl("hi", "oauth", ""));
+        for (form, vault, steps) in [
+            (&plain, "unlocked", &[("type", "type", false)][..]),
+            (
+                &bot,
+                "unlocked",
+                &[
+                    ("app", "do", false),
+                    ("install", "do", true),
+                    ("type", "type", false),
+                    ("pair", "pair", true),
+                ][..],
             ),
-            &unlocked(),
-            "unlinked",
-            (None, None),
-        );
-        assert_eq!(kinds(&plain), [("type", "type", false)]);
+            (
+                &bot,
+                "locked",
+                &[
+                    ("vault", "vault", true),
+                    ("app", "do", false),
+                    ("install", "do", true),
+                    ("type", "type", false),
+                    ("pair", "pair", true),
+                ][..],
+            ),
+            (&oauth, "unlocked", &[("sign_in", "sign_in", true)][..]),
+        ] {
+            let mut link = unlocked();
+            link["vault"]["state"] = json!(vault);
+            let flow = of(form, &link, "unlinked", (None, None));
+            let served: Vec<_> = (flow["steps"].as_array().unwrap().iter())
+                .map(|s| {
+                    assert_eq!(s["done"], false, "{s}");
+                    (
+                        s["id"].as_str().unwrap(),
+                        s["kind"].as_str().unwrap(),
+                        s["yours"].as_bool().unwrap(),
+                    )
+                })
+                .collect();
+            assert_eq!(served, steps, "{} {vault}", form.plugin);
+        }
 
-        let form = channel("bot", decl("bot", "fields", PAIRING));
-        let unlinked = of(&form, &unlocked(), "unlinked", (None, None));
         assert_eq!(
-            kinds(&unlinked),
-            [
-                ("app", "do", false),
-                ("install", "do", false),
-                ("type", "type", false),
-                ("pair", "pair", false),
-            ]
-        );
-        assert_eq!(
-            unlinked["steps"][3],
+            of(&bot, &unlocked(), "unlinked", (None, None))["steps"][3],
             json!({
                 "id": "pair",
                 "kind": "pair",
@@ -1340,7 +1411,7 @@ invalid_key = "Refused."
                 "done": false,
             })
         );
-        let linked = of(&form, &unlocked(), "linked", (None, None));
+        let linked = of(&bot, &unlocked(), "linked", (None, None));
         assert_eq!(linked["done"], true);
         assert_eq!(linked["steps"][3]["done"], true);
     }
@@ -1383,106 +1454,34 @@ invalid_key = "Refused."
     }
 
     #[test]
-    fn at_stands_on_type_while_carried_after_vault() {
-        let form = channel("bot", decl("bot", "fields", PAIRING));
-        let kept = Some(("invalid_key".to_string(), Some("type".to_string())));
-        let carried = of_carried(
-            &form,
-            &unlocked(),
-            "pairing",
-            (None, kept.clone()),
-            &["token"],
-        );
+    fn a_flows_prompt_names_its_title_and_id_in_500_bytes_until_it_is_done_or_carries_a_field() {
+        let mut discord = decl("discord", "fields", PAIRING);
+        discord.title = "Discord".into();
         assert_eq!(
-            carried["at"],
-            json!({ "step": "type", "word": null, "say": null, "detail": null, "until_utc": null })
-        );
-        assert_eq!(
-            kinds(&carried),
-            [
-                ("app", "do", true),
-                ("install", "do", true),
-                ("type", "type", false),
-                ("pair", "pair", false),
-            ]
-        );
-
-        // Vault still wins over carried when shut.
-        let mut shut = unlocked();
-        shut["vault"]["state"] = json!("locked");
-        let on_vault = of_carried(&form, &shut, "unlinked", (None, kept), &["token"]);
-        assert_eq!(
-            on_vault["at"],
-            json!({ "step": "vault", "word": null, "say": null, "detail": null, "until_utc": null })
-        );
-    }
-
-    #[test]
-    fn at_stands_on_pair_while_pairing() {
-        let form = channel("bot", decl("bot", "fields", PAIRING));
-        let flow = of(&form, &unlocked(), "pairing", (None, None));
-        assert_eq!(
-            flow["at"],
-            json!({ "step": "pair", "word": null, "say": null, "detail": null, "until_utc": null })
-        );
-        assert_eq!(flow["done"], false);
-        assert_eq!(
-            kinds(&flow),
-            [
-                ("app", "do", true),
-                ("install", "do", true),
-                ("type", "type", true),
-                ("pair", "pair", false),
-            ]
-        );
-    }
-
-    #[test]
-    fn kept_failure_wins_over_pair() {
-        let form = channel("bot", decl("bot", "fields", PAIRING));
-        let kept = Some(("invalid_key".to_string(), Some("type".to_string())));
-        let flow = of(&form, &unlocked(), "pairing", (None, kept));
-        assert_eq!(
-            flow["at"],
-            json!({ "step": "type", "word": "invalid_key", "say": "Refused.", "detail": null, "until_utc": null })
-        );
-    }
-
-    #[test]
-    fn prompt_names_the_title_and_id() {
-        let mut d = decl("discord", "fields", PAIRING);
-        d.title = "Discord".into();
-        let form = channel("discord", d);
-        assert_eq!(
-            of(&form, &unlocked(), "unlinked", (None, None))["prompt"],
+            of(
+                &channel("discord", discord),
+                &unlocked(),
+                "unlinked",
+                (None, None)
+            )["prompt"],
             "I want to link Discord in Taji. Do the steps you can and walk me through mine; \
              never do a step that is mine. With the taji MCP tools: describe read/flows, then read it \
              with flow=discord; a step waiting or failed stands on read/remote, read/channels or \
              read/link. A secret you make goes to flow/secret, never into chat."
         );
-    }
 
-    #[test]
-    fn prompt_is_null_when_flow_is_done() {
-        let form = channel("bot", decl("bot", "fields", PAIRING));
-        assert!(of(&form, &unlocked(), "linked", (None, None))["prompt"].is_null());
+        let id = "a".repeat(20);
+        let mut long = decl(&id, "fields", PAIRING);
+        long.title = "T".repeat(80);
+        let flow = of(&channel(&id, long), &unlocked(), "unlinked", (None, None));
+        let prompt = flow["prompt"].as_str().expect("a prompt");
+        assert!(
+            prompt.len() <= 500,
+            "prompt was {} bytes: {prompt}",
+            prompt.len()
+        );
 
-        // Even with a kept failure holding `at` before the end, `done` suppresses `prompt`.
-        let kept = Some(("invalid_key".to_string(), Some("type".to_string())));
-        let flow = of(&form, &unlocked(), "linked", (None, kept));
-        assert_eq!(flow["done"], true);
-        assert!(flow["prompt"].is_null());
-    }
-
-    #[test]
-    fn prompt_is_null_when_a_field_is_carried() {
-        let form = channel("bot", decl("bot", "fields", PAIRING));
-        let flow = of_carried(&form, &unlocked(), "unlinked", (None, None), &["token"]);
-        assert!(flow["prompt"].is_null());
-    }
-
-    #[test]
-    fn a_flow_of_the_users_own_steps_asks_the_agent_to_guide() {
+        // Every step the user's own: it asks the agent to guide.
         let yours_only = r#"steps = [
   { id = "access", title = "Access", say = "Turn it on.", yours = true },
   { id = "send", title = "Send", say = "Allow it.", yours = true },
@@ -1491,27 +1490,21 @@ invalid_key = "Refused."
         let prompt = of(&manual, &unlocked(), "unlinked", (None, None))["prompt"].clone();
         let prompt = prompt.as_str().expect("a prompt");
         assert!(prompt.contains("walk me through mine") && prompt.contains("read/remote"));
-
         // A shut `vault` (`yours: true`) stands first and keeps it too.
         let mut shut = unlocked();
         shut["vault"]["state"] = json!("locked");
-        let paired = channel("bot", decl("bot", "fields", PAIRING));
-        assert!(of(&paired, &shut, "unlinked", (None, None))["prompt"].is_string());
-    }
+        let bot = channel("bot", decl("bot", "fields", PAIRING));
+        assert!(of(&bot, &shut, "unlinked", (None, None))["prompt"].is_string());
 
-    #[test]
-    fn prompt_stays_at_most_500_bytes_with_a_long_title_and_id() {
-        let id = "a".repeat(20);
-        let mut d = decl(&id, "fields", PAIRING);
-        d.title = "T".repeat(80);
-        let form = channel(&id, d);
-        let flow = of(&form, &unlocked(), "unlinked", (None, None));
-        let prompt = flow["prompt"].as_str().expect("a prompt");
-        assert!(
-            prompt.len() <= 500,
-            "prompt was {} bytes: {prompt}",
-            prompt.len()
-        );
+        assert!(of(&bot, &unlocked(), "linked", (None, None))["prompt"].is_null());
+        // Even with a kept failure holding `at` before the end, `done` suppresses `prompt`.
+        let kept = Some(("invalid_key".to_string(), Some("type".to_string())));
+        let flow = of(&bot, &unlocked(), "linked", (None, kept));
+        assert_eq!(flow["done"], true);
+        assert!(flow["prompt"].is_null());
+
+        let flow = of_carried(&bot, &unlocked(), "unlinked", (None, None), &["token"]);
+        assert!(flow["prompt"].is_null());
     }
 
     const KEY: &str = "fields = [{ name = \"key\", label = \"API key\", kind = \"secret\" }]";
@@ -1540,161 +1533,167 @@ invalid_key = "Refused."
         of(form, link, "unlinked", (None, None))["at"].clone()
     }
 
+    /// The step whose `fails` holds the word, else where the vocabulary places it, `last` the flow's
+    /// last; the form's own sentence, else the vocabulary's, else the word.
     #[test]
-    fn a_data_keys_kept_refusal_stands_on_type_with_its_words_and_the_vendors() {
-        let form = linked(decl("hi", "fields", KEY), None);
-        let link = with_last("hi", Some("rejected"), Some("Invalid API key"));
-        assert_eq!(
-            at_of(&form, &link),
-            json!({
-                "step": "type", "word": "rejected",
-                "say": "Hi refused the key. Check it and paste it again.",
-                "detail": "Invalid API key", "until_utc": null,
-            })
-        );
-        let link = with_last("hi", Some("invalid_key"), None);
-        assert_eq!(
-            at_of(&form, &link)["say"],
-            "Hi refused this key. Check it and paste it again."
-        );
-        // A word the vocabulary lacks reads as itself.
-        assert_eq!(
-            at_of(&form, &with_last("hi", Some("odd"), None))["say"],
-            "odd"
-        );
-    }
-
-    #[test]
-    fn a_kept_refusal_is_the_forms_own_record_and_a_real_failure() {
-        let form = linked(decl("hi", "fields", KEY), Some("hi-live"));
-        assert!(at_of(&form, &with_last("hi", Some("rejected"), None)).is_null());
-        assert_eq!(
-            at_of(&form, &with_last("hi-live", Some("rejected"), None))["word"],
-            "rejected"
-        );
-        assert!(at_of(&form, &with_last("hi-live", None, None)).is_null());
-        assert!(at_of(&form, &with_last("hi-live", Some("cancelled"), None)).is_null());
-    }
-
-    #[test]
-    fn a_manifests_refusal_wins_and_a_fails_step_places_the_word() {
+    fn a_kept_refusal_stands_where_the_manifest_or_the_vocabulary_places_its_word() {
         let extra = format!(
             "{KEY}\nsteps = [{{ id = \"keys\", title = \"Keys\", say = \"Make.\", fails = [\"rejected\"] }}]\n\
              [link.refusals]\nrejected = \"Check the pair.\"\n"
         );
-        let form = linked(decl("hi", "fields", &extra), None);
-        assert_eq!(
-            at_of(&form, &with_last("hi", Some("rejected"), Some("no")))["say"],
-            "Check the pair."
-        );
-        assert_eq!(
-            at_of(&form, &with_last("hi", Some("rejected"), None))["step"],
-            "keys"
-        );
-        assert_eq!(
-            at_of(&form, &with_last("hi", Some("invalid_key"), None))["step"],
-            "type"
-        );
-    }
-
-    #[test]
-    fn the_vocabulary_places_a_word_on_sign_in_the_login_or_the_last_step() {
+        let typed = linked(decl("hi", "fields", KEY), None);
         let both = linked(decl("hi", "oauth", KEY), None);
-        for (word, step) in [
-            ("timeout", "sign_in"),
-            ("exchange", "sign_in"),
-            ("register", "sign_in"),
-            ("denied", "sign_in"),
-            ("callback", "type"),
-            ("unreachable", "sign_in"),
-            ("storage_failed", "sign_in"),
+        let own = linked(decl("hi", "fields", &extra), None);
+        let unreachable = "Taji could not reach Hi, so nothing was saved. Try again.";
+        for (form, word, reason, step, say) in [
+            (
+                &typed,
+                "rejected",
+                Some("Invalid API key"),
+                "type",
+                "Hi refused the key. Check it and paste it again.",
+            ),
+            (
+                &typed,
+                "invalid_key",
+                None,
+                "type",
+                "Hi refused this key. Check it and paste it again.",
+            ),
+            (&typed, "odd", None, "type", "odd"),
+            (
+                &typed,
+                "denied",
+                Some("bad login"),
+                "type",
+                "Hi refused the login.",
+            ),
+            (&typed, "unreachable", None, "type", unreachable),
+            (&own, "rejected", Some("no"), "keys", "Check the pair."),
+            (&own, "rejected", None, "keys", "Check the pair."),
+            (
+                &own,
+                "invalid_key",
+                None,
+                "type",
+                "Hi refused this key. Check it and paste it again.",
+            ),
+            (
+                &both,
+                "timeout",
+                None,
+                "sign_in",
+                "The sign-in timed out. Try again.",
+            ),
+            (
+                &both,
+                "exchange",
+                None,
+                "sign_in",
+                "Hi did not finish the sign-in. Try again.",
+            ),
+            (
+                &both,
+                "register",
+                None,
+                "sign_in",
+                "Hi would not start the sign-in. Try again.",
+            ),
+            (
+                &both,
+                "denied",
+                None,
+                "sign_in",
+                "The sign-in was declined.",
+            ),
+            (
+                &both,
+                "denied",
+                Some("bad login"),
+                "sign_in",
+                "The sign-in was declined.",
+            ),
+            (
+                &both,
+                "callback",
+                None,
+                "type",
+                "The callback must be https://127.0.0.1:<port>, a path after it if you like, exactly as registered with your Hi app.",
+            ),
+            (&both, "unreachable", None, "sign_in", unreachable),
+            (
+                &both,
+                "storage_failed",
+                None,
+                "sign_in",
+                "Taji could not save the key. Try again.",
+            ),
         ] {
             assert_eq!(
-                at_of(&both, &with_last("hi", Some(word), None))["step"],
-                step,
+                at_of(form, &with_last("hi", Some(word), reason)),
+                json!({ "step": step, "word": word, "say": say, "detail": reason, "until_utc": null }),
                 "{word}"
             );
         }
-        assert_eq!(
-            at_of(&both, &with_last("hi", Some("denied"), Some("bad login")))["say"],
-            "The sign-in was declined."
-        );
-        let typed = linked(decl("hi", "fields", KEY), None);
-        let denied = at_of(&typed, &with_last("hi", Some("denied"), Some("bad login")));
-        assert_eq!(
-            (&denied["step"], &denied["say"], &denied["detail"]),
-            (
-                &json!("type"),
-                &json!("Hi refused the login."),
-                &json!("bad login")
-            )
-        );
-        assert_eq!(
-            at_of(&typed, &with_last("hi", Some("unreachable"), None))["say"],
-            "Taji could not reach Hi, so nothing was saved. Try again."
-        );
-        assert_eq!(
-            at_of(&both, &with_last("hi", Some("callback"), None))["say"],
-            "The callback must be https://127.0.0.1:<port>, a path after it if you like, exactly as registered with your Hi app."
-        );
     }
 
     #[test]
-    fn a_kept_refusal_loses_to_the_vault_and_a_carried_field() {
+    fn a_kept_refusal_is_the_forms_own_a_real_failure_and_after_the_vault_and_a_carried_field() {
+        let live = linked(decl("hi", "fields", KEY), Some("hi-live"));
+        assert!(at_of(&live, &with_last("hi", Some("rejected"), None)).is_null());
+        assert_eq!(
+            at_of(&live, &with_last("hi-live", Some("rejected"), None))["word"],
+            "rejected"
+        );
+        assert!(at_of(&live, &with_last("hi-live", None, None)).is_null());
+        assert!(at_of(&live, &with_last("hi-live", Some("cancelled"), None)).is_null());
+
         let form = linked(decl("hi", "fields", KEY), None);
         let mut link = with_last("hi", Some("rejected"), None);
         assert_eq!(
-            of_carried(&form, &link, "unlinked", (None, None), &["key"])["at"]["word"],
-            Value::Null
+            of_carried(&form, &link, "unlinked", (None, None), &["key"])["at"],
+            stands("type", None)
         );
         link["vault"]["state"] = json!("locked");
-        assert_eq!(at_of(&form, &link)["step"], "vault");
+        assert_eq!(at_of(&form, &link), stands("vault", None));
     }
 
     #[test]
-    fn a_due_sign_in_on_a_done_flow_stands_on_sign_in_with_the_forms_relink() {
+    fn a_lapsed_sign_in_stands_on_sign_in_due_while_done_and_expired_while_not() {
         let extra = "env = \"live\"\nrelink = \"Your sign-in lasts 7 days and is due\"";
         Venue::register("schwab").expect("a venue id");
         let form = linked(decl("schwab", "oauth", extra), Some("schwab"));
         let mut link = unlocked();
-        link["venues"] = json!({ "schwab": { "sealed": { "live": true }, "relink": true } });
-        assert_eq!(
-            at_of(&form, &link),
-            json!({
-                "step": "sign_in", "word": "due",
-                "say": "Your sign-in lasts 7 days and is due", "detail": null, "until_utc": null,
-            })
-        );
-        link["venues"]["schwab"]["relink"] = json!(false);
+        for by in [Value::Null, json!(1_795_000_000_i64)] {
+            link["venues"] = json!({ "schwab": {
+                "sealed": { "live": true }, "relink": true, "refresh_by_utc": by,
+            } });
+            assert_eq!(
+                at_of(&form, &link),
+                json!({
+                    "step": "sign_in", "word": "due",
+                    "say": "Your sign-in lasts 7 days and is due", "detail": null, "until_utc": by,
+                })
+            );
+        }
+        link["venues"] = json!({ "schwab": { "sealed": { "live": true }, "relink": false } });
         assert!(at_of(&form, &link).is_null());
         // Not done, a lapsing sign-in has nothing to say it is due.
         link["venues"] = json!({ "schwab": { "sealed": { "live": false }, "relink": true } });
         assert!(at_of(&form, &link).is_null());
-    }
 
-    #[test]
-    fn an_expired_data_sign_in_stands_on_sign_in_and_reads_not_done() {
-        let form = linked(decl("hi", "oauth", ""), Some("hi"));
-        let mut link = unlocked();
-        link["data"] = json!({ "hi": { "method": "oauth", "expired": true } });
-        let flow = of(&form, &link, "unlinked", (None, None));
-        assert_eq!(
-            flow["at"],
-            json!({
-                "step": "sign_in", "word": "expired",
-                "say": "Your Hi sign-in expired. Sign in again.", "detail": null, "until_utc": null,
-            })
-        );
-        assert_eq!(flow["done"], false);
-        let own = linked(
-            decl(
-                "hi",
-                "oauth",
-                "[link.refusals]\nexpired = \"Sign in to Hi.\"\n",
-            ),
-            Some("hi"),
-        );
-        assert_eq!(at_of(&own, &link)["say"], "Sign in to Hi.");
+        let own = "[link.refusals]\nexpired = \"Sign in to Hi.\"\n";
+        for (extra, say) in [
+            ("", "Your Hi sign-in expired. Sign in again."),
+            (own, "Sign in to Hi."),
+        ] {
+            let form = linked(decl("hi", "oauth", extra), Some("hi"));
+            let mut link = unlocked();
+            link["data"] = json!({ "hi": { "method": "oauth", "expired": true } });
+            let flow = of(&form, &link, "unlinked", (None, None));
+            assert_eq!(flow["at"], stands("sign_in", Some(("expired", say))));
+            assert_eq!(flow["done"], false);
+        }
     }
 
     /// `form`'s flow with its mark `(step, at_utc)`.
@@ -1734,19 +1733,84 @@ rejected = "Refused."
         1_795_003_200
     }
 
+    /// A mark no later than the failure leaves a refusal standing; a later one passes it to the
+    /// step after the mark.
     #[test]
-    fn the_step_after_a_mark_stands_with_its_wait_from_the_mark() {
+    fn a_mark_stands_on_its_next_step_with_that_steps_wait_and_a_hold_times_a_refusal() {
         let form = linked(decl("hi", "fields", REVIEW), None);
-        let flow = of_marked(&form, &unlocked(), Some(("app", 1_000)));
+        let failed = failed_at();
+        let rejected = with_last("hi", Some("rejected"), None);
+        let invalid = with_last("hi", Some("invalid_key"), None);
+        let mut done = unlocked();
+        done["data"] = json!({ "hi": { "method": "key" } });
+        let at = |step: &str, refusal, until: Option<i64>| {
+            let mut at = stands(step, refusal);
+            at["until_utc"] = json!(until);
+            at
+        };
+        let refused = Some(("rejected", "Refused."));
+        for (case, link, mark, want) in [
+            (
+                "a step that waits, from the mark",
+                &unlocked(),
+                Some(("app", 1_000)),
+                at("review", None, Some(1_000 + 172_800)),
+            ),
+            (
+                "a step with no wait",
+                &unlocked(),
+                Some(("developer", 1_000)),
+                at("app", None, None),
+            ),
+            ("no mark", &unlocked(), None, Value::Null),
+            (
+                "a mark naming no step of today's manifest",
+                &unlocked(),
+                Some(("gone", 1_000)),
+                Value::Null,
+            ),
+            (
+                "a done flow has no next step",
+                &done,
+                Some(("app", 1_000)),
+                Value::Null,
+            ),
+            (
+                "a refusal the form holds",
+                &rejected,
+                None,
+                at("type", refused, Some(failed + 3_600)),
+            ),
+            (
+                "a word with no hold",
+                &invalid,
+                None,
+                at(
+                    "type",
+                    Some((
+                        "invalid_key",
+                        "Hi refused this key. Check it and paste it again.",
+                    )),
+                    None,
+                ),
+            ),
+            (
+                "a mark no later than the failure",
+                &rejected,
+                Some(("app", failed)),
+                at("type", refused, Some(failed + 3_600)),
+            ),
+            (
+                "a mark after the failure",
+                &rejected,
+                Some(("app", failed + 1)),
+                at("review", None, Some(failed + 1 + 172_800)),
+            ),
+        ] {
+            assert_eq!(of_marked(&form, link, mark)["at"], want, "{case}");
+        }
         assert_eq!(
-            flow["at"],
-            json!({
-                "step": "review", "word": null, "say": null, "detail": null,
-                "until_utc": 1_000 + 172_800,
-            })
-        );
-        assert_eq!(
-            kinds(&flow),
+            kinds(&of_marked(&form, &unlocked(), Some(("app", 1_000)))),
             [
                 ("developer", "do", true),
                 ("app", "do", true),
@@ -1754,75 +1818,6 @@ rejected = "Refused."
                 ("type", "type", false),
             ]
         );
-        // A step with no wait stands with no time; no mark stands nowhere.
-        assert_eq!(
-            of_marked(&form, &unlocked(), Some(("developer", 1_000)))["at"],
-            json!({ "step": "app", "word": null, "say": null, "detail": null, "until_utc": null })
-        );
-        assert!(of_marked(&form, &unlocked(), None)["at"].is_null());
-        // A mark naming no step of today's manifest is not read, and a done flow has no next step.
-        assert!(of_marked(&form, &unlocked(), Some(("gone", 1_000)))["at"].is_null());
-        let mut link = unlocked();
-        link["data"] = json!({ "hi": { "method": "key" } });
-        assert!(of_marked(&form, &link, Some(("app", 1_000)))["at"].is_null());
-    }
-
-    #[test]
-    fn a_hold_gives_a_refusal_its_until_and_a_later_mark_clears_it() {
-        let form = linked(decl("hi", "fields", REVIEW), None);
-        let link = with_last("hi", Some("rejected"), None);
-        let failed = failed_at();
-        let flow = of_marked(&form, &link, None);
-        assert_eq!(flow["at"]["word"], "rejected");
-        assert_eq!(flow["at"]["until_utc"], failed + 3_600);
-        // A word with no hold has no time.
-        let other = with_last("hi", Some("invalid_key"), None);
-        assert!(of_marked(&form, &other, None)["at"]["until_utc"].is_null());
-        // A mark no later than the failure leaves it; a later one passes it to the next step.
-        assert_eq!(
-            of_marked(&form, &link, Some(("app", failed)))["at"]["word"],
-            "rejected"
-        );
-        assert_eq!(
-            of_marked(&form, &link, Some(("app", failed + 1)))["at"],
-            json!({
-                "step": "review", "word": null, "say": null, "detail": null,
-                "until_utc": failed + 1 + 172_800,
-            })
-        );
-    }
-
-    #[test]
-    fn a_due_sign_in_says_when_it_dies() {
-        Venue::register("schwab").expect("a venue id");
-        let extra = "env = \"live\"\nrelink = \"Due\"";
-        let form = linked(decl("schwab", "oauth", extra), Some("schwab"));
-        let mut link = unlocked();
-        link["venues"] = json!({ "schwab": {
-            "sealed": { "live": true }, "relink": true, "refresh_by_utc": 1_795_000_000_i64,
-        } });
-        assert_eq!(at_of(&form, &link)["until_utc"], 1_795_000_000_i64);
-    }
-
-    #[test]
-    fn a_flow_serves_the_forms_after_else_null() {
-        let said = of(
-            &channel(
-                "chat",
-                decl("chat", "start", "after = \"Message the bot.\""),
-            ),
-            &unlocked(),
-            "linked",
-            (None, None),
-        );
-        assert_eq!(said["after"], "Message the bot.");
-        let none = of(
-            &channel("chat", decl("chat", "start", "")),
-            &unlocked(),
-            "linked",
-            (None, None),
-        );
-        assert_eq!(none["after"], Value::Null);
     }
 
     /// `form`'s flow with `can` answering `words` for any plugin.
@@ -1940,11 +1935,23 @@ rejected = "Refused."
                 .iter()
                 .all(|s| s["yours"] == false)
         );
-        assert_eq!(unconnected["at"]["step"], "connect");
-        assert_eq!(unconnected["at"]["word"], Value::Null);
+        assert_eq!(unconnected["at"], stands("connect", None));
         // No `taji-register` at all is no platform current.
         let unlisted = json!({ "first_at": null, "platforms": null });
         assert_eq!(agent_in(unlisted, false)["at"]["step"], "connect");
+        // While the binary must move to Applications, that comes first.
+        let unmoved = json!({ "first_at": null, "platforms": [] });
+        assert_eq!(
+            agent_in(unmoved, true)["at"],
+            stands(
+                "connect",
+                Some((
+                    "move_first",
+                    "drag Taji to Applications, then open it from there"
+                ))
+            )
+        );
+
         let mut current = none;
         current["platforms"][0]["current"] = json!(true);
         let connected = agent_in(current.clone(), false);
@@ -1953,6 +1960,10 @@ rejected = "Refused."
             kinds(&connected),
             [("connect", "do", true), ("restart", "do", false)]
         );
+        // Once a platform runs the bridge the move no longer stands in the way.
+        let bridged = json!({ "first_at": null, "platforms": [{ "current": true }] });
+        assert_eq!(agent_in(bridged, true)["at"], stands("restart", None));
+
         current["first_at"] = json!("2026-11-18T12:00:00Z");
         let done = agent_in(current, false);
         assert_eq!(
@@ -1963,22 +1974,6 @@ rejected = "Refused."
             kinds(&done),
             [("connect", "do", true), ("restart", "do", true)]
         );
-    }
-
-    #[test]
-    fn the_agent_flow_says_move_first_on_connect_while_the_binary_must_move() {
-        let none = json!({ "first_at": null, "platforms": [] });
-        assert_eq!(
-            agent_in(none.clone(), true)["at"],
-            json!({
-                "step": "connect", "word": "move_first",
-                "say": "drag Taji to Applications, then open it from there",
-                "detail": null, "until_utc": null,
-            })
-        );
-        // Once a platform runs the bridge the move no longer stands in the way.
-        let current = json!({ "first_at": null, "platforms": [{ "current": true }] });
-        assert_eq!(agent_in(current, true)["at"]["word"], Value::Null);
     }
 
     const SCAN: &str = r#"steps = [
@@ -2120,24 +2115,6 @@ fields = [{ name = "phone", label = "Your number", kind = "text", on = "scan", h
         );
     }
 
-    #[test]
-    fn the_first_flow_is_served_beside_the_kernels_with_no_steps_and_its_prompt() {
-        let first = kernel_flow("first", &unlocked(), &Value::Null, false);
-        let keys = ["title", "form", "plugin", "steps", "carried", "at", "done"];
-        let picked: Map<String, Value> = (keys.iter())
-            .map(|k| ((*k).into(), first[k].clone()))
-            .collect();
-        assert_eq!(
-            Value::Object(picked),
-            json!({
-                "title": "Link your first provider", "form": "first", "plugin": null,
-                "steps": [], "carried": [], "at": null, "done": false,
-            })
-        );
-        let prompt = first["prompt"].as_str().expect("a prompt");
-        assert!(prompt.contains("flow/pass") && prompt.len() <= 500);
-    }
-
     fn first_of(forms: &[Form], link: &Value, state: &str) -> Value {
         let rows = json!([{ "id": "bot", "state": state }]);
         to_wire(first(
@@ -2159,7 +2136,22 @@ fields = [{ name = "phone", label = "Your number", kind = "text", on = "scan", h
     }
 
     #[test]
-    fn the_first_flow_is_done_once_a_provider_links_and_a_channel_leaves_it() {
+    fn the_first_flow_has_no_steps_and_a_prompt_until_a_provider_links_and_a_channel_leaves_it() {
+        let served = kernel_flow("first", &unlocked(), &Value::Null, false);
+        let keys = ["title", "form", "plugin", "steps", "carried", "at", "done"];
+        let picked: Map<String, Value> = (keys.iter())
+            .map(|k| ((*k).into(), served[k].clone()))
+            .collect();
+        assert_eq!(
+            Value::Object(picked),
+            json!({
+                "title": "Link your first provider", "form": "first", "plugin": null,
+                "steps": [], "carried": [], "at": null, "done": false,
+            })
+        );
+        let prompt = served["prompt"].as_str().expect("a prompt");
+        assert!(prompt.contains("flow/pass") && prompt.len() <= 500);
+
         let forms = [
             channel("bot", decl("bot", "fields", PAIRING)),
             linked(decl("hi", "fields", KEY), None),
@@ -2301,6 +2293,18 @@ fields = [{ name = "phone", label = "Your number", kind = "text", on = "scan", h
         assert!(public["steps"][0]["open"].is_null());
         assert_eq!(public["steps"][0]["done"], true);
 
+        let resolving = remote_flow(json!({ "state": "linking" }), Some("address"), false);
+        assert_eq!(resolving["at"]["step"], "address");
+        assert_eq!(
+            kinds(&resolving),
+            [
+                ("account", "do", true),
+                ("public", "do", true),
+                ("address", "do", false),
+                ("pair", "pair", false)
+            ]
+        );
+
         let on = json!({ "state": "on", "host": TS_HOST });
         let pairing = remote_flow(on.clone(), Some("public"), false);
         assert_eq!(
@@ -2357,21 +2361,6 @@ fields = [{ name = "phone", label = "Your number", kind = "text", on = "scan", h
                 json!("signed_out"),
                 json!("Tailscale signed Taji out. Sign in again to reach Taji from your phone.")
             )
-        );
-    }
-
-    #[test]
-    fn resolving_stands_on_address() {
-        let resolving = remote_flow(json!({ "state": "linking" }), Some("address"), false);
-        assert_eq!(resolving["at"]["step"], "address");
-        assert_eq!(
-            kinds(&resolving),
-            [
-                ("account", "do", true),
-                ("public", "do", true),
-                ("address", "do", false),
-                ("pair", "pair", false)
-            ]
         );
     }
 }

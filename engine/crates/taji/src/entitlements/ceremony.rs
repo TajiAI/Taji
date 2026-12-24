@@ -884,19 +884,16 @@ mod tests {
     }
 
     #[test]
-    fn credentials_json_round_trips() {
+    fn credentials_json_round_trips_and_a_malformed_payload_is_no_pair() {
         let creds = Credentials::new("key-123".to_string(), "secret-456".to_string());
         let json = credentials_to_json(&creds);
         assert!(!json.is_empty());
         let parsed = credentials_from_json(&json).expect("round trip parses");
         assert_eq!(parsed.expose_for_test(), ("key-123", "secret-456"));
-    }
 
-    #[test]
-    fn credentials_from_json_rejects_malformed_payloads() {
-        assert!(credentials_from_json("not json").is_none());
-        assert!(credentials_from_json(r#"{"key":"only-key"}"#).is_none());
-        assert!(credentials_from_json("{}").is_none());
+        for malformed in ["not json", r#"{"key":"only-key"}"#, "{}"] {
+            assert!(credentials_from_json(malformed).is_none(), "{malformed}");
+        }
     }
 
     // ── Vault storage round-trip (tempdir, CI-safe) ──────────────────────
@@ -956,38 +953,23 @@ mod tests {
         );
     }
 
-    /// A live pair is sealed under `alpaca-live`, which the live arm reads, and
-    /// never under the paper record.
+    /// A pair linked live alone is sealed under `alpaca-live`, which the live arm
+    /// reads, never under the paper record, and is the one a re-detect reads,
+    /// with its env.
     #[test]
-    fn a_live_pair_is_sealed_under_its_own_record() {
+    fn a_live_pair_is_sealed_under_its_own_record_and_reads_back_with_its_env() {
         let dir = tempfile::tempdir().unwrap();
         let creds = Credentials::new("AK_FAKE_LIVE".to_string(), "fake-live-secret".to_string());
         let vault = test_vault(dir.path());
-        store_credentials_vault_at(
-            &vault,
-            taji_alpaca::venue(),
-            taji_trading::Env::Live,
-            &creds,
-        )
-        .expect("store");
-        let paper = taji_trading::Env::Paper;
+        let (paper, live) = (taji_trading::Env::Paper, taji_trading::Env::Live);
+        store_credentials_vault_at(&vault, taji_alpaca::venue(), live, &creds).expect("store");
         assert!(
             read_sealed_at(dir.path(), taji_alpaca::venue(), paper, &vault).is_none(),
             "the paper record stays absent"
         );
-        let live = taji_secrets::pair::read(dir.path(), "alpaca-live", None, Some(&vault))
+        let sealed = taji_secrets::pair::read(dir.path(), "alpaca-live", None, Some(&vault))
             .expect("the live record reads");
-        assert_eq!(live.key(), "AK_FAKE_LIVE");
-    }
-
-    /// A pair linked live alone is the one a re-detect reads, with its env.
-    #[test]
-    fn a_live_only_pair_reads_back_under_its_env() {
-        let dir = tempfile::tempdir().unwrap();
-        let vault = test_vault(dir.path());
-        let creds = Credentials::new("AK_FAKE_LIVE".to_string(), "fake-live-secret".to_string());
-        let live = taji_trading::Env::Live;
-        store_credentials_vault_at(&vault, taji_alpaca::venue(), live, &creds).expect("store");
+        assert_eq!(sealed.key(), "AK_FAKE_LIVE");
         let (env, read) =
             sealed_pair_at(dir.path(), taji_alpaca::venue(), &vault).expect("the live pair");
         assert_eq!(env, live);
@@ -1272,68 +1254,46 @@ mod tests {
 
     // ── Marker round-trip (tempdir — never the real state dir) ─────────
 
+    /// An undetected tier never persists as a fake one.
     #[test]
-    fn marker_round_trips_tier_and_as_of() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = marker_path_at(dir.path(), taji_alpaca::venue());
-        write_marker_at(
-            &path,
-            Some(PlanTier::AlgoTraderPlus),
-            Some("2026-07-13"),
-            LinkMethod::Key,
+    fn a_marker_reads_back_its_tier_and_date_an_undetected_tier_as_none() {
+        for (tier, read) in [
+            (PlanTier::AlgoTraderPlus, Some(PlanTier::AlgoTraderPlus)),
+            (PlanTier::Undetected, None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            write_marker_at(
+                &marker_path_at(dir.path(), taji_alpaca::venue()),
+                Some(tier),
+                Some("2026-07-13"),
+                LinkMethod::Key,
+                None,
+            )
+            .unwrap();
+            let marker = marker_at(dir.path(), taji_alpaca::venue()).expect("marker reads back");
+            assert_eq!(marker.tier, read, "{tier:?}");
+            assert_eq!(marker.as_of.as_deref(), Some("2026-07-13"), "{tier:?}");
+        }
+    }
+
+    #[test]
+    fn a_marker_absent_malformed_or_not_linked_reads_as_none() {
+        for written in [
             None,
-        )
-        .unwrap();
-        let marker = marker_at(dir.path(), taji_alpaca::venue()).expect("marker reads back");
-        assert_eq!(marker.tier, Some(PlanTier::AlgoTraderPlus));
-        assert_eq!(marker.as_of.as_deref(), Some("2026-07-13"));
-    }
-
-    #[test]
-    fn marker_undetected_tier_serializes_as_null_and_reads_back_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = marker_path_at(dir.path(), taji_alpaca::venue());
-        write_marker_at(
-            &path,
-            Some(PlanTier::Undetected),
-            Some("2026-07-13"),
-            LinkMethod::Key,
-            None,
-        )
-        .unwrap();
-        let marker = marker_at(dir.path(), taji_alpaca::venue()).expect("marker reads back");
-        assert_eq!(
-            marker.tier, None,
-            "Undetected never persists as a fake tier"
-        );
-    }
-
-    #[test]
-    fn marker_absent_reads_as_none() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(marker_at(dir.path(), taji_alpaca::venue()).is_none());
-    }
-
-    #[test]
-    fn marker_malformed_file_reads_as_none_never_panics() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = marker_path_at(dir.path(), taji_alpaca::venue());
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "not json").unwrap();
-        assert!(marker_at(dir.path(), taji_alpaca::venue()).is_none());
-    }
-
-    #[test]
-    fn marker_linked_false_reads_as_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = marker_path_at(dir.path(), taji_alpaca::venue());
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &path,
-            r#"{"linked":false,"tier":"atp","asOf":"2026-07-13"}"#,
-        )
-        .unwrap();
-        assert!(marker_at(dir.path(), taji_alpaca::venue()).is_none());
+            Some("not json"),
+            Some(r#"{"linked":false,"tier":"atp","asOf":"2026-07-13"}"#),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            if let Some(text) = written {
+                let path = marker_path_at(dir.path(), taji_alpaca::venue());
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, text).unwrap();
+            }
+            assert!(
+                marker_at(dir.path(), taji_alpaca::venue()).is_none(),
+                "{written:?}"
+            );
+        }
     }
 
     /// The one slot lands only the token it holds: a result from an aborted
