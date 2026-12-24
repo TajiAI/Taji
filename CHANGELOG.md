@@ -91,6 +91,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - `political_trades` keeps to the `kinds` and `politician` you ask for: it took both words and ignored them.
 - The economic calendar's figures from Yahoo are on one scale: housing starts read 1.19 beside FRED's 1,190 thousand. When no calendar answers, each is named with its reason.
 - A future quoted in cents or in percent of par states what one point of its price is worth on Databento: corn's reads $50 a contract, where it read $5,000, and the 10-year note's $1,000, where it read $100,000.
+- A trading day a provider sends no bar for is said to be missing: a daily read of a share or an index names it in `gaps`, as an hourly one does, and a view over it reads `Some bars missing`. Yahoo sent 22 December empty, so a change worked out from the bars either side spanned two days with nothing to say so.
 
 ### Security
 

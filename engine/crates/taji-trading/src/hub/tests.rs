@@ -7324,48 +7324,57 @@ fn a_page_of_grouped_bars_neither_repeats_nor_loses_the_bar_at_its_edge() {
 
 /// An hour read's in-session hours with no bar are its `gaps`, neighbours one
 /// span: a half day's last hour, and hours at an open and running to a close.
-/// None are stated where none are missing, nor for hours its fetch was too
-/// early to hold.
+/// A daily read's are its session days with none, from its first bar: a day
+/// before it may be one before the listing. None are stated where none are
+/// missing, nor for what its fetch was too early to hold.
 #[test]
-fn an_hour_reads_empty_hours_are_its_gaps() {
+fn a_reads_empty_hours_and_days_are_its_gaps() {
     // 09:30 ET Friday 2026-11-27, a half day, and the Monday after it.
     let half = 1_795_789_800;
     let monday = half + 3 * DAY;
     let close = monday + 390 * 60;
     let day = |open: i64, n: i64| (0..n).map(move |h| open + h * 3_600);
     let full: Vec<i64> = day(half, 4).chain(day(monday, 7)).collect();
-    let gaps = |lacking: &[i64], fetched_at: i64, from: Option<i64>| {
-        let bars: Vec<OHLCV> = (full.iter())
-            .filter(|t| !lacking.contains(t))
-            .map(|&t| minute_at(t, 100.0))
-            .collect();
+    let stated = |interval: Interval,
+                  bars: &[OHLCV],
+                  held: (i64, i64),
+                  fetched_at: i64,
+                  (from, limit): (Option<i64>, Option<usize>)| {
         let series = Series {
-            interval: Interval::Hour,
+            interval,
             ..daily_series()
         };
         let fetch = Fetch {
             at_utc: fetched_at,
-            from: half,
-            to: close,
+            from: held.0,
+            to: held.1,
             rows: bars.len(),
             cost_usd: Decimal::ZERO,
         };
         let (_tmp, store) = store();
         store
-            .seed(&series, &bars, (half, close), false, fetch, None, None)
+            .seed(&series, bars, held, false, fetch, None, None)
             .expect("the series");
         let ask = Get {
-            timeframe: Some(Timeframe::OneHour),
+            timeframe: Some(interval.timeframe()),
             from,
-            limit: from.is_none().then_some(3),
-            ..Get::new(DataProduct::Bars, vec![item(SYMBOL)], close)
+            limit,
+            ..Get::new(DataProduct::Bars, vec![item(SYMBOL)], held.1)
         };
-        let (none, now) = (Grants::default(), close + DAY);
+        let (none, now) = (Grants::default(), held.1 + DAY);
         let answer = super::read::held_bars_at(&store, &ask, &store_only(), true, &none, now)
             .expect("an answer");
         let batch = answer.parts[0].rows.batch().expect("a batch").clone();
         (batch.schema().metadata().get("gaps"))
             .map(|said| serde_json::from_str::<Value>(said).expect("json"))
+    };
+    let gaps = |lacking: &[i64], fetched_at: i64, from: Option<i64>| {
+        let bars: Vec<OHLCV> = (full.iter())
+            .filter(|t| !lacking.contains(t))
+            .map(|&t| minute_at(t, 100.0))
+            .collect();
+        let asked = (from, from.is_none().then_some(3));
+        stated(Interval::Hour, &bars, (half, close), fetched_at, asked)
     };
     let span = |from: i64, to: i64| json!({"from_utc": from, "to_utc": to});
     let last = half + 3 * 3_600;
@@ -7397,6 +7406,56 @@ fn an_hour_reads_empty_hours_are_its_gaps() {
         None,
         "hours after the fetch"
     );
+
+    // Monday 2026-11-23 to Tuesday 2026-12-01, less Thanksgiving and the weekend.
+    let first = 1_795_392_000;
+    let days = [0, 1, 2, 4, 7, 8].map(|n| first + n * DAY);
+    let [_, tuesday, wednesday, friday, _, newest] = days;
+    let gaps = |lacking: &[i64], fetched_at: i64, from: i64| {
+        let bars: Vec<OHLCV> = (days.iter())
+            .filter(|t| !lacking.contains(t))
+            .map(|&t| minute_at(t, 100.0))
+            .collect();
+        let held = (first - 7 * DAY, newest + DAY);
+        stated(Interval::Daily, &bars, held, fetched_at, (Some(from), None))
+    };
+    let after = newest + DAY + 12 * 3_600;
+    for (case, lacking, fetched_at, from, want) in [
+        ("none missing", &[][..], after, first, None),
+        (
+            "neighbours one span, the holiday between them and Friday none",
+            &[tuesday, wednesday, friday],
+            after,
+            first,
+            Some(json!([
+                span(tuesday, tuesday + 2 * DAY),
+                span(friday, friday + DAY)
+            ])),
+        ),
+        (
+            "the newest day",
+            &[newest],
+            after,
+            first,
+            Some(json!([span(newest, newest + DAY)])),
+        ),
+        (
+            "a day still running at the fetch",
+            &[newest],
+            newest + 18 * 3_600,
+            first,
+            None,
+        ),
+        (
+            "days before the first bar",
+            &[],
+            after,
+            first - 7 * DAY,
+            None,
+        ),
+    ] {
+        assert_eq!(gaps(lacking, fetched_at, from), want, "{case}");
+    }
 }
 
 /// A W and an M tail read while their last bucket runs (Tue 2026-10-13 14:00

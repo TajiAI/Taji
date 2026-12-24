@@ -2419,7 +2419,7 @@ fn first_refusal(found: &[Result<Part, ReadError>]) -> Option<ReadError> {
     })
 }
 
-/// The key a bars part's batch states its [`empty_hours`] under, as
+/// The key a bars part's batch states its [`empty_bars`] under, as
 /// [`stated_gaps`] reads them: absent where it has none.
 const GAPS: &str = "gaps";
 
@@ -2445,16 +2445,16 @@ pub(super) fn with_gaps(
 }
 
 /// The in-session spans of `[lo, hi)` no `tf` bar of `rows` holds, neighbours
-/// one, of an item whose every session hour prints: an equity's `regular` and
-/// an index's. Any other's empty hour is a quiet one.
-fn empty_hours(
+/// one, of an item whose every session bar prints: an equity's days and
+/// `regular` hours, and an index's. Any other's empty bar is a quiet one.
+fn empty_bars(
     (symbol, class, session): super::On<'_>,
     tf: Timeframe,
     rows: &[OHLCV],
     (lo, hi): (i64, i64),
 ) -> Vec<Value> {
     let prints = match class {
-        InstrumentClass::Equity => session == EquitySession::Regular,
+        InstrumentClass::Equity => tf == Timeframe::Daily || session == EquitySession::Regular,
         InstrumentClass::Index => true,
         _ => false,
     };
@@ -2482,7 +2482,8 @@ fn empty_hours(
 /// `source` the store's unless a vendor was asked, `provider` the series' own
 /// else `provider`, `cost_usd` what the fetch booked, and a rate limit that
 /// cut the span its partial answer. Its [`GAPS`] are looked for from its
-/// `from`, a tail's first bar, to its end: a cut page's last bar's, else no
+/// `from`, a tail's or a daily read's first bar (a day before it may be one
+/// before the listing), to its end: a cut page's last bar's, else no
 /// later than its provider had out at its fetch.
 ///
 /// # Errors
@@ -2576,11 +2577,12 @@ fn bars_part(
     let batch = bars_part_batch(&bars_meta, &rows, &knowable)
         .map_err(|reason| unpriced(provider, reason))?;
     let interval = Interval::of_item(span.timeframe, asked);
-    let batch = if interval.is_hours() {
+    let daily = span.timeframe == Timeframe::Daily;
+    let batch = if daily || interval.is_hours() {
         let on = (symbol.as_str(), class, span.ask.session_for(class));
         let first = match span.tail {
-            Some(_) => rows.first().map(|bar| bar.time),
-            None => Some(span.from),
+            None if !daily => Some(span.from),
+            _ => rows.first().map(|bar| bar.time),
         };
         let last = if clamped || error.is_some() {
             through_utc
@@ -2591,7 +2593,7 @@ fn bars_part(
                     .min(now)
             })
         };
-        let gaps = (first.zip(last)).map(|held| empty_hours(on, span.timeframe, &rows, held));
+        let gaps = (first.zip(last)).map(|held| empty_bars(on, span.timeframe, &rows, held));
         with_gaps(batch, gaps.unwrap_or_default())
     } else {
         batch
