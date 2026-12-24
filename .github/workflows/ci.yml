@@ -391,7 +391,7 @@ jobs:
       - run: cargo fmt --all --check
         working-directory: substrate
       - run: read -ra scope <<< "$SCOPE" && cargo clippy --locked --keep-going "${scope[@]}" --all-targets -- -D warnings
-      # The vendors' live suites, `test = false` in their manifests: no other job builds them. taji-open holds one, so a
+      # The vendors' live suites, `test = false` in their manifests: beside Windows' clippy, no other job builds them. taji-open holds one, so a
       # scope with it matches the pattern.
       - if: needs.changes.outputs.filter == '' || contains(needs.changes.outputs.scope, 'taji-open')
         run: read -ra scope <<< "$SCOPE" && cargo clippy --locked "${scope[@]}" --test '*live' -- -D warnings
