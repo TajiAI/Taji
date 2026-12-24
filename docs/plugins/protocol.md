@@ -243,7 +243,7 @@ Where no linked source streams the product, Taji reads now at open and at each m
 
 ## Row shapes
 
-A `read` call carries a `ReadAsk`; every key is present.
+A `read` call carries a `ReadAsk`; every key but `bodies` is present.
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -255,6 +255,7 @@ A `read` call carries a `ReadAsk`; every key is present.
 | `to` | integer or `null` | UTC seconds, exclusive; `null` open |
 | `limit` | integer or `null` | the most rows asked; `null` no limit |
 | `words` | object of strings | the product's other words, as asked |
+| `bodies` | object of strings, optional | recorded vendor response bodies, keyed by file name; sent by the expected-answer check alone, absent in live reads |
 
 ```text
 ← {"id":7,"read":{"source":"acme","product":"acme.levels","class":"index","asked":"$TOY","from":1704067200,"to":1706832000,"limit":null,"words":{}}}
