@@ -412,6 +412,8 @@ mod tests {
         bench.loaded();
     }
 
+    /// Every other token is refused, and the agent sets and clears none that
+    /// stands.
     #[test]
     fn a_live_grant_is_set_on_the_by_hand_sheet_token_alone() {
         let mut bench = Bench::new(live);
@@ -440,44 +442,61 @@ mod tests {
             ("Acme", "a".repeat(64).as_str())
         );
         assert_eq!(form(&bench, TOKEN).1["live"], json!(true));
+
+        for on in [true, false] {
+            assert_eq!(set(&mut bench, AGENT, on, &digest), (403, json!("scope")));
+        }
+        assert_eq!(grant_of(&bench), Some(grant));
     }
 
+    /// Behind a closed lane, under a locked vault, or on a form read before
+    /// the plugin changed, the by-hand sheet grants nothing.
     #[test]
-    fn setting_a_live_grant_while_the_lane_is_closed_is_409_live_closed() {
-        let mut bench = Bench::new(live);
-        let (status, read) = form(&bench, TOKEN);
-        assert_eq!(status, 200, "{read}");
-        assert_eq!(read["refusals"][0]["error"], "live_closed", "{read}");
-        let digest = read["digest"].as_str().expect("a digest").to_string();
-        assert_eq!(
-            set(&mut bench, HAND_SHEET, true, &digest),
-            (409, json!("live_closed"))
-        );
-        assert_eq!(grant_of(&bench), None);
-    }
-
-    /// A form read before the plugin changed grants nothing.
-    #[test]
-    fn a_live_grant_on_a_stale_form_is_409_consent() {
-        let mut bench = Bench::new(live);
-        bench.open_lane();
-        let stale = digest(&bench);
-        bench.moved(|now| now.echo.digest = "b".repeat(64));
-        let body = json!({"id": "echo", "on": true, "digest": stale}).to_string();
-        let (status, answer) = bench.post(HAND_SHEET, SET, &body);
-        let answer: Value = serde_json::from_str(&answer).expect("JSON");
-        assert_eq!(
-            (status, &answer["error"]),
-            (409, &json!("consent")),
-            "{answer}"
-        );
-        assert_eq!(answer["digest"], json!(digest(&bench)));
-        assert!(
-            answer["lines"][0]
-                .as_str()
-                .is_some_and(|l| l.contains(&"b".repeat(64)))
-        );
-        assert_eq!(grant_of(&bench), None);
+    fn a_live_grant_needs_the_open_lane_the_open_vault_and_the_form_standing_now() {
+        type Read = fn(&Bench) -> String;
+        let rows: [(&str, Read); 3] = [
+            ("live_closed", |bench| {
+                let (status, read) = form(bench, TOKEN);
+                assert_eq!(status, 200, "{read}");
+                assert_eq!(read["refusals"][0]["error"], "live_closed", "{read}");
+                read["digest"].as_str().expect("a digest").into()
+            }),
+            ("locked", |bench| {
+                bench.open_lane();
+                let digest = digest(bench);
+                let locked = opened(&bench.desk);
+                locked.lock();
+                bench.moved(|now| now.vault = Some(locked));
+                assert_eq!(form(bench, TOKEN).1["live"], Value::Null);
+                digest
+            }),
+            ("consent", |bench| {
+                bench.open_lane();
+                let stale = digest(bench);
+                bench.moved(|now| now.echo.digest = "b".repeat(64));
+                stale
+            }),
+        ];
+        for (word, read) in rows {
+            let mut bench = Bench::new(live);
+            let read = read(&bench);
+            let body = json!({"id": "echo", "on": true, "digest": read}).to_string();
+            let (status, answer) = bench.post(HAND_SHEET, SET, &body);
+            let answer: Value = serde_json::from_str(&answer).expect("JSON");
+            assert_eq!(
+                (status, &answer["error"]),
+                (409, &json!(word)),
+                "{word}: {answer}"
+            );
+            assert_eq!(grant_of(&bench), None, "{word}");
+            if word == "consent" {
+                assert_eq!(answer["digest"], json!(digest(&bench)));
+                assert!(
+                    (answer["lines"][0].as_str()).is_some_and(|l| l.contains(&"b".repeat(64))),
+                    "{answer}"
+                );
+            }
+        }
     }
 
     /// Only a plugin installed from Taji's registry proposes a strategy,
@@ -494,22 +513,6 @@ mod tests {
         let (status, answer) = bench.post(HAND_SHEET, SET, &body);
         let answer: Value = serde_json::from_str(&answer).expect("JSON");
         assert_eq!((status, &answer["error"]), (409, &json!("not_installed")));
-    }
-
-    #[test]
-    fn a_live_grant_needs_the_open_vault() {
-        let mut bench = Bench::new(live);
-        bench.open_lane();
-        let digest = digest(&bench);
-        let locked = opened(&bench.desk);
-        locked.lock();
-        bench.moved(|now| now.vault = Some(locked));
-        assert_eq!(form(&bench, TOKEN).1["live"], Value::Null);
-        assert_eq!(
-            set(&mut bench, HAND_SHEET, true, &digest),
-            (409, json!("locked"))
-        );
-        assert_eq!(grant_of(&bench), None);
     }
 
     /// The grant is the vault's alone: putting back every file Taji keeps
@@ -556,45 +559,44 @@ mod tests {
         found
     }
 
+    /// W6's decision: an update by the same publisher is opted in again, as
+    /// another publisher's plugin under the id is.
     #[test]
-    fn a_live_grant_lapses_when_another_publisher_takes_the_id() {
-        let mut bench = Bench::new(live);
-        granted(&mut bench);
-        bench.moved(|now| now.echo.publisher = "Other".into());
-        assert_eq!(form(&bench, TOKEN).1["live"], json!(false));
-        bench.propose("buyer", "child", "");
-        let digest = bench.digest("buyer");
-        assert_eq!(
-            bench.arm(HAND_SHEET, "buyer", &digest),
-            (409, json!("live_grant"))
-        );
-        bench.loaded();
-        assert_eq!(
-            grant_of(&bench),
-            None,
-            "a load under the open vault drops it"
-        );
-        bench.moved(|now| now.echo.publisher = "Acme".into());
-        assert_eq!(
-            form(&bench, TOKEN).1["live"],
-            json!(false),
-            "nor does it come back"
-        );
-    }
-
-    /// W6's decision: an update by the same publisher is opted in again.
-    #[test]
-    fn a_live_grant_lapses_on_an_update_by_the_same_publisher() {
-        let mut bench = Bench::new(live);
-        granted(&mut bench);
-        bench.moved(|now| now.echo.digest = "b".repeat(64));
-        assert_eq!(form(&bench, TOKEN).1["live"], json!(false));
-        bench.propose("buyer", "child", "");
-        let digest = bench.digest("buyer");
-        assert_eq!(
-            bench.arm(HAND_SHEET, "buyer", &digest),
-            (409, json!("live_grant"))
-        );
+    fn a_live_grant_lapses_on_another_publisher_or_an_update_by_the_same() {
+        for (case, publisher, sha256) in [
+            ("another publisher", "Other", "a"),
+            ("an update by the same publisher", "Acme", "b"),
+        ] {
+            let mut bench = Bench::new(live);
+            granted(&mut bench);
+            bench.moved(|now| {
+                now.echo.publisher = publisher.into();
+                now.echo.digest = sha256.repeat(64);
+            });
+            assert_eq!(form(&bench, TOKEN).1["live"], json!(false), "{case}");
+            bench.propose("buyer", "child", "");
+            let digest = bench.digest("buyer");
+            assert_eq!(
+                bench.arm(HAND_SHEET, "buyer", &digest),
+                (409, json!("live_grant")),
+                "{case}"
+            );
+            bench.loaded();
+            assert_eq!(
+                grant_of(&bench),
+                None,
+                "{case}: a load under the open vault drops it"
+            );
+            bench.moved(|now| {
+                now.echo.publisher = "Acme".into();
+                now.echo.digest = "a".repeat(64);
+            });
+            assert_eq!(
+                form(&bench, TOKEN).1["live"],
+                json!(false),
+                "{case}: nor does it come back"
+            );
+        }
     }
 
     #[test]
@@ -615,8 +617,9 @@ mod tests {
         assert_eq!(grant_of(&bench), None);
     }
 
+    /// Neither a resume by hand nor the grant set again lifts the hold.
     #[test]
-    fn clearing_a_live_grant_holds_its_live_rows_live_grant() {
+    fn a_cleared_live_grant_holds_its_live_rows_until_armed_by_hand() {
         let mut bench = Bench::new(live);
         armed_live(&mut bench, "buyer");
         assert_eq!(conditions(&bench, "buyer"), json!([]));
@@ -626,13 +629,12 @@ mod tests {
         bench.loaded();
         assert!(signed_live_grant(&bench, "buyer"));
         assert_eq!(conditions(&bench, "buyer"), json!(["live_grant"]));
-    }
 
-    #[test]
-    fn a_grant_set_again_lifts_no_live_grant_hold_until_armed_by_hand() {
-        let mut bench = Bench::new(live);
-        armed_live(&mut bench, "buyer");
-        assert_eq!(set(&mut bench, TOKEN, false, "").0, 200);
+        let (status, resumed) = bench.asked(HAND_SHEET, "buyer", "resume");
+        assert_eq!(status, 200, "{resumed}");
+        assert_eq!(resumed["conditions"], json!(["live_grant"]));
+        assert!(signed_live_grant(&bench, "buyer"));
+
         granted(&mut bench);
         bench.loaded();
         assert_eq!(conditions(&bench, "buyer"), json!(["live_grant"]));
@@ -643,17 +645,6 @@ mod tests {
         bench.loaded();
         assert!(!signed_live_grant(&bench, "buyer"));
         assert_eq!(conditions(&bench, "buyer"), json!([]));
-    }
-
-    #[test]
-    fn resume_does_not_lift_live_grant() {
-        let mut bench = Bench::new(live);
-        armed_live(&mut bench, "buyer");
-        assert_eq!(set(&mut bench, TOKEN, false, "").0, 200);
-        let (status, resumed) = bench.asked(HAND_SHEET, "buyer", "resume");
-        assert_eq!(status, 200, "{resumed}");
-        assert_eq!(resumed["conditions"], json!(["live_grant"]));
-        assert!(signed_live_grant(&bench, "buyer"));
     }
 
     /// Under a locked vault the clear holds its live rows at once and drops
@@ -678,17 +669,6 @@ mod tests {
         }
         assert_eq!(grant_of(&bench), None);
         assert!(signed_live_grant(&bench, "buyer"));
-    }
-
-    #[test]
-    fn the_agent_cannot_set_or_clear_a_live_grant() {
-        let mut bench = Bench::new(live);
-        granted(&mut bench);
-        let digest = digest(&bench);
-        for on in [true, false] {
-            assert_eq!(set(&mut bench, AGENT, on, &digest), (403, json!("scope")));
-        }
-        assert!(grant_of(&bench).is_some());
     }
 
     #[test]

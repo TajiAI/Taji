@@ -737,72 +737,208 @@ mod tests {
         }
     }
 
+    /// Props of the kind's schema, or null: a stock pane not yet configured,
+    /// and what a kind that holds none holds.
     #[test]
-    fn a_table_takes_a_product_or_a_stored_table() {
-        let valid = [
-            json!({"source": {"product": "taji.sessions", "words": {"symbols": "equity:AAPL", "bar": "5m"}}}),
-            json!({"source": {"product": "bars"}, "columns": [], "sort": null}),
-            json!({"source": {"table": "t1"},
-                   "columns": [{"column": "last", "label": "Last", "format": "price"}, {"column": "symbol"}],
-                   "sort": {"column": "last", "dir": "desc"}}),
-            json!({"source": {"product": "taji-orderflow.prints", "words": {"symbols": "future:NQZ26", "min_size": "350"}},
-                   "columns": [{"column": "ts_utc", "format": "time"}],
-                   "line": {"product": "taji-orderflow.delta", "words": {"symbols": "future:NQZ26"}, "column": "delta"},
-                   "title": "Order flow · cumulative delta"}),
+    fn a_pane_takes_props_of_its_kinds_schema_or_null() {
+        let strikes = json!({"product": "taji-gex.strikes", "words": {"symbols": "future:NQZ26"}});
+        let marks = json!({"product": "taji-gex.levels", "words": {"symbols": "future:NQZ26"},
+            "columns": [{"column": "call_wall"}, {"column": "flip", "label": "flip"}, {"column": "put_wall"}],
+            "foot": {"column": "net", "label": "Net GEX", "format": "dollars"}});
+        let column = json!({"label": "Call wall", "tone": "up", "product": "taji-gex.levels", "column": "call_wall"});
+        let indicator =
+            json!({"label": "VWAP", "tone": "blue", "indicator": "vwap", "output": "vwap"});
+        let sessions = json!({"label": "Prior day high", "tone": "muted", "product": "taji.sessions", "words": {"bar": "5m"}, "column": "prior_high"});
+        let kinds = [
+            (
+                TABLE,
+                vec![
+                    json!({"source": {"product": "taji.sessions", "words": {"symbols": "equity:AAPL", "bar": "5m"}}}),
+                    json!({"source": {"product": "bars"}, "columns": [], "sort": null}),
+                    json!({"source": {"table": "t1"},
+                           "columns": [{"column": "last", "label": "Last", "format": "price"}, {"column": "symbol"}],
+                           "sort": {"column": "last", "dir": "desc"}}),
+                    json!({"source": {"product": "taji-orderflow.prints", "words": {"symbols": "future:NQZ26", "min_size": "350"}},
+                           "columns": [{"column": "ts_utc", "format": "time"}],
+                           "line": {"product": "taji-orderflow.delta", "words": {"symbols": "future:NQZ26"}, "column": "delta"},
+                           "title": "Order flow · cumulative delta"}),
+                    Value::Null,
+                ],
+            ),
+            (
+                CARD,
+                vec![
+                    json!({"study": "s1"}),
+                    json!({"study": "s1", "table": "t1"}),
+                    json!({"study": "s1", "part": "head"}),
+                    json!({"study": "s1", "part": "distribution"}),
+                    json!({"study": "s1", "part": "near"}),
+                    json!({"study": "s1", "table": "t1", "part": "today"}),
+                    json!({"study": "s1", "part": "splits"}),
+                    json!({"product": "taji.sessions", "words": {"symbols": "equity:AAPL"}, "columns": ["gap_pct", "outside"]}),
+                    json!({"product": "statistics", "columns": []}),
+                    json!({"indicator": "session_zones@1"}),
+                    json!({"indicator": "session_zones@1", "title": "Call wall · session zones"}),
+                    Value::Null,
+                ],
+            ),
+            (
+                CALENDAR,
+                vec![
+                    json!({}),
+                    json!({"view": "week"}),
+                    json!({"view": "today", "symbols": ["equity:NVDA"],
+                           "regime": {"product": "taji-gex.levels", "words": {"symbols": "future:NQZ26"}, "column": "net"},
+                           "title": "Today's tape"}),
+                    Value::Null,
+                ],
+            ),
+            (
+                PROFILE,
+                vec![
+                    json!({"source": strikes, "columns": ["puts", "calls"], "marks": marks, "title": "Strikes · gamma"}),
+                    json!({"source": strikes, "columns": ["net"]}),
+                    json!({"source": strikes, "columns": ["net"], "line": {"product": "taji-gex.curve", "words": {"symbols": "future:NQZ26"}, "column": "gex"}}),
+                    json!({"source": strikes, "columns": ["net"], "marks": {"product": "taji-gex.levels", "columns": [], "foot": {"column": "net"}, "aside": {"column": "same_day", "label": "0DTE", "format": "dollars"}}}),
+                    json!({"source": strikes, "columns": ["net"], "marks": {"product": "taji-gex.levels", "columns": []}}),
+                    Value::Null,
+                ],
+            ),
+            (
+                LEVELS,
+                vec![
+                    json!({"chart": 1, "levels": [column, indicator, sessions], "title": "Levels · distance"}),
+                    json!({"chart": 1, "levels": [indicator]}),
+                    Value::Null,
+                ],
+            ),
+            ("chart", vec![Value::Null]),
+            ("table", vec![Value::Null]),
+            ("taji-sectors.map", vec![Value::Null]),
         ];
-        for props in valid {
-            assert_eq!(check(TABLE, &props), Ok(()), "{props}");
+        for (kind, valid) in kinds {
+            for props in valid {
+                assert_eq!(check(kind, &props), Ok(()), "{kind} {props}");
+            }
         }
-        let invalid = [
-            json!({}),
-            json!({"columns": []}),
-            json!({"source": {}}),
-            json!({"source": {"product": "bars", "words": {"limit": 5}}}),
-            json!({"source": {"table": "t1"}, "columns": [{"column": "last", "format": "money"}]}),
-            json!({"source": {"table": "t1"}, "sort": {"column": "last", "dir": "up"}}),
-            json!({"source": {"table": "t1"}, "sort": {"column": "last"}}),
-            json!({"source": {"table": "t1"}, "line": {"product": "taji-orderflow.delta"}}),
-            json!({"source": {"table": "t1"}, "line": {"product": "p", "column": "c", "every": "1m"}}),
-            json!({"source": {"table": "t1"}, "title": 3}),
-            json!([]),
-            json!("taji.sessions"),
-        ];
-        for props in invalid {
-            bad(TABLE, props);
-        }
+        assert_eq!(
+            CalendarProps::deserialize(json!({})).map(|p| p.view).ok(),
+            Some(CalendarView::Week),
+            "a calendar's view when unset"
+        );
+        assert!(matches!(Level::deserialize(&column), Ok(Level::Column(_))));
+        assert!(matches!(
+            Level::deserialize(&indicator),
+            Ok(Level::Indicator(_))
+        ));
+        assert!(Level::deserialize(&sessions).is_ok(), "{sessions}");
     }
 
+    /// A field missing, unknown or of another type is refused with serde's
+    /// sentence; a kind that holds no props refuses any.
     #[test]
-    fn a_card_takes_a_study_or_a_products_latest_row() {
-        let valid = [
-            json!({"study": "s1"}),
-            json!({"study": "s1", "table": "t1"}),
-            json!({"study": "s1", "part": "head"}),
-            json!({"study": "s1", "part": "distribution"}),
-            json!({"study": "s1", "part": "near"}),
-            json!({"study": "s1", "table": "t1", "part": "today"}),
-            json!({"study": "s1", "part": "splits"}),
-            json!({"product": "taji.sessions", "words": {"symbols": "equity:AAPL"}, "columns": ["gap_pct", "outside"]}),
-            json!({"product": "statistics", "columns": []}),
-            json!({"indicator": "session_zones@1"}),
-            json!({"indicator": "session_zones@1", "title": "Call wall · session zones"}),
+    fn props_a_kinds_schema_does_not_take_are_refused() {
+        let strikes = json!({"product": "taji-gex.strikes", "words": {"symbols": "future:NQZ26"}});
+        let column = json!({"label": "Call wall", "tone": "up", "product": "taji-gex.levels", "column": "call_wall"});
+        let indicator =
+            json!({"label": "VWAP", "tone": "blue", "indicator": "vwap", "output": "vwap"});
+        let thirteen: Vec<_> = std::iter::repeat_n(indicator, 13).collect();
+        let kinds = [
+            (
+                TABLE,
+                vec![
+                    json!({}),
+                    json!({"columns": []}),
+                    json!({"source": {}}),
+                    json!({"source": {"product": "bars", "words": {"limit": 5}}}),
+                    json!({"source": {"table": "t1"}, "columns": [{"column": "last", "format": "money"}]}),
+                    json!({"source": {"table": "t1"}, "sort": {"column": "last", "dir": "up"}}),
+                    json!({"source": {"table": "t1"}, "sort": {"column": "last"}}),
+                    json!({"source": {"table": "t1"}, "line": {"product": "taji-orderflow.delta"}}),
+                    json!({"source": {"table": "t1"}, "line": {"product": "p", "column": "c", "every": "1m"}}),
+                    json!({"source": {"table": "t1"}, "title": 3}),
+                    json!([]),
+                    json!("taji.sessions"),
+                    json!({"source": {"table": "t1", "product": "bars"}}),
+                    json!({"source": {"product": "bars", "at": 1}}),
+                    json!({"source": {"table": "t1"}, "columns": [{"column": "a", "width": 3}]}),
+                    json!({"source": {"table": "t1"}, "sort": {"column": "a", "dir": "asc", "nulls": "last"}}),
+                ],
+            ),
+            (
+                CARD,
+                vec![
+                    json!({}),
+                    json!({"table": "t1"}),
+                    json!({"study": 7}),
+                    json!({"study": "s1", "part": "paths"}),
+                    json!({"product": "statistics"}),
+                    json!({"product": "statistics", "columns": "iv_rank"}),
+                    json!({"indicator": 1}),
+                    json!({"indicator": "x@1", "study": "s1"}),
+                    json!({"indicator": "x@1", "part": "head"}),
+                    json!({"study": "s1", "lease": {}}),
+                    json!({"study": "s1", "product": "bars", "columns": []}),
+                    json!({"product": "bars", "columns": [], "sort": null}),
+                ],
+            ),
+            (
+                CALENDAR,
+                vec![
+                    json!({"view": "month"}),
+                    json!({"symbols": "equity:NVDA"}),
+                    json!({"regime": {"product": "taji-gex.levels"}}),
+                    json!({"view": "today", "filter": "us"}),
+                ],
+            ),
+            (
+                PROFILE,
+                vec![
+                    json!({"source": strikes}),
+                    json!({"source": strikes, "columns": []}),
+                    json!({"source": strikes, "columns": ["a", "b", "c"]}),
+                    json!({"source": strikes, "columns": ["net"], "marks": {"product": "taji-gex.levels"}}),
+                    json!({"source": strikes, "columns": ["net"], "marks": {"product": "p", "columns": [], "foot": {"column": "net", "format": "money"}}}),
+                    json!({"source": {"table": "t1"}, "columns": ["net"]}),
+                    json!({"source": strikes, "columns": ["net"], "line": {"product": "taji-gex.curve"}}),
+                    json!({"source": strikes, "columns": ["net"], "marks": {"product": "p", "columns": [], "aside": {"column": "a", "format": "money"}}}),
+                    json!({"source": {"product": "p"}, "columns": ["a"], "sort": null}),
+                    json!({"source": {"product": "p"}, "columns": ["a"], "marks": {"product": "p", "columns": [], "at": 1}}),
+                ],
+            ),
+            (
+                LEVELS,
+                vec![
+                    json!({"chart": 1, "levels": []}),
+                    json!({"chart": 1, "levels": thirteen}),
+                    json!({"levels": [column]}),
+                    json!({"chart": 1, "levels": [{"label": "x", "tone": "red", "indicator": "vwap", "output": "vwap"}]}),
+                    json!({"chart": 1, "levels": [{"label": "x", "tone": "up", "indicator": "vwap"}]}),
+                    json!({"chart": 1, "levels": [{"label": "x", "tone": "up", "product": "p", "column": "c", "output": "o"}]}),
+                    json!({"chart": 1, "levels": [{"label": "x", "tone": "up", "product": "p", "words": {"symbols": "equity:SPY"}, "column": "c"}]}),
+                    json!({"chart": 1, "levels": [], "symbol": "x"}),
+                ],
+            ),
         ];
-        for props in valid {
-            assert_eq!(check(CARD, &props), Ok(()), "{props}");
+        for (kind, invalid) in kinds {
+            for props in invalid {
+                bad(kind, props);
+            }
         }
-        let invalid = [
-            json!({}),
-            json!({"table": "t1"}),
-            json!({"study": 7}),
-            json!({"study": "s1", "part": "paths"}),
-            json!({"product": "statistics"}),
-            json!({"product": "statistics", "columns": "iv_rank"}),
-            json!({"indicator": 1}),
-            json!({"indicator": "x@1", "study": "s1"}),
-            json!({"indicator": "x@1", "part": "head"}),
-        ];
-        for props in invalid {
-            bad(CARD, props);
+        let named = bad(TABLE, json!({"source": {"table": "t1"}, "filter": "x"}));
+        assert!(named.contains("filter"), "{named}");
+        for kind in [
+            "chart",
+            "table",
+            "watchlist",
+            "taji-sectors.map",
+            "taji.other",
+        ] {
+            assert_eq!(
+                check(kind, &json!({"study": "s1"})),
+                Err(Refused::NoProps),
+                "{kind}"
+            );
         }
     }
 
@@ -862,33 +998,11 @@ mod tests {
         );
     }
 
+    /// Untested until a study of the column stands: a ranking's own column, or
+    /// the one a stored table folds (the exit walk's `dayrank`: no rank step,
+    /// one fold over a written product).
     #[test]
-    fn a_pane_over_a_written_ranking_wears_the_study_of_the_column_it_tested() {
-        let dir = tempfile::tempdir().expect("a dir");
-        let kind = PaneKindRecord::Plugin(TABLE.to_owned());
-        let props = json!({"source": {"product": "mine.ranks"}});
-        let signal = badged(&kind, &props, Some(dir.path()), |_| None, |_| true).expect("badged");
-        let read = || crate::badge::badge(&crate::study::runs::studies(dir.path()), &signal);
-        assert_eq!(read().text, crate::badge::UNTESTED);
-        let events = json!({"product": "mine.ranks", "where": {"rank": {"below": 4}},
-                            "symbols": ["equity:SIMA"]});
-        crate::badge::tests::stored(dir.path(), "s1", 100, "done", events, &["2 of 3"]);
-        let badge = read();
-        assert_eq!(badge.study.as_deref(), Some("s1"));
-        assert!(
-            badge
-                .text
-                .starts_with("tested on equity:SIMA, mine.ranks rows where rank below 4:"),
-            "{}",
-            badge.text
-        );
-    }
-
-    /// The exit walk's `dayrank` table: no rank step, one fold over a written
-    /// product; a study of that column badges the pane's head as its column.
-    #[test]
-    fn a_stored_tables_pane_wears_the_study_of_a_column_it_folds() {
-        let dir = tempfile::tempdir().expect("a dir");
+    fn a_pane_over_a_written_column_wears_the_study_that_tested_it() {
         let id = taji_types::ids::mint("table").to_string();
         let fold = json!({"product": "mine.score", "column": "score", "fold": "last",
                           "last": 1, "as": "score"});
@@ -899,190 +1013,47 @@ mod tests {
                          "origin": crate::badge::Sourced::written("mine@1".into(), None)}],
             "rows": [], "gaps": [], "assumed": [],
         });
-        std::fs::create_dir_all(dir.path().join(TABLES)).expect("made");
-        std::fs::write(
-            dir.path().join(TABLES).join(format!("{id}.json")),
-            table.to_string(),
-        )
-        .expect("written");
-        assert!(
-            crate::study::runs::stored(dir.path(), id.parse().expect("a uuid")).is_some(),
-            "the table reads"
-        );
-        let kind = PaneKindRecord::Plugin(TABLE.to_owned());
-        let props = json!({"source": {"table": id}});
-        let signal = badged(&kind, &props, Some(dir.path()), |_| None, |_| false).expect("badged");
-        let read = || crate::badge::badge(&crate::study::runs::studies(dir.path()), &signal);
-        assert_eq!(read().text, crate::badge::UNTESTED);
-        let events = json!({"product": "mine.score", "where": {"score": {"above": 90}},
-                            "symbols": ["equity:SIMA"]});
-        crate::badge::tests::stored(dir.path(), "s1", 100, "done", events, &["2 of 3"]);
-        let badge = read();
-        assert_eq!(badge.study.as_deref(), Some("s1"), "{}", badge.text);
-        assert_eq!(badge.short.as_deref(), Some("2 of 3"));
-    }
-
-    #[test]
-    fn a_calendar_takes_a_view_its_symbols_and_a_regime() {
-        let valid = [
-            json!({}),
-            json!({"view": "week"}),
-            json!({"view": "today", "symbols": ["equity:NVDA"],
-                   "regime": {"product": "taji-gex.levels", "words": {"symbols": "future:NQZ26"}, "column": "net"},
-                   "title": "Today's tape"}),
-        ];
-        for props in valid {
-            assert_eq!(check(CALENDAR, &props), Ok(()), "{props}");
-        }
-        let invalid = [
-            json!({"view": "month"}),
-            json!({"symbols": "equity:NVDA"}),
-            json!({"regime": {"product": "taji-gex.levels"}}),
-            json!({"view": "today", "filter": "us"}),
-        ];
-        for props in invalid {
-            bad(CALENDAR, props);
-        }
-        assert_eq!(
-            CalendarProps::deserialize(json!({})).map(|p| p.view).ok(),
-            Some(CalendarView::Week)
-        );
-    }
-
-    #[test]
-    fn a_profile_takes_one_or_two_columns_and_its_marks() {
-        let strikes = json!({"product": "taji-gex.strikes", "words": {"symbols": "future:NQZ26"}});
-        let marks = json!({"product": "taji-gex.levels", "words": {"symbols": "future:NQZ26"},
-            "columns": [{"column": "call_wall"}, {"column": "flip", "label": "flip"}, {"column": "put_wall"}],
-            "foot": {"column": "net", "label": "Net GEX", "format": "dollars"}});
-        let valid = [
-            json!({"source": strikes, "columns": ["puts", "calls"], "marks": marks, "title": "Strikes · gamma"}),
-            json!({"source": strikes, "columns": ["net"]}),
-            json!({"source": strikes, "columns": ["net"], "line": {"product": "taji-gex.curve", "words": {"symbols": "future:NQZ26"}, "column": "gex"}}),
-            json!({"source": strikes, "columns": ["net"], "marks": {"product": "taji-gex.levels", "columns": [], "foot": {"column": "net"}, "aside": {"column": "same_day", "label": "0DTE", "format": "dollars"}}}),
-            json!({"source": strikes, "columns": ["net"], "marks": {"product": "taji-gex.levels", "columns": []}}),
-        ];
-        for props in valid {
-            assert_eq!(check(PROFILE, &props), Ok(()), "{props}");
-        }
-        let invalid = [
-            json!({"source": strikes}),
-            json!({"source": strikes, "columns": []}),
-            json!({"source": strikes, "columns": ["a", "b", "c"]}),
-            json!({"source": strikes, "columns": ["net"], "marks": {"product": "taji-gex.levels"}}),
-            json!({"source": strikes, "columns": ["net"], "marks": {"product": "p", "columns": [], "foot": {"column": "net", "format": "money"}}}),
-            json!({"source": {"table": "t1"}, "columns": ["net"]}),
-            json!({"source": strikes, "columns": ["net"], "line": {"product": "taji-gex.curve"}}),
-            json!({"source": strikes, "columns": ["net"], "marks": {"product": "p", "columns": [], "aside": {"column": "a", "format": "money"}}}),
-        ];
-        for props in invalid {
-            bad(PROFILE, props);
-        }
-    }
-
-    #[test]
-    fn a_levels_pane_takes_column_and_indicator_levels() {
-        let column = json!({"label": "Call wall", "tone": "up", "product": "taji-gex.levels", "column": "call_wall"});
-        let indicator =
-            json!({"label": "VWAP", "tone": "blue", "indicator": "vwap", "output": "vwap"});
-        let sessions = json!({"label": "Prior day high", "tone": "muted", "product": "taji.sessions", "words": {"bar": "5m"}, "column": "prior_high"});
-        for level in [&column, &indicator, &sessions] {
-            assert!(Level::deserialize(level).is_ok(), "{level}");
-        }
-        assert!(matches!(Level::deserialize(&column), Ok(Level::Column(_))));
-        assert!(matches!(
-            Level::deserialize(&indicator),
-            Ok(Level::Indicator(_))
-        ));
-        let valid = [
-            json!({"chart": 1, "levels": [column, indicator, sessions], "title": "Levels · distance"}),
-            json!({"chart": 1, "levels": [indicator]}),
-        ];
-        for props in valid {
-            assert_eq!(check(LEVELS, &props), Ok(()), "{props}");
-        }
-        let thirteen: Vec<_> = std::iter::repeat_n(indicator.clone(), 13).collect();
-        let invalid = [
-            json!({"chart": 1, "levels": []}),
-            json!({"chart": 1, "levels": thirteen}),
-            json!({"levels": [column]}),
-            json!({"chart": 1, "levels": [{"label": "x", "tone": "red", "indicator": "vwap", "output": "vwap"}]}),
-            json!({"chart": 1, "levels": [{"label": "x", "tone": "up", "indicator": "vwap"}]}),
-            json!({"chart": 1, "levels": [{"label": "x", "tone": "up", "product": "p", "column": "c", "output": "o"}]}),
-            json!({"chart": 1, "levels": [{"label": "x", "tone": "up", "product": "p", "words": {"symbols": "equity:SPY"}, "column": "c"}]}),
-        ];
-        for props in invalid {
-            bad(LEVELS, props);
-        }
-    }
-
-    #[test]
-    fn unknown_fields_are_refused() {
-        let unknown = [
-            (TABLE, json!({"source": {"table": "t1"}, "filter": "x"})),
-            (TABLE, json!({"source": {"table": "t1", "product": "bars"}})),
-            (TABLE, json!({"source": {"product": "bars", "at": 1}})),
+        for (case, source, stored, written, events, text) in [
             (
-                TABLE,
-                json!({"source": {"table": "t1"}, "columns": [{"column": "a", "width": 3}]}),
+                "a written ranking",
+                json!({"product": "mine.ranks"}),
+                None,
+                true,
+                json!({"product": "mine.ranks", "where": {"rank": {"below": 4}},
+                       "symbols": ["equity:SIMA"]}),
+                "tested on equity:SIMA, mine.ranks rows where rank below 4:",
             ),
             (
-                TABLE,
-                json!({"source": {"table": "t1"}, "sort": {"column": "a", "dir": "asc", "nulls": "last"}}),
+                "a stored table's fold",
+                json!({"table": id}),
+                Some(table),
+                false,
+                json!({"product": "mine.score", "where": {"score": {"above": 90}},
+                       "symbols": ["equity:SIMA"]}),
+                "tested on equity:SIMA, mine.score rows where score above 90:",
             ),
-            (CARD, json!({"study": "s1", "lease": {}})),
-            (
-                CARD,
-                json!({"study": "s1", "product": "bars", "columns": []}),
-            ),
-            (
-                CARD,
-                json!({"product": "bars", "columns": [], "sort": null}),
-            ),
-            (
-                PROFILE,
-                json!({"source": {"product": "p"}, "columns": ["a"], "sort": null}),
-            ),
-            (
-                PROFILE,
-                json!({"source": {"product": "p"}, "columns": ["a"], "marks": {"product": "p", "columns": [], "at": 1}}),
-            ),
-            (LEVELS, json!({"chart": 1, "levels": [], "symbol": "x"})),
-        ];
-        for (kind, props) in unknown {
-            bad(kind, props);
-        }
-        assert!(bad(TABLE, json!({"source": {"table": "t1"}, "filter": "x"})).contains("filter"));
-    }
-
-    /// Null props are a stock pane not yet configured; any other kind holds
-    /// none, so anything but null is `no_props` there.
-    #[test]
-    fn null_props_pass_and_other_kinds_hold_none() {
-        for kind in [
-            TABLE,
-            CARD,
-            PROFILE,
-            LEVELS,
-            CALENDAR,
-            "chart",
-            "table",
-            "taji-sectors.map",
         ] {
-            assert_eq!(check(kind, &Value::Null), Ok(()), "{kind}");
-        }
-        for kind in [
-            "chart",
-            "table",
-            "watchlist",
-            "taji-sectors.map",
-            "taji.other",
-        ] {
-            assert_eq!(
-                check(kind, &json!({"study": "s1"})),
-                Err(Refused::NoProps),
-                "{kind}"
-            );
+            let dir = tempfile::tempdir().expect("a dir");
+            if let Some(table) = stored {
+                let tables = dir.path().join(TABLES);
+                std::fs::create_dir_all(&tables).expect("made");
+                std::fs::write(tables.join(format!("{id}.json")), table.to_string())
+                    .expect("written");
+                let id = id.parse().expect("a uuid");
+                let reads = crate::study::runs::stored(dir.path(), id).is_some();
+                assert!(reads, "{case}: the table reads");
+            }
+            let kind = PaneKindRecord::Plugin(TABLE.to_owned());
+            let props = json!({ "source": source });
+            let signal = badged(&kind, &props, Some(dir.path()), |_| None, |_| written)
+                .unwrap_or_else(|| panic!("{case}: badged"));
+            let read = || crate::badge::badge(&crate::study::runs::studies(dir.path()), &signal);
+            assert_eq!(read().text, crate::badge::UNTESTED, "{case}");
+            crate::badge::tests::stored(dir.path(), "s1", 100, "done", events, &["2 of 3"]);
+            let badge = read();
+            assert_eq!(badge.study.as_deref(), Some("s1"), "{case}: {}", badge.text);
+            assert!(badge.text.starts_with(text), "{case}: {}", badge.text);
+            assert_eq!(badge.short.as_deref(), Some("2 of 3"), "{case}");
         }
     }
 
