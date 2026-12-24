@@ -253,7 +253,7 @@ fn yahoo() -> Arc<dyn HistoricalData> {
 
 #[tokio::test]
 #[ignore = "TradeStation key, secret and refresh token"]
-async fn tradestation_thirty_minutes_are_stored_native() {
+async fn tradestation_thirty_minutes_and_hours_are_stored_native() {
     let adapter = tradestation();
     for (item, window) in [
         (
@@ -276,6 +276,13 @@ async fn tradestation_thirty_minutes_are_stored_native() {
         )
         .await;
     }
+    for session in [EquitySession::Regular, EquitySession::Extended] {
+        let (provider, read) = (
+            taji_tradestation::provider(),
+            (Adjustment::SplitSpinoff, session),
+        );
+        hours_native(adapter.clone(), provider, read, &BOTH, 0).await;
+    }
 }
 
 #[tokio::test]
@@ -296,9 +303,10 @@ async fn massive_thirty_minutes_are_stored_native() {
 
 #[tokio::test]
 #[ignore = "reads Yahoo, no key"]
-async fn yahoo_thirty_minutes_are_stored_native() {
+async fn yahoo_thirty_minutes_and_hours_are_stored_native() {
+    let adapter = yahoo();
     check(
-        yahoo(),
+        adapter.clone(),
         taji_yahoo::provider(),
         (InstrumentClass::Equity, "SPY"),
         Adjustment::Split,
@@ -307,6 +315,9 @@ async fn yahoo_thirty_minutes_are_stored_native() {
         None,
     )
     .await;
+    let read = (Adjustment::Split, EquitySession::Regular);
+    let hour = &[Timeframe::OneHour];
+    hours_native(adapter, taji_yahoo::provider(), read, hour, 0).await;
 }
 
 /// A winter week (EST) and a summer one (EDT), Monday to Friday: a 4h grid
@@ -374,27 +385,6 @@ async fn alpaca_extended_hours_are_stored_native() {
     // Its `4Hour` counts from midnight UTC, off the session in winter: 4h folds from 1h.
     let tiers = [Timeframe::OneHour];
     hours_native(adapter, taji_alpaca::provider(), read, &tiers, 0).await;
-}
-
-#[tokio::test]
-#[ignore = "TradeStation key, secret and refresh token"]
-async fn tradestation_regular_and_extended_hours_are_stored_native() {
-    let adapter = tradestation();
-    for session in [EquitySession::Regular, EquitySession::Extended] {
-        let (provider, read) = (
-            taji_tradestation::provider(),
-            (Adjustment::SplitSpinoff, session),
-        );
-        hours_native(adapter.clone(), provider, read, &BOTH, 0).await;
-    }
-}
-
-#[tokio::test]
-#[ignore = "reads Yahoo, no key"]
-async fn yahoo_regular_hours_are_stored_native() {
-    let read = (Adjustment::Split, EquitySession::Regular);
-    let hour = &[Timeframe::OneHour];
-    hours_native(yahoo(), taji_yahoo::provider(), read, hour, 0).await;
 }
 
 #[tokio::test]

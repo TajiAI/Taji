@@ -6,8 +6,8 @@
 # temp state, store and home, on a clock frozen an hour after a Friday's close. Each row copies
 # `docs/plugins/examples/strategy` under `target/gate/strategy/`, its symbols `fake`'s FAKE and its Limit buy a
 # Market one, builds it there, packs it into a registry signed under a throwaway key, installs it with the
-# `local` token and mints a throwaway vault: only an installed package proposes. Rows: `propose` (both rows answer a
-# key and a digest and read `proposed`); `arm_local` (the form read, another digest 409 `consent`, its own arms);
+# `local` token and mints a throwaway vault: only an installed package proposes. Rows: `arm_local` (both rows answer
+# a key and a digest and read `proposed`; the form read, another digest 409 `consent`, its own arms);
 # `trade` (the store-only read the child's bars start with answers as of now; the armed child's market buy of FAKE
 # fills once, and a child killed and restarted buys nothing more, its row still armed);
 # `halt_keeps_child` (your halt holds the row, its child running; your resume arms it); `quit_parks` (the quit sends
@@ -40,7 +40,7 @@ check() { # <ok?> <what>
 }
 verdict() { echo; echo "VERDICT: $([ "$FAILED" = 0 ] && echo PASS || echo "FAIL ($FAILED)")"; exit "$FAILED"; }
 
-ROWS="propose arm_local trade halt_keeps_child quit_parks swap edit restore"
+ROWS="arm_local trade halt_keeps_child quit_parks swap edit restore"
 
 (cd "$ROOT" && cargo build -p taji-open --example headless > "$GATE/build.log" 2>&1)
 ok=$?

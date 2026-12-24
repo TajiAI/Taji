@@ -143,7 +143,7 @@ leg ibkr taji-ibkr live \
   positions_read_the_book
 # Reads only. Signs in.
 leg robinhood-agentic taji-open robinhood_agentic_live \
-  equity_extended_1h_4h equity_24h_1h_4h equity_regular_hours_refuse
+  equity_extended_and_24h_1h_4h equity_regular_hours_refuse
 # Reads only: Chrome on a state dir a person signed in to Robinhood by hand
 # (`TAJI_ROBINHOOD_WINDOW_STATE`), its helper built for the test; SKIP without it.
 if [ -n "${TAJI_ROBINHOOD_WINDOW_STATE:-}" ] && { [ "${#ASKED[@]}" = 0 ] || asked robinhood-window; }; then
