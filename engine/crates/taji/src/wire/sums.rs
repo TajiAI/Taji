@@ -981,50 +981,125 @@ mod tests {
         (reply.status, word("error"), word("reason"))
     }
 
-    /// Each symbol's own quote over its own year's high, both providers named
-    /// and the quotes to follow.
+    /// Each row's own figure and what it counts, each read made for it, a
+    /// product named bare for the items the rows name, an index's members, and
+    /// the items whose price moves it.
     #[test]
-    fn a_quote_over_another_products_column_is_each_symbols_own() {
-        let path = "/get/details?symbols=equity:NVDA,equity:AMD&calc=off_high = quotes.last / high_52w - 1";
-        let batch = rows(&read_of(Sheet::default(), path));
-        assert_eq!(column(&batch, "off_high"), [Some(-0.1), Some(-0.25)]);
+    fn a_sum_answers_each_rows_own_figure_and_names_its_reads_and_what_to_follow() {
+        let off_high = "/get/details?symbols=equity:NVDA,equity:AMD&calc=off_high = quotes.last / high_52w - 1";
+        let sized = "/get/calc?calc=risk = usd(100000) * 1%; size = floor(risk / (price(450) - price(440)))";
+        for (path, made, sums, follows) in [
+            (
+                off_high,
+                &[
+                    "details?symbols=equity:NVDA,equity:AMD",
+                    "quotes?symbols=equity:NVDA,equity:AMD",
+                ][..],
+                &[(
+                    "off_high",
+                    "quotes.last / high_52w - 1",
+                    &[Some(-0.1), Some(-0.25)][..],
+                    "ratio",
+                )][..],
+                json!(["equity:NVDA", "equity:AMD"]),
+            ),
+            (
+                "/get/bars?symbols=equity:SPY&timeframe=D&limit=60&calc=base = close / first(close) * 100",
+                &["bars?limit=60&symbols=equity:SPY&timeframe=D"][..],
+                &[(
+                    "base",
+                    "close / first(close) * 100",
+                    &[Some(100.0), Some(102.5), Some(105.0)][..],
+                    "ratio",
+                )][..],
+                Value::Null,
+            ),
+            // `get/calc` is one row of its sums alone, and asks no provider anything.
+            (
+                sized,
+                &[""; 0][..],
+                &[
+                    ("risk", "usd(100000) * 1%", &[Some(1000.0)][..], "usd"),
+                    (
+                        "size",
+                        "floor(risk / (price(450) - price(440)))",
+                        &[Some(100.0)][..],
+                        "shares",
+                    ),
+                ][..],
+                Value::Null,
+            ),
+            (
+                "/get/constituents?symbols=index:$SPX&calc=part = quotes.last * weight",
+                &[
+                    "constituents?symbols=index:$SPX",
+                    "quotes?symbols=equity:NVDA,equity:AMD",
+                ][..],
+                &[(
+                    "part",
+                    "quotes.last * weight",
+                    &[Some(9.0), Some(6.0)][..],
+                    "price",
+                )][..],
+                json!(["equity:NVDA", "equity:AMD"]),
+            ),
+        ] {
+            let batch = rows(&read_of(Sheet::default(), path));
+            let schema = batch.schema();
+            for (name, formula, figures, unit) in sums {
+                assert_eq!(column(&batch, name), *figures, "{path}: {name}");
+                let field = schema.field_with_name(name).unwrap();
+                assert_eq!(field.metadata()["unit"], *unit, "{path}: {name}");
+                assert_eq!(field.metadata()["calc"], *formula, "{path}: {name}");
+            }
+            assert_eq!(said(&batch, "follows"), follows, "{path}");
+            assert_eq!(reads_of(path, 0).1, made, "{path}");
+        }
+        let batch = rows(&read_of(Sheet::default(), sized));
+        assert_eq!((batch.num_rows(), batch.num_columns()), (1, 2));
         let schema = batch.schema();
-        let field = schema.field_with_name("off_high").unwrap();
-        assert_eq!(field.metadata()["unit"], "ratio");
-        assert_eq!(field.metadata()["calc"], "quotes.last / high_52w - 1");
+        assert_eq!(schema.field(0).metadata()["unit"], "usd");
+        assert_eq!(schema.field(1).metadata()["unit"], "shares");
+        let batch = rows(&read_of(Sheet::default(), off_high));
         assert_eq!(
             said(&batch, "provider"),
             json!({"equity:NVDA": ["yahoo", "alpaca"], "equity:AMD": ["yahoo", "alpaca"]})
         );
-        assert_eq!(
-            said(&batch, "follows"),
-            json!(["equity:NVDA", "equity:AMD"])
-        );
-        assert_eq!(
-            reads_of(path, 0).1,
-            [
-                "details?symbols=equity:NVDA,equity:AMD",
-                "quotes?symbols=equity:NVDA,equity:AMD"
-            ]
-        );
+
+        // A read a price moves is followed under a sum, a span that is past and
+        // a figure of the day are not.
+        let bars = "bars[symbols=equity:SPY&timeframe=D&limit=1";
+        // Bars as of an instant state their span.
+        let past = format!("bars[symbols=equity:SPY&timeframe=D&from={}", NOW - 9 * DAY);
+        for (path, follows) in [
+            (
+                format!("calc?calc=x = {bars}].close"),
+                json!(["equity:SPY"]),
+            ),
+            (
+                "calc?calc=x = sum(chains[symbols=equity:SPY].open_interest)".into(),
+                json!(["equity:SPY"]),
+            ),
+            (format!("calc?calc=x = {bars}&to={NOW}].close"), Value::Null),
+            (
+                format!("calc?at={NOW}&calc=x = last({past}].close)"),
+                Value::Null,
+            ),
+            (
+                "calc?calc=x = details[symbols=equity:SPY].high_52w".into(),
+                Value::Null,
+            ),
+        ] {
+            let batch = rows(&read_of(Sheet::default(), &format!("/get/{path}")));
+            assert_eq!(said(&batch, "follows"), follows, "{path}");
+        }
     }
 
-    #[test]
-    fn a_figure_over_a_reads_rows_is_worked_out_over_them_in_time() {
-        let path = "/get/bars?symbols=equity:SPY&timeframe=D&limit=60&calc=base = close / first(close) * 100";
-        let batch = rows(&read_of(Sheet::default(), path));
-        assert_eq!(
-            column(&batch, "base"),
-            [Some(100.0), Some(102.5), Some(105.0)]
-        );
-        assert_eq!(said(&batch, "follows"), Value::Null);
-    }
-
-    /// What is wrong with a read is told of the sum over it, by item: a quote
+    /// What is wrong with a read is told of the sum over it: by item, a quote
     /// that runs late, an hour its bars lack, a feed that only indicates and an
-    /// item refused.
+    /// item refused; and as the whole answer, a page cut or a read refused.
     #[test]
-    fn a_sum_warns_of_what_its_reads_warn_of() {
+    fn what_is_wrong_with_a_read_is_told_of_the_sum_over_it() {
         let poor = || Sheet {
             poor: true,
             ..Sheet::default()
@@ -1062,84 +1137,50 @@ mod tests {
         assert_eq!(missing.as_array().map(Vec::len), Some(1), "{missing}");
         assert_eq!(missing[0]["symbol"], "equity:AMD");
         assert_eq!(missing[0]["error"]["error"], "rate_limited");
-    }
 
-    /// A read a price moves is followed under a sum, a span that is past and a
-    /// figure of the day are not.
-    #[test]
-    fn a_sum_follows_every_read_a_price_moves() {
-        let bars = "bars[symbols=equity:SPY&timeframe=D&limit=1";
-        // Bars as of an instant state their span.
-        let past = format!("bars[symbols=equity:SPY&timeframe=D&from={}", NOW - 9 * DAY);
-        for (path, follows) in [
-            (
-                format!("calc?calc=x = {bars}].close"),
-                json!(["equity:SPY"]),
-            ),
-            (
-                "calc?calc=x = sum(chains[symbols=equity:SPY].open_interest)".into(),
-                json!(["equity:SPY"]),
-            ),
-            (format!("calc?calc=x = {bars}&to={NOW}].close"), Value::Null),
-            (
-                format!("calc?at={NOW}&calc=x = last({past}].close)"),
-                Value::Null,
-            ),
-            (
-                "calc?calc=x = details[symbols=equity:SPY].high_52w".into(),
-                Value::Null,
-            ),
+        // A figure over rows the hub cut is refused as a fold of them is, its own
+        // rows or a bracket's; a sum of one row alone is not, and the page still
+        // names its next.
+        let cut = || Sheet {
+            cut: Some(DataProduct::Bars),
+            ..Sheet::default()
+        };
+        let span = format!(
+            "symbols=equity:SPY&timeframe=D&from={}&limit=3",
+            NOW - 4 * DAY
+        );
+        let bars = format!("/get/bars?{span}&calc=");
+        for path in [
+            format!("{bars}x = close / first(close)"),
+            format!("/get/calc?calc=x = avg(bars[{span}].close)"),
         ] {
-            let batch = rows(&read_of(Sheet::default(), &format!("/get/{path}")));
-            assert_eq!(said(&batch, "follows"), follows, "{path}");
+            let (status, error, reason) = refusal(&read_of(cut(), &path));
+            assert_eq!((status, error.as_str()), (422, "too_many_rows"), "{reason}");
+            assert!(reason.starts_with("calc: x: "), "{reason}");
         }
-    }
+        let batch = rows(&read_of(cut(), &format!("{bars}x = close * 2")));
+        assert_eq!(column(&batch, "x")[0], Some(800.0));
+        assert!(batch.schema().metadata().contains_key("cursor"));
 
-    /// Every snapshot held of a day's chain is served; a contract counts once.
-    #[test]
-    fn a_dated_chain_counts_each_contract_once_as_it_last_stood() {
-        let at = NOW - DAY;
-        let path =
-            format!("/get/calc?at={at}&calc=x = sum(chains[symbols=equity:SPY].open_interest)");
-        assert_eq!(
-            column(&rows(&read_of(Sheet::default(), &path)), "x"),
-            [Some(100.0)]
-        );
-    }
-
-    /// `get/calc` is one row of its sums alone, and asks no provider anything.
-    #[test]
-    fn get_calc_is_one_row_of_its_sums_and_reads_nothing() {
-        let path = "/get/calc?calc=risk = usd(100000) * 1%; size = floor(risk / (price(450) - price(440)))";
-        let batch = rows(&read_of(Sheet::default(), path));
-        assert_eq!((batch.num_rows(), batch.num_columns()), (1, 2));
-        assert_eq!(column(&batch, "risk"), [Some(1000.0)]);
-        assert_eq!(column(&batch, "size"), [Some(100.0)]);
-        let schema = batch.schema();
-        assert_eq!(schema.field(0).metadata()["unit"], "usd");
-        assert_eq!(schema.field(1).metadata()["unit"], "shares");
-        assert!(reads_of(path, 0).1.is_empty());
-    }
-
-    /// A product named bare is read for the items the rows are of, an index's
-    /// members, not the index asked.
-    #[test]
-    fn a_product_named_bare_is_read_for_the_items_the_rows_name() {
-        let path = "/get/constituents?symbols=index:$SPX&calc=part = quotes.last * weight";
-        let batch = rows(&read_of(Sheet::default(), path));
-        assert_eq!(column(&batch, "part"), [Some(9.0), Some(6.0)]);
-        assert_eq!(
-            reads_of(path, 0).1,
-            [
-                "constituents?symbols=index:$SPX",
-                "quotes?symbols=equity:NVDA,equity:AMD"
-            ]
-        );
+        // A read refused refuses it all, in the words it is refused in alone.
+        let refused = || Sheet {
+            refused: Some(DataProduct::Quotes),
+            ..Sheet::default()
+        };
+        let alone = read_of(refused(), "/get/quotes?symbols=equity:NVDA");
+        assert_ne!(alone.status, 200);
+        for path in [
+            "/get/details?symbols=equity:NVDA&calc=x = quotes.last / high_52w",
+            "/get/calc?calc=x = quotes[symbols=equity:NVDA].last",
+        ] {
+            let reply = read_of(refused(), path);
+            assert_eq!(refusal(&reply), refusal(&alone), "{path}");
+        }
     }
 
     /// Names, columns and units are judged before any provider is asked.
     #[test]
-    fn a_sum_that_does_not_hold_is_refused_and_nothing_is_read() {
+    fn a_sum_that_does_not_hold_is_refused_at_its_place_and_nothing_is_read() {
         let details = "/get/details?symbols=equity:NVDA&calc=";
         for (path, why) in [
             (
@@ -1187,51 +1228,59 @@ mod tests {
         let plane: Arc<dyn HistoryPlane> = Arc::new(Sheet::default());
         let reply = intercept(&twice, &store, &plane, NOW, &|_| None).unwrap();
         assert!(refusal(&reply).2.contains("calc is there twice"));
-    }
 
-    /// A figure over rows the hub cut is refused as a fold of them is, its own
-    /// rows or a bracket's; a sum of one row alone is not, and the page still
-    /// names its next.
-    #[test]
-    fn a_figure_over_a_cut_page_is_refused_and_a_rows_own_sum_is_not() {
-        let cut = || Sheet {
-            cut: Some(DataProduct::Bars),
-            ..Sheet::default()
+        // What no read of a view's words would ever answer is told alike; a
+        // read's own words are the read's to judge.
+        let why = |word: &str, query: &str| never(word, &written(query), NOW).map(|_| ());
+        let names = |word: &str, calc: &str| {
+            why(word, &format!("symbols=equity:NVDA&calc={calc}")).expect_err(calc)
         };
-        let span = format!(
-            "symbols=equity:SPY&timeframe=D&from={}&limit=3",
-            NOW - 4 * DAY
+        assert!(
+            names("details", "off_high = quotes.last / high_52 - 1")
+                .starts_with("calc: off_high: high_52 is no column of details at 26: it has "),
         );
-        let bars = format!("/get/bars?{span}&calc=");
-        for path in [
-            format!("{bars}x = close / first(close)"),
-            format!("/get/calc?calc=x = avg(bars[{span}].close)"),
+        assert_eq!(
+            names(
+                "details",
+                "a = 1; b = high_52w / bars[symbols=equity:SPY&timeframe=9q].close"
+            ),
+            format!(
+                "calc: b: {}",
+                refusal(&read_of(
+                    Sheet::default(),
+                    "/get/bars?symbols=equity:SPY&timeframe=9q"
+                ))
+                .2
+            )
+        );
+        assert_eq!(
+            why(
+                "details",
+                "symbols=equity:NVDA&calc=x = quotes.last / high_52w"
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            why("details", "calc=x = high_52w / 2"),
+            Ok(()),
+            "a view may leave its symbols to the chart"
+        );
+        assert_eq!(
+            why("calc", "calc=x = gone-plugin.levels[symbols=equity:SPY].v"),
+            Ok(())
+        );
+        // Refused as a view is written alone: its product may gain the column later.
+        for (calc, taken) in [
+            ("beta = 1", "calc: beta: beta is a column of details at 1"),
+            (
+                "x = quotes[calc=y = 1; last = 2].last",
+                "calc: last: last is a column of quotes at 24",
+            ),
         ] {
-            let (status, error, reason) = refusal(&read_of(cut(), &path));
-            assert_eq!((status, error.as_str()), (422, "too_many_rows"), "{reason}");
-            assert!(reason.starts_with("calc: x: "), "{reason}");
-        }
-        let batch = rows(&read_of(cut(), &format!("{bars}x = close * 2")));
-        assert_eq!(column(&batch, "x")[0], Some(800.0));
-        assert!(batch.schema().metadata().contains_key("cursor"));
-    }
-
-    /// A read under a sum that is refused refuses it all, in the words it is
-    /// refused in alone.
-    #[test]
-    fn a_refused_read_under_a_sum_is_the_answer() {
-        let refused = || Sheet {
-            refused: Some(DataProduct::Quotes),
-            ..Sheet::default()
-        };
-        let alone = read_of(refused(), "/get/quotes?symbols=equity:NVDA");
-        assert_ne!(alone.status, 200);
-        for path in [
-            "/get/details?symbols=equity:NVDA&calc=x = quotes.last / high_52w",
-            "/get/calc?calc=x = quotes[symbols=equity:NVDA].last",
-        ] {
-            let reply = read_of(refused(), path);
-            assert_eq!(refusal(&reply), refusal(&alone), "{path}");
+            assert_eq!(
+                names("details", calc),
+                format!("{taken}: name the sum another word")
+            );
         }
     }
 
@@ -1296,12 +1345,21 @@ mod tests {
         let (status, error, reason) = refusal(&later);
         assert_eq!((status, error.as_str()), (400, "lookahead"), "{reason}");
         assert_eq!(made, [""; 0], "nothing is read");
+
+        // Every snapshot held of that day's chain is served; a contract counts
+        // once, as it last stood.
+        let path =
+            format!("/get/calc?at={at}&calc=x = sum(chains[symbols=equity:SPY].open_interest)");
+        assert_eq!(
+            column(&rows(&read_of(Sheet::default(), &path)), "x"),
+            [Some(100.0)]
+        );
     }
 
     /// The same read is made once however many sums name it, however its words
     /// are ordered; the budget counts what is made.
     #[test]
-    fn each_read_is_made_once_and_counted_once() {
+    fn each_read_is_made_once_at_once_and_counted_and_told_once() {
         let path = "/get/bars?symbols=equity:SPY&timeframe=D&limit=60&calc=\
             a = close / last(bars[limit=60&timeframe=D&symbols=equity:SPY].close); \
             b = quotes[symbols=equity:SPY].last / close; c = quotes.last / close; \
@@ -1325,16 +1383,35 @@ mod tests {
             "a refused sum is one read"
         );
         assert_eq!(count("/read/account"), 1);
-    }
 
-    /// Each read is answered once every one that waits on no other stands: one
-    /// made after another would never be.
-    #[test]
-    fn reads_that_wait_on_no_other_are_made_at_once() {
+        // Each is answered once every one that waits on no other stands: one
+        // made after another would never be.
         let path = "/get/details?symbols=equity:NVDA&calc=x = high_52w / bars[symbols=equity:SPY&timeframe=D&limit=60].close; y = quotes[symbols=equity:AMD].last / high_52w";
         let (reply, made) = reads_of(path, 3);
         rows(&reply);
         assert_eq!(made.len(), 3, "{made:?}");
+
+        // Each is told by the sum that first names it.
+        let text = "a = quotes.last; b = bars[symbols=equity:SPY&calc=u = close; v = u / quotes.last].v / quotes.last; c = details.pe";
+        let words = BTreeMap::from([
+            ("symbols".to_owned(), "equity:NVDA".to_owned()),
+            (CALC.to_owned(), text.to_owned()),
+        ]);
+        let under = under("details", &words);
+        let told: Vec<_> = (under.iter())
+            .map(|(sum, product, words)| {
+                (sum.as_str(), product.as_str(), words["symbols"].as_str())
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("a", "quotes", "equity:NVDA"),
+                ("b", "bars", "equity:SPY"),
+                ("b", "quotes", "equity:SPY"),
+                ("c", "details", "equity:NVDA"),
+            ]
+        );
     }
 
     /// A3: a written plugin's product under a sum is marked served as its own
@@ -1373,86 +1450,5 @@ mod tests {
             assert_eq!(reply.served, alone.served, "{path}");
         }
         assert_eq!(read("/get/calc?calc=x = 1").served, []);
-    }
-
-    /// What no read of a view's words would ever answer, the sum named and its
-    /// place in the text; a read's own words are the read's to judge.
-    #[test]
-    fn a_sum_never_answered_names_itself_and_its_place() {
-        let why = |word: &str, query: &str| never(word, &written(query), NOW).map(|_| ());
-        let names = |word: &str, calc: &str| {
-            why(word, &format!("symbols=equity:NVDA&calc={calc}")).expect_err(calc)
-        };
-        assert!(
-            names("details", "off_high = quotes.last / high_52 - 1")
-                .starts_with("calc: off_high: high_52 is no column of details at 26: it has "),
-        );
-        assert_eq!(
-            names(
-                "details",
-                "a = 1; b = high_52w / bars[symbols=equity:SPY&timeframe=9q].close"
-            ),
-            format!(
-                "calc: b: {}",
-                refusal(&read_of(
-                    Sheet::default(),
-                    "/get/bars?symbols=equity:SPY&timeframe=9q"
-                ))
-                .2
-            )
-        );
-        assert_eq!(
-            why(
-                "details",
-                "symbols=equity:NVDA&calc=x = quotes.last / high_52w"
-            ),
-            Ok(())
-        );
-        assert_eq!(
-            why("details", "calc=x = high_52w / 2"),
-            Ok(()),
-            "a view may leave its symbols to the chart"
-        );
-        assert_eq!(
-            why("calc", "calc=x = gone-plugin.levels[symbols=equity:SPY].v"),
-            Ok(())
-        );
-        // Refused as a view is written alone: its product may gain the column later.
-        for (calc, taken) in [
-            ("beta = 1", "calc: beta: beta is a column of details at 1"),
-            (
-                "x = quotes[calc=y = 1; last = 2].last",
-                "calc: last: last is a column of quotes at 24",
-            ),
-        ] {
-            assert_eq!(
-                names("details", calc),
-                format!("{taken}: name the sum another word")
-            );
-        }
-    }
-
-    #[test]
-    fn each_read_is_told_by_the_sum_that_first_names_it() {
-        let text = "a = quotes.last; b = bars[symbols=equity:SPY&calc=u = close; v = u / quotes.last].v / quotes.last; c = details.pe";
-        let words = BTreeMap::from([
-            ("symbols".to_owned(), "equity:NVDA".to_owned()),
-            (CALC.to_owned(), text.to_owned()),
-        ]);
-        let under = under("details", &words);
-        let told: Vec<_> = (under.iter())
-            .map(|(sum, product, words)| {
-                (sum.as_str(), product.as_str(), words["symbols"].as_str())
-            })
-            .collect();
-        assert_eq!(
-            told,
-            [
-                ("a", "quotes", "equity:NVDA"),
-                ("b", "bars", "equity:SPY"),
-                ("b", "quotes", "equity:SPY"),
-                ("c", "details", "equity:NVDA"),
-            ]
-        );
     }
 }
