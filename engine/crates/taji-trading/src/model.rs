@@ -3484,6 +3484,98 @@ fn market_answer(class: InstrumentClass, side: Side, now: jiff::Timestamp) -> St
 /// The answer word of an order that waits for the next regular open.
 const QUEUED: &str = "QUEUED";
 
+/// What an order does to the account's position in one instrument
+/// ([`TradingModel::moves`]).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Moved {
+    /// The signed net held.
+    pub held: Decimal,
+    pub side: Side,
+    /// What the order trades on `side`.
+    pub qty: Decimal,
+    /// What each other entry working on `side` still has to trade.
+    pub working: Vec<Decimal>,
+}
+
+impl Moved {
+    /// The signed net once this order and every one counted in `working` fills.
+    #[must_use]
+    pub fn after(&self) -> Decimal {
+        let traded = self.qty + self.working.iter().sum::<Decimal>();
+        match self.side {
+            Side::Buy => self.held + traded,
+            Side::Sell => self.held - traded,
+        }
+    }
+
+    /// Whether the order takes from the position and never past flat.
+    #[must_use]
+    pub fn reduces(&self) -> bool {
+        match self.side {
+            Side::Buy => self.held < Decimal::ZERO && self.after() <= Decimal::ZERO,
+            Side::Sell => self.held > Decimal::ZERO && self.after() >= Decimal::ZERO,
+        }
+    }
+
+    /// Why an order that was to reduce the position in `symbol` on `account`
+    /// is not sent now that it would not.
+    fn past(&self, symbol: &str, account: &str) -> String {
+        let (side, from, to) = match self.side {
+            Side::Buy => ("buy", -self.held, "long"),
+            Side::Sell => ("sell", self.held, "short"),
+        };
+        let working: Decimal = self.working.iter().sum();
+        let beside = match self.working.len() {
+            0 => String::new(),
+            1 => format!(
+                ", and a {side} of {} is already working",
+                working.normalize()
+            ),
+            _ => format!(
+                ", and {side}s of {} are already working",
+                working.normalize()
+            ),
+        };
+        let left = (from - working).max(Decimal::ZERO);
+        let past = (self.qty - left).normalize();
+        let does = if from < Decimal::ZERO {
+            format!("add {} to a {to}", self.qty.normalize())
+        } else if left.is_zero() {
+            format!("open a {to} of {past}")
+        } else {
+            format!("{side} {} and open a {to} of {past}", left.normalize())
+        };
+        format!(
+            "{symbol} on {account} is now {}{beside}: this would {does}, not reduce your position; nothing was sent",
+            self.held.normalize()
+        )
+    }
+}
+
+/// Each instrument `kind` trades, its side and how many; `None` where it states
+/// dollars.
+fn trades(kind: &OrderKind) -> Option<Vec<(String, Side, Decimal)>> {
+    match kind {
+        OrderKind::Order {
+            notional: Some(_), ..
+        } => None,
+        OrderKind::Order {
+            instrument,
+            side,
+            qty,
+            ..
+        } => Some(vec![(instrument.id(), *side, *qty)]),
+        OrderKind::Spread { legs, qty, .. } => Some(
+            (legs.iter())
+                .map(|leg| {
+                    let qty = qty * Decimal::from(leg.ratio);
+                    (leg.instrument.id(), leg.side, qty)
+                })
+                .collect(),
+        ),
+    }
+}
+
 /// The next regular equity open after `now` as a person reads it, `Mon 09:30
 /// ET`, the date beside the weekday when it is more than six days away (`Mon
 /// Dec 28 09:30 ET`).
@@ -5176,14 +5268,15 @@ impl TradingModel {
         placer: Actor,
         minted: Uuid,
     ) -> Result<Uuid, TradingError> {
-        self.place_drafted(staged, live, placer, minted, Drafted::Staged)
-            .await
+        (self.place_drafted(staged, live, placer, minted, Drafted::Staged, &[])).await
     }
 
     /// [`Self::place_staged`] for an order that is not in the slot
     /// ([`Self::fitted`]): the slot is neither read nor written, and what
     /// becomes of the order reads at `orders/<id>`, a refusal before the gate
-    /// as [`Self::unsent`]. `asked` names its terms, for [`Self::known`].
+    /// as [`Self::unsent`]. `asked` names its terms, for [`Self::known`], and
+    /// `reduces` the symbols whose position it was shown to reduce
+    /// ([`Self::reduces`]), which it still must.
     pub async fn place_built(
         &self,
         draft: Draft,
@@ -5191,9 +5284,10 @@ impl TradingModel {
         by: Actor,
         id: Uuid,
         asked: Option<Uuid>,
+        reduces: &[String],
     ) -> Result<Uuid, TradingError> {
-        self.place_drafted(draft, live, by, id, Drafted::Built { asked })
-            .await
+        let from = Drafted::Built { asked };
+        (self.place_drafted(draft, live, by, id, from, reduces)).await
     }
 
     /// The one place of a draft, its refusal said once.
@@ -5204,11 +5298,12 @@ impl TradingModel {
         placer: Actor,
         minted: Uuid,
         from: Drafted,
+        reduces: &[String],
     ) -> Result<Uuid, TradingError> {
         let (rev, kind) = (draft.rev, draft.kind());
         let (placed, framed) = ORDER_FRAMED
             .scope(std::cell::Cell::new(false), async {
-                let placed = self.place_inner(draft, live, placer, minted, from).await;
+                let placed = (self.place_inner(draft, live, placer, minted, from, reduces)).await;
                 (placed, ORDER_FRAMED.with(std::cell::Cell::get))
             })
             .await;
@@ -5223,7 +5318,7 @@ impl TradingModel {
         };
         match from {
             Drafted::Staged => {
-                self.place_refused("draft", &err.to_string());
+                self.place_refused("draft", &err.why());
                 Err(err)
             }
             Drafted::Built { .. } => self.unsent(minted, kind, err).await,
@@ -5237,6 +5332,7 @@ impl TradingModel {
         placer: Actor,
         minted: Uuid,
         from: Drafted,
+        reduces: &[String],
     ) -> Result<Uuid, TradingError> {
         self.live_intent(live)?;
         let (draft_rev, asked) = match from {
@@ -5264,6 +5360,10 @@ impl TradingModel {
             return Err(TradingError::Refused(format!("{why}; nothing placed")));
         }
         let mut kind = draft.order(&self.account).kind;
+        // Before its clearance: a close waits for each given.
+        if from != Drafted::Staged {
+            self.through_market(&draft, &kind).await?;
+        }
         let cleared = if draft.replaces.is_some() || !draft.pairs.is_empty() {
             self.in_stead(&draft.symbol.key())
         } else {
@@ -5280,6 +5380,7 @@ impl TradingModel {
             self.chaseable(&kind)?;
             self.net_sign_of(&kind).await?;
             self.chase_tick(&kind).await?;
+            self.still_reduces(&kind, reduces, &cleared)?;
             self.spend(&draft, from);
             return self
                 .place_order(kind, None, actor, live, None, minted)
@@ -5307,10 +5408,9 @@ impl TradingModel {
                 }
             };
         }
-        match from {
+        if from == Drafted::Staged {
             // Its ticket streams the symbol.
-            Drafted::Staged => self.stop_through(&kind)?,
-            Drafted::Built { .. } => self.unwatched_stop_through(&kind).await?,
+            self.stop_through(&kind)?;
         }
         if let Err(err) = self.sim_priced(&kind).await {
             return self.unsent(minted, kind, err).await;
@@ -5342,6 +5442,7 @@ impl TradingModel {
         let intent_id = intent.intent_id();
         let kind = intent.intent().kind.clone();
         self.chase_tick(&kind).await?;
+        self.still_reduces(&kind, reduces, &cleared)?;
         self.spend(&draft, from);
         self.drop_orphaned_plans();
         let word = format!(
@@ -5364,8 +5465,8 @@ impl TradingModel {
     /// The staged entry and its pairs as venue groups: the plan over the
     /// draft, armed, a bracket per target pair and an OTO for a stop-only one.
     /// The draft is spent only once the venue accepts a slice or may hold it;
-    /// every refusal leaves it staged and no plan seated. Answers the first
-    /// accepted slice's intent.
+    /// every refusal leaves it staged and no plan seated. Answers `minted`, its
+    /// entry's.
     async fn place_bracket(
         &self,
         draft: &Draft,
@@ -5417,23 +5518,15 @@ impl TradingModel {
                 cleared,
             )
             .await;
-        let first = self
-            .read_state()
-            .plans
-            .get(&key)
-            .and_then(|m| m.orders.keys().next().copied());
-        match (armed, first) {
-            (Ok(()), Some(id)) => Ok(id),
-            (Err(err @ TradingError::AmbiguousSubmit { .. }), _) => Err(err),
-            (armed, _) => {
+        match armed {
+            Ok(()) => Ok(minted),
+            Err(err @ TradingError::AmbiguousSubmit { .. }) => Err(err),
+            Err(err) => {
                 let _ = self.discard_plan(&key);
                 if let Some(seed) = seed {
                     self.write().seeds.insert(key, seed);
                 }
-                armed?;
-                Err(TradingError::Refused(
-                    "the venue did not accept the entry".into(),
-                ))
+                Err(err)
             }
         }
     }
@@ -5590,6 +5683,12 @@ impl TradingModel {
         let at = taji_types::clock::now().as_second();
         self.write().unsent.insert(id, (kind, at, err.to_string()));
         self.place_failed(id, err).await
+    }
+
+    /// The order `kind` under `id`, refused for `why` before its place began,
+    /// kept and said as [`Self::unsent`] does.
+    pub async fn refused(&self, id: Uuid, kind: OrderKind, why: String) {
+        let _ = self.unsent(id, kind, TradingError::Refused(why)).await;
     }
 
     /// Place any [`OrderKind`] as written — the one door every shape the intent
@@ -5759,6 +5858,116 @@ impl TradingModel {
         )))
     }
 
+    /// What `kind` does to the account's position in each instrument it trades,
+    /// a spread's in its legs' order, `replaces` the working order it takes the
+    /// place of. `None` where a holding is unknown ([`Self::held_net`]) or the
+    /// order states dollars.
+    #[must_use]
+    pub fn moves(&self, kind: &OrderKind, replaces: Option<Uuid>) -> Option<Vec<Moved>> {
+        (trades(kind)?.into_iter())
+            .map(|(symbol, side, qty)| {
+                Some(Moved {
+                    held: self.held_net(&symbol).ok()?,
+                    side,
+                    qty,
+                    working: self.entries(&symbol, side, replaces),
+                })
+            })
+            .collect()
+    }
+
+    /// What each entry working on `side` of `symbol` but `replaced` still has to
+    /// trade, ours and the venue's own. An exit that waits for its price goes
+    /// with the position, so none is counted; a close Taji has sent is.
+    fn entries(&self, symbol: &str, side: Side, replaced: Option<Uuid>) -> Vec<Decimal> {
+        let read = self.root.read_model();
+        let Some(view) = read.account(&self.account) else {
+            return Vec::new();
+        };
+        let seated = (self.read_state().plans.get(symbol))
+            .filter(|m| matches!(m.plan.plan.anchor, PlanAnchor::Position { .. }))
+            .map(|m| m.orders.clone())
+            .unwrap_or_default();
+        let enters = |intent: &OrderIntent| {
+            let entry = match &intent.kind {
+                OrderKind::Order { side: on, .. } => intent.kind.entry().is_some() && *on == side,
+                OrderKind::Spread { .. } => true,
+            };
+            entry
+                && replaced != Some(intent.intent_id)
+                && !(matches!(intent.source, OrderSource::Exit(_))
+                    && matches!(intent.kind.entry(), Some(intent::Exec::Stop(_))))
+                && !seated.contains_key(&intent.intent_id)
+        };
+        let ours = (view.orders.values())
+            .filter(|order| !order.lifecycle.is_terminal() && enters(&order.intent))
+            .map(|order| crate::exits::working(order, &view, symbol, side));
+        let theirs = (read.venue_held().orders(&self.account).into_iter())
+            .filter(|order| order.asked.as_ref().is_some_and(|asked| asked.side == side))
+            .map(|order| crate::exits::outside_working(&order, symbol, side));
+        ours.chain(theirs).filter(|qty| !qty.is_zero()).collect()
+    }
+
+    /// The symbols whose position `kind` reduces, as its card says.
+    #[must_use]
+    pub fn reduces(&self, kind: &OrderKind) -> Vec<String> {
+        let moves = self.moves(kind, None).unwrap_or_default();
+        (trades(kind).into_iter().flatten().zip(moves))
+            .filter(|(_, moved)| moved.reduces())
+            .map(|((symbol, ..), _)| symbol)
+            .collect()
+    }
+
+    /// `kind` refused where it no longer reduces the position in one of
+    /// `reduces`, the symbols it was shown to. What was cleared before it and is
+    /// not in the book yet counts as working, so of two sent at once the later
+    /// counts the first.
+    ///
+    /// # Errors
+    /// `Break` `moved`.
+    fn still_reduces(
+        &self,
+        kind: &OrderKind,
+        reduces: &[String],
+        cleared: &Clearance,
+    ) -> Result<(), TradingError> {
+        if reduces.is_empty() {
+            return Ok(());
+        }
+        // Read before the book: one it takes meanwhile is counted twice, never missed.
+        let mut sending = cleared.before();
+        sending.retain(|(id, kind)| {
+            let enters = matches!(kind, OrderKind::Spread { .. }) || kind.entry().is_some();
+            enters && self.order_view(*id).is_none()
+        });
+        let sending: Vec<(String, Side, Decimal)> = (sending.iter())
+            .filter_map(|(_, kind)| trades(kind))
+            .flatten()
+            .collect();
+        let moved = |detail| TradingError::Break {
+            word: Word::Moved,
+            detail,
+        };
+        let Some(moves) = self.moves(kind, None) else {
+            return Err(moved(format!(
+                "what {} holds of {} is not known now, so this may not reduce your position; nothing was sent",
+                self.account,
+                reduces.join(", ")
+            )));
+        };
+        for ((symbol, side, _), mut now) in trades(kind).into_iter().flatten().zip(moves) {
+            now.working.extend(
+                (sending.iter())
+                    .filter(|(on, s, _)| *on == symbol && *s == side)
+                    .map(|(.., qty)| *qty),
+            );
+            if reduces.contains(&symbol) && !now.reduces() {
+                return Err(moved(now.past(&symbol, &self.account)));
+            }
+        }
+        Ok(())
+    }
+
     /// On the sim a price only the caller states would be the fill itself, so
     /// the kernel must price the symbol: its live stream's quote, else what
     /// [`Self::ref_price`] reads. A venue judges a caller's price against its
@@ -5842,15 +6051,24 @@ impl TradingModel {
         self.root.hub().live_quote(&item)
     }
 
-    /// [`Self::stop_through`] for an order no ticket watches: where nothing
-    /// streams its symbol the hub is asked, for [`STOP_QUOTE_WAIT`] at most. No
-    /// answer, a delayed one or a book older than [`STOP_QUOTE_AGE`] passes.
+    /// `draft`, which `kind` sends and no ticket watches, refused where the
+    /// market is past a price it states: its stop entry ([`Self::stop_through`])
+    /// or an exit ([`exit_reached`]). Where nothing streams its symbol the hub is
+    /// asked, for [`STOP_QUOTE_WAIT`] at most. No answer, a delayed one or a book
+    /// older than [`STOP_QUOTE_AGE`] passes.
     ///
     /// # Errors
-    /// [`Self::stop_through`]'s.
-    async fn unwatched_stop_through(&self, kind: &OrderKind) -> Result<(), TradingError> {
-        if stop_entry(kind).is_none() || self.streamed(kind).is_some() {
-            return self.stop_through(kind);
+    /// `Break` `through_market`.
+    async fn through_market(&self, draft: &Draft, kind: &OrderKind) -> Result<(), TradingError> {
+        if stop_entry(kind).is_none() && draft.pairs.is_empty() {
+            return Ok(());
+        }
+        if let Some(quote) = self.streamed(kind) {
+            if quote.delayed == Some(true) {
+                return Ok(());
+            }
+            stop_beyond(kind, quote.bid_price, quote.ask_price)?;
+            return exit_reached(draft, quote.bid_price, quote.ask_price);
         }
         let symbol = priced_symbol(kind);
         let asked = tokio::time::timeout(STOP_QUOTE_WAIT, self.quote_of(&symbol)).await;
@@ -5866,7 +6084,9 @@ impl TradingModel {
             side.filter(|(_, at)| now.duration_since(quote.dated(*at)) <= STOP_QUOTE_AGE)
                 .map(|(px, _)| px)
         };
-        stop_beyond(kind, fresh(quote.bid), fresh(quote.ask))
+        let (bid, ask) = (fresh(quote.bid), fresh(quote.ask));
+        stop_beyond(kind, bid, ask)?;
+        exit_reached(draft, bid, ask)
     }
 
     /// One contract's premium off its own quote: a buy at the ask or the last,
@@ -9922,7 +10142,7 @@ impl TradingModel {
         // named, and a plan reading `armed` would render legs WORKING over an
         // entry that does not exist.
         let mut armed = true;
-        let mut lost = None;
+        let mut unaccepted = None;
         match plan.plan.anchor {
             PlanAnchor::Position { .. } => {
                 self.arming_feed(symbol).inspect_err(|err| {
@@ -9978,39 +10198,19 @@ impl TradingModel {
                     return self.unsent(id, order.kind, err).await.map(drop);
                 }
                 let kind = order.kind.clone();
-                let placed = self
-                    .place_plan_order(
-                        symbol,
-                        order.kind,
-                        self.spot(symbol).unwrap_or(plan.basis),
-                        actor,
-                        &order.tranches.join("+"),
-                        id,
-                        cleared,
-                    )
-                    .await;
+                let spot = self.spot(symbol).unwrap_or(plan.basis);
+                let placed = (self.place_plan_order(symbol, kind, spot, actor, id, cleared)).await;
+                let refused = match &placed {
+                    Ok(placed) => refusal_of(&placed.outcome),
+                    Err(err) => (!may_rest(err)).then(|| err.to_string()),
+                };
+                armed = refused.is_none();
                 // The order IS the entry, so the single-order draft it replaced
                 // must not also be armable — but only once it rests, or may. A
                 // refused order spent nothing, and the draft the human staged is
                 // still the entry. A draft staged meanwhile is not the entry, and
                 // stays.
-                let rests = match placed {
-                    Ok(id) => Some(id),
-                    Err((Some((id, err)), _)) => {
-                        lost = Some((id, err));
-                        Some(id)
-                    }
-                    Err((None, why)) => {
-                        // Refused with no draft to try again from: its order says why.
-                        if let Drafted::Built { .. } = claim.from {
-                            self.settle_answered(id, format!("REFUSED · {why}")).await;
-                            self.seat_unsent(id, kind, why);
-                            self.changed(&format!("orders/{id}"));
-                        }
-                        None
-                    }
-                };
-                if let Some(id) = rests {
+                if armed {
                     if let Some(staged) = &staged {
                         self.spend(staged, claim.from);
                     }
@@ -10024,10 +10224,18 @@ impl TradingModel {
                         state.seeds.remove(symbol);
                     }
                     if let Some(m) = state.plans.get_mut(symbol) {
-                        m.orders = BTreeMap::from([(id, order.tranches)]);
+                        m.orders = BTreeMap::from([(id, order.tranches.clone())]);
                     }
                 }
-                armed = rests.is_some();
+                match refused {
+                    // An arm's own refusal is said on its order, the plan left unarmed.
+                    Some(why) if entry_id.is_none() => self.failed(
+                        &format!("orders/{id}"),
+                        &format!("{} · {why}", order.tranches.join("+")),
+                    ),
+                    None if placed.is_ok() => {}
+                    _ => unaccepted = Some((id, order.kind, placed)),
+                }
             }
         }
         {
@@ -10043,8 +10251,11 @@ impl TradingModel {
                 claim.release(&mut state);
             }
         }
-        let answer = match lost {
-            Some((id, err)) => Err(self.unconfirmed(id, err).await),
+        let answer = match unaccepted {
+            // Told as a plain order's refusal or lost answer is.
+            Some((id, kind, placed)) => {
+                (self.landed(id, kind, placed, String::new()).await).map(drop)
+            }
             None => {
                 self.settle().await;
                 Ok(())
@@ -10110,49 +10321,40 @@ impl TradingModel {
     ) {
         let mut accepted = BTreeMap::new();
         for (tranche, kind) in seats {
-            match self
-                .place_plan_order(
-                    symbol,
-                    kind,
-                    ref_price,
-                    actor,
-                    &tranche,
-                    taji_types::ids::mint("intent"),
-                    cleared,
-                )
-                .await
-            {
-                Ok(id) => {
+            let id = taji_types::ids::mint("intent");
+            let placed = (self.place_plan_order(symbol, kind, ref_price, actor, id, cleared)).await;
+            let path = format!("orders/{id}");
+            let (rests, why) = match &placed.map(|placed| refusal_of(&placed.outcome)) {
+                Ok(None) => {
                     accepted.insert(id, vec![tranche]);
+                    continue;
                 }
-                Err((may_rest, why)) => {
-                    let may_rest = may_rest.map(|(id, _)| id);
-                    if let Some(id) = may_rest {
-                        self.framed(&format!("orders/{id}"), &format!("{tranche} · {why}"));
-                        self.say_unconfirmed(id, &why);
-                    }
-                    return (accepted, Some((tranche, may_rest, why)));
-                }
+                Ok(Some(why)) => (false, why.clone()),
+                Err(err) => (may_rest(err), err.to_string()),
+            };
+            let words = format!("{tranche} · {why}");
+            if rests {
+                self.framed(&path, &words);
+                self.say_unconfirmed(id, &why);
+            } else {
+                self.failed(&path, &words);
             }
+            return (accepted, Some((tranche, rests.then_some(id), why)));
         }
         (accepted, None)
     }
 
     /// Place one of the plan's orders as working, through the one path a
-    /// ticket's resting order takes: its id once the venue accepted it, else
-    /// why. A refusal is framed on `orders/<id>` under `what`; one the venue
-    /// may hold anyway (not [`unplaced`]) carries its id and error, unframed.
-    #[allow(clippy::too_many_arguments)] // the order, its plan and its clearance
+    /// ticket's resting order takes. Its caller says what came of it.
     async fn place_plan_order(
         &self,
         symbol: &str,
         kind: OrderKind,
         ref_price: Decimal,
         actor: &Actor,
-        what: &str,
         id: Uuid,
         cleared: &Clearance,
-    ) -> Result<Uuid, (Option<(Uuid, TradingError)>, String)> {
+    ) -> Result<crate::commands::Placed, PlaceError> {
         self.record_plan_sent(symbol, id);
         let intent = actor.compose(
             HumanOrder {
@@ -10164,25 +10366,9 @@ impl TradingModel {
             },
             id,
         );
-        let placed = (self.root)
+        (self.root)
             .place_tracked(intent, crate::commands::Track::Ack, cleared)
-            .await;
-        match placed.map(|p| p.outcome).map_err(TradingError::from) {
-            Ok(SubmitOutcome::Accepted { .. }) => Ok(id),
-            Ok(refused) => {
-                let why = refusal_of(&refused).unwrap_or_default();
-                self.failed(&format!("orders/{id}"), &format!("{what} · {why}"));
-                Err((None, why))
-            }
-            Err(e) if unplaced(&e) => {
-                self.failed(&format!("orders/{id}"), &format!("{what} · {e}"));
-                Err((None, e.to_string()))
-            }
-            Err(e) => {
-                let why = e.to_string();
-                Err((Some((id, e)), why))
-            }
-        }
+            .await
     }
 
     /// An arm that did not complete takes back every seat `symbol`'s plan
@@ -13142,7 +13328,7 @@ impl TradingModel {
     /// A place that provably never rests answered `FAILED`, framed `failed`.
     async fn place_failed(&self, intent_id: Uuid, err: TradingError) -> Result<Uuid, TradingError> {
         let path = format!("orders/{intent_id}");
-        let words = self.routed(intent_id, err.to_string());
+        let words = self.routed(intent_id, err.why());
         self.place_framed(intent_id, &words);
         // The `Failed` frame is transient; a client that missed it reads
         // the node, which would otherwise sit PENDING with no answer.
@@ -14421,6 +14607,56 @@ fn stop_beyond(
         Some(why) => Err(TradingError::Break {
             word: Word::ThroughMarket,
             detail: format!("Selected price isn't valid for this order type: {why}"),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// `draft`'s exits refused where the market its entry would fill in is past one:
+/// a stop, which would trigger at once, or a market entry's take. Its other
+/// entries wait for a price of their own, and a stop judged on another stream is
+/// judged as its plan is armed.
+fn exit_reached(
+    draft: &Draft,
+    bid: Option<Decimal>,
+    ask: Option<Decimal>,
+) -> Result<(), TradingError> {
+    let (side, exec) = (draft.inferred.side, draft.inferred.exec);
+    let (out, at) = match side {
+        Side::Buy => ("bid", bid),
+        Side::Sell => ("ask", ask),
+    };
+    let Some(px) = at.filter(|px| *px > Decimal::ZERO) else {
+        return Ok(());
+    };
+    if !matches!(exec, Exec::Mkt | Exec::Lmt) {
+        return Ok(());
+    }
+    // How far `level` is on the side of the market the exit closes from.
+    let (over, past, not) = match side {
+        Side::Buy => (Decimal::ONE, "over", "not over"),
+        Side::Sell => (Decimal::NEGATIVE_ONE, "under", "not under"),
+    };
+    let ahead = |level: Decimal| (level - px) * over;
+    let reached = (draft.tranches(&draft.pairs).iter().zip(&draft.pairs))
+        .filter(|(exit, _)| exit.qty > Decimal::ZERO)
+        .find_map(|(exit, pair)| {
+            let stop = exit.stop.price;
+            if pair.on.is_none() && ahead(stop) > Decimal::ZERO {
+                return Some(format!(
+                    "the stop at {stop} is {past} the {out} {px}: it would be stopped out at once"
+                ));
+            }
+            (exit.take)
+                .filter(|take| exec == Exec::Mkt && ahead(*take) <= Decimal::ZERO)
+                .map(|take| {
+                    format!("the take at {take} is {not} the {out} {px}: it would be taken at once")
+                })
+        });
+    match reached {
+        Some(why) => Err(TradingError::Break {
+            word: Word::ThroughMarket,
+            detail: format!("{why}; nothing was sent"),
         }),
         None => Ok(()),
     }
@@ -25531,7 +25767,7 @@ mod tests {
                 ),
                 Door::Own => (
                     "an order that is not the ticket's",
-                    (model.place_built(staged, false, Actor::Human, id, None)).await,
+                    (model.place_built(staged, false, Actor::Human, id, None, &[])).await,
                 ),
                 Door::Kind => {
                     let kind = limit("AMD", Side::Buy, 1, d(20500, 2));
@@ -27273,7 +27509,6 @@ mod tests {
         let sizeless = with(built(vec![]), &|draft| draft.qty = Decimal::ZERO);
         let lost = Refuses::LostPlaceAt(d(20500, 2));
         let (rests, unlive) = (Refuses::Nothing, Some("is not a live account"));
-        let unsent = Some("the venue did not accept the entry");
         type Beside = fn(&TradingModel);
         let staged: Beside = |_| ();
         let spent: Beside = |model| model.spend_draft("AMD");
@@ -27363,7 +27598,7 @@ mod tests {
                 staged,
                 Some(built(pairs())),
                 false,
-                unsent,
+                Some("the double refuses the POST and creates nothing"),
             ),
             (
                 "a bracket the gate refuses",
@@ -27371,7 +27606,7 @@ mod tests {
                 staged,
                 Some(minutes),
                 false,
-                unsent,
+                Some("tif minutes is a crypto order's alone"),
             ),
             (
                 "a limit the venue may hold",
@@ -27394,7 +27629,7 @@ mod tests {
             let id = taji_types::ids::mint("intent");
 
             let placed = model
-                .place_built(asked.unwrap_or(staged), live, Actor::Human, id, None)
+                .place_built(asked.unwrap_or(staged), live, Actor::Human, id, None, &[])
                 .await;
             model.settle().await;
 
@@ -27433,6 +27668,264 @@ mod tests {
             }
             assert_eq!(node["state"], "Rejected", "{what}: {node}");
             assert_eq!(failed, [own], "{what}: said once, on its own order");
+            let said: Vec<_> = (said_in_words(&model).into_iter())
+                .map(|(kind, order, _, words)| (kind, order, words))
+                .collect();
+            assert_eq!(
+                said,
+                [("rejected".into(), Some(id.to_string()), err.why())],
+                "{what}: one notice, in its answer's words"
+            );
+        }
+    }
+
+    /// An entry the venue took and ended at once, an IOC with nothing to fill it,
+    /// was placed and cancelled, never refused.
+    #[tokio::test]
+    async fn a_bracket_its_venue_ends_at_once_was_placed() {
+        let dir = tempfile::tempdir().unwrap();
+        let market = Arc::new(Trading::default());
+        *market.0.lock().unwrap() = Some(d(20900, 2));
+        let sim = Arc::new(stadium::sim::SimBroker::with_marks(Clock::Wall, market));
+        let (_gate, ops) = crate::arms::Refusing::gated_on(sim, crate::arms::Refuses::NoPairs);
+        let (model, _) = launch_on(&ops, config(dir.path())).await;
+        let mut bracket = built(vec![pair(d(21500, 2), d(20000, 2))]);
+        bracket.tif = Tif::Ioc;
+        let id = taji_types::ids::mint("intent");
+        let placed = (model.place_built(bracket, false, Actor::Human, id, None, &[])).await;
+        model.settle().await;
+        assert_eq!(
+            model.read_tail(&format!("orders/{id}")).unwrap()["state"],
+            "Canceled"
+        );
+        let kinds: Vec<_> = (said_in_words(&model).into_iter())
+            .map(|said| said.0)
+            .collect();
+        assert_eq!(
+            (placed.map_err(|e| e.to_string()), kinds),
+            (Ok(id), vec!["cancelled".to_string()])
+        );
+    }
+
+    /// An auction order its session's cutoff has passed is refused before it is
+    /// on file, so its place answers why and never that it was sent.
+    #[tokio::test]
+    async fn an_auction_order_past_its_cutoff_is_refused_not_sent() {
+        // 15:49 and 15:51 in New York: the close's cutoff is 15:50.
+        for (at, sent) in [
+            ("2026-12-16T20:49:00Z", true),
+            ("2026-12-16T20:51:00Z", false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let clock = stadium::clock::VirtualClock::new(at.parse().unwrap());
+            let clock = Clock::Virtual(Arc::new(clock));
+            let (model, ..) =
+                model_with(dir.path(), crate::arms::Refuses::Nothing, clock.clone()).await;
+            model.mark("AMD", SPOT, clock.now());
+            let mut order = built(vec![]);
+            order.inferred.exec = Exec::Moc;
+            order.tif = Tif::Day;
+            let id = taji_types::ids::mint("intent");
+            let placing = model.clone();
+            let place = async move {
+                (placing.place_built(order, false, Actor::Human, id, None, &[])).await
+            };
+            let answered = model.launch(id, Box::pin(place)).await;
+            match answered {
+                None => assert!(sent, "{at}: a missed auction answered as sent"),
+                Some(refused) => {
+                    let why = refused.map_err(|err| err.why()).expect_err(at);
+                    assert!(
+                        !sent && why.starts_with("past the auction cutoff"),
+                        "{at}: {why}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// An order shown to reduce a position is refused once it would not, by what
+    /// is held and what every other order there still has to trade: working, the
+    /// venue's own, or cleared before it and not in the book yet. An exit goes
+    /// with the position, so it is not counted.
+    #[tokio::test]
+    async fn an_order_that_no_longer_reduces_the_position_is_refused() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let model = model(dir.path()).await;
+        model.root.sighted(ACCOUNT).await.expect("a pass");
+        let sell = |qty| limit("AMD", Side::Sell, qty, d(90000, 2));
+        let clear = |kind: &OrderKind| {
+            let id = taji_types::ids::mint("intent");
+            model.new_order(id, kind).expect("no close is out")
+        };
+        let judged = |qty, cleared: &Clearance| match model.still_reduces(
+            &sell(qty),
+            &["AMD".to_string()],
+            cleared,
+        ) {
+            Ok(()) => None,
+            Err(TradingError::Break {
+                word: Word::Moved,
+                detail,
+            }) => Some(detail),
+            Err(err) => panic!("{err:?}"),
+        };
+        let refused = |now: &str, does: &str| {
+            Some(format!(
+                "AMD on {ACCOUNT} is now {now}: this would {does}, not reduce your position; nothing was sent"
+            ))
+        };
+        assert_eq!(
+            judged(100, &clear(&sell(100))),
+            refused("0", "open a short of 100")
+        );
+        let amd = item("equity:AMD");
+        // An OTO's stop for all of it rests at the venue.
+        (model.seed_filled_oto(&amd, d(100, 0), d(210, 0), d(200, 0))).await;
+        assert_eq!(
+            model.reduces(&sell(100)),
+            ["AMD"],
+            "its stop is not counted"
+        );
+        assert_eq!(model.reduces(&sell(101)), Vec::<String>::new());
+        assert_eq!(judged(100, &clear(&sell(100))), None);
+        assert_eq!(
+            judged(140, &clear(&sell(140))),
+            refused("100", "sell 100 and open a short of 40")
+        );
+        assert_eq!(
+            model
+                .still_reduces(&sell(140), &[], &clear(&sell(140)))
+                .map_err(|e| e.to_string()),
+            Ok(()),
+            "its card never said it reduces"
+        );
+
+        let (first, second) = (clear(&sell(60)), clear(&sell(60)));
+        assert_eq!(judged(60, &first), None, "the first of two at once");
+        assert_eq!(
+            judged(60, &second),
+            refused(
+                "100, and a sell of 60 is already working",
+                "sell 40 and open a short of 20"
+            ),
+            "the second counts the first"
+        );
+        drop(first);
+        assert_eq!(judged(60, &second), None, "the first ended");
+        drop(second);
+        let mut pair = sell(60);
+        if let OrderKind::Order { entry, .. } = &mut pair {
+            *entry = None;
+        }
+        let (_exits, _buy) = (clear(&pair), clear(&limit("AMD", Side::Buy, 60, d(100, 2))));
+        assert_eq!(
+            judged(100, &clear(&sell(100))),
+            None,
+            "an exit pair and a buy beside it"
+        );
+
+        let resting = taji_types::ids::mint("intent");
+        model.mark("AMD", d(210, 0), taji_types::clock::now());
+        (model
+            .place_order(sell(30), None, Actor::Human, false, None, resting)
+            .await)
+            .expect("a resting sell");
+        model.settle().await;
+        assert_eq!(
+            judged(100, &clear(&sell(100))),
+            refused(
+                "100, and a sell of 30 is already working",
+                "sell 70 and open a short of 30"
+            )
+        );
+        let mut foreign = foreign_order();
+        foreign.asked.as_mut().expect("its ask").side = Side::Sell;
+        foreign.legs[0].side = Side::Sell;
+        (model.root.sim(ACCOUNT).expect("a sim-armed account")).inject_foreign(foreign);
+        model.root.sighted(ACCOUNT).await.expect("a pass");
+        assert_eq!(
+            judged(100, &clear(&sell(100))),
+            refused(
+                "100, and sells of 35 are already working",
+                "sell 65 and open a short of 35"
+            ),
+            "beside one placed outside Taji"
+        );
+        model.seed_break("AMD", d(100, 0), d(90, 0)).await;
+        assert_eq!(
+            judged(10, &clear(&sell(10))),
+            Some(format!(
+                "what {ACCOUNT} holds of AMD is not known now, so this may not reduce your position; nothing was sent"
+            ))
+        );
+    }
+
+    /// Each way an order can stop reducing a position is said by what it would do.
+    #[test]
+    fn an_order_that_would_not_reduce_says_what_it_would_do() {
+        for (side, held, qty, working, words) in [
+            (
+                Side::Sell,
+                40,
+                100,
+                vec![],
+                "is now 40: this would sell 40 and open a short of 60",
+            ),
+            (
+                Side::Sell,
+                0,
+                100,
+                vec![],
+                "is now 0: this would open a short of 100",
+            ),
+            (
+                Side::Sell,
+                -50,
+                100,
+                vec![],
+                "is now -50: this would add 100 to a short",
+            ),
+            (
+                Side::Buy,
+                -40,
+                100,
+                vec![],
+                "is now -40: this would buy 40 and open a long of 60",
+            ),
+            (
+                Side::Buy,
+                40,
+                100,
+                vec![],
+                "is now 40: this would add 100 to a long",
+            ),
+            (
+                Side::Buy,
+                -100,
+                100,
+                vec![d(100, 0)],
+                "is now -100, and a buy of 100 is already working: this would open a long of 100",
+            ),
+            (
+                Side::Sell,
+                100,
+                50,
+                vec![d(30, 0), d(40, 0)],
+                "is now 100, and sells of 70 are already working: this would sell 30 and open a short of 20",
+            ),
+        ] {
+            let moved = Moved {
+                held: d(held, 0),
+                side,
+                qty: d(qty, 0),
+                working,
+            };
+            assert!(!moved.reduces(), "{words}");
+            assert_eq!(
+                moved.past("AMD", "a1"),
+                format!("AMD on a1 {words}, not reduce your position; nothing was sent")
+            );
         }
     }
 
@@ -27489,7 +27982,7 @@ mod tests {
             let order = model.fitted(asked).expect(what);
             let id = taji_types::ids::mint("intent");
             (model
-                .place_built(order, false, Actor::Human, id, None)
+                .place_built(order, false, Actor::Human, id, None, &[])
                 .await)
                 .expect(what);
 
@@ -27530,7 +28023,7 @@ mod tests {
             let model = model.clone();
             async move {
                 model
-                    .place_built(bracket, false, Actor::Human, id, None)
+                    .place_built(bracket, false, Actor::Human, id, None, &[])
                     .await
             }
         });
@@ -27574,9 +28067,10 @@ mod tests {
         }
     }
 
-    /// A built stop nothing streams is judged by a quote the hub is asked for,
-    /// waited on for two seconds; none, a late or an old one leaves it to the
-    /// venue. A staged one, which its ticket streams, asks nothing.
+    /// A built stop nothing streams, an exit's as well as an entry's, and a
+    /// market entry's take are judged by a quote the hub is asked for, waited on
+    /// for two seconds; none, a late or an old one leaves them to the venue. A
+    /// staged one, which its ticket streams, asks nothing.
     #[tokio::test(start_paused = true)]
     async fn stop_through_asks_the_hub_where_nothing_streams() {
         /// A plane that never answers.
@@ -27616,9 +28110,85 @@ mod tests {
         let over = Some("a sell stop at 214.05 is over the bid 214");
         let (buy, sell) = (stop(Side::Buy, 21405), stop(Side::Sell, 21405));
         let limit = built(vec![]);
+        let bracket = |side, exec, price, take, stop| {
+            let mut bracket = built(vec![ExitPair {
+                take: Some(d(take, 2)),
+                ..stop_only(d(stop, 2))
+            }]);
+            bracket.inferred = Inferred { side, exec };
+            bracket.price = d(price, 2);
+            bracket
+        };
+        let (long, short) = (Side::Buy, Side::Sell);
+        let stopped = bracket(long, Exec::Lmt, 21500, 23000, 21450);
         // The order, whether the slot holds it, the hub's quote, how many are
         // asked for, and the refusal.
         let rows = [
+            (
+                "a buy's stop over the bid",
+                &stopped,
+                false,
+                book(Some(now), false),
+                1,
+                Some(
+                    "the stop at 214.50 is over the bid 214: it would be stopped out at once; nothing was sent",
+                ),
+            ),
+            (
+                "a sell's stop under the ask",
+                &bracket(short, Exec::Lmt, 21300, 20000, 21405),
+                false,
+                book(Some(now), false),
+                1,
+                Some(
+                    "the stop at 214.05 is under the ask 214.1: it would be stopped out at once; nothing was sent",
+                ),
+            ),
+            (
+                "a market buy's take at the bid",
+                &bracket(long, Exec::Mkt, 21400, 21400, 20000),
+                false,
+                book(Some(now), false),
+                1,
+                Some(
+                    "the take at 214.00 is not over the bid 214: it would be taken at once; nothing was sent",
+                ),
+            ),
+            (
+                "a market sell's take over the ask",
+                &bracket(short, Exec::Mkt, 21400, 21500, 23000),
+                false,
+                book(Some(now), false),
+                1,
+                Some(
+                    "the take at 215.00 is not under the ask 214.1: it would be taken at once; nothing was sent",
+                ),
+            ),
+            (
+                "a resting limit's take the market is past",
+                &bracket(long, Exec::Lmt, 21000, 21300, 20000),
+                false,
+                book(Some(now), false),
+                1,
+                None,
+            ),
+            (
+                "exits the market is between",
+                &bracket(long, Exec::Lmt, 21410, 23000, 21399),
+                false,
+                book(Some(now), false),
+                1,
+                None,
+            ),
+            (
+                "a stop over a bid over a minute old",
+                &stopped,
+                false,
+                book(Some(now - 61), false),
+                1,
+                None,
+            ),
+            ("a stop and no quote", &stopped, false, None, 1, None),
             (
                 "a buy under the ask",
                 &buy,
@@ -27694,13 +28264,14 @@ mod tests {
         };
         let on = async |dir: &std::path::Path| {
             let nothing = crate::arms::Refuses::Nothing;
-            let (model, ..) = model_with(dir, nothing, Clock::Virtual(clock.clone())).await;
+            let (mut model, ..) = model_with(dir, nothing, Clock::Virtual(clock.clone())).await;
+            model.declared = Declared::of(crate::arms::declaration_only_alpaca().as_ref());
             model.mark("AMD", SPOT, clock.now());
             model
         };
         let place = async |model: &TradingModel, order: Draft| {
             let id = taji_types::ids::mint("intent");
-            (model.place_built(order, false, Actor::Human, id, None)).await
+            (model.place_built(order, false, Actor::Human, id, None, &[])).await
         };
         for (what, order, staged, quote, asks, refused) in rows {
             let dir = tempfile::tempdir().unwrap();
@@ -27734,9 +28305,16 @@ mod tests {
         );
 
         // A stream's quote is the market, the hub's own never asked.
-        for (what, streamed, refused) in [
-            ("a stream it is through", (21_400, 21_410), under),
-            ("a stream it is not through", (21_300, 21_310), None),
+        let stopped_out = "the stop at 214.50 is over the bid 214.00: it would be stopped out at once; nothing was sent";
+        for (what, order, streamed, refused) in [
+            ("a stream it is through", &buy, (21_400, 21_410), under),
+            ("a stream it is not through", &buy, (21_300, 21_310), None),
+            (
+                "a stream past an exit's stop",
+                &stopped,
+                (21_400, 21_410),
+                Some(stopped_out),
+            ),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let hub = crate::hub::Hub::quiet(tokio::runtime::Handle::current());
@@ -27773,7 +28351,7 @@ mod tests {
                 hub.live_quote(&item("equity:AMD")).is_some()
             })
             .await;
-            through(what, place(&model, buy.clone()).await, refused);
+            through(what, place(&model, order.clone()).await, refused);
             let asked = quoting.1.lock().unwrap().clone();
             assert_eq!(asked, Vec::<String>::new(), "{what}: the hub was asked");
         }
@@ -27816,12 +28394,12 @@ mod tests {
         let mut sizeless = built(vec![]);
         sizeless.qty = Decimal::ZERO;
         (first
-            .place_built(sizeless, false, Actor::Human, id, Some(other))
+            .place_built(sizeless, false, Actor::Human, id, Some(other), &[])
             .await)
             .expect_err("no size");
         assert_eq!(known(&first, id, Some(terms), buy).await, None);
         (first
-            .place_built(built(vec![]), false, Actor::Human, id, Some(terms))
+            .place_built(built(vec![]), false, Actor::Human, id, Some(terms), &[])
             .await)
             .expect("the limit rests");
         first.stage(built(vec![])).expect("a staged limit");
@@ -33694,7 +34272,7 @@ mod tests {
             (order.inferred.exec, order.qty) = (exec, d(1, 0));
             let id = taji_types::ids::mint("intent");
             (model
-                .place_built(order, false, Actor::Human, id, None)
+                .place_built(order, false, Actor::Human, id, None, &[])
                 .await)
                 .expect("it goes out");
             gated.push(model.order_view(id).expect("sent").intent.ref_price);
@@ -39065,7 +39643,7 @@ mod tests {
         assert!(
             frames.iter().any(|e| matches!(
                 e,
-                ModelEvent::Failed { path, err } if path.starts_with(&orders) && err == "refused: no price for MPC"
+                ModelEvent::Failed { path, err } if path.starts_with(&orders) && err == "no price for MPC"
             )),
             "{frames:?}"
         );
@@ -44281,8 +44859,9 @@ mod tests {
         let place = async |qty: i64| {
             let (placing, mut order) = (model.clone(), built(vec![]));
             order.qty = d(qty, 0);
-            let place =
-                async move { (placing.place_built(order, false, Actor::Human, id, None)).await };
+            let place = async move {
+                (placing.place_built(order, false, Actor::Human, id, None, &[])).await
+            };
             model.launch(id, Box::pin(place)).await
         };
         assert!(matches!(place(0).await, Some(Err(_))), "it sizes nothing");

@@ -261,6 +261,18 @@ pub enum TradingError {
     },
 }
 
+impl TradingError {
+    /// Why, as a place's answer and the notice of it both say it: a refusal's own
+    /// words, else the error's.
+    #[must_use]
+    pub fn why(&self) -> String {
+        match self {
+            Self::Refused(why) => why.clone(),
+            err => err.to_string(),
+        }
+    }
+}
+
 impl From<VendorError> for TradingError {
     fn from(e: VendorError) -> Self {
         match e {

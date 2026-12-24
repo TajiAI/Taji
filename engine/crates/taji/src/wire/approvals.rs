@@ -10,7 +10,8 @@ use std::sync::Mutex;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
-use taji_brokerage::intent::OrderKind;
+use taji_brokerage::intent::{Exec, Instrument, OrderKind, Tif};
+use taji_brokerage::{EquitySession, InstrumentClass, calendar, fill};
 use taji_plugin::Scope;
 use taji_trading::{Known, ModelEvent, PaneRef};
 use uuid::Uuid;
@@ -24,6 +25,108 @@ use crate::trading::stakes::Stakes;
 
 /// How long a parked act waits for a person, in seconds.
 pub const APPROVAL_LIFE: i64 = 60 * 60;
+
+/// When an act can no longer be approved, and what ended then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ends {
+    /// The Unix second from which it is refused.
+    pub at: i64,
+    what: &'static str,
+}
+
+impl Ends {
+    /// Those of an act shown at `now`: [`APPROVAL_LIFE`], or sooner where the
+    /// session of the `order` it places ends, past which it would be sent into
+    /// another.
+    #[must_use]
+    pub fn of(order: Option<&OrderKind>, now: i64) -> Self {
+        let life = Self {
+            at: now + APPROVAL_LIFE,
+            what: "An hour passed",
+        };
+        (order.and_then(|kind| Self::session(kind, now)))
+            .filter(|session| session.at < life.at)
+            .unwrap_or(life)
+    }
+
+    /// Why an act shown is not sent, `answered` (`approved`, `allowed`) too late.
+    #[must_use]
+    pub fn missed(self, answered: &str) -> String {
+        format!("{} before this was {answered}; nothing was sent", self.what)
+    }
+
+    /// The first end after `now` of the session `kind` is for, its soonest
+    /// leg's: `None` for a pair or a currency, which has none, and for a priced
+    /// order good till cancelled, which rests past them all.
+    fn session(kind: &OrderKind, now: i64) -> Option<Self> {
+        let auction = matches!(
+            kind.entry(),
+            Some(Exec::Moo | Exec::Loo(_) | Exec::Auction(_) | Exec::Moc | Exec::Loc(_))
+        );
+        let priced = matches!(
+            kind.entry(),
+            None | Some(
+                Exec::Limit(_)
+                    | Exec::Stop(_)
+                    | Exec::StopLimit { .. }
+                    | Exec::Mit(_)
+                    | Exec::Lit { .. }
+            )
+        );
+        if priced && !auction && kind.tif() == Tif::Gtc {
+            return None;
+        }
+        let now = jiff::Timestamp::from_second(now).ok()?;
+        (taji_trading::order_legs(kind).into_iter())
+            .filter_map(|(on, _)| Self::on(on, kind, now))
+            .min_by_key(|ends| ends.at)
+    }
+
+    /// [`Self::session`] of `kind` on `instrument` alone.
+    fn on(instrument: &Instrument, kind: &OrderKind, now: jiff::Timestamp) -> Option<Self> {
+        let (class, symbol) = (instrument.class(), instrument.id());
+        let option = match class {
+            InstrumentClass::Equity => false,
+            InstrumentClass::Option => true,
+            InstrumentClass::Future | InstrumentClass::FutureOption => {
+                let at = fill::expires_at(class, Tif::Day, now)?.as_second();
+                let what = "The futures session ended";
+                return Some(Self { at, what });
+            }
+            _ => return None,
+        };
+        let us = |date| calendar::us_session(class, &symbol, date);
+        let extended = |date| match option {
+            true => calendar::option_extended(&symbol, date),
+            false => calendar::extended(calendar::SessionCalendar::UsEquities, date),
+        };
+        type End<'a> = &'a dyn Fn(jiff::civil::Date) -> Option<jiff::Timestamp>;
+        let (what, end): (_, End<'_>) = match (kind.entry(), kind.session()) {
+            (Some(Exec::Moo | Exec::Loo(_) | Exec::Auction(_)), _) => {
+                ("The open passed", &|date| Some(us(date)?.open))
+            }
+            (Some(Exec::Moc | Exec::Loc(_)), _) => {
+                ("The close passed", &|date| Some(us(date)?.close))
+            }
+            (_, EquitySession::Regular) => ("Regular hours ended", &|date| Some(us(date)?.close)),
+            (_, EquitySession::Pre) => ("Pre-market ended", &|date| Some(us(date)?.open)),
+            (_, EquitySession::H24) if !option => ("The 24-hour session ended", &|date| {
+                Some(calendar::h24(date)?.1)
+            }),
+            (_, EquitySession::Extended | EquitySession::H24 | EquitySession::Post) => {
+                ("Extended hours ended", &|date| Some(extended(date)?.1))
+            }
+        };
+        let today = now.in_tz("America/New_York").ok()?.date();
+        let at = (today.series(jiff::ToSpan::day(1)).take(14))
+            .filter_map(end)
+            .find(|end| *end > now)?;
+        Some(Self {
+            at: at.as_second(),
+            what,
+        })
+    }
+}
 
 /// The most acts one account holds pending; the next is 429 `approvals_full`.
 const PENDING_MAX: usize = 20;
@@ -41,7 +144,7 @@ pub enum State {
     Done,
     /// Refused by a person, or withdrawn by the agent.
     Declined,
-    /// Still pending at `expires_at`.
+    /// Still pending at `expires_at`: never sent, and `result` says what ended.
     Expired,
 }
 
@@ -72,11 +175,14 @@ pub struct Approval {
     state: State,
     /// The Unix second it parked.
     parked_at: i64,
-    /// The Unix second an hour after it parked.
+    /// The Unix second from which it can no longer be approved: an hour after it parked, or sooner the end of its order's session.
     expires_at: i64,
+    /// What ends then.
+    #[serde(skip)]
+    ends: Ends,
     /// The scope that approved or declined it.
     by: Option<Scope>,
-    /// The sent verb's answer.
+    /// The sent verb's answer, a refusal at the last moment included; an expired one's, why nothing was sent.
     result: Option<ApprovalResult>,
     /// What it puts at stake, in the person's words: its verb, one sentence, its figures and labelled rows.
     stakes: Stakes,
@@ -219,6 +325,16 @@ pub struct ApprovalResult {
     pub body: Value,
 }
 
+impl From<&Reply> for ApprovalResult {
+    fn from(reply: &Reply) -> Self {
+        Self {
+            status: reply.status,
+            body: serde_json::from_slice::<Value>(&reply.body)
+                .unwrap_or_else(|_| String::from_utf8_lossy(&reply.body).into()),
+        }
+    }
+}
+
 /// Every approval pending and each that went final in the last hour, in the order they parked.
 #[derive(Serialize, JsonSchema)]
 pub struct ApprovalList<'a>(pub &'a [Approval]);
@@ -246,6 +362,8 @@ pub struct Parked<'a> {
     pub scope: Scope,
     /// The strategy key an arm or resume acts on, else `None`.
     pub key: Option<String>,
+    /// The order it places, whose session may end it ([`Ends::of`]), else `None`.
+    pub order: Option<OrderKind>,
     /// The one instrument it places (`awaiting`), else `None`.
     pub awaiting: Option<AwaitingOrder>,
     /// The order it asks for, else `None`.
@@ -291,7 +409,7 @@ pub fn pane_why(pane: &PaneRef) -> String {
 pub struct Awaiting {
     /// Its id at `read/approvals/<id>`.
     pub approval: Uuid,
-    /// The Unix second an hour after it parked.
+    /// The Unix second from which it can no longer be approved: an hour after it parked, or sooner the end of its order's session.
     pub expires_at: i64,
     /// Whether a page holds `/ws/live` open to approve it in.
     pub window: bool,
@@ -369,6 +487,8 @@ impl Approvals {
         for approval in held.iter_mut() {
             if approval.state == State::Pending && now >= approval.expires_at {
                 approval.state = State::Expired;
+                let missed = Reply::refusal(Code::State, approval.ends.missed("approved"));
+                approval.result = Some(ApprovalResult::from(&missed));
                 approval.ended_at = Some(approval.expires_at);
                 expired.push(approval.account.clone());
             }
@@ -437,6 +557,7 @@ impl Approvals {
             );
         }
         let id = taji_types::ids::mint("approval");
+        let ends = Ends::of(parked.order.as_ref(), now);
         let approval = Approval {
             id,
             body: shown(&parked.route, &parked.body),
@@ -450,7 +571,8 @@ impl Approvals {
             stakes: parked.stakes,
             state: State::Pending,
             parked_at: now,
-            expires_at: now + APPROVAL_LIFE,
+            expires_at: ends.at,
+            ends,
             by: None,
             result: None,
             agent: parked.agent.filter(|_| parked.pane.is_none()),
@@ -498,11 +620,7 @@ impl Approvals {
         };
         self.changed([&account]);
         let reply = send(&route, &body, scope);
-        let result = ApprovalResult {
-            status: reply.status,
-            body: serde_json::from_slice::<Value>(&reply.body)
-                .unwrap_or_else(|_| String::from_utf8_lossy(&reply.body).into()),
-        };
+        let result = ApprovalResult::from(&reply);
         if let Some(approval) =
             (self.held.lock().expect("never poisoned").iter_mut()).find(|a| a.id.to_string() == id)
         {
@@ -681,17 +799,21 @@ fn again(held: &[Approval], route: &str, ask: &Ask, window: bool) -> Option<Repl
 }
 
 /// The pending approval `id` names: 404 `no_approval`, or 409 `state`
-/// naming the state it is in.
+/// naming the state it is in, an expired one's with what ended.
 fn pending<'a>(held: &'a mut [Approval], id: &str) -> Result<&'a mut Approval, Reply> {
     let Some(approval) = held.iter_mut().find(|a| a.id.to_string() == id) else {
         return Err(unknown(id));
     };
     if approval.state != State::Pending {
         let state = approval.state;
+        let missed = match state {
+            State::Expired => format!(": {}", approval.ends.missed("approved")),
+            _ => String::new(),
+        };
         return Err(Reply::refusal_with(
             Code::State,
             format_args!(
-                "approval {id} is {}",
+                "approval {id} is {}{missed}",
                 json!(state).as_str().unwrap_or_default()
             ),
             json!({ "state": state }),
@@ -802,6 +924,7 @@ mod tests {
             origin: &Vec::new,
             scope: Scope::Agent,
             key: None,
+            order: None,
             awaiting: None,
             ask: None,
         }
@@ -833,6 +956,7 @@ mod tests {
             origin: &Vec::new,
             scope: Scope::Agent,
             key: None,
+            order: None,
             awaiting: None,
             ask: None,
         };
@@ -913,6 +1037,7 @@ mod tests {
                 origin: &Vec::new,
                 scope: Scope::Agent,
                 key: None,
+                order: None,
                 awaiting: None,
                 ask: None,
             };
@@ -1046,38 +1171,370 @@ mod tests {
         }
     }
 
-    /// At its life's end a pending act is expired: approving it is 409
-    /// `state` naming `expired` and sends nothing, a read shows it expired,
-    /// and an hour on it is forgotten.
+    /// An approval ends an hour after it parks, or sooner the end of the session its order is for:
+    /// the first after it, by the class's own clock, a card of a closed market the next one's.
+    #[test]
+    fn an_approval_ends_with_the_session_it_names() {
+        let equity = |symbol: &str| json!({ "Equity": { "symbol": symbol } });
+        let option = |symbol: &str| json!(Instrument::of_symbol(symbol).expect("a symbol"));
+        let of = |on: &Value, entry: Value, session: &str, tif: &str| {
+            Some(order(json!({ "Order": {
+                "instrument": on, "side": "Buy", "qty": "1", "entry": entry, "tif": tif,
+                "session": session } })))
+        };
+        let limit = |on: &Value, session: &str| of(on, json!({ "Limit": "5" }), session, "Day");
+        let spread = |near: &str, far: &str| {
+            Some(order(json!({ "Spread": {
+                "legs": [
+                    { "instrument": format!("option:{near}"), "side": "Sell", "ratio": 1 },
+                    { "instrument": format!("option:{far}"), "side": "Buy", "ratio": 1 },
+                ],
+                "qty": "1", "net": { "Credit": "1.25" }, "tif": "Day" } })))
+        };
+        let rklb = &equity("RKLB");
+        let single = &option("RKLB270115C00012500");
+        let index = &option("SPXW270115C06000000");
+        let es = &json!({ "Future": { "root": "ES", "year": 2027, "month": 3 } });
+        let es_option = &json!({ "FutureOption": { "contract": "ESH27 C6000" } });
+        let btc = &json!({ "Crypto": { "pair": "BTC/USD" } });
+        let euro = &json!({ "Forex": { "pair": "EUR/USD" } });
+        let (hour, regular, extended, pre, all_day, open, close, futures) = (
+            "An hour passed",
+            "Regular hours ended",
+            "Extended hours ended",
+            "Pre-market ended",
+            "The 24-hour session ended",
+            "The open passed",
+            "The close passed",
+            "The futures session ended",
+        );
+        // New York time: Wednesday the 16th an ordinary day, Thursday the 24th a half
+        // day, Friday the 25th closed.
+        let rows = [
+            (
+                "noon",
+                limit(rklb, "regular"),
+                "2026-12-16T12:00",
+                "2026-12-16T13:00",
+                hour,
+            ),
+            (
+                "regular",
+                limit(rklb, "regular"),
+                "2026-12-16T15:40",
+                "2026-12-16T16:00",
+                regular,
+            ),
+            (
+                "a market order",
+                of(rklb, json!("Market"), "regular", "Day"),
+                "2026-12-16T15:40",
+                "2026-12-16T16:00",
+                regular,
+            ),
+            (
+                "at the close itself",
+                limit(rklb, "regular"),
+                "2026-12-16T16:00",
+                "2026-12-16T17:00",
+                hour,
+            ),
+            (
+                "a half day",
+                limit(rklb, "regular"),
+                "2026-12-24T12:50",
+                "2026-12-24T13:00",
+                regular,
+            ),
+            (
+                "an option",
+                limit(single, "regular"),
+                "2026-12-16T15:40",
+                "2026-12-16T16:00",
+                regular,
+            ),
+            (
+                "a 16:15 option",
+                limit(index, "regular"),
+                "2026-12-16T15:40",
+                "2026-12-16T16:15",
+                regular,
+            ),
+            (
+                "a 16:15 option's half day",
+                limit(index, "regular"),
+                "2026-12-24T12:50",
+                "2026-12-24T13:15",
+                regular,
+            ),
+            (
+                "a spread, by its first leg to close",
+                spread("SPXW270115C06000000", "RKLB270115C00012500"),
+                "2026-12-16T15:40",
+                "2026-12-16T16:00",
+                regular,
+            ),
+            (
+                "extended",
+                limit(rklb, "extended"),
+                "2026-12-16T19:40",
+                "2026-12-16T20:00",
+                extended,
+            ),
+            (
+                "extended, past the close",
+                limit(rklb, "extended"),
+                "2026-12-16T15:40",
+                "2026-12-16T16:40",
+                hour,
+            ),
+            (
+                "extended, a half day",
+                limit(rklb, "extended"),
+                "2026-12-24T16:40",
+                "2026-12-24T17:00",
+                extended,
+            ),
+            (
+                "an option's extended",
+                limit(single, "extended"),
+                "2026-12-16T15:40",
+                "2026-12-16T16:15",
+                extended,
+            ),
+            (
+                "pre-market",
+                limit(rklb, "pre"),
+                "2026-12-16T09:10",
+                "2026-12-16T09:30",
+                pre,
+            ),
+            (
+                "after hours",
+                limit(rklb, "post"),
+                "2026-12-16T19:40",
+                "2026-12-16T20:00",
+                extended,
+            ),
+            (
+                "24 hours",
+                limit(rklb, "24h"),
+                "2026-12-16T19:40",
+                "2026-12-16T20:00",
+                all_day,
+            ),
+            (
+                "24 hours, overnight",
+                limit(rklb, "24h"),
+                "2026-12-16T21:00",
+                "2026-12-16T22:00",
+                hour,
+            ),
+            (
+                "a future",
+                limit(es, "regular"),
+                "2026-12-16T16:40",
+                "2026-12-16T17:00",
+                futures,
+            ),
+            (
+                "a future option",
+                limit(es_option, "regular"),
+                "2026-12-16T16:40",
+                "2026-12-16T17:00",
+                futures,
+            ),
+            (
+                "a Friday evening future",
+                limit(es, "regular"),
+                "2026-12-18T17:30",
+                "2026-12-18T18:30",
+                hour,
+            ),
+            (
+                "a Friday future",
+                limit(es, "regular"),
+                "2026-12-18T16:40",
+                "2026-12-18T17:00",
+                futures,
+            ),
+            (
+                "crypto",
+                limit(btc, "regular"),
+                "2026-12-16T15:40",
+                "2026-12-16T16:40",
+                hour,
+            ),
+            (
+                "forex",
+                limit(euro, "regular"),
+                "2026-12-16T15:40",
+                "2026-12-16T16:40",
+                hour,
+            ),
+            (
+                "GTC at a price",
+                of(rklb, json!({ "Limit": "5" }), "regular", "Gtc"),
+                "2026-12-16T15:40",
+                "2026-12-16T16:40",
+                hour,
+            ),
+            (
+                "a GTC stop",
+                of(rklb, json!({ "Stop": "5" }), "regular", "Gtc"),
+                "2026-12-16T15:40",
+                "2026-12-16T16:40",
+                hour,
+            ),
+            (
+                "a GTC future",
+                of(es, json!({ "Limit": "5" }), "regular", "Gtc"),
+                "2026-12-16T16:40",
+                "2026-12-16T17:40",
+                hour,
+            ),
+            (
+                "a GTC market order",
+                of(rklb, json!("Market"), "regular", "Gtc"),
+                "2026-12-16T15:40",
+                "2026-12-16T16:00",
+                regular,
+            ),
+            (
+                "at the open",
+                of(rklb, json!("Moo"), "regular", "Day"),
+                "2026-12-16T09:10",
+                "2026-12-16T09:30",
+                open,
+            ),
+            (
+                "a limit at the open",
+                of(rklb, json!({ "Loo": "5" }), "regular", "Day"),
+                "2026-12-16T09:10",
+                "2026-12-16T09:30",
+                open,
+            ),
+            (
+                "at the open, past it",
+                of(rklb, json!("Moo"), "regular", "Day"),
+                "2026-12-16T09:30",
+                "2026-12-16T10:30",
+                hour,
+            ),
+            (
+                "at the close",
+                of(rklb, json!("Moc"), "regular", "Day"),
+                "2026-12-16T15:30",
+                "2026-12-16T16:00",
+                close,
+            ),
+            (
+                "a limit at the close",
+                of(rklb, json!({ "Loc": "5" }), "regular", "Day"),
+                "2026-12-24T12:30",
+                "2026-12-24T13:00",
+                close,
+            ),
+            (
+                "parked on a Saturday",
+                limit(rklb, "regular"),
+                "2026-12-19T12:00",
+                "2026-12-19T13:00",
+                hour,
+            ),
+            (
+                "a Saturday market order",
+                of(rklb, json!("Market"), "regular", "Day"),
+                "2026-12-19T12:00",
+                "2026-12-19T13:00",
+                hour,
+            ),
+            (
+                "no order",
+                None,
+                "2026-12-16T15:40",
+                "2026-12-16T16:40",
+                hour,
+            ),
+        ];
+        let at = |et: &str| -> i64 {
+            let et: jiff::civil::DateTime = et.parse().expect("a time");
+            let et = et.in_tz("America/New_York").expect("New York");
+            et.timestamp().as_second()
+        };
+        for (which, kind, shown, end, what) in rows {
+            let ends = Ends::of(kind.as_ref(), at(shown));
+            assert_eq!((ends.at, ends.what), (at(end), what), "{which}");
+        }
+    }
+
+    /// Past its end a pending act is expired: approving or declining it is 409 `state`, naming
+    /// `expired` and what ended, and sends nothing, a read shows it expired with that for its
+    /// result, and an hour on it is forgotten.
     #[test]
     fn an_expired_approval_sends_nothing() {
-        let approvals = Approvals::new(Stamper::booted());
-        let t0 = 1_800_000_000;
-        let parked = approvals.park(parked(), false, t0);
-        assert_eq!(parked.status, 202);
-        let id = body(&parked)["approval"]
-            .as_str()
-            .expect("an id")
-            .to_string();
-        assert_eq!(body(&parked)["expires_at"], t0 + APPROVAL_LIFE);
-        assert_eq!(body(&approvals.read(None, t0))[0]["parked_at"], t0);
-        let end = t0 + APPROVAL_LIFE;
-        let refused = approvals.approve(&id, Scope::Page, end, |_, _, _| {
-            panic!("an expired approval sends nothing")
-        });
-        assert_eq!(
+        let limit = |session: &str| {
+            Some(order(json!({ "Order": {
+                "instrument": { "Equity": { "symbol": "AAPL" } }, "side": "Buy", "qty": "10",
+                "entry": { "Limit": "185" }, "session": session, "tif": "Day" } })))
+        };
+        // Noon and 15:40 in New York.
+        let (noon, late) = (1_797_440_400, 1_797_453_600);
+        for (order, parked_at, end, ended) in [
+            (None, noon, noon + APPROVAL_LIFE, "An hour passed"),
             (
-                refused.status,
-                body(&refused)["error"].clone(),
-                body(&refused)["state"].clone()
+                limit("regular"),
+                noon,
+                noon + APPROVAL_LIFE,
+                "An hour passed",
             ),
-            (409, json!("state"), json!("expired"))
-        );
-        assert_eq!(
-            body(&approvals.read(Some(&id), end))["state"],
-            json!("expired")
-        );
-        assert_eq!(body(&approvals.read(None, end + APPROVAL_LIFE)), json!([]));
+            (limit("regular"), late, late + 1_200, "Regular hours ended"),
+        ] {
+            let approvals = Approvals::new(Stamper::booted());
+            let parks = Parked { order, ..parked() };
+            let parked = approvals.park(parks, false, parked_at);
+            assert_eq!(parked.status, 202);
+            let id = body(&parked)["approval"]
+                .as_str()
+                .expect("an id")
+                .to_string();
+            assert_eq!(body(&parked)["expires_at"], end, "{ended}");
+            let listed = body(&approvals.read(None, end - 1));
+            assert_eq!(
+                (
+                    &listed[0]["parked_at"],
+                    &listed[0]["state"],
+                    &listed[0]["result"]
+                ),
+                (&json!(parked_at), &json!("pending"), &Value::Null)
+            );
+            let why = format!("{ended} before this was approved; nothing was sent");
+            let approve = approvals.approve(&id, Scope::Page, end, |_, _, _| {
+                panic!("an expired approval sends nothing")
+            });
+            for refused in [approve, approvals.decline(&id, Scope::Page, end)] {
+                assert_eq!(
+                    (refused.status, body(&refused)),
+                    (
+                        409,
+                        json!({
+                            "error": "state",
+                            "reason": format!("approval {id} is expired: {why}"),
+                            "state": "expired",
+                        })
+                    )
+                );
+            }
+            let read = body(&approvals.read(Some(&id), end));
+            assert_eq!(
+                (&read["state"], &read["result"]),
+                (
+                    &json!("expired"),
+                    &json!({ "status": 409, "body": { "error": "state", "reason": why } })
+                )
+            );
+            assert_eq!(body(&approvals.read(None, end + APPROVAL_LIFE)), json!([]));
+        }
     }
 
     /// A parked act names the chat that parked it, `null` with none, and
@@ -1133,6 +1590,7 @@ mod tests {
     /// A parked act on `taji_sim` placing `kind`, the draft `rev` names.
     fn placing(kind: &OrderKind, rev: Option<Uuid>) -> Parked<'static> {
         Parked {
+            order: Some(kind.clone()),
             awaiting: awaiting(kind, rev),
             ..parked()
         }

@@ -74,7 +74,7 @@ The answer to the place, 202:
 ```
 
 - `approval` is the parked place's id, and `summary` is the order in the ticket's words.
-- `expires_at` is the Unix second an hour after it parked. A card unanswered by then expires and sends nothing, and so does a restart.
+- `expires_at` is the Unix second an hour after it parked, or the end of the order's session where that is sooner. A card unanswered by then expires and sends nothing, and so does a restart.
 - `window` is `false` because no page held the live feed open when this was captured. With Taji's window open it is `true`, and a card appears at the canvas's top centre: the agent, **Place order** and one sentence of what is at stake, the account, the minutes left, **Decline** and **Place order**.
 
 The answer to the approval read:

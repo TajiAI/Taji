@@ -107,10 +107,10 @@ An order reaches a venue only through the account's stadium actor: halt check, r
 
 ### O2. A live order waits for your approval in the window
 
-While an account's approvals are on, the default for a live account, every send not made by hand in Taji's window parks until you approve it there. A pane's place parks whatever the setting, on a paper or sim account too. Approving, and turning approvals off, are by hand alone.
+While an account's approvals are on, the default for a live account, every send not made by hand in Taji's window parks until you approve it there. A pane's place parks whatever the setting, on a paper or sim account too. Approving, and turning approvals off, are by hand alone. An approval sends the order its card shows or nothing: it ends with that order's session, and the order is judged again as it is sent.
 
 - **Why.** Your agent reads text it did not write; your click is the only consent that text cannot forge.
-- **Held by.** `every_trading_row_is_gated_unless_named` in `engine/crates/taji/src/wire/routes.rs`; `only_a_by_hand_token_approves`, `a_local_send_is_held_where_approvals_are_on`, `approvals_turn_off_by_hand_alone_and_on_by_anyone`, `a_panes_place_parks_with_approvals_on` and `a_panes_place_parks_with_approvals_off` in `engine/crates/taji/src/wire/tests.rs`.
+- **Held by.** `every_trading_row_is_gated_unless_named` in `engine/crates/taji/src/wire/routes.rs`; `only_a_by_hand_token_approves`, `a_local_send_is_held_where_approvals_are_on`, `approvals_turn_off_by_hand_alone_and_on_by_anyone`, `a_panes_place_parks_with_approvals_on`, `a_panes_place_parks_with_approvals_off`, `a_sell_that_would_now_open_a_short_is_refused_at_approval`, `a_second_sell_counts_the_first_still_working`, `an_unwatched_stop_through_the_market_is_refused_at_approval` and `a_place_refused_at_the_last_moment_is_its_approvals_refusal` in `engine/crates/taji/src/wire/tests.rs`; `an_approval_ends_with_the_session_it_names` in `engine/crates/taji/src/wire/approvals.rs`.
 - **Decision.** [0008](../decisions/0008-live-orders-wait-for-approval.md).
 - **Known gap.** Paper, sim and approvals-off accounts execute any admitted token's sends but a pane's place, and most cancels do not wait ([what Taji does not protect yet](security.md#what-does-taji-not-protect-yet)).
 

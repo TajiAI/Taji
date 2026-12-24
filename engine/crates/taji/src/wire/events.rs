@@ -570,7 +570,7 @@ impl Events {
             let answered = item["result"]["status"].as_u64();
             let (kind, title) = if item["state"] == "pending" {
                 (EventKind::Parked, &item["summary"])
-            } else if answered.is_some_and(|status| status >= 400) {
+            } else if item["state"] == "done" && answered.is_some_and(|status| status >= 400) {
                 (EventKind::Refused, &item["act"])
             } else {
                 continue;
@@ -1242,6 +1242,7 @@ mod tests {
                     "state": "expired",
                     "account": null,
                     "summary": "expired link",
+                    "result": { "status": 409, "body": { "error": "state", "reason": "An hour passed" } },
                 },
             ]),
         );

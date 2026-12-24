@@ -1452,7 +1452,7 @@ export interface components {
             body: unknown;
             /** The scope that approved or declined it. */
             by: (components["schemas"]["Scope"] | null);
-            /** The Unix second an hour after it parked. */
+            /** The Unix second from which it can no longer be approved: an hour after it parked, or sooner the end of its order's session. */
             expires_at: number;
             /** The approval's id, a UUID. */
             id: string;
@@ -1469,7 +1469,7 @@ export interface components {
             parked_at: number;
             /** An `orders/<class>/place`'s `preview` answer, any verb's answer; a strategy's `arm` its whole arm form (`StrategyForm`, whose `lines` are what you approve), its `resume` its row (`Strategy`); `null` for any other verb. */
             preview: unknown;
-            /** The sent verb's answer. */
+            /** The sent verb's answer, a refusal at the last moment included; an expired one's, why nothing was sent. */
             result: (components["schemas"]["ApprovalResult"] | null);
             /** The held verb's target. */
             route: string;
@@ -1757,7 +1757,7 @@ export interface components {
         Awaiting: {
             /** Its id at `read/approvals/<id>`. */
             approval: string;
-            /** The Unix second an hour after it parked. */
+            /** The Unix second from which it can no longer be approved: an hour after it parked, or sooner the end of its order's session. */
             expires_at: number;
             /** What the card shows of it, the approval's `summary`. */
             summary: string;

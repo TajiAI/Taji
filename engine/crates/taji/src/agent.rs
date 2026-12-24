@@ -8454,6 +8454,7 @@ cat >> '{log}'"#,
             order,
             taji_holds: Vec::new(),
             notice: None,
+            reduces: Vec::new(),
         })
     }
 

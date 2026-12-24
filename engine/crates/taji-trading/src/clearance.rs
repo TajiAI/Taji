@@ -18,10 +18,10 @@ use crate::error::TradingError;
 /// What an order going out is to a close of its symbol.
 #[derive(Debug, Clone)]
 enum Going {
-    /// A new order, by its id, and the side it trades each symbol on: barred by
-    /// a close on that side alone, both trading the same shares, and waited on
-    /// until the book reads it.
-    New(Uuid, Vec<(String, Side)>),
+    /// A new order under its id: barred by a close on the side it trades a symbol
+    /// on alone, both trading the same shares, and waited on until the book reads
+    /// it.
+    New(Uuid, Box<OrderKind>),
     /// What stands in for orders a close withdraws whichever their side, or is
     /// several orders: barred by any close, and waited on until it is answered.
     InStead(Vec<String>),
@@ -57,10 +57,7 @@ impl Clearances {
         id: Uuid,
         kind: &OrderKind,
     ) -> Result<Clearance, TradingError> {
-        let legs = (order_legs(kind).into_iter())
-            .map(|(on, side)| (on.id(), side))
-            .collect();
-        self.clear(account, Going::New(id, legs))
+        self.clear(account, Going::New(id, Box::new(kind.clone())))
     }
 
     /// What stands in for orders resting or held on `symbols` may go out.
@@ -79,10 +76,11 @@ impl Clearances {
         let mut out = self.lock();
         let close = |on: &String| out.closes.get(&(account.to_string(), on.clone()));
         let barred = match &going {
-            Going::New(_, legs) => (legs.iter())
+            Going::New(_, kind) => (order_legs(kind).into_iter())
+                .map(|(on, side)| (on.id(), side))
                 .find(|(on, side)| close(on).is_some_and(|(closes, _)| closes == side))
                 .map(|(on, _)| on),
-            Going::InStead(symbols) => symbols.iter().find(|on| close(on).is_some()),
+            Going::InStead(symbols) => symbols.iter().find(|on| close(on).is_some()).cloned(),
         };
         if let Some(symbol) = barred {
             return Err(TradingError::Refused(format!(
@@ -159,6 +157,26 @@ impl Clearance {
     pub(crate) fn exempt() -> Self {
         Self(None)
     }
+
+    /// Each new order cleared before this one on its account and still going
+    /// out, once an id: two at once never each miss the other.
+    pub(crate) fn before(&self) -> Vec<(Uuid, OrderKind)> {
+        let Some((clearances, number)) = &self.0 else {
+            return Vec::new();
+        };
+        let out = clearances.lock();
+        let Some((account, _)) = out.going.get(number) else {
+            return Vec::new();
+        };
+        let before: BTreeMap<Uuid, OrderKind> = (out.going.range(..number))
+            .filter(|(_, (on, _))| on == account)
+            .filter_map(|(_, (_, going))| match going {
+                Going::New(id, kind) => Some((*id, (**kind).clone())),
+                Going::InStead(_) => None,
+            })
+            .collect();
+        before.into_iter().collect()
+    }
 }
 
 impl Drop for Clearance {
@@ -188,7 +206,9 @@ impl CloseOut {
             .map(|(_, (_, going))| going.clone())
             .collect();
         before.into_iter().any(|going| match going {
-            Going::New(id, legs) => legs.iter().any(|(on, _)| *on == self.symbol) && !booked(id),
+            Going::New(id, kind) => {
+                (order_legs(&kind).iter()).any(|(on, _)| on.id() == self.symbol) && !booked(id)
+            }
             Going::InStead(symbols) => symbols.contains(&self.symbol),
         })
     }
@@ -229,6 +249,26 @@ mod tests {
         assert!(out.new_order("b", id, &market("AMD", Side::Sell)).is_ok());
         drop(close);
         assert!(out.in_stead("a", vec!["AMD".into()]).is_ok());
+    }
+
+    /// Of two going out at once the later is told of the earlier, never the
+    /// other way: its own account's, once however often it was cleared, until it
+    /// is answered.
+    #[test]
+    fn an_order_is_told_of_each_cleared_before_it() {
+        let out = Clearances::default();
+        let sell = market("AMD", Side::Sell);
+        let new = |account, id| (out.new_order(account, Uuid::from_u128(id), &sell)).expect("free");
+        let first = new("a", 1);
+        let again = new("a", 1);
+        let _elsewhere = new("b", 2);
+        let _instead = out.in_stead("a", vec!["AMD".into()]).expect("free");
+        let second = new("a", 3);
+        assert_eq!(first.before(), []);
+        assert_eq!(second.before(), [(Uuid::from_u128(1), sell.clone())]);
+        drop((first, again));
+        assert_eq!(second.before(), []);
+        assert_eq!(Clearance::exempt().before(), []);
     }
 
     #[test]
