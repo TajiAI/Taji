@@ -1,10 +1,13 @@
 // What a request changed, under its answer: the kernel's row in each state it can be in, its button's one press, and a
 // row's Show, over a fake kernel that answers the reads a press rereads.
 import { answered, press, registerDom, until } from "@taji/kit/test/dom";
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import type { Request } from "./request";
 
 registerDom("http://localhost/app/");
+// The clock a button that just changed holds its press by, moved by hand.
+let clock = 0;
+spyOn(performance, "now").mockImplementation(() => clock);
 
 type Frames = (event: string, data: unknown) => void;
 const subscriptions: { onFrame: Frames }[] = [];
@@ -82,6 +85,7 @@ async function draw(row: Request | null, deskId = DESK) {
       </QueryClientProvider>,
     ),
   );
+  clock += 500;
 }
 
 /** The kernel now holds `row`, and says so. */
@@ -122,6 +126,7 @@ test("opened or undone, the row comes into view; its row moving by itself scroll
     await press(at(".open")!);
     await until(() => seen.length === 1);
     await framed(MOVED);
+    clock += 500;
     then = [TAKEN];
     await press(at(".undo")!);
     await until(() => seen.length === 2);
@@ -284,4 +289,20 @@ test("in the chat the row comes under the answer once its turn ends", async () =
   await act(async () => onFrame("done", { stopReason: "end_turn" }));
   await until(() => at("") !== null);
   expect(at(".open")!.textContent).toBe("Changed 5 things");
+});
+
+test("a double click on Undo takes the changes back once: Redo, in its place, takes a press once it has stood half a second", async () => {
+  await draw(MOVED);
+  then = [TAKEN];
+  const button = at(".undo")!;
+  await press(button);
+  await until(() => at(".redo") === button);
+  clock += 499;
+  await press(button);
+  await answered(client);
+  expect(posts).toEqual([["agent/undo", { request: "r1" }]]);
+  clock += 1;
+  await press(button);
+  await answered(client);
+  expect(posts.slice(1)).toEqual([["agent/undo", { request: "r1", redo: true }]]);
 });

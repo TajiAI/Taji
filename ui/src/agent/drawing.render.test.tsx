@@ -1,11 +1,14 @@
 // A view drawn while its agent writes it, from the chat's frames to the answer: the parts drawn stay the same mounted parts,
 // each read asked once and the frame opened once; what fails or stops leaves nothing; a part added renders nothing else.
 import { answered, mountIn, press as click, registerDom, until } from "@taji/kit/test/dom";
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { useEffect } from "react";
 import type { Answer, LayoutNode } from "@taji/kit/shell/layout";
 
 registerDom("http://localhost/app/");
+// The clock a button that just changed holds its press by, moved by hand.
+let clock = 0;
+spyOn(performance, "now").mockImplementation(() => clock);
 let compact = false;
 window.matchMedia = ((media: string) => ({ media, matches: compact && media.includes("max-width"), addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 Object.assign(globalThis, { visualViewport: Object.assign(new EventTarget(), { height: 844, offsetTop: 0 }) });
@@ -100,6 +103,8 @@ const asked: string[] = [];
 /** The props posted to an answer, and what the kernel says to them. */
 const posts: { pane: number; props: Shape }[] = [];
 let refused = false;
+/** The panes a Dismiss closed. */
+const closed: number[] = [];
 globalThis.fetch = window.fetch = (async (url: string, init?: RequestInit) => {
   const path = String(url).replace(/^\/(read|verb)\//, "");
   if (path.startsWith("part/")) return asked.push(path.slice(5)), Response.json({ said: `read ${path.slice(5)}` });
@@ -110,6 +115,7 @@ globalThis.fetch = window.fetch = (async (url: string, init?: RequestInit) => {
     if (days?.max !== undefined && (days.default as number) > days.max) return Response.json({ error: "bad_props", reason: `params.days: ${days.default} is outside min and max` }, { status: 400 });
     return Response.json(refused ? { error: "bad_props", reason: "15 is outside min and max" } : {}, { status: refused ? 400 : 200 });
   }
+  if (path === `${LAYOUT}/close_pane`) closed.push(JSON.parse(String(init!.body)).pane_id);
   if (path === "agent/start") return Response.json({ session: JSON.parse(String(init!.body)).desk === "d2" ? "s2" : "s1", agent: "claude", config: [] });
   return Response.json({}, { status: String(url).startsWith("/verb/") ? 200 : 404 });
 }) as unknown as typeof fetch;
@@ -189,7 +195,7 @@ beforeEach(() => {
   compact = false;
   written = icons = 0;
   refused = false;
-  growths.length = posts.length = notes.length = 0;
+  growths.length = posts.length = notes.length = closed.length = 0;
   for (const list of [mounts, asked, grown]) list.length = 0;
 });
 // The surfaces portalled past the mounted root's own div.
@@ -247,6 +253,7 @@ test("a failed call and a stopped turn each leave no frame, and the answer shown
 test("a drawing collapsed stays collapsed as it lands, and its chip opens the answer", async () => {
   await open();
   await send(begun(t), grew(t, view("a")));
+  clock += 500;
   await press(find("answer.collapse")!);
   expect([front(), drawingChip()]).toEqual([null, "false"]);
   await send(grew(t, view("a", "b", "c")));
@@ -372,6 +379,7 @@ test("a param set in a drawing collapsed since is on its answer", async () => {
   await open();
   await send(begun(t), grew(t, tuned("a")));
   await press(growth());
+  clock += 500;
   await press(find("answer.collapse")!);
   await lay(node([landed(10, tuned("a"))]));
   await until(() => find("answers.chip.10") !== null);
@@ -494,4 +502,45 @@ test("on the phone the chat card draws it, and the answer's card is the same mou
   const next = `${t}-next`;
   await send(begun(next), grew(next, view("a")), ended(next, "failed"));
   expect(all("agent.pane.view")).toHaveLength(1);
+});
+
+for (const [how, away, at] of [
+  ["closed while you looked at another desk", true, node()],
+  ["kept while you looked at another desk", true, { ...node(), layout: { kind: "tree", value: { root: { stack: { panes: [1, 7, 10], active: 10 } }, focused: 10 } }, panes: [...node().panes, { paneId: 10, kind: "taji.view", props: view("a", "b") }] }],
+  ["in no layout read since it finished", false, { ...node(), popup: 7 }],
+] as [string, boolean, LayoutNode][])
+  test(`a view ${how} is not drawn as being written, and the turn's next view is, with nothing you set in the first`, async () => {
+    await open();
+    await send(begun(t), grew(t, tuned("a")));
+    await press(growth());
+    if (away) {
+      await shown("d2", OVER);
+      queryClient.setQueryData(["read", LAYOUT], at);
+      await shown("d1", ASKED, begun(t), grew(t, tuned("a", "b")), ended(t, "completed"), RUNS);
+    } else {
+      await send(ended(t, "completed"));
+      expect(front()).toBe("drawing");
+      await lay(at);
+    }
+    const back = [front(), drawingChip()];
+    const next = `${t}-next`;
+    await send(begun(next), grew(next, tuned("c")));
+    expect({ back, next: [front(), part("c").length, find("growth")?.textContent] }).toEqual({ back: [null, undefined], next: ["drawing", 1, "12"] });
+  });
+
+test("a press where Collapse stood as the drawing lands does not end the answer; one once Dismiss has stood half a second does", async () => {
+  await open();
+  await send(begun(t), grew(t, view("a")));
+  const end = () => [...find("answers")!.querySelectorAll<HTMLElement>(".pane-head button")].at(-1)!;
+  clock += 500;
+  expect(end().dataset.eid).toBe("answer.collapse");
+  await lay(node([landed(10, view("a"))]));
+  await send(ended(t, "completed"));
+  expect(end().dataset.eid).toBe("answer.dismiss");
+  clock += 499;
+  await press(end());
+  expect(closed).toEqual([]);
+  clock += 1;
+  await press(end());
+  expect(closed).toEqual([10]);
 });

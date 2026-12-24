@@ -95,6 +95,13 @@ const POSTS: [RegExp, Work][] = [
   [/\/settings\/set$/, { now: "Changing a setting", done: "Changed a setting" }],
 ];
 
+/** Posts a member of their body turns around, by the route's end, that member and its value. */
+const TURNED: [RegExp, string, unknown, Work][] = [
+  [/\/positions\/[^/]+\/exercise$/, "action", "do_not_exercise", { now: "Asking not to exercise an option", done: "Asked not to exercise an option" }],
+  [/\/data\/cache\/set$/, "dry_run", true, { now: "Checking what keeping more data takes", done: "Checked what keeping more data takes" }],
+  [/\/desks\/new$/, "dry", true, { now: "Checking a new desk", done: "Checked a new desk" }],
+];
+
 /** An account's acts, asked for in these words. */
 const ASKS: Record<string, string> = {
   adopt: "adopt a position",
@@ -154,7 +161,10 @@ function routed(route: string, body: Record<string, unknown>): Work | null {
     return { now: `Reading ${what}`, done: `Read ${what}` };
   }
   if (door !== "verb") return null;
-  const said = POSTS.find(([end]) => end.test(`/${segments.join("/")}`));
+  const path = `/${segments.join("/")}`;
+  const turned = TURNED.find(([end, member, value]) => end.test(path) && body[member] === value);
+  if (turned) return turned[3];
+  const said = POSTS.find(([end]) => end.test(path));
   if (said) return said[1];
   if (segments[0] === "strategies") return { now: `Asking to ${last} a strategy`, done: `Asked to ${last} a strategy` };
   if (segments[0] === "trading") {

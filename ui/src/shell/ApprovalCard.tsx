@@ -3,9 +3,9 @@
 // reason, why it is the user's, and a foot whose primary says the act. Taji glass like every float in the stack (`card`)
 // and the conversation (`row`), the kit's sheet on the phone (`sheet`); presentational, every word and figure the
 // kernel's (`Stakes`). A live act that keeps acting unasked (`standing`) takes two presses, and no press answers what has
-// only just come up (`READ_MS`). An act whose time ran out (`ended`) keeps its place, its answers gone.
+// only just come up (`useRead`). An act whose time ran out (`ended`) keeps its place, its answers gone.
 import { tipKeys } from "@taji/kit/shell/keymap";
-import { useCallback, useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AccountFace, StageTag } from "@taji/kit/book/AccountFace";
 import { Button } from "@taji/kit/liquikit/button";
 import Float from "@taji/kit/ui/Float";
@@ -14,6 +14,7 @@ import { Origins } from "@taji/kit/ui/Badge";
 import { BidiNote, showBidi } from "@taji/kit/ui/bidi";
 import type { AccountRow } from "@taji/plugin";
 import type { components } from "@taji/wire";
+import { useRead } from "./useRead";
 import "./approval-card.css";
 
 type Stakes = components["schemas"]["Stakes"];
@@ -51,22 +52,6 @@ export type ApprovalCardProps = {
   /** The conversation row's `data-answer` and key tips, for the panel's answer keys. */
   answerAttrs?: { approve: object; decline: object };
 };
-
-/** How long what is drawn has stood before it takes a press, in ms: the next card, and the second step, open under a
- *  pointer that may be pressing again, and a press must answer what was read. */
-const READ_MS = 500;
-
-/** Drops each click inside it until `what` has stood for `READ_MS`; `moved` starts the wait again. */
-export function useRead(what: string) {
-  const since = useRef(0);
-  const moved = useCallback(() => void (since.current = performance.now()), []);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `what` changing is what starts the wait again
-  useLayoutEffect(moved, [what]);
-  const onClickCapture = (event: MouseEvent) => {
-    if (performance.now() - since.current < READ_MS) event.stopPropagation();
-  };
-  return { moved, onClickCapture };
-}
 
 export const levelOf = (stakes: Stakes) => (stakes.side === "live" ? (stakes.standing ? "standing" : "live") : "plain");
 

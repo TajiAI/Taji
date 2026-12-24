@@ -375,6 +375,16 @@ test("an account's call is only asked for: its words never say an order was plac
   expect(posts("verb/trading/paper/orders/018f2a11-0000/cancel")?.done).toBe("Asked to cancel an order");
 });
 
+for (const [route, body, now, done] of [
+  ["verb/trading/paper/positions/SPY261016P00500000/exercise", { action: "exercise" }, "Asking to exercise an option", "Asked to exercise an option"],
+  ["verb/trading/paper/positions/SPY261016P00500000/exercise", { action: "do_not_exercise" }, "Asking not to exercise an option", "Asked not to exercise an option"],
+  ["verb/data/cache/set", { id: "h1", target_from: "2026-01-02", dry_run: true }, "Checking what keeping more data takes", "Checked what keeping more data takes"],
+  ["verb/desks/new", { name: "Gaps", dry: true }, "Checking a new desk", "Checked a new desk"],
+] as const)
+  test(`an act its body turns around says what it then is: ${route} ${JSON.stringify(body)}`, () => {
+    expect(posts(route, body)).toEqual({ now, done });
+  });
+
 test("every route Taji serves reads as work, none of them a call", () => {
   const routes = Object.keys(wire.paths).map((path) => path.slice(1).replace("{pane}", "1").replace(/\{[^}]+\}/g, "018f2a11-0000"));
   expect(routes.length).toBeGreaterThan(100);

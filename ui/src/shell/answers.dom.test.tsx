@@ -3,12 +3,15 @@
 // and saying the layers it released, Dismiss `close_pane`, a faulted answer's fault view, a written pane's mark (C1) on its head, and a
 // framed answer keeping its frame while hidden.
 import { answered, mountIn, press, registerDom, until } from "@taji/kit/test/dom";
-import { beforeEach, expect, test } from "bun:test";
+import { beforeEach, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Answer, LayoutNode } from "@taji/kit/shell/layout";
 
 registerDom("http://localhost/app/");
+// The clock a button that just changed holds its press by, moved by hand.
+let clock = 0;
+spyOn(performance, "now").mockImplementation(() => clock);
 globalThis.ResizeObserver = class {
   observe() {}
   disconnect() {}
@@ -86,6 +89,7 @@ async function mount(answers = ANSWERS) {
     </QueryClientProvider>,
   );
   await until(() => !!host.querySelector('[data-eid="answers"]'));
+  clock += 500;
   return host;
 }
 

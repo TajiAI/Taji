@@ -1,8 +1,11 @@
 import { answered, press, registerDom, until } from "@taji/kit/test/dom";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import type { LayoutNode } from "@taji/kit/shell/layout";
 
 registerDom("http://localhost/app/");
+// The clock a button that just changed holds its press by, moved by hand.
+let clock = 0;
+spyOn(performance, "now").mockImplementation(() => clock);
 globalThis.ResizeObserver = class {
   observe() {}
   disconnect() {}
@@ -140,6 +143,7 @@ test("a view draws in its open answer alone, in the card once that is collapsed,
   const drawn = () => [...at.querySelectorAll('[data-eid="view.body"]')].map((body) => body.textContent);
   const card = () => at.querySelector('[data-eid="agent.pane.card"]')!.textContent;
   expect([drawn(), card()]).toEqual([["d/7"], "What it is worthShow"]);
+  clock += 500;
   await press(at.querySelector('[data-eid="answer.collapse"]')!);
   expect([drawn(), card()]).toEqual([["d/7/card"], "What it is worthKeepPop out"]);
   held.answers = [{ ...answer, last_focus_utc: 2 }] as LayoutNode["answers"];

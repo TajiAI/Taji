@@ -29,6 +29,7 @@ import PaneState, { hidesBody, pinOf, Sourced } from "./PaneState";
 import NotBuilt from "./NotBuilt";
 import { AskPane, Reach, TradesMark, WrittenMark } from "./PaneHead";
 import { installedName, writtenBy } from "./installed";
+import { useRead } from "./useRead";
 import { boxPx, closePaneAct, focusPane, followedChartOf, intoView, keepAnswer, moveBox, popupBox, refusedLine, wordOf, type Box } from "./layout";
 import "./answers.css";
 
@@ -161,6 +162,8 @@ export default function Answers({ deskId, node, canvas, right }: { deskId: strin
   const glass = useRef<HTMLDivElement>(null);
   // The frame opens out of its chip, its pane and its glass as one, as the popup opens out of its dock app.
   const from = open ? keyOf(front) : null;
+  // Its last button is Collapse while it is written and Dismiss once it lands.
+  const { onClickCapture } = useRead(`${from} ${front === pending}`);
   useOpened(open && front !== pending && canvas.w > 0 ? `${deskId}/${front.pane_id}` : null);
   useLayoutEffect(() => {
     if (from === null) return;
@@ -257,7 +260,7 @@ export default function Answers({ deskId, node, canvas, right }: { deskId: strin
             return (
               // A drawing is no answer yet: the window's keys (`openAnswer`) and a picture of pane 0 find none.
               <section key={keyOf(answer)} className="pane ans-frame" ref={frame} id={`${deskId}-answer`} data-eid={writing ? "answer.drawing" : "answer"} data-pane-id={writing ? undefined : answer.pane_id} data-kind={answer.kind} aria-label={word}>
-                <div className="pane-head" data-drag="" onPointerDown={press}>
+                <div className="pane-head" data-drag="" onPointerDown={press} onClickCapture={onClickCapture}>
                   <WrittenMark kind={answer.kind} />
                   <TradesMark kind={answer.kind} />
                   <span className="ph-kind" data-eid="answer.title">

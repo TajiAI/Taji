@@ -1,21 +1,23 @@
 // Each desk's drawing: the view its chat's agent is writing, which `<Chat>` publishes as the transcript folds and the answers
 // (`shell/Answers.tsx`) and the call's card (`cards.tsx`) draw where the finished answer will stand. It ends when its answer
-// is in the layout, and which call each answer came of is kept, so what drew it draws the answer in the same elements. A param
+// is in the layout, or its call completed and the next layout read holds none (closed or kept unseen), and which call each answer came of is kept, so what drew it draws the answer in the same elements. A param
 // you set meanwhile is drawn at once, still there after a look at another desk, and is on the answer before the answer takes the
 // drawing's place, or as that answer is first read where the turn has ended or the desk been left since, unless the next has begun. One the finished view does not take is
 // left out, and said.
 import { hashKey, replaceEqualDeep } from "@tanstack/react-query";
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import { sayRefused, setPaneProps } from "@taji/plugin";
-import type { Answer } from "@taji/kit/shell/layout";
+import type { Answer, LayoutNode } from "@taji/kit/shell/layout";
 import { drawingOf, inTurn, type Drawing, type Transcript } from "./transcript";
 
 const drawings = new Map<string, Drawing>();
-/** The drawing each desk's turn ended under, or the desk was left with, drawn no more until its answer is read, its turn draws on or the
+/** The drawing each desk's turn ended under, or the desk was left with, or whose answer the layout did not hold, drawn no more until its answer is read, its turn draws on or the
  *  next begins. */
 const ended = new Map<string, Drawing>();
 /** The answers each desk held at its running turn's first drawing: none of them is a later call's. */
 const before = new Map<string, Set<number>>();
+/** The layout each desk's drawing completed over: its answer is in the next one read, or never. */
+const completed = new Map<string, LayoutNode | undefined>();
 /** The call each answer came of, by `<desk>/<pane>`. */
 const came = new Map<string, string>();
 /** The params you set in each desk's drawing, their values by name, until an answer holds them: a call refused and written again
@@ -70,23 +72,30 @@ function put(to: Map<string, Drawing>, deskId: string, one: Drawing | null): boo
   return true;
 }
 
-/** Desk `deskId`'s drawing as `chat` now has it, over the `answers` its layout holds. */
-export function publishDrawing(deskId: string, chat: Transcript, answers: Answer[]): void {
+/** Desk `deskId`'s drawing as `chat` now has it, over its `layout` as last read. */
+export function publishDrawing(deskId: string, chat: Transcript, layout: LayoutNode | undefined): void {
+  const answers = layout?.answers ?? [];
   const left = ended.get(deskId);
-  const last = drawings.get(deskId) ?? left;
+  const held = drawings.get(deskId);
+  const last = held ?? left;
   const read = drawingOf(chat, deskId, last?.call ?? null, answered);
   // A desk shown again mid-turn goes on with the call it was left on, which its chat may not have drawn yet: another turn has no such call.
   const same = left !== undefined && inTurn(chat, left.call);
   if (chat.busy ? left && !same : !last) before.delete(deskId);
   if (chat.busy && read && !before.has(deskId)) {
     yours.delete(deskId);
-    const held = new Set(answers.map((one) => one.pane_id));
-    before.set(deskId, held);
+    const ids = new Set(answers.map((one) => one.pane_id));
+    before.set(deskId, ids);
     // A restarted kernel counts pane ids anew from those it holds: one gone may name another answer.
-    for (const key of came.keys()) if (key.startsWith(`${deskId}/`) && !held.has(Number(key.slice(deskId.length + 1)))) came.delete(key);
+    for (const key of came.keys()) if (key.startsWith(`${deskId}/`) && !ids.has(Number(key.slice(deskId.length + 1)))) came.delete(key);
   }
-  const now = read && { ...read, props: withYours(deskId, read.props) };
-  const over = chat.busy ? (same && !now ? left : null) : last && now?.call === last.call ? now : (last ?? null);
+  if (read?.panes && held && !held.panes) completed.set(deskId, layout);
+  // With none `held`, the call had completed before its chat was replayed: this layout is the later read.
+  const gone = chat.busy && read?.panes && !answerOf(deskId, read, answers) && (!held || layout !== completed.get(deskId)) ? read : null;
+  const next = gone ? drawingOf(chat, deskId, null, answered) : read;
+  if (gone && next) yours.delete(deskId);
+  const now = next && { ...next, props: withYours(deskId, next.props) };
+  const over = chat.busy ? (now ? null : (gone ?? (same ? left : null))) : last && now?.call === last.call ? now : (last ?? null);
   if ([put(drawings, deskId, chat.busy ? now : null), put(ended, deskId, over)].includes(true)) wake();
 }
 

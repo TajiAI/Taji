@@ -307,7 +307,7 @@ const turnOf = (at: Transcript) => at.items.slice(at.items.findLastIndex((item) 
 export const inTurn = (at: Transcript, call: string): boolean => turnOf(at).some((item) => item.kind === "tool" && item.id === call);
 
 /** Desk `desk`'s drawing: the turn's first call opening a provisional view on it whose answer is not in the layout
- *  yet (`answered`). A completed one is it only while it was already (`held`), until the layout holds what it opened. The
+ *  yet (`answered`). A completed one is it only while it was already (`held`). The
  *  input is read bare, as the kernel frames a call being written; an agent that wraps it sends it whole and draws nothing. */
 export function drawingOf(at: Transcript, desk: string, held: string | null, answered: (call: string) => boolean): Drawing | null {
   for (const item of turnOf(at)) {

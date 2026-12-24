@@ -37,8 +37,9 @@ import { useGates } from "../agent/place";
 import { useCompact } from "@taji/kit/shell/compact";
 import { useRefused } from "@taji/kit/state/link";
 import type { components } from "@taji/wire";
-import ApprovalCard, { useRead } from "./ApprovalCard";
+import ApprovalCard from "./ApprovalCard";
 import { isTaken, useIntoTicket } from "./intoTicket";
+import { useRead } from "./useRead";
 import "./approvals.css";
 
 type Schemas = components["schemas"];

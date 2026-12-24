@@ -11,6 +11,7 @@ import Said from "@taji/kit/ui/Said";
 import { Button } from "@/components/ui/button";
 import { focusPane, refusedLine } from "../shell/layout";
 import { pickLayout } from "../shell/LayoutTabs";
+import { useRead } from "../shell/useRead";
 import { requestLine, useRequest, useTakeBack, type Request } from "./request";
 import "./changed.css";
 
@@ -43,6 +44,8 @@ function Held({ row, deskId }: { row: Request; deskId: string | null }) {
   };
   const undone = row.redo > 0;
   const redoes = row.undo === 0;
+  const label = redoes ? "Redo" : `Undo ${row.undo}`;
+  const { onClickCapture } = useRead(label);
   const item = (one: Thing, n: number) => {
     const stays = one.state === "stays";
     const why = one.why && WHY[one.why];
@@ -97,13 +100,14 @@ function Held({ row, deskId }: { row: Request; deskId: string | null }) {
             variant="outline"
             data-eid={redoes ? "agent.changed.redo" : "agent.changed.undo"}
             aria-disabled={sent !== null}
+            onClickCapture={onClickCapture}
             onClick={() => void press(redoes).then((done) => {
               if (!done) return;
               setOpen(false);
               reveal();
             })}
           >
-            {sent === "undo" ? "Undoing…" : sent === "redo" ? "Redoing…" : redoes ? "Redo" : `Undo ${row.undo}`}
+            {sent === "undo" ? "Undoing…" : sent === "redo" ? "Redoing…" : label}
           </Button>
         )}
       </div>

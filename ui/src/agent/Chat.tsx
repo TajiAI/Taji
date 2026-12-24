@@ -393,10 +393,10 @@ export function Chat({
 
   // Before paint, with the fold or the layout it stands on. As another desk is first shown, `chat` is still the last one's (`seen`).
   useLayoutEffect(() => {
-    if (deskId && seen.current.deskId === deskId) publishDrawing(deskId, chat, layout?.answers ?? []);
+    if (deskId && seen.current.deskId === deskId) publishDrawing(deskId, chat, layout);
   }, [deskId, chat, layout]);
   // A desk left, or its chat gone with this window's panel, is drawn on no more.
-  useEffect(() => (deskId ? () => publishDrawing(deskId, EMPTY, []) : undefined), [deskId]);
+  useEffect(() => (deskId ? () => publishDrawing(deskId, EMPTY, undefined) : undefined), [deskId]);
 
   const open = session !== null && !chat.ended;
   // A question is drawn from its press, before any read or post, and its chips leave the composer with its words.

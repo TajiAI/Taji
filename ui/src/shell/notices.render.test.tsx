@@ -1,7 +1,7 @@
 // The toast stack in a DOM over a fake kernel whose `read/events` answers a baseline, then the rows a `changed events`
 // frame brings: an agent's act toasts its mark, name and words with Undo while no later undo frame is heard.
 import { answered, quiet, registerDom, until } from "@taji/kit/test/dom";
-import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 
 registerDom("http://localhost/app/");
 // The card's clock, moved by hand.
@@ -270,6 +270,31 @@ test("one question's acts are one toast of what they changed, its Undo with the 
   expect(said()).toContainEqual(["Claude Code", "Changed 4 things", "Undo 2"]);
 });
 
+test("a question's later act stands its own six seconds, Undo with it, in the toast its earlier act began", async () => {
+  requests = [{ ...REQUEST, undo: 1, changed: [part("Level at 151.00")], stays: [] }];
+  await toasted([]);
+  jest.useFakeTimers();
+  try {
+    /** `row` acted, its frame heard and what it reads landed, in 30 ms. */
+    const did = async (row: unknown) => {
+      rows = [row];
+      await act(async () => heard("changed", { type: "changed", paths: [{ path: "events" }, { path: "agent/requests" }] }));
+      for (let n = 0; n < 30; n++) await act(async () => void jest.advanceTimersByTime(1));
+    };
+    const lines = () => [...document.querySelectorAll(".toast:not([data-ending-style])")].map((toast) => [toast.querySelector(".nt-line")!.textContent, undoButton(toast)?.textContent]);
+    await did(asked(2, "add annotation"));
+    expect(lines()).toEqual([["Changed 1 thing", "Undo 1"]]);
+    await act(async () => void jest.advanceTimersByTime(5800));
+    requests = [{ ...REQUEST, undo: 2, changed: [part("Level at 151.00"), part("Chart to 5m")], stays: [] }];
+    await did(asked(3, "set timeframe"));
+    expect(lines()).toEqual([["Changed 2 things", "Undo 2"]]);
+    await act(async () => void jest.advanceTimersByTime(1000));
+    expect(lines()).toEqual([["Changed 2 things", "Undo 2"]]);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 test("the toast's Undo posts its request, not the desk's chart undo, and the toast leaves", async () => {
   requests = [REQUEST];
   undone = { ...REQUEST, undo: 0, redo: 3, changed: REQUEST.changed.map((one) => ({ ...one, state: "back" })) };
@@ -479,6 +504,23 @@ test("an order put in the ticket from its card was not declined: no notice", asy
   await until(() => posts.length > 0);
   await reread([parked("e", { state: "declined", by: "page" })]);
   expect(noticed()).toEqual([]);
+});
+
+test("an Edit whose answer was lost, its order still waiting, says so when that order runs out folded", async () => {
+  approvals = [parked("a"), parked("b")];
+  await toasted([]);
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/edit")) throw new TypeError("Failed to fetch");
+    return real(input, init);
+  }) as typeof fetch;
+  clock += 500;
+  await act(async () => document.querySelector<HTMLElement>('[data-eid="approvals.edit"]')!.click());
+  await until(() => !!document.querySelector('[data-eid="approvals.refused"]')?.textContent);
+  clock += 500;
+  await act(async () => document.querySelector<HTMLElement>('[data-eid="approvals.fold"][data-id="b"]')!.click());
+  await reread([parked("a", { state: "expired" }), parked("b")]);
+  expect(noticed()).toEqual([["Expired", `Buy 10 AAPL · a | ${EXPIRED}`, "Open in ticket"]]);
 });
 
 test("a refused approval's one notice, its own row's or its order's in the book, offers its order to the ticket; the user's own of the same words does not", async () => {

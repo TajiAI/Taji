@@ -416,7 +416,7 @@ test("a shipped connection opens in Connections from its detail; a tool has no s
   expect(has("button", "Open in Connections")).toBe(false);
   await click("button", "Yours");
   await click("button", "Open Schwab", get("region", "Ships with Taji"));
-  expect(text("apps.detail.may")).toContain("window");
+  expect(text("apps.detail.may")).toContain("Its window helper runs outside Taji's sandbox, with your access");
   await click("button", "Open in Connections");
   expect(pages).toEqual([{ kind: "provider", key: "schwab" }]);
   expect(open()).toBe(false);

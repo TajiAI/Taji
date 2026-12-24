@@ -26,8 +26,10 @@ export function useIntoTicket({ id, account, body, editable }: Held) {
     // Before the post: the kernel frames the end first and answers after.
     taken.add(id);
     const answer = await approvalPost(id, "edit", answerMs);
-    if (answer.status >= 400) taken.delete(id);
-    if (answer.status !== 200) return answer;
+    if (answer.status !== 200) {
+      taken.delete(id);
+      return answer;
+    }
     const to = live ? "live" : "paper";
     if (to === stage || (await setStage(to))) chooseBook(account, to);
     openView("desk");

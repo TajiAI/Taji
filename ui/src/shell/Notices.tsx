@@ -386,6 +386,7 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
     const n = held.length + 1;
     const undo = row.undo;
     const toast = {
+      timeout: LINGER_MS,
       title: <ActedHead agent={row.agent} />,
       description: request ? (
         <RequestNotice id={request} act={row.title} onUndone={() => manager.current.close(id)} />
@@ -410,7 +411,7 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
       ),
     };
     if (n > 1) manager.current.update(id, toast);
-    else manager.current.add({ id, type: "notice", data: { eid: "notice" }, timeout: LINGER_MS, onClose: () => folds.current.delete(id), ...toast });
+    else manager.current.add({ id, type: "notice", data: { eid: "notice" }, onClose: () => folds.current.delete(id), ...toast });
   };
   const zone = useRef("UTC");
   zone.current = useDisplayTz();
