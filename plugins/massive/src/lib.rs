@@ -1400,6 +1400,7 @@ mod tests {
             .await;
         let client = client(&server);
         let url = format!("{}/v3/trades/AAPL?limit=1", server.uri());
+        let began = tokio::time::Instant::now();
         assert!(matches!(
             client.get(&url).await,
             Err(BrokerageError::RateLimited { retry_after_ms: 0 })
@@ -1408,10 +1409,11 @@ mod tests {
             client.get(&url).await.expect("inside the five");
         }
         let sixth = client.get(&url).await;
-        assert!(
-            matches!(sixth, Err(BrokerageError::RateLimited { retry_after_ms }) if retry_after_ms > 55_000),
-            "{sixth:?}"
-        );
+        let Err(BrokerageError::RateLimited { retry_after_ms }) = sixth else {
+            panic!("{sixth:?}");
+        };
+        let frees = began.elapsed() + Duration::from_millis(retry_after_ms + 1);
+        assert!(frees >= Duration::from_secs(60), "{retry_after_ms}");
         assert_eq!(server.received_requests().await.expect("recorded").len(), 5);
     }
 

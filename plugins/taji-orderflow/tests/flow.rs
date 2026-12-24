@@ -10,6 +10,9 @@ use taji_orderflow::{
 use taji_sdk::hub::{Depth, Trade, Trades};
 use taji_sdk::{Batch, Decimal, Gap, Item, Platform, Refusal, Words};
 
+/// Past this a wait is a hang, not a slow machine.
+const HANG: Duration = Duration::from_secs(60);
+
 /// The fixture's batches; a `{"lost": n}` line is the next batch's `gap`, numbered as the kernel numbers it.
 fn fixture<P: Platform>(name: &str) -> Vec<Batch<P>> {
     let text = std::fs::read_to_string(format!(
@@ -597,8 +600,7 @@ fn two_pieces_of_one_item_fetch_at_once() {
     let fetch = || -> Result<Vec<Batch<Trades>>, Refusal> {
         *started.lock().unwrap() += 1;
         heard.notify_all();
-        let both =
-            heard.wait_timeout_while(started.lock().unwrap(), Duration::from_secs(5), |n| *n < 2);
+        let both = heard.wait_timeout_while(started.lock().unwrap(), HANG, |n| *n < 2);
         assert!(
             !both.unwrap().1.timed_out(),
             "one piece waited on the other"
@@ -620,34 +622,47 @@ fn two_pieces_of_one_item_fetch_at_once() {
 fn three_products_asking_one_piece_cause_one_fetch() {
     let memo = Memo::default();
     let fetched = Mutex::new(0);
+    let (asking, asked) = (Mutex::new(0), Condvar::new());
     let fetch = || -> Result<Vec<Batch<Trades>>, Refusal> {
         *fetched.lock().unwrap() += 1;
-        thread::sleep(Duration::from_millis(50));
+        let all = asked.wait_timeout_while(asking.lock().unwrap(), HANG, |n| *n < 3);
+        assert!(!all.unwrap().1.timed_out(), "the three never asked at once");
         Ok(vec![tape(
             &[(300_500, Some(1)), (599_000, Some(2))],
             600_000,
             None,
         )])
     };
-    let answers: Vec<_> = thread::scope(|s| {
-        let asks: Vec<_> = (0..3)
-            .map(|_| s.spawn(|| memo.trades("crypto:BTC/USD", 300, 600, fetch).unwrap()))
-            .collect();
-        asks.into_iter().map(|a| a.join().unwrap()).collect()
-    });
-    assert_eq!(*fetched.lock().unwrap(), 1);
-    assert!(answers.iter().all(|a| prints(&a[0]).len() == 2));
+    // Many pieces: an ask the machine stalls right before the memo finds its piece held, and proves nothing.
+    for n in 1..=100 {
+        *asking.lock().unwrap() = 0;
+        let item = format!("crypto:BTC{n}/USD");
+        let answers: Vec<_> = thread::scope(|s| {
+            let asks: Vec<_> = (0..3)
+                .map(|_| {
+                    s.spawn(|| {
+                        *asking.lock().unwrap() += 1;
+                        asked.notify_all();
+                        memo.trades(&item, 300, 600, fetch).unwrap()
+                    })
+                })
+                .collect();
+            asks.into_iter().map(|a| a.join().unwrap()).collect()
+        });
+        assert_eq!(*fetched.lock().unwrap(), n, "one fetch an item");
+        assert!(answers.iter().all(|a| prints(&a[0]).len() == 2));
+    }
 
-    let inside = memo.trades("crypto:BTC/USD", 300, 400, fetch).unwrap();
+    let inside = memo.trades("crypto:BTC100/USD", 300, 400, fetch).unwrap();
     assert_eq!(
         (*fetched.lock().unwrap(), prints(&inside[0]).len()),
-        (1, 1),
+        (100, 1),
         "a span inside a held piece is clipped from it"
     );
     memo.trades("crypto:ETH/USD", 300, 600, fetch).unwrap();
     assert_eq!(
         *fetched.lock().unwrap(),
-        2,
+        101,
         "another item's piece is its own"
     );
 }

@@ -15,6 +15,9 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::Message;
 
+/// Past this a wait is a hang, not a slow machine.
+const HANG: Duration = Duration::from_secs(60);
+
 /// A temp dir holding a Chrome script, the profile, and a free port.
 struct Setup {
     dir: PathBuf,
@@ -50,7 +53,7 @@ impl Setup {
         helper
     }
 
-    /// The helper run to its end on an empty stdin, killed past 30 s.
+    /// The helper run to its end on an empty stdin, killed past [`HANG`].
     fn output(&self) -> Output {
         let mut helper = self
             .helper()
@@ -59,7 +62,7 @@ impl Setup {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        wait(&mut helper, Duration::from_secs(30));
+        wait(&mut helper);
         helper.wait_with_output().unwrap()
     }
 }
@@ -77,23 +80,23 @@ fn fake(mode: &str, background: bool) -> String {
         std::env::current_exe().unwrap().display()
     );
     let run = if background {
-        format!("({run} &)\nexec sleep 30")
+        format!("({run} &)\nexec sleep {}", 2 * HANG.as_secs())
     } else {
         format!("exec {run}")
     };
     format!("#!/bin/sh\nexport FAKE_CHROME={mode} FAKE_CHROME_ARGS=\"$*\"\n{run}\n")
 }
 
-/// `child`'s exit status, waited on a thread; past `limit` it is killed.
-fn wait(child: &mut std::process::Child, limit: Duration) -> std::process::ExitStatus {
+/// `child`'s exit status, waited on a thread; past [`HANG`] it is killed.
+fn wait(child: &mut std::process::Child) -> std::process::ExitStatus {
     let pid = child.id().to_string();
     let (sent, heard) = mpsc::channel();
     thread::scope(|scope| {
         scope.spawn(move || sent.send(child.wait().unwrap()));
-        heard.recv_timeout(limit).unwrap_or_else(|_| {
+        heard.recv_timeout(HANG).unwrap_or_else(|_| {
             // Its waiter returns once it dies, so the scope can end.
             let _ = Command::new("kill").args(["-9", &pid]).status();
-            panic!("the helper did not exit in {limit:?}")
+            panic!("the helper did not exit in {HANG:?}")
         })
     })
 }
@@ -126,11 +129,11 @@ fn lines_cross_the_port_and_stdins_end_exits_0() {
         writeln!(stdin, "{line}").unwrap();
     }
     for line in sent {
-        assert_eq!(lines.recv_timeout(Duration::from_secs(30)).unwrap(), line);
+        assert_eq!(lines.recv_timeout(HANG).unwrap(), line);
     }
 
     drop(stdin);
-    let status = wait(&mut helper, Duration::from_secs(7));
+    let status = wait(&mut helper);
     assert!(status.success(), "{status}");
 }
 
@@ -145,7 +148,7 @@ fn a_closed_devtools_socket_exits_3_while_chrome_runs() {
         .spawn()
         .unwrap();
     let _stdin = helper.stdin.take().unwrap();
-    let status = wait(&mut helper, Duration::from_secs(10));
+    let status = wait(&mut helper);
     let out = helper.wait_with_output().unwrap();
     assert_eq!(status.code(), Some(3), "{out:?}");
     assert_eq!(
@@ -221,7 +224,7 @@ fn fake_chrome() {
                 )
                 .unwrap();
             }
-            let _ = tokio::time::timeout(Duration::from_secs(30), serve(listener, port)).await;
+            let _ = tokio::time::timeout(2 * HANG, serve(listener, port)).await;
         });
     std::process::exit(0);
 }

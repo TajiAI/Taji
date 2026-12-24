@@ -2,7 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::future::Ready;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering::SeqCst};
+use std::sync::{Arc, Mutex, mpsc};
 
 use bytes::Bytes;
 use serde_json::{Value, json};
@@ -53,24 +54,28 @@ fn snapshot(now: i64, contract: &str, bid: f64, ask: f64, delta: f64) -> Value {
 
 /// A vendor on loopback behind the bearer header: two pages of snapshots, the
 /// first naming the key in its `next_url` as the vendor's own sometimes does.
-async fn vendor(now: i64, delay: std::time::Duration) -> MockServer {
+async fn vendor(now: i64) -> MockServer {
+    timed(now).await.0
+}
+
+/// [`vendor`], and the UTC µs its last page was last asked for.
+async fn timed(now: i64) -> (MockServer, Arc<AtomicI64>) {
     let server = MockServer::start().await;
+    let last = Arc::new(AtomicI64::new(i64::MAX));
+    let asked = Arc::clone(&last);
     let get = || {
         Mock::given(method("GET"))
             .and(path(SNAPSHOTS))
             .and(header("authorization", format!("Bearer {KEY}").as_str()))
     };
-    let ok = |body: Value| {
-        ResponseTemplate::new(200)
-            .set_body_json(body)
-            .set_delay(delay)
-    };
+    let ok = |body: Value| ResponseTemplate::new(200).set_body_json(body);
     let (call, put) = (occ(now, 14, 'C', 270), occ(now, 14, 'P', 270));
     get()
         .and(query_param("cursor", "c2"))
-        .respond_with(ok(
-            json!({"results": [snapshot(now, &put, 3.0, 3.2, -0.4)]}),
-        ))
+        .respond_with(move |_: &wiremock::Request| {
+            asked.store(taji_plugin::clock::now().as_microsecond(), SeqCst);
+            ok(json!({"results": [snapshot(now, &put, 3.0, 3.2, -0.4)]}))
+        })
         .with_priority(1)
         .mount(&server)
         .await;
@@ -81,7 +86,7 @@ async fn vendor(now: i64, delay: std::time::Duration) -> MockServer {
         })))
         .mount(&server)
         .await;
-    server
+    (server, last)
 }
 
 /// The sources, Massive's client dialing `base`.
@@ -146,7 +151,7 @@ fn stamped_at(body: &Value) -> i64 {
 /// `ask` read off a fresh vendor into a fresh store: the live answer and the pull.
 async fn read_live(ask: &Unit) -> (Value, store::PullRow, MockServer) {
     let now = taji_plugin::clock::now().as_second();
-    let server = vendor(now, std::time::Duration::ZERO).await;
+    let server = vendor(now).await;
     let (_tmp, store) = a_store();
     let hub = Hub::sourced(
         Vec::new(),
@@ -239,13 +244,12 @@ fn read_held(store: &Store, day: &str) -> Vec<String> {
     .collect()
 }
 
-/// A slow vendor: the stamp and every held row's `knowable_us` are past the answer's
-/// arrival, and a body that does not state the instant is refused, never stamped.
+/// The stamp and every held row's `knowable_us` are past the ask of the read's last page,
+/// so past every page's answer but its own, and a body that does not state the instant is refused, never stamped.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chain_is_not_knowable_before_it_answered() {
     let now = taji_plugin::clock::now().as_second();
-    let delay = std::time::Duration::from_millis(1_200);
-    let server = vendor(now, delay).await;
+    let (server, last_asked) = timed(now).await;
     let (_tmp, store) = a_store();
     let hub = Hub::sourced(
         vec![(crate::provider(), FakeStream::new())],
@@ -254,7 +258,6 @@ async fn a_chain_is_not_knowable_before_it_answered() {
         store.clone(),
     );
     grant(&hub);
-    let asked = taji_plugin::clock::now().as_microsecond();
     let policy = Policy {
         provider: Some(crate::provider()),
         ..Policy::default()
@@ -263,8 +266,7 @@ async fn a_chain_is_not_knowable_before_it_answered() {
         .await
         .expect("a read");
     store.settled().expect("landed");
-    // Two pages, each delayed.
-    let answered = asked + 2 * i64::try_from(delay.as_micros()).unwrap();
+    let answered = last_asked.load(SeqCst);
     let day = jiff::Timestamp::from_microsecond(answered)
         .expect("a time")
         .in_tz("America/New_York")
@@ -318,7 +320,7 @@ fn chain_child() {
     };
     let now = taji_plugin::clock::now().as_second();
     let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let server = rt.block_on(vendor(now, std::time::Duration::ZERO));
+    let server = rt.block_on(vendor(now));
     let store = Store::new(root.into());
     let hub = Hub::sourced(
         vec![(crate::provider(), FakeStream::new())],
@@ -412,20 +414,24 @@ async fn a_mixed_day_rebuilds_to_the_live_store_with_the_market_open_and_past_th
     }
 }
 
-/// Answers its template and says so on its sender as each request arrives:
-/// before the template's delay.
-struct Arrives(ResponseTemplate, tokio::sync::mpsc::UnboundedSender<()>);
+/// Says so on `arrived` as each request comes, and answers its template once `held`'s sender is gone.
+struct Arrives {
+    answer: ResponseTemplate,
+    arrived: tokio::sync::mpsc::UnboundedSender<()>,
+    held: Arc<Mutex<mpsc::Receiver<()>>>,
+}
 
 impl wiremock::Respond for Arrives {
     fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
-        let _ = self.1.send(());
-        self.0.clone()
+        let _ = self.arrived.send(());
+        let _ = self.held.lock().unwrap().recv_timeout(crate::tests::HANG);
+        self.answer.clone()
     }
 }
 
 async fn a_mixed_day(clock: i64) {
     let now = taji_plugin::clock::now().as_second();
-    let server = vendor(now, std::time::Duration::ZERO).await;
+    let server = vendor(now).await;
     let story = |n: i64, at: i64| {
         let published = jiff::Timestamp::from_second(at).expect("a time");
         json!({"id": n.to_string(), "title": format!("story {n}"),
@@ -434,14 +440,15 @@ async fn a_mixed_day(clock: i64) {
     };
     let jan_2 = 1_704_153_600;
     let (arrived, mut arrival) = tokio::sync::mpsc::unbounded_channel();
+    let held = Arc::new(Mutex::new(mpsc::channel().1));
     Mock::given(method("GET"))
         .and(path("/v2/reference/news"))
-        .respond_with(Arrives(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"results": [story(1, jan_2 + 3_600), story(2, clock - 60)]}))
-                .set_delay(std::time::Duration::from_millis(500)),
+        .respond_with(Arrives {
+            answer: ResponseTemplate::new(200)
+                .set_body_json(json!({"results": [story(1, jan_2 + 3_600), story(2, clock - 60)]})),
             arrived,
-        ))
+            held: held.clone(),
+        })
         .mount(&server)
         .await;
     let (_tmp, store) = a_store();
@@ -520,11 +527,15 @@ async fn a_mixed_day(clock: i64) {
         refresh: true,
         ..news.clone()
     };
+    let (hold, answer) = mpsc::channel();
+    *held.lock().unwrap() = answer;
     let (read, said) = tokio::join!(
         fake::serve_product_at(&hub, crate::provider(), &again, &store, clock),
         async {
             arrival.recv().await.expect("the news asked again");
-            store.dump(tail_dataset)
+            let said = store.dump(tail_dataset);
+            drop(hold);
+            said
         }
     );
     read.expect("the news again");

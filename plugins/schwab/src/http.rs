@@ -268,10 +268,29 @@ pub(crate) mod tests {
         SchwabClient::new(base, tokens)
     }
 
+    /// Reads one request off `tcp`, its head and the body its `content-length` states.
+    pub(crate) async fn whole_request(tcp: &mut tokio::net::TcpStream) {
+        use tokio::io::AsyncReadExt;
+        let mut asked = Vec::new();
+        loop {
+            let text = String::from_utf8_lossy(&asked).to_ascii_lowercase();
+            if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                let length = (head.lines())
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .map_or(0, |n| n.trim().parse().unwrap());
+                if body.len() >= length {
+                    return;
+                }
+            }
+            if !tcp.read_buf(&mut asked).await.is_ok_and(|n| n > 0) {
+                return;
+            }
+        }
+    }
+
     /// A base in front of `server` that reads each POST and closes it
     /// unanswered (a lost ack), and passes every other connection through.
     pub(crate) async fn dropping_posts(server: &MockServer) -> String {
-        use tokio::io::AsyncReadExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let upstream = *server.address();
@@ -281,11 +300,7 @@ pub(crate) mod tests {
                     let mut head = [0u8; 4];
                     while tcp.peek(&mut head).await.is_ok_and(|n| (1..4).contains(&n)) {}
                     if &head == b"POST" {
-                        let mut sink = vec![0u8; 1 << 16];
-                        let drain =
-                            async { while tcp.read(&mut sink).await.is_ok_and(|n| n > 0) {} };
-                        let _ = tokio::time::timeout(Duration::from_millis(200), drain).await;
-                        return;
+                        return whole_request(&mut tcp).await;
                     }
                     if let Ok(mut up) = tokio::net::TcpStream::connect(upstream).await {
                         let _ = tokio::io::copy_bidirectional(&mut tcp, &mut up).await;
@@ -396,11 +411,13 @@ pub(crate) mod tests {
         let held_until = |write, path| client.limits().budget(write, path).spend().held_until;
         let symbols = [("symbols", "AAPL".to_string())];
         let quote = || client.get("/marketdata/v1/quotes", &symbols);
+        let began = tokio::time::Instant::now();
         let Err(SchwabError::RateLimited(held)) = quote().await else {
             panic!("a 429 answered");
         };
         assert_eq!(held.budget, "schwab-market");
-        assert!((3_000..=4_000).contains(&held.retry_after_ms()));
+        let four = Duration::from_secs(4);
+        assert!((began + four..=tokio::time::Instant::now() + four).contains(&held.until));
         assert!(held_until(false, "/marketdata/v1/chains").is_some());
         assert!(held_until(false, "/trader/v1/accounts/HASH-A").is_none());
         let Err(SchwabError::RateLimited(held)) = quote().await else {

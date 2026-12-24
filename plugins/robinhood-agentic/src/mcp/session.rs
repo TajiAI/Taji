@@ -1638,9 +1638,7 @@ pub(crate) mod tests {
         granting.test_base = Some(elsewhere.clone());
         let got = granting.access_token().await;
         assert!(matches!(got, Err(McpError::NotSent(_))), "{got:?}");
-        let got = session_primed(elsewhere, std::time::Duration::from_secs(5))
-            .accounts()
-            .await;
+        let got = session_primed(elsewhere, HANG).accounts().await;
         assert!(matches!(got, Err(McpError::NotSent(_))), "{got:?}");
         assert!(
             server
@@ -1659,7 +1657,18 @@ pub(crate) mod tests {
     // binary.
 
     /// Past this a wait is a hang, not a slow machine.
-    const HANG: std::time::Duration = std::time::Duration::from_secs(60);
+    pub(crate) const HANG: std::time::Duration = std::time::Duration::from_secs(60);
+
+    pub(crate) const MS: std::time::Duration = std::time::Duration::from_millis(1);
+
+    /// Virtual time that moves only by `advance` until the guard drops: a blocking task holds tokio's auto-advance,
+    /// which would run timers past loopback IO still on its way.
+    pub(crate) fn hold_clock() -> std::sync::mpsc::Sender<()> {
+        tokio::time::pause();
+        let (hold, held) = std::sync::mpsc::channel();
+        tokio::task::spawn_blocking(move || held.recv_timeout(HANG));
+        hold
+    }
 
     /// The measured grant shape, with every value a placeholder.
     fn grant(refresh: &str) -> serde_json::Value {
@@ -1754,31 +1763,48 @@ pub(crate) mod tests {
         };
         session_at(&server).warm().await;
         assert!(sent().await.is_empty(), "no token held: nothing sent");
-        session_primed(server.uri(), std::time::Duration::from_secs(5))
-            .warm()
-            .await;
+        session_primed(server.uri(), HANG).warm().await;
         assert_eq!(sent().await, [r#"POST /mcp/trading "ping""#]);
     }
 
+    /// `call` of a server at the base it is given, which takes its request and never answers: it ends at
+    /// [`MCP_CALL_TIMEOUT`] from the request, no sooner.
+    async fn unanswered<T, F>(call: impl FnOnce(String) -> F) -> T
+    where
+        T: Send + 'static,
+        F: Future<Output = T> + Send + 'static,
+    {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _held = hold_clock();
+        let began = tokio::time::Instant::now();
+        let call = tokio::spawn(call(format!("http://{}", listener.local_addr().unwrap())));
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut asked = Vec::new();
+        while !asked.windows(4).any(|end| end == b"\r\n\r\n") {
+            assert_ne!(socket.read_buf(&mut asked).await.unwrap(), 0, "hung up");
+        }
+        tokio::time::advance(MCP_CALL_TIMEOUT - MS).await;
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!call.is_finished(), "given up early");
+        tokio::time::advance(MS * 2).await;
+        let ended = call.await.unwrap();
+        assert_eq!(began.elapsed(), MCP_CALL_TIMEOUT + MS, "ended by its bound");
+        ended
+    }
+
     /// A server that takes the request and never answers costs the client's
-    /// request timeout, and the call is an `McpError`. Real clock: a paused one
-    /// auto-advances past the connect before the socket's IO lands.
+    /// request timeout, and the call is an `McpError`.
     #[tokio::test]
     async fn a_call_the_server_never_answers_times_out() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let mut held = Vec::new();
-            while let Ok((socket, _)) = listener.accept().await {
-                held.push(socket);
-            }
-        });
-        let bound = std::time::Duration::from_millis(300);
-        let session = session_primed(format!("http://{addr}"), bound);
-        let started = std::time::Instant::now();
-        let err = session.accounts().await.unwrap_err();
+        let err = unanswered(|base| async {
+            let session = session_primed(base, MCP_CALL_TIMEOUT);
+            session.accounts().await.unwrap_err()
+        })
+        .await;
         assert!(matches!(err, McpError::Transport(_)), "{err:?}");
-        assert!(started.elapsed() >= bound, "{:?}", started.elapsed());
     }
 
     /// A plain one-share limit buy on a fake account, carrying `ref_id`.
@@ -1826,7 +1852,7 @@ pub(crate) mod tests {
                     wiremock::ResponseTemplate::new(200).set_body_json(answer),
                 )
                 .await;
-                let session = session_primed(server.uri(), std::time::Duration::from_secs(5));
+                let session = session_primed(server.uri(), HANG);
                 let mut said = Vec::new();
                 if number == "999000006" {
                     let cancel = CancelCryptoOrder::new(crypto.clone(), "ord-1");
@@ -1965,10 +1991,7 @@ pub(crate) mod tests {
             .mount(&server)
             .await;
 
-        let session = Arc::new(session_primed(
-            server.uri(),
-            std::time::Duration::from_secs(5),
-        ));
+        let session = Arc::new(session_primed(server.uri(), HANG));
         let acct = book();
         let (a, b) = tokio::join!(
             session.orders(&acct, None, None, None),
@@ -1986,7 +2009,7 @@ pub(crate) mod tests {
         let order_server = wiremock::MockServer::start().await;
         mount_grant(&order_server, "refresh-2").await;
         mount_calls(&order_server, wiremock::ResponseTemplate::new(401)).await;
-        let order_session = session_primed(order_server.uri(), std::time::Duration::from_secs(5));
+        let order_session = session_primed(order_server.uri(), HANG);
         let err = order_session
             .order(a_place(Uuid::nil()))
             .await
@@ -1999,7 +2022,7 @@ pub(crate) mod tests {
         let dead = wiremock::MockServer::start().await;
         mount_grant(&dead, "refresh-2").await;
         mount_calls(&dead, wiremock::ResponseTemplate::new(401)).await;
-        let dead_session = session_primed(dead.uri(), std::time::Duration::from_secs(5));
+        let dead_session = session_primed(dead.uri(), HANG);
         let err = dead_session
             .orders(&book(), None, None, None)
             .await
@@ -2050,20 +2073,16 @@ pub(crate) mod tests {
         }
 
         // A post-send read timeout on the token endpoint is Transport, not Auth.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let mut held = Vec::new();
-            while let Ok((socket, _)) = listener.accept().await {
-                held.push(socket);
-            }
-        });
-        let mut session = McpSession::new(login());
-        session.test_base = Some(format!("http://{addr}"));
-        session.http = bounded_http(std::time::Duration::from_millis(150));
-        let err = session.access_token().await.expect_err("grant times out");
+        let (err, spent) = unanswered(|base| async {
+            let mut session = McpSession::new(login());
+            session.test_base = Some(base);
+            session.http = bounded_http(MCP_CALL_TIMEOUT);
+            let err = session.access_token().await.expect_err("grant times out");
+            (err, session.grants_spent())
+        })
+        .await;
         assert!(matches!(err, McpError::Transport(_)), "timeout: {err:?}");
-        assert_eq!(session.grants_spent(), 0);
+        assert_eq!(spent, 0);
     }
 
     /// An order is sent once, whatever its answer. A place the venue took is its ack. One sent and not answered may
@@ -2221,7 +2240,7 @@ pub(crate) mod tests {
         mount_handshake(&server).await;
         mount_calls(&server, empty()).await;
         let session = Arc::new(session_at(&server));
-        let began = tokio::time::Instant::now();
+        let _held = hold_clock();
         for _ in 0..5 {
             session
                 .orders(&book(), None, None, None)
@@ -2230,27 +2249,30 @@ pub(crate) mod tests {
         }
         let sixth = tokio::spawn({
             let session = session.clone();
-            async move {
-                session.orders(&book(), None, None, None).await?;
-                Ok::<_, McpError>(began.elapsed())
-            }
+            async move { session.orders(&book(), None, None, None).await }
         });
-        session
-            .historicals(bars())
-            .await
-            .expect("market data is not the account's budget");
-        let waited = sixth.await.expect("joins").expect("the sixth completes");
-        assert!(
-            waited >= std::time::Duration::from_millis(900),
-            "the sixth read took {waited:?}"
-        );
-        assert_eq!(calls_seen(&server).await.len(), 7);
+        for wait in [
+            std::time::Duration::ZERO,
+            std::time::Duration::from_millis(999),
+        ] {
+            tokio::time::advance(wait).await;
+            session
+                .historicals(bars())
+                .await
+                .expect("market data is not the account's budget");
+            assert!(!sixth.is_finished(), "sent {wait:?} into the second");
+        }
+        assert_eq!(calls_seen(&server).await.len(), 7, "the sixth waits");
+        tokio::time::advance(MS * 2).await;
+        sixth.await.expect("joins").expect("the sixth completes");
+        assert_eq!(calls_seen(&server).await.len(), 8);
     }
 
     /// One throttle on a market-data call, a `RATE_LIMITED` frame or an HTTP 429, holds both budgets 5 s: the
     /// next read and the next write are refused unsent.
     #[tokio::test]
     async fn a_throttled_call_holds_every_call_five_seconds() {
+        let _held = hold_clock();
         for (case, answer) in [
             (
                 "a RATE_LIMITED frame",
@@ -2283,11 +2305,7 @@ pub(crate) mod tests {
                     panic!("{case}: {err:?}");
                 };
                 assert_eq!(held.budget, budget, "{case}");
-                assert!(
-                    (4_000..=5_000).contains(&held.retry_after_ms()),
-                    "{case}: {}",
-                    held.retry_after_ms()
-                );
+                assert_eq!(held.retry_after_ms(), 5_000, "{case}");
             }
             assert_eq!(calls_seen(&server).await.len(), 1, "{case}");
         }
@@ -2389,6 +2407,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_throttle_pauses_the_lane_sixty_seconds_and_a_writes_holds_no_order() {
         use wiremock::matchers::{body_partial_json, method, path};
+        let _held = hold_clock();
         let acked = json!({"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {"data": {
             "order": {"id": "ord-1", "state": "confirmed"},
         }}}});
@@ -2422,12 +2441,7 @@ pub(crate) mod tests {
             let Err(Lane::Paused(until)) = session.background(a_list_add()).await else {
                 panic!("the lane is open after {case}'s throttle");
             };
-            let left = until - tokio::time::Instant::now();
-            assert!(
-                (59_000..=60_000).contains(&left.as_millis()),
-                "{case}: {}",
-                left.as_millis()
-            );
+            assert_eq!(until - tokio::time::Instant::now(), LANE_PAUSE, "{case}");
             assert_eq!(calls_seen(&server).await.len(), 1, "{case}");
 
             if case == "a list write" {
@@ -2546,7 +2560,7 @@ pub(crate) mod tests {
                 ),
             )
             .await;
-            let session = session_primed(server.uri(), std::time::Duration::from_secs(5));
+            let session = session_primed(server.uri(), HANG);
             session
                 .order_raw(a_cancel())
                 .await
@@ -2557,7 +2571,7 @@ pub(crate) mod tests {
             mount_grant(&server, "refresh-2").await;
             mount_handshake(&server).await;
             mount_calls(&server, wiremock::ResponseTemplate::new(status)).await;
-            let session = session_primed(server.uri(), std::time::Duration::from_secs(5));
+            let session = session_primed(server.uri(), HANG);
             let err = session
                 .order_raw(a_place(Uuid::nil()))
                 .await
@@ -2572,7 +2586,7 @@ pub(crate) mod tests {
             mount_grant(&server, "refresh-2").await;
             mount_handshake(&server).await;
             mount_calls(&server, wiremock::ResponseTemplate::new(status)).await;
-            let session = session_primed(server.uri(), std::time::Duration::from_secs(5));
+            let session = session_primed(server.uri(), HANG);
             let err = session.read(earnings()).await.expect_err("no answer");
             assert!(
                 matches!(&err, McpError::Transport(d) if d.contains(&status.to_string())),

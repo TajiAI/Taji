@@ -145,6 +145,51 @@ pub(crate) fn test_login(access: &str) -> taji_plugin::vendor::brokerage::egress
     .1
 }
 
+/// Past this a wait is a hang, not a slow machine.
+#[cfg(test)]
+pub(crate) const HANG: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// `call` on a held clock, each budget run out only once `server` has a request of its method. Nothing but the
+/// budgets and the read-back's pauses moves the clock, so a budget that did not end its phase shows as time past them.
+#[cfg(test)]
+pub(crate) async fn budgets_out<T>(
+    server: &wiremock::MockServer,
+    budgets: &[(&str, std::time::Duration)],
+    call: impl Future<Output = T>,
+) -> T {
+    use std::time::Duration;
+    const STEP: Duration = Duration::from_millis(10);
+    const PAUSES: Duration = Duration::from_secs(2);
+    tokio::time::pause();
+    let (_hold, held) = std::sync::mpsc::channel::<()>();
+    tokio::task::spawn_blocking(move || held.recv_timeout(HANG));
+    let began = tokio::time::Instant::now();
+    let mut most = PAUSES;
+    let run_out = async {
+        for (n, (method, budget)) in budgets.iter().enumerate() {
+            while !(server.received_requests().await.expect("recorded").iter())
+                .any(|r| r.method.as_str() == *method)
+            {
+                tokio::task::yield_now().await;
+            }
+            most += *budget + STEP;
+            tokio::time::advance(*budget + STEP).await;
+            let pauses = if n == 0 { PAUSES } else { Duration::ZERO };
+            for _ in 0..pauses.as_millis() / STEP.as_millis() {
+                tokio::time::advance(STEP).await;
+                for _ in 0..10 {
+                    tokio::task::yield_now().await;
+                }
+            }
+        }
+        std::future::pending::<T>().await
+    };
+    let out = tokio::select! { biased; out = run_out => out, out = call => out };
+    assert!(began.elapsed() <= most, "a budget did not end its phase");
+    tokio::time::resume();
+    out
+}
+
 /// Tokens with none on file whose sign-in host refuses the connection, so the
 /// first token fetch fails on its transport.
 #[cfg(test)]
