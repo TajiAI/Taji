@@ -61,9 +61,13 @@ fn on_disk_providers(path: &std::path::Path) -> Vec<ProviderId> {
 
 // ── Round-trip & persistence ─────────────────────────────────────────────────
 
+/// Both secrets are one length: a "skip an unchanged-length replace" would keep
+/// the record's nonce, and a nonce reused under one DEK is a catastrophic AEAD
+/// failure.
 #[test]
-fn round_trip_store_read_delete() {
+fn a_store_reads_back_a_replace_draws_a_fresh_nonce_and_a_delete_clears_it() {
     let dir = setup();
+    let path = vault_path(&dir);
     let vault = VaultHandle::open(dir.path())
         .unwrap()
         .unlock(&key())
@@ -71,97 +75,83 @@ fn round_trip_store_read_delete() {
 
     let secret = SecretBytes::from_slice(b"rh-refresh-token-abc123");
     vault.store(&pid("second"), &secret).unwrap();
-
+    let nonce_1 = only_record_nonce(&path);
     let got = vault
         .read(&pid("second"))
         .unwrap()
         .expect("stored secret present");
     assert_eq!(got, secret);
 
+    let next = SecretBytes::from_slice(b"rh-refresh-token-xyz789");
+    vault.store(&pid("second"), &next).unwrap();
+    let nonce_2 = only_record_nonce(&path);
+    assert_ne!(nonce_1, nonce_2, "replace must rotate the record nonce");
+    let got = vault
+        .read(&pid("second"))
+        .unwrap()
+        .expect("replaced secret present");
+    assert_eq!(got, next);
+
     vault.delete(&pid("second")).unwrap();
     assert!(vault.read(&pid("second")).unwrap().is_none());
 }
 
 #[test]
-fn read_absent_provider_is_none() {
+fn a_record_is_present_without_a_password_and_reads_after_a_reopen_until_deleted() {
     let dir = setup();
-    let vault = VaultHandle::open(dir.path())
+    let v = VaultHandle::open(dir.path())
         .unwrap()
         .unlock(&key())
         .unwrap();
-    assert!(vault.read(&pid("first")).unwrap().is_none());
-}
-
-#[test]
-fn persists_across_reopen() {
-    let dir = setup();
-    {
-        let v = VaultHandle::open(dir.path())
-            .unwrap()
-            .unlock(&key())
-            .unwrap();
-        v.store(
-            &pid("first"),
-            &SecretBytes::from_slice(b"key-id/secret-key"),
-        )
+    v.store(&pid("second"), &SecretBytes::from_slice(b"tok"))
         .unwrap();
-        v.lock();
-    }
-    let handle = VaultHandle::open(dir.path()).unwrap();
-    assert!(handle.exists(), "vault file should exist after first store");
-    let v = handle.unlock(&key()).unwrap();
+    v.store(
+        &pid("first"),
+        &SecretBytes::from_slice(b"key-id/secret-key"),
+    )
+    .unwrap();
+    v.lock();
+
+    // A fresh, NOT-yet-unlocked handle reports presence from the record index.
+    let h = VaultHandle::open(dir.path()).unwrap();
+    assert!(h.exists(), "vault file should exist after first store");
+    assert!(h.present(&pid("second")), "no password needed to answer");
+    assert!(h.present(&pid("first")));
+    assert!(!h.present(&pid("third")));
+    assert!(!h.present(&pid("nope")));
+
+    let v = h.unlock(&key()).unwrap();
     let got = v.read(&pid("first")).unwrap().unwrap();
     assert_eq!(got.expose(), b"key-id/secret-key");
+
+    // Delete is reflected on the next open.
+    v.delete(&pid("first")).unwrap();
+    v.lock();
+    let h = VaultHandle::open(dir.path()).unwrap();
+    assert!(!h.present(&pid("first")));
+    assert!(h.present(&pid("second")));
 }
 
+/// `present` gates every read and delete, because `unlock` on an absent vault
+/// CREATES one: it must answer false and leave no file behind.
 #[test]
-fn store_replaces_existing() {
-    let dir = setup();
-    let v = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&key())
-        .unwrap();
-    v.store(&pid("second"), &SecretBytes::from_slice(b"v1"))
-        .unwrap();
-    v.store(&pid("second"), &SecretBytes::from_slice(b"v2"))
-        .unwrap();
-    assert_eq!(v.read(&pid("second")).unwrap().unwrap().expose(), b"v2");
-    assert_eq!(
-        on_disk_providers(&vault_path(&dir)).len(),
-        1,
-        "replace must not add a second record"
-    );
-}
-
-#[test]
-fn store_replace_rotates_nonce() {
-    // A replace re-seals under a FRESH nonce — never reuses the prior record's
-    // nonce (nonce reuse under the same DEK is a catastrophic AEAD failure).
-    // Same-length payloads, so this guards a future "skip unchanged-length
-    // replace" optimization from silently reusing the nonce.
-    let dir = setup();
-    let v = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&key())
-        .unwrap();
-    v.store(&pid("second"), &SecretBytes::from_slice(b"same-length-a"))
-        .unwrap();
-    let nonce_1 = only_record_nonce(&vault_path(&dir));
-    v.store(&pid("second"), &SecretBytes::from_slice(b"same-length-b"))
-        .unwrap();
-    let nonce_2 = only_record_nonce(&vault_path(&dir));
-    assert_ne!(nonce_1, nonce_2, "replace must rotate the record nonce");
-}
-
-#[test]
-fn absent_vault_is_created_on_first_unlock() {
+fn an_absent_vault_holds_nothing_and_is_created_on_first_unlock() {
     let dir = setup();
     let handle = VaultHandle::open(dir.path()).unwrap();
     assert!(!handle.exists(), "no vault file before first unlock");
-    let _v = handle.unlock(&key()).unwrap();
+    assert!(!handle.present(&pid("second")), "no record before a vault");
+    assert!(
+        !vault_path(&dir).exists(),
+        "a presence read must not create a vault"
+    );
+    let vault = handle.unlock(&key()).unwrap();
     assert!(
         vault_path(&dir).exists(),
         "unlock creates + persists an empty vault"
+    );
+    assert!(
+        vault.read(&pid("first")).unwrap().is_none(),
+        "the new vault holds no record"
     );
 }
 
@@ -254,10 +244,10 @@ fn a_mac_is_the_open_vaults_alone() {
     assert!(!v.verifies("label", b"message", &tag));
 }
 
-// ── Header authentication (AAD binding) ──────────────────────────────────────
+// ── Authentication (password, AAD binding) ───────────────────────────────────
 
 #[test]
-fn header_tamper_fails_to_unlock() {
+fn a_wrong_password_or_a_tampered_byte_fails_decryption() {
     let dir = setup();
     {
         let v = VaultHandle::open(dir.path())
@@ -268,6 +258,15 @@ fn header_tamper_fails_to_unlock() {
             .unwrap();
         v.lock();
     }
+    let err = VaultHandle::open(dir.path())
+        .unwrap()
+        .unlock(&pass("WRONG-password"))
+        .unwrap_err();
+    assert!(
+        matches!(err, VaultError::Decryption),
+        "a wrong password must fail as opaque Decryption, got {err:?}"
+    );
+
     let path = vault_path(&dir);
     let good = std::fs::read(&path).unwrap();
 
@@ -287,53 +286,8 @@ fn header_tamper_fails_to_unlock() {
             "tamper at offset {off} must fail decryption, got {err:?}"
         );
     }
-}
-
-#[test]
-fn an_older_vault_or_unknown_alg_is_refused() {
-    let dir = setup();
-    VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&key())
-        .unwrap()
-        .lock();
-    let path = vault_path(&dir);
-    let good = std::fs::read(&path).unwrap();
-    let version_off = format::MAGIC.len();
-
-    for old in [1u16, 2, 3] {
-        let mut bytes = good.clone();
-        bytes[version_off..version_off + 2].copy_from_slice(&old.to_le_bytes());
-        std::fs::write(&path, &bytes).unwrap();
-        assert!(matches!(
-            VaultHandle::open(dir.path()),
-            Err(VaultError::UnsupportedVersion)
-        ));
-    }
 
     let mut bytes = good;
-    bytes[version_off + 2] = 99;
-    std::fs::write(&path, &bytes).unwrap();
-    assert!(matches!(
-        VaultHandle::open(dir.path()),
-        Err(VaultError::UnrecognizedHeader)
-    ));
-}
-
-#[test]
-fn record_tamper_fails_to_read() {
-    let dir = setup();
-    {
-        let v = VaultHandle::open(dir.path())
-            .unwrap()
-            .unlock(&key())
-            .unwrap();
-        v.store(&pid("second"), &SecretBytes::from_slice(b"secret"))
-            .unwrap();
-        v.lock();
-    }
-    let path = vault_path(&dir);
-    let mut bytes = std::fs::read(&path).unwrap();
     let last = bytes.len() - 1; // last byte of the record's ciphertext/tag
     bytes[last] ^= 0xFF;
     std::fs::write(&path, &bytes).unwrap();
@@ -352,29 +306,54 @@ fn record_tamper_fails_to_read() {
 // ── Malformed input ──────────────────────────────────────────────────────────
 
 #[test]
-fn short_file_is_malformed() {
+fn a_file_that_is_no_current_vault_is_refused_by_its_own_error() {
     let dir = setup();
-    let secrets = dir.path().join("secrets");
-    std::fs::create_dir_all(&secrets).unwrap();
-    std::fs::write(secrets.join("vault.taji"), b"not a vault").unwrap();
-    assert!(matches!(
-        VaultHandle::open(dir.path()),
-        Err(VaultError::MalformedVault)
-    ));
-}
+    VaultHandle::open(dir.path())
+        .unwrap()
+        .unlock(&key())
+        .unwrap()
+        .lock();
+    let path = vault_path(&dir);
+    let good = std::fs::read(&path).unwrap();
+    let version_off = format::MAGIC.len();
+    let version = |old: u16| {
+        let mut bytes = good.clone();
+        bytes[version_off..version_off + 2].copy_from_slice(&old.to_le_bytes());
+        bytes
+    };
+    let mut unknown_alg = good.clone();
+    unknown_alg[version_off + 2] = 99;
 
-#[test]
-fn wrong_magic_is_malformed() {
-    let dir = setup();
-    let secrets = dir.path().join("secrets");
-    std::fs::create_dir_all(&secrets).unwrap();
-    // Correct length, zeroed magic → fails the magic check.
-    let bytes = vec![0u8; format::FIXED_HEADER_LEN + 4];
-    std::fs::write(secrets.join("vault.taji"), &bytes).unwrap();
-    assert!(matches!(
-        VaultHandle::open(dir.path()),
-        Err(VaultError::MalformedVault)
-    ));
+    for (case, bytes, want) in [
+        (
+            "other words",
+            b"not a vault".to_vec(),
+            VaultError::MalformedVault,
+        ),
+        (
+            "a vault's length, zeroed magic",
+            vec![0u8; format::FIXED_HEADER_LEN + 4],
+            VaultError::MalformedVault,
+        ),
+        ("version 1", version(1), VaultError::UnsupportedVersion),
+        ("version 2", version(2), VaultError::UnsupportedVersion),
+        ("version 3", version(3), VaultError::UnsupportedVersion),
+        (
+            "an unknown alg",
+            unknown_alg,
+            VaultError::UnrecognizedHeader,
+        ),
+    ] {
+        std::fs::write(&path, &bytes).unwrap();
+        let err = VaultHandle::open(dir.path())
+            .err()
+            .unwrap_or_else(|| panic!("{case}: opened"));
+        assert_eq!(
+            std::mem::discriminant(&err),
+            std::mem::discriminant(&want),
+            "{case}: {err:?}"
+        );
+    }
 }
 
 // ── Bounds & validation ──────────────────────────────────────────────────────
@@ -418,10 +397,10 @@ fn provider_id_validation() {
     ));
 }
 
-// ── Zeroization (compile-level) ──────────────────────────────────────────────
+// ── Secret bytes ─────────────────────────────────────────────────────────────
 
 #[test]
-fn secret_type_is_zeroize_on_drop() {
+fn a_secret_is_zeroized_on_drop_and_redacted_in_debug() {
     // Stronger than a runtime check: the secret wrapper's `ZeroizeOnDrop`
     // contract is asserted at compile time. The DEK is held in
     // `zeroize::Zeroizing<[u8; 32]>`, whose drop-zeroization is library-
@@ -430,10 +409,7 @@ fn secret_type_is_zeroize_on_drop() {
     // The DEK, K_wrap and the Argon2id output are all `Zeroizing<[u8; 32]>`
     // (zeroize ALL key material and intermediates).
     static_assertions::assert_impl_all!(zeroize::Zeroizing<[u8; 32]>: zeroize::ZeroizeOnDrop);
-}
 
-#[test]
-fn secret_debug_is_redacted() {
     let s = SecretBytes::from_slice(b"super-secret-token");
     let rendered = format!("{s:?}");
     assert!(
@@ -734,48 +710,7 @@ fn race_child() {
     std::process::exit(if outcome.is_ok() { 0 } else { 1 });
 }
 
-// ── The password ────────────────────────────────────────────────────────────
-
-#[test]
-fn wrong_password_fails() {
-    let dir = setup();
-    VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&pass("right-password"))
-        .unwrap()
-        .lock();
-
-    let err = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&pass("WRONG-password"))
-        .unwrap_err();
-    assert!(
-        matches!(err, VaultError::Decryption),
-        "a wrong password must fail as opaque Decryption, got {err:?}"
-    );
-}
-
-#[test]
-fn rewrap_rotates_dek_nonce_each_cycle() {
-    // The dek_wrap_nonce is fresh across EVERY re-wrap, not only
-    // per-record writes. Capture it after create and after each re-seal.
-    let dir = setup();
-    let v = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&pass("p0"))
-        .unwrap();
-    let nonce_0 = on_disk_header(&vault_path(&dir)).dek_nonce;
-
-    v.seal_with_passphrase(&pass("p1")).unwrap();
-    let nonce_1 = on_disk_header(&vault_path(&dir)).dek_nonce;
-
-    v.seal_with_passphrase(&pass("p2")).unwrap();
-    let nonce_2 = on_disk_header(&vault_path(&dir)).dek_nonce;
-
-    assert_ne!(nonce_0, nonce_1, "a re-seal must rotate the dek_nonce");
-    assert_ne!(nonce_1, nonce_2, "and again on the next one");
-    assert_ne!(nonce_0, nonce_2, "the first and last wraps must differ too");
-}
+// ── Key derivation ───────────────────────────────────────────────────────────
 
 #[test]
 fn argon2_prod_params_pinned() {
@@ -790,168 +725,60 @@ fn argon2_prod_params_pinned() {
     );
 }
 
-// ── Presence (record-index, promptless) ────────────────────────
+// ── Instances over one path ──────────────────────────────────────────────────
 
+/// Two `UnlockedVault` instances over ONE path must MERGE their writes, not
+/// last-writer-clobber. Deterministically: instance B captures its snapshot
+/// BEFORE A writes, so a B that wrote its own snapshot would drop A's record.
 #[test]
-fn present_reflects_store_and_delete() {
-    let dir = setup();
-    let v = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&key())
-        .unwrap();
-    v.store(&pid("second"), &SecretBytes::from_slice(b"tok"))
-        .unwrap();
-    v.store(&pid("first"), &SecretBytes::from_slice(b"key"))
-        .unwrap();
-    v.lock();
-
-    // A fresh, NOT-yet-unlocked handle reports presence from the record index.
-    let h = VaultHandle::open(dir.path()).unwrap();
-    assert!(h.present(&pid("second")));
-    assert!(h.present(&pid("first")));
-    assert!(!h.present(&pid("third")));
-
-    // Delete is reflected on the next open.
-    let v = h.unlock(&key()).unwrap();
-    v.delete(&pid("first")).unwrap();
-    v.lock();
-    let h = VaultHandle::open(dir.path()).unwrap();
-    assert!(!h.present(&pid("first")));
-    assert!(h.present(&pid("second")));
-}
-
-#[test]
-fn present_on_absent_vault_is_false() {
-    let dir = setup();
-    let h = VaultHandle::open(dir.path()).unwrap();
-    assert!(!h.exists());
-    assert!(!h.present(&pid("second")));
-}
-
-#[test]
-fn presence_needs_no_password_and_creates_nothing() {
-    // `present()` is the header + record index alone. It is what gates
-    // every read and delete, because `unlock` on an absent vault CREATES one —
-    // so on an absent state dir it must answer false and leave no file behind.
-    let dir = setup();
-    {
-        let v = VaultHandle::open(dir.path())
-            .unwrap()
-            .unlock(&key())
+fn a_stale_instances_store_or_delete_keeps_what_another_wrote() {
+    type Row = (
+        &'static str,
+        fn(&crate::UnlockedVault),
+        &'static [(&'static str, &'static [u8])],
+    );
+    let rows: [Row; 2] = [
+        (
+            "a store",
+            |b| {
+                b.store(&pid("second"), &SecretBytes::from_slice(b"kr"))
+                    .unwrap();
+            },
+            &[("baseline", b"b"), ("first", b"ka"), ("second", b"kr")],
+        ),
+        (
+            "a delete",
+            |b| b.delete(&pid("baseline")).unwrap(),
+            &[("first", b"ka")],
+        ),
+    ];
+    for (case, write, left) in rows {
+        let dir = setup();
+        let unlock = || {
+            VaultHandle::open(dir.path())
+                .unwrap()
+                .unlock(&pass("pw"))
+                .unwrap()
+        };
+        let v0 = unlock();
+        v0.store(&pid("baseline"), &SecretBytes::from_slice(b"b"))
             .unwrap();
-        v.store(&pid("second"), &SecretBytes::from_slice(b"tok"))
+        drop(v0);
+
+        let a = unlock();
+        let b = unlock();
+        a.store(&pid("first"), &SecretBytes::from_slice(b"ka"))
             .unwrap();
-        v.lock();
+        write(&b);
+
+        let v = unlock();
+        let held: Vec<ProviderId> = left.iter().map(|(id, _)| pid(id)).collect();
+        assert_eq!(on_disk_providers(&vault_path(&dir)), held, "{case}");
+        for (id, secret) in left {
+            let got = v.read(&pid(id)).unwrap().unwrap();
+            assert_eq!(got.expose(), *secret, "{case}: {id}");
+        }
     }
-    let h = VaultHandle::open(dir.path()).unwrap();
-    assert!(h.present(&pid("second")), "no password needed to answer");
-    assert!(!h.present(&pid("nope")));
-
-    let empty = tempfile::tempdir().unwrap();
-    let h = VaultHandle::open(empty.path()).unwrap();
-    assert!(!h.present(&pid("second")));
-    assert!(
-        !vault_path(&empty).exists(),
-        "a presence read must not create a vault"
-    );
-}
-
-#[test]
-fn concurrent_instances_over_one_path_merge_not_clobber() {
-    // Two `UnlockedVault` instances over ONE path must MERGE their writes, not
-    // last-writer-clobber. Deterministically: instance B captures its snapshot
-    // BEFORE A writes, so a naive write-my-own-snapshot would drop A's record.
-    let dir = setup();
-    let unlock = || pass("pw");
-
-    // Create the vault + a baseline record.
-    let v0 = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&unlock())
-        .unwrap();
-    v0.store(&pid("baseline"), &SecretBytes::from_slice(b"b"))
-        .unwrap();
-    drop(v0);
-
-    // A and B both unlock the existing vault; B's in-memory snapshot is captured
-    // now and will NOT see A's subsequent write.
-    let a = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&unlock())
-        .unwrap();
-    let b = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&unlock())
-        .unwrap();
-
-    a.store(&pid("first"), &SecretBytes::from_slice(b"ka"))
-        .unwrap();
-    b.store(&pid("second"), &SecretBytes::from_slice(b"kr"))
-        .unwrap();
-
-    // A fresh reader must see ALL THREE — B merged, didn't clobber first/baseline.
-    let v = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&unlock())
-        .unwrap();
-    let providers = on_disk_providers(&vault_path(&dir));
-    assert_eq!(providers.len(), 3, "all three records must survive a merge");
-    assert!(providers.contains(&pid("baseline")));
-    assert!(providers.contains(&pid("first")));
-    assert!(providers.contains(&pid("second")));
-    assert_eq!(v.read(&pid("first")).unwrap().unwrap().expose(), b"ka");
-    assert_eq!(v.read(&pid("second")).unwrap().unwrap().expose(), b"kr");
-    assert_eq!(v.read(&pid("baseline")).unwrap().unwrap().expose(), b"b");
-}
-
-#[test]
-fn concurrent_delete_reads_current_disk_not_stale_snapshot() {
-    // The delete path: a stale-snapshot delete must re-read disk and
-    // preserve a record another instance wrote after this one unlocked.
-    let dir = setup();
-    let unlock = || pass("pw");
-
-    let v0 = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&unlock())
-        .unwrap();
-    v0.store(&pid("baseline"), &SecretBytes::from_slice(b"b"))
-        .unwrap();
-    drop(v0);
-
-    let a = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&unlock())
-        .unwrap();
-    let b = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&unlock())
-        .unwrap();
-
-    // A adds "first" AFTER B captured its snapshot; B then deletes "baseline".
-    a.store(&pid("first"), &SecretBytes::from_slice(b"ka"))
-        .unwrap();
-    b.delete(&pid("baseline")).unwrap();
-
-    let v = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&unlock())
-        .unwrap();
-    let providers = on_disk_providers(&vault_path(&dir));
-    assert_eq!(
-        providers.len(),
-        1,
-        "only first should remain after the delete"
-    );
-    assert!(
-        providers.contains(&pid("first")),
-        "delete must preserve the concurrently-added first record"
-    );
-    assert!(
-        !providers.contains(&pid("baseline")),
-        "baseline must be gone"
-    );
-    assert_eq!(v.read(&pid("first")).unwrap().unwrap().expose(), b"ka");
 }
 
 /// A store from another instance, begun while `update`'s closure runs, lands
@@ -989,57 +816,43 @@ fn an_update_holds_the_vault_against_a_store_until_it_lands() {
 
 // ── Re-sealing under a Taji-minted password ─────────────────────────────────
 
+/// `a`'s snapshot is older than `b`'s record when it seals. The dek_nonce is
+/// fresh across EVERY re-wrap, not only per-record writes.
 #[test]
-fn seal_with_passphrase_keeps_a_record_another_instance_stored() {
+fn a_reseal_draws_a_fresh_nonce_opens_to_its_password_alone_and_keeps_every_record() {
     let dir = setup();
-    let a = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&pass("old"))
+    let unlock = |password: &str| {
+        VaultHandle::open(dir.path())
+            .unwrap()
+            .unlock(&pass(password))
+    };
+    let dek_nonce = || on_disk_header(&vault_path(&dir)).dek_nonce;
+    let a = unlock("old").unwrap();
+    let nonce_0 = dek_nonce();
+    let b = unlock("old").unwrap();
+    a.store(&pid("openai"), &SecretBytes::from_slice(b"sk-openai"))
         .unwrap();
-    let b = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&pass("old"))
+    b.store(&pid("first"), &SecretBytes::from_slice(b"stored-by-b"))
         .unwrap();
-    b.store(&pid("openai"), &SecretBytes::from_slice(b"sk-openai"))
-        .unwrap();
+
+    a.seal_with_passphrase(&pass("p1")).unwrap();
+    let nonce_1 = dek_nonce();
     a.seal_with_passphrase(&pass("new")).unwrap();
+    let nonce_2 = dek_nonce();
+    a.lock();
+    assert_ne!(nonce_0, nonce_1, "a re-seal must rotate the dek_nonce");
+    assert_ne!(nonce_1, nonce_2, "and again on the next one");
+    assert_ne!(nonce_0, nonce_2, "the first and last wraps must differ too");
 
-    let v = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&pass("new"))
-        .unwrap();
-    assert_eq!(
-        v.read(&pid("openai")).unwrap().unwrap().expose(),
-        b"sk-openai"
-    );
-}
-
-#[test]
-fn seal_with_passphrase_reseals_under_a_new_password() {
-    let dir = setup();
-    let v = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&pass("old"))
-        .unwrap();
-    v.store(&pid("openai"), &SecretBytes::from_slice(b"sk-openai"))
-        .unwrap();
-    v.seal_with_passphrase(&pass("new")).unwrap();
-    v.lock();
-
-    let err = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&pass("old"))
-        .unwrap_err();
-    assert!(matches!(err, VaultError::Decryption), "got {err:?}");
-
-    let v = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&pass("new"))
-        .unwrap();
-    assert_eq!(
-        v.read(&pid("openai")).unwrap().unwrap().expose(),
-        b"sk-openai"
-    );
+    for stale in ["old", "p1"] {
+        let err = unlock(stale).unwrap_err();
+        assert!(matches!(err, VaultError::Decryption), "{stale}: {err:?}");
+    }
+    let v = unlock("new").unwrap();
+    for (id, secret) in [("openai", "sk-openai"), ("first", "stored-by-b")] {
+        let got = v.read(&pid(id)).unwrap().unwrap();
+        assert_eq!(got.expose(), secret.as_bytes(), "{id}");
+    }
 }
 
 #[test]
@@ -1128,6 +941,20 @@ fn reads_first(v: &crate::UnlockedVault) {
 
 #[test]
 fn a_device_slot_opens_for_its_secret_alone() {
+    let bare = setup();
+    assert!(
+        matches!(device_err(&bare, &SECRET), VaultError::NoDevice),
+        "no vault"
+    );
+    VaultHandle::open(bare.path())
+        .unwrap()
+        .unlock(&key())
+        .unwrap();
+    assert!(
+        matches!(device_err(&bare, &SECRET), VaultError::NoDevice),
+        "a vault with no slot"
+    );
+
     let dir = setup();
     enrolled(&dir);
     let h = VaultHandle::open(dir.path()).unwrap();
@@ -1153,17 +980,6 @@ fn seal_writes_both_slots_at_once() {
         .unwrap();
     reads_first(&h.unlock_device(&SECRET).unwrap());
     reads_first(&h.unlock(&key()).unwrap());
-}
-
-#[test]
-fn no_vault_or_no_slot_is_no_device() {
-    let dir = setup();
-    assert!(matches!(device_err(&dir, &SECRET), VaultError::NoDevice));
-    VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&key())
-        .unwrap();
-    assert!(matches!(device_err(&dir, &SECRET), VaultError::NoDevice));
 }
 
 #[test]
