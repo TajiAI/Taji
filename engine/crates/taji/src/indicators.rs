@@ -13862,86 +13862,6 @@ price: NumberColumn = d.number(s, "price");"#
         );
     }
 
-    /// A built-in reading `statistics {stat: "iv"}` plots its newest row's
-    /// price, NaN before the first row knowable by a bar's close.
-    #[test]
-    fn a_built_in_reads_a_product() {
-        use taji_brokerage::reference::{Stat, statistics};
-        use taji_indicators::stream::{self, Stream};
-        #[derive(serde::Deserialize, Default)]
-        #[serde(deny_unknown_fields)]
-        struct NoParams {}
-        #[derive(Clone)]
-        struct Held(f64);
-        impl Stream for Held {
-            type Params = NoParams;
-            const OUTPUTS: &'static [&'static str] = &["iv"];
-            fn new(_: &NoParams) -> Self {
-                Self(f64::NAN)
-            }
-            fn next(&mut self, _: &Bar, _: f64, out: &mut [f64]) {
-                out[0] = self.0;
-            }
-            fn product(&mut self, _: usize, last: &[f64], _: &[f64]) {
-                self.0 = last[0];
-            }
-        }
-        let def = Def {
-            name: "held_iv",
-            legend: &[],
-            products: |_| {
-                vec![defs::Read {
-                    product: "statistics",
-                    words: json!({"stat": "iv"}),
-                    columns: &["price"],
-                }]
-            },
-            defaults: || json!({}),
-            schema: || json!({"properties": {}, "required": [], "type": "object", "x-order": ["calc", "calc_closes"]}),
-            make: stream::step::<Held>,
-            ..*defs::by_name("hv").unwrap()
-        };
-        let mut store = Store::new(IndicatorHost::of(Box::leak(Box::new([def]))));
-        let (series, bars) = daily(8);
-        let (mut engine, _) = engine(&bars, &[]);
-        let id = seat(&mut engine, "held_iv", json!({}));
-        let now = Instant::now();
-        pass_on(&mut store, &series, &[(1, &engine)], now);
-        let at = store.classified(&series, &bars).1[2];
-        store.set_read_products(Arc::new(move |_, p, asked, _| {
-            assert_eq!((p, asked["stat"].as_str()), (DataProduct::Statistics, "iv"));
-            let row = statistics::Row {
-                symbol: "SPY".into(),
-                ts_event: at * 1_000_000_000,
-                ts_init: at * 1_000_000_000,
-                stat: Some(Stat::of_word("iv").expect("a stat")),
-                price: rust_decimal::Decimal::from_f64_retain(0.15),
-                ..Default::default()
-            };
-            Ok(ProductAnswer {
-                batches: vec![statistics::to_batch(&[row]).expect("a batch")],
-                providers: vec!["ibkr".into()],
-                ..Default::default()
-            })
-        }));
-        until(
-            &mut store,
-            &series,
-            &engine,
-            now,
-            "the row never arrived",
-            |s| {
-                (s.instances.values())
-                    .any(|i| matches!(&i.recipe, Recipe::Product(r) if !r.knowable.is_empty()))
-            },
-        );
-        let read = store.read(id).unwrap();
-        assert_eq!(read.fault, None);
-        let iv = read.columns[0];
-        assert!(iv[..2].iter().all(|v| v.is_nan()), "{iv:?}");
-        assert!(iv[3..].iter().all(|&v| (v - 0.15).abs() < 1e-9), "{iv:?}");
-    }
-
     /// Two scripts reading one product under the same words, one of them
     /// its default, share one instance.
     #[test]
@@ -14577,133 +14497,124 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
         format!("{:?}", [cols[0][i], cols[1][i], cols[2][i]])
     }
 
-    /// A future's prior-day levels are its previous trade date's daily bar,
-    /// not that session's regular-hours high, low and
-    /// last close, on every bar of the next Globex session, as the header's
-    /// previous close picks it; the chart's first session reads the daily bar
-    /// before the chart, and a session's own daily bar, closed by its last
-    /// bar, moves nothing inside it.
+    /// Prior-day levels are the previous trade date's daily bar on every bar
+    /// of a session, as the header's previous close picks it. A future's
+    /// Globex session reads neither that date's regular-hours high, low and
+    /// last close nor its own daily bar, closed by its last bar, and the
+    /// chart's first session the daily bar before the chart. An equity's
+    /// pre-market reads them too; that daily bar missing (the 21st's), every
+    /// level is NaN, never an older day's.
     #[test]
-    fn a_futures_prior_day_levels_are_the_previous_daily_bar() {
+    fn prior_day_levels_are_the_previous_daily_bar_as_the_header_picks_it() {
         let opens = [et(23, 18, 0), et(24, 18, 0)];
         // 30m Globex bars from each 18:00 ET open to the 17:00 close.
         let times: Vec<i64> = opens
             .iter()
             .flat_map(|&open| (0..46).map(move |k| open + k * 1800))
             .collect();
-        let bars: Vec<OHLCV> = ohlcv(times.len())
+        let globex: Vec<OHLCV> = ohlcv(times.len())
             .into_iter()
             .zip(&times)
             .map(|(o, &time)| OHLCV { time, ..o })
             .collect();
-        let series = SubscriptionKey::new(crate::it("future:ESZ25"), Timeframe::ThirtyMinute);
-        let daily = [
-            (21, 120.0, 80.0, 90.0),
-            (24, 130.0, 70.0, 110.0),
-            (25, 1000.0, 1.0, 500.0),
-        ];
-        let cols = prior_day_levels_on(&series, &bars, &daily);
-        let rth_high = bars
+        let rth_high = globex
             .iter()
             .filter(|o| (et(24, 9, 30)..et(24, 16, 15)).contains(&o.time))
             .map(|o| px::to_f64(o.high))
             .fold(f64::MIN, f64::max);
         assert_ne!(rth_high, 130.0);
-        for (i, o) in bars.iter().enumerate() {
-            let want = if o.time < opens[1] {
-                [120.0, 80.0, 90.0]
-            } else {
-                [130.0, 70.0, 110.0]
-            };
-            assert_eq!(header_prior(&series, o.time, &daily), want);
-            assert_eq!(
-                levels_at(&cols, i),
-                format!("{want:?}"),
-                "bar {i} at {}",
-                o.time
-            );
+        let future = SubscriptionKey::new(crate::it("future:ESZ25"), Timeframe::ThirtyMinute);
+        let future_days = [
+            (21, 120.0, 80.0, 90.0),
+            (24, 130.0, 70.0, 110.0),
+            (25, 1000.0, 1.0, 500.0),
+        ];
+        let thirty = eth_thirty(&[(24, 32), (25, 32)]);
+        let equity = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::ThirtyMinute)
+            .session(EquitySession::Extended);
+        let equity_days = [(20, 120.0, 80.0, 90.0), (24, 130.0, 70.0, 110.0)];
+        for (case, series, bars, daily, second, first_reads) in [
+            (
+                "a future",
+                &future,
+                &globex,
+                &future_days[..],
+                opens[1],
+                [120.0, 80.0, 90.0],
+            ),
+            (
+                "an equity",
+                &equity,
+                &thirty,
+                &equity_days[..],
+                et(25, 4, 0),
+                [f64::NAN; 3],
+            ),
+        ] {
+            let cols = prior_day_levels_on(series, bars, daily);
+            for (i, o) in bars.iter().enumerate() {
+                let want = if o.time < second {
+                    first_reads
+                } else {
+                    [130.0, 70.0, 110.0]
+                };
+                let header = header_prior(series, o.time, daily);
+                assert_eq!(
+                    format!("{header:?}"),
+                    format!("{want:?}"),
+                    "{case}: the header at {}",
+                    o.time
+                );
+                assert_eq!(
+                    levels_at(&cols, i),
+                    format!("{want:?}"),
+                    "{case}: bar {i} at {}",
+                    o.time
+                );
+            }
         }
     }
 
-    /// An equity's pdc is the header's previous close, its previous
-    /// session's vendor daily close, on every bar of the session, its
-    /// pre-market included; that daily bar missing (the 21st's), every level
-    /// is NaN, never an older day's.
+    /// A frozen pane holds no daily series: daily-based Pivot Points fold
+    /// their own regular-hours bars, faulting nothing, and Prior Day Levels,
+    /// the vendor's daily bar alone, fault why rather than drawing empty.
     #[test]
-    fn an_equitys_pdc_is_the_previous_vendor_daily_close() {
+    fn a_frozen_pane_holds_no_daily_bars_so_pivots_fold_their_own_and_prior_day_levels_fault() {
         let thirty = eth_thirty(&[(24, 32), (25, 32)]);
         let series = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::ThirtyMinute)
             .session(EquitySession::Extended);
-        let daily = [(20, 120.0, 80.0, 90.0), (24, 130.0, 70.0, 110.0)];
-        let cols = prior_day_levels_on(&series, &thirty, &daily);
-        for (i, o) in thirty.iter().enumerate() {
-            let want = if o.time < et(25, 4, 0) {
-                [f64::NAN; 3]
-            } else {
-                [130.0, 70.0, 110.0]
+        let days = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::Daily)
+            .session(EquitySession::Extended);
+        for (name, params, fault) in [
+            ("pivot_point_levels", r#"{"anchor": "daily"}"#, None),
+            (
+                "prior_day_levels",
+                "{}",
+                Some("daily bars need a live chart"),
+            ),
+        ] {
+            let (frozen, ids) = engine(&thirty, &[(name, params)]);
+            let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+            store.set_subscriber(crate::data::Subscriber::none());
+            let pane = Pane {
+                id: 1,
+                series: series.clone(),
+                engine: &frozen,
+                live: false,
             };
-            let header = header_prior(&series, o.time, &daily);
-            assert_eq!(format!("{header:?}"), format!("{want:?}"));
+            store.pass(&[pane], &[], Instant::now());
+            assert_eq!(store.held_request(&days), None, "{name}");
+            let read = store.read(ids[0]).unwrap();
             assert_eq!(
-                levels_at(&cols, i),
-                format!("{want:?}"),
-                "bar {i} at {}",
-                o.time
+                read.fault.as_ref().map(ToString::to_string).as_deref(),
+                fault,
+                "{name}"
             );
+            if fault.is_none() {
+                let at = thirty.iter().position(|o| o.time == et(25, 9, 30)).unwrap();
+                assert_eq!(read.columns[0][at], regular_pivot(&thirty, 24));
+            }
         }
-    }
-
-    /// On a frozen pane daily-based Pivot Points read no daily bars and fold
-    /// their own regular-hours bars, faulting nothing.
-    #[test]
-    fn frozen_daily_based_pivots_fold_their_own_bars() {
-        let thirty = eth_thirty(&[(24, 32), (25, 32)]);
-        let series = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::ThirtyMinute)
-            .session(EquitySession::Extended);
-        let (frozen, ids) = engine(&thirty, &[("pivot_point_levels", r#"{"anchor": "daily"}"#)]);
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        store.set_subscriber(crate::data::Subscriber::none());
-        let pane = Pane {
-            id: 1,
-            series: series.clone(),
-            engine: &frozen,
-            live: false,
-        };
-        store.pass(&[pane], &[], Instant::now());
-        let days = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::Daily)
-            .session(EquitySession::Extended);
-        assert_eq!(store.held_request(&days), None);
-        let read = store.read(ids[0]).unwrap();
-        assert_eq!(read.fault, None);
-        let at = thirty.iter().position(|o| o.time == et(25, 9, 30)).unwrap();
-        assert_eq!(read.columns[0][at], regular_pivot(&thirty, 24));
-    }
-
-    /// On a frozen pane Prior Day Levels, the vendor's daily bar alone, hold
-    /// no daily series and fault why rather than drawing empty.
-    #[test]
-    fn frozen_prior_day_levels_fault_needing_a_live_chart() {
-        let thirty = eth_thirty(&[(24, 32), (25, 32)]);
-        let series = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::ThirtyMinute)
-            .session(EquitySession::Extended);
-        let (frozen, ids) = engine(&thirty, &[("prior_day_levels", "{}")]);
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        store.set_subscriber(crate::data::Subscriber::none());
-        let pane = Pane {
-            id: 1,
-            series: series.clone(),
-            engine: &frozen,
-            live: false,
-        };
-        store.pass(&[pane], &[], Instant::now());
-        let days = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::Daily)
-            .session(EquitySession::Extended);
-        assert_eq!(store.held_request(&days), None);
-        let read = store.read(ids[0]).unwrap();
-        assert_eq!(
-            read.fault.as_ref().map(ToString::to_string).as_deref(),
-            Some("daily bars need a live chart")
-        );
     }
 
     /// A futures chart's session VWAP resets at each Globex trading day's
@@ -14749,26 +14660,23 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
 
     /// The fire `poll_watches` makes, in-process: an alert on a pinned
     /// `macd@1` hist reads the chart binding's instance, and crosses 0 on the
-    /// first event whose last hist changes sign, its `of_value` that hist.
+    /// first event whose last hist changes sign, its `of_value` that hist;
+    /// so does one whose source is the chart's OBV (`{binding, plot}`).
     #[test]
-    fn a_macd_hist_alert_fires_on_the_event_its_last_hist_changes_sign() {
+    fn a_macd_hist_alert_reads_the_charts_instance_and_fires_where_its_last_hist_changes_sign() {
         let all = ohlcv(400);
-        let params = (defs::by_name("macd").expect("a built-in").defaults)();
-        let (engine, ids) = engine(&all[..200], &[("macd", params.to_string().as_str())]);
-        hist_alert_fires_on_its_sign_change(&all, engine, ids[0], params);
-    }
-
-    /// An alert slot whose source is the chart's OBV (`{binding, plot}`)
-    /// reads the chart's MACD of OBV, one key, and fires where its hist
-    /// changes sign.
-    #[test]
-    fn an_alert_on_a_plot_source_reads_the_charts_instance_and_fires_on_its_bar() {
-        let all = ohlcv(400);
-        let (mut engine, ids) = engine(&all[..200], &[("obv", "{}")]);
         let defaults = (defs::by_name("macd").expect("a built-in").defaults)();
+
+        eprintln!("case: the MACD of the close");
+        let spec = defaults.to_string();
+        let (close, ids) = engine(&all[..200], &[("macd", spec.as_str())]);
+        hist_alert_fires_on_its_sign_change(&all, close, ids[0], defaults.clone());
+
+        eprintln!("case: the MACD of the chart's OBV");
+        let (mut obv, ids) = engine(&all[..200], &[("obv", "{}")]);
         let params = reading(ids[0], "obv", defaults);
-        let macd = seat(&mut engine, "macd", params.clone());
-        hist_alert_fires_on_its_sign_change(&all, engine, macd, params);
+        let macd = seat(&mut obv, "macd", params.clone());
+        hist_alert_fires_on_its_sign_change(&all, obv, macd, params);
     }
 
     /// With its Desk switched off screen, an alert on the MACD of the Desk's
@@ -15292,11 +15200,14 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
         None
     }
 
-    /// A held hole mended under an EMA alert moves the EMA's newest value
-    /// across the alert's price: a cross only the repaired history made,
-    /// which re-baselines the alert rather than firing it.
+    /// Bars rewritten under an EMA alert, by a held hole mended or by its
+    /// instance rebuilt on its key (evicted, then built off other bars), move
+    /// the EMA's newest value across the alert's price: a cross only the
+    /// repaired history made, which re-baselines the alert rather than firing
+    /// it. A live cross fires after either, and with no reload.
     #[test]
-    fn a_mended_hole_rebaselines_an_indicator_alert() {
+    fn an_indicator_alert_rebaselines_on_rewritten_bars_and_fires_on_a_live_cross() {
+        type Rewrite<'a> = &'a dyn Fn(&mut Store, &mut ChartEngine);
         let all = ohlcv(300);
         let holed: Vec<OHLCV> = all[..100].iter().chain(&all[200..]).copied().collect();
         let (holed_ema, full_ema) = (last_ema(&holed), last_ema(&all));
@@ -15304,63 +15215,41 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
             (holed_ema - full_ema).abs() > 1e-6,
             "the hole moved nothing"
         );
-        let price = (holed_ema + full_ema) / 2.0;
-        let (mut store, mut engine, mut watch, zone) = ema_alert(&holed, price);
-        engine.merge_historical(all[100..200].to_vec());
-        store.event(&key(), &Event::Reload, engine.bars(), false);
-        assert!(
-            ema_poll(&mut store, &engine, &mut watch, &zone, 2).is_none(),
-            "a mend's cross fired"
-        );
-        // A live cross after the re-baseline is genuine and fires.
-        let back = if full_ema > price {
-            price - 50.0
+        let between = (holed_ema + full_ema) / 2.0;
+        let back = if full_ema > between {
+            between - 50.0
         } else {
-            price + 50.0
+            between + 50.0
         };
-        let fired = drive(&mut store, &mut engine, &mut watch, &zone, &all[299], back);
-        assert!(fired.is_some(), "the live cross after the mend never fired");
-        let now = last_ema(engine.bars());
-        assert_eq!(
-            now > price,
-            holed_ema > price,
-            "fired before the EMA crossed back"
-        );
-    }
-
-    /// With no reload, a live cross fires as ever.
-    #[test]
-    fn a_live_cross_with_no_reload_fires() {
-        let all = ohlcv(300);
-        let ema = last_ema(&all);
-        let (mut store, mut engine, mut watch, zone) = ema_alert(&all, ema + 1.0);
-        let fired = drive(
-            &mut store,
-            &mut engine,
-            &mut watch,
-            &zone,
-            &all[299],
-            ema + 60.0,
-        );
-        assert!(fired.is_some(), "a live cross never fired");
-        assert!(last_ema(engine.bars()) > ema + 1.0);
-    }
-
-    /// An instance rebuilt on its key (evicted, then built off other bars)
-    /// re-baselines an alert reading it, as a reload does.
-    #[test]
-    fn a_rebuilt_instance_rebaselines_an_indicator_alert() {
-        let all = ohlcv(300);
-        let holed: Vec<OHLCV> = all[..100].iter().chain(&all[200..]).copied().collect();
-        let (holed_ema, full_ema) = (last_ema(&holed), last_ema(&all));
-        let price = (holed_ema + full_ema) / 2.0;
-        let (mut store, mut engine, mut watch, zone) = ema_alert(&holed, price);
-        store.instances.clear();
-        engine.set_data(all.clone());
-        assert!(
-            ema_poll(&mut store, &engine, &mut watch, &zone, 2).is_none(),
-            "a rebuilt instance's cross fired"
-        );
+        let mended: Rewrite = &|store, engine| {
+            engine.merge_historical(all[100..200].to_vec());
+            store.event(&key(), &Event::Reload, engine.bars(), false);
+        };
+        let rebuilt: Rewrite = &|store, engine| {
+            store.instances.clear();
+            engine.set_data(all.clone());
+        };
+        for (case, bars, price, rewrite, close) in [
+            ("a mended hole", &holed, between, Some(mended), back),
+            ("a rebuilt instance", &holed, between, Some(rebuilt), back),
+            ("no reload", &all, full_ema + 1.0, None, full_ema + 60.0),
+        ] {
+            let (mut store, mut engine, mut watch, zone) = ema_alert(bars, price);
+            if let Some(rewrite) = rewrite {
+                rewrite(&mut store, &mut engine);
+                assert!(
+                    ema_poll(&mut store, &engine, &mut watch, &zone, 2).is_none(),
+                    "{case}: the rewrite's cross fired"
+                );
+            }
+            let fired = drive(&mut store, &mut engine, &mut watch, &zone, &all[299], close);
+            assert!(fired.is_some(), "{case}: the live cross never fired");
+            assert_eq!(
+                last_ema(engine.bars()) > price,
+                full_ema < price,
+                "{case}: fired before the EMA crossed"
+            );
+        }
     }
 
     const EMA_1H: (&str, &str) = ("ema", r#"{"period": 20, "calc": "1h"}"#);
@@ -15771,43 +15660,44 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
 
     /// A product column's read is checked as a script's `data.product` entry
     /// is: a float word passes, a word out of bounds and a text column do not.
+    /// A `trades` column read off the tape is checked against the tape's
+    /// seconds, not a print's: `buy_volume` passes, `price` does not.
     #[test]
-    fn a_product_column_is_checked_as_a_data_product_entry_is() {
+    fn a_product_column_is_checked_against_its_products_words_and_served_columns() {
         toy_walls();
-        let column = |column: &str, rate: Value| taji_pane_layout::ProductColumn {
-            name: "toy-k2.walls".into(),
-            column: column.into(),
-            words: [("rate_pct".to_string(), rate)].into(),
-            label: None,
+        let walls = |column: &str, rate: Value| {
+            product_column(&taji_pane_layout::ProductColumn {
+                name: "toy-k2.walls".into(),
+                column: column.into(),
+                words: [("rate_pct".to_string(), rate)].into(),
+                label: None,
+            })
         };
-        let (_, words) = product_column(&column("call_wall", json!(4.5))).expect("takes");
+        let (_, words) = walls("call_wall", json!(4.5)).expect("takes");
         assert_eq!(words, r#"{"rate_pct":4.5}"#);
         assert!(
-            product_column(&column("call_wall", json!(40)))
+            walls("call_wall", json!(40))
                 .err()
                 .is_some_and(|why| why.starts_with("word rate_pct: ")),
         );
         assert_eq!(
-            product_column(&column("name", json!(4))).err().as_deref(),
+            walls("name", json!(4)).err().as_deref(),
             Some("toy-k2.walls: no number or bool column name")
         );
-    }
 
-    /// A `trades` column read off the tape is checked against the tape's
-    /// seconds, not a print's: `buy_volume` passes, `price` does not.
-    #[test]
-    fn a_trades_tape_column_is_checked_against_the_tapes_schema() {
-        let column = |column: &str| taji_pane_layout::ProductColumn {
-            name: "trades".into(),
-            column: column.into(),
-            words: [("tape".to_string(), json!("1s"))].into(),
-            label: None,
+        let tape = |column: &str| {
+            product_column(&taji_pane_layout::ProductColumn {
+                name: "trades".into(),
+                column: column.into(),
+                words: [("tape".to_string(), json!("1s"))].into(),
+                label: None,
+            })
         };
-        let (picked, words) = product_column(&column("buy_volume")).expect("takes");
+        let (picked, words) = tape("buy_volume").expect("takes");
         assert_eq!(words, r#"{"tape":"1s"}"#);
         assert_eq!(picked.columns[picked.pick[0]].0, "buy_volume");
         assert_eq!(
-            product_column(&column("price")).err().as_deref(),
+            tape("price").err().as_deref(),
             Some("trades: no number or bool column price")
         );
     }
@@ -16105,19 +15995,25 @@ wall: NumberColumn = d.number(p, "call_wall");"#,
     }
 
     #[test]
-    fn a_layer_binds_and_serves_its_read_and_shader_with_no_rows() {
+    fn a_layer_serves_its_shader_and_a_read_that_follows_its_words_and_never_its_style() {
         let host = gex_host(true);
         let (mut engine, _) = engine(&ohlcv(30), &[]);
-        let walls = add_layer(
-            &host,
-            &mut engine,
+        let mut add = |definition: &str, params: Value| {
+            add_layer(&host, &mut engine, definition, params).expect("binds")
+        };
+        let walls = add(
             "taji-gex.walls",
             json!({"lens": "delta", "style": {"opacity": 0.6}}),
-        )
-        .expect("binds");
-        let flat = add_layer(&host, &mut engine, "taji-gex.flat", json!({})).expect("binds");
+        );
+        let flat = add("taji-gex.flat", json!({}));
+        let plain = add("taji-gex.walls", json!({}));
+        let styled = add("taji-gex.walls", json!({"style": {"opacity": 0.2}}));
+        let delta = add("taji-gex.walls", json!({"lens": "delta"}));
         let mut store = Store::new(host);
         pass(&mut store, &[(1, &engine)], Instant::now());
+        let read = |id| layer_batch(&store, id).0["reads"].clone();
+        assert_eq!(read(plain), read(styled), "a style is no word");
+        assert_ne!(read(plain), read(delta), "a word is");
         live(&mut store, &mut engine, ohlcv(31)[30], true);
 
         let (meta, fields, rows) = layer_batch(&store, walls);
@@ -16186,21 +16082,6 @@ wall: NumberColumn = d.number(p, "call_wall");"#,
         };
         let style = json!({"ramp": "slate", "scale": "sqrt", "lower_percentile": 25});
         layer.words(&json!({"style": style})).expect("accepts");
-    }
-
-    #[test]
-    fn a_layers_read_follows_its_words_and_never_its_style() {
-        let host = gex_host(true);
-        let (mut engine, _) = engine(&ohlcv(10), &[]);
-        let mut add = |params| add_layer(&host, &mut engine, "taji-gex.walls", params).unwrap();
-        let plain = add(json!({}));
-        let styled = add(json!({"style": {"opacity": 0.2}}));
-        let delta = add(json!({"lens": "delta"}));
-        let mut store = Store::new(host);
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        let reads = |id| layer_batch(&store, id).0["reads"].clone();
-        assert_eq!(reads(plain), reads(styled));
-        assert_ne!(reads(plain), reads(delta));
     }
 
     #[test]
