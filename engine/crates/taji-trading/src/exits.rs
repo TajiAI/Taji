@@ -6658,10 +6658,10 @@ mod tests {
         let mut heard = exits.subscribe();
 
         print(exits, 94.0, MINUTE).await;
-        assert!(exits.streams().is_empty(), "the stream dropped");
         drained(&root, "SIM").await;
 
         assert!(exits_sent(&root, "SIM").is_empty(), "no exit sent");
+        assert!(exits.streams().is_empty(), "the stream dropped");
         assert!(exits.held("SIM", "AMD").is_empty(), "the level released");
         assert!(
             exits.node()["rows"].as_array().is_some_and(Vec::is_empty),

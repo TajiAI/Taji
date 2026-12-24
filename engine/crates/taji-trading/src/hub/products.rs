@@ -5114,30 +5114,24 @@ mod tests {
         let start = SATURDAY - 10 * DAY - SATURDAY.rem_euclid(DAY);
         let toy = ProviderId::register("range-fail").expect("id");
         let row = SATURDAY - 8 * DAY;
-        for (case, provider, (seeded, held), asked, why, kept) in [
+        // Each ask is read in turn off the one store: a refusal leaves what is held.
+        for (case, provider, (seeded, held), why, asks) in [
             (
                 "a day past the held span",
                 taji_alpaca::provider(),
                 ((start, start + 2 * DAY), vec![start, start + DAY]),
-                (start, start + 3 * DAY),
                 "429",
-                Some(vec![start, start + DAY]),
+                vec![((start, start + 3 * DAY), Some(vec![start, start + DAY]))],
             ),
             (
-                "a span over the held row",
+                "a span the held row is outside, then one over it",
                 toy,
                 ((SATURDAY - 10 * DAY, SATURDAY - 5 * DAY), vec![row]),
-                (SATURDAY - 9 * DAY, SATURDAY - DAY),
                 "down",
-                Some(vec![row]),
-            ),
-            (
-                "a span the held row is outside",
-                toy,
-                ((SATURDAY - 10 * DAY, SATURDAY - 5 * DAY), vec![row]),
-                (SATURDAY - 3 * DAY, SATURDAY - DAY),
-                "down",
-                None,
+                vec![
+                    ((SATURDAY - 3 * DAY, SATURDAY - DAY), None),
+                    ((SATURDAY - 9 * DAY, SATURDAY - DAY), Some(vec![row])),
+                ],
             ),
         ] {
             let (_tmp, store) = store();
@@ -5149,20 +5143,22 @@ mod tests {
                     .collect())
             })
             .unwrap_or_else(|e| panic!("{case}: {e:?}"));
-            let answer = serve_range(&news(asked), provider, &store, SATURDAY, &|_, _| {
-                Err(TradingError::Vendor(why.into()))
-            });
-            let Some(kept) = kept else {
-                assert!(
-                    matches!(&answer, Err(TradingError::Vendor(said)) if said == why),
-                    "{case}: {answer:?}"
-                );
-                continue;
-            };
-            let body = answer.unwrap_or_else(|e| panic!("{case}: {e:?}"));
-            assert_eq!(body["source"], "cache", "{case}: {body}");
-            assert_eq!(stamps(&body), kept, "{case}: {body}");
-            assert_eq!(body["error"], why, "{case}: {body}");
+            for (asked, kept) in asks {
+                let answer = serve_range(&news(asked), provider, &store, SATURDAY, &|_, _| {
+                    Err(TradingError::Vendor(why.into()))
+                });
+                let Some(kept) = kept else {
+                    assert!(
+                        matches!(&answer, Err(TradingError::Vendor(said)) if said == why),
+                        "{case}: {answer:?}"
+                    );
+                    continue;
+                };
+                let body = answer.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                assert_eq!(body["source"], "cache", "{case}: {body}");
+                assert_eq!(stamps(&body), kept, "{case}: {body}");
+                assert_eq!(body["error"], why, "{case}: {body}");
+            }
         }
     }
 
