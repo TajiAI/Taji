@@ -237,6 +237,7 @@ The write answered `place@1`, seated. Its report holds one line a step: `package
   "seated": 1,
   "hosts": [],
   "added": [],
+  "expected_changed": [],
   "report": {
     "lines": [
       {
@@ -355,6 +356,7 @@ An edit with `base: 1` changed `SPAN` to one day, `{"file": "main.py", "old": "S
   "seated": 2,
   "hosts": [],
   "added": [],
+  "expected_changed": [],
   "report": {
     "lines": [
       {
@@ -422,7 +424,8 @@ An edit with `base: 1` changed `SPAN` to one day, `{"file": "main.py", "old": "S
       "note": "Where each minute closed in its range",
       "at_utc": 1796398200,
       "hosts": [],
-      "from": null
+      "from": null,
+      "expected_changed": []
     },
     {
       "version": 2,
@@ -430,7 +433,8 @@ An edit with `base: 1` changed `SPAN` to one day, `{"file": "main.py", "old": "S
       "note": "Read a day back, not a week",
       "at_utc": 1796398200,
       "hosts": [],
-      "from": null
+      "from": null,
+      "expected_changed": []
     }
   ]
 }
@@ -577,6 +581,7 @@ Its write resolved a `bun.lock` for `@uwdata/flechette` and passed the same step
   "seated": 1,
   "hosts": [],
   "added": [],
+  "expected_changed": [],
   "report": {
     "lines": [
       {
@@ -767,6 +772,7 @@ The write's answer: `hosts` names the vendor, and the report holds `packages`, `
     "127.0.0.1:47391"
   ],
   "added": [],
+  "expected_changed": [],
   "report": {
     "lines": [
       {
@@ -926,6 +932,7 @@ The write answered `moves@1`, seated. `packages` found none declared, its `pane`
   "seated": 1,
   "hosts": [],
   "added": [],
+  "expected_changed": [],
   "report": {
     "lines": [
       {

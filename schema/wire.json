@@ -6862,6 +6862,15 @@
         ],
         "type": "object"
       },
+      "By": {
+        "description": "Who vouches for an expected answer.",
+        "enum": [
+          "trader",
+          "hand",
+          "last"
+        ],
+        "type": "string"
+      },
       "Cache": {
         "description": "What this device keeps: one handle per class and interval of bars.",
         "properties": {
@@ -7824,6 +7833,13 @@
           "desk": {
             "description": "A playbook's: whether it has a `## Desk`.",
             "type": "boolean"
+          },
+          "expected": {
+            "description": "The expected answers this version of an indicator was held to; absent with none.",
+            "items": {
+              "$ref": "#/components/schemas/IndicatorAnswer"
+            },
+            "type": "array"
           },
           "forkable": {
             "description": "A pane's: whether `write {from: \"<id>\"}` starts a written plugin from it.",
@@ -12584,6 +12600,17 @@
         "additionalProperties": false,
         "description": "A Rust indicator, checked and stored on a Desk.",
         "properties": {
+          "expected": {
+            "default": null,
+            "description": "The answers this version must give, each run on its own bars before it is stored: 16 cases and 256 KiB at most. Unset carries the newest version's over, a list replaces them, `[]` drops them.",
+            "items": {
+              "$ref": "#/components/schemas/IndicatorAnswerAsk"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "name": {
             "description": "`[a-z][a-z0-9_]*`, 64 at most, and no registered indicator's, but one the Desk already holds.",
             "type": "string"
@@ -13849,6 +13876,13 @@
             "format": "int64",
             "type": "integer"
           },
+          "expected_changed": {
+            "description": "Kernel-written sentences naming each expected-answer case this version changed or dropped against the one before it; empty for the first version, when none did, and for a playbook's.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "note": {
             "description": "The note its write carried; empty with none.",
             "type": "string"
@@ -13868,7 +13902,8 @@
           "version",
           "note",
           "at_utc",
-          "runs"
+          "runs",
+          "expected_changed"
         ],
         "type": "object"
       },
@@ -17598,7 +17633,7 @@
         ]
       },
       "Event": {
-        "description": "One thing that happened: an order's outcome, an approval parked, an approved act refused, a venue's relink due, an\nagent's desk write, a phone signed in, a strategy held, or a plugin's row. A member a kind does not carry is `null`.",
+        "description": "One thing that happened: an order's outcome, an approval parked, an approved act refused, a venue's relink due, an\nagent's desk write or its plugin write that changed an expected answer, a phone signed in, a strategy held, or a\nplugin's row. A member a kind does not carry is `null`.",
         "properties": {
           "account": {
             "anyOf": [
@@ -17828,7 +17863,7 @@
             ]
           },
           "words": {
-            "description": "A refusal's or rejection's reason, a halt's reason, a `plugin` row's detail.",
+            "description": "A refusal's or rejection's reason, a halt's reason, a `plugin` row's detail, an `acted` row's `expected_changed`, one sentence to a line.",
             "type": [
               "string",
               "null"
@@ -19143,6 +19178,132 @@
           "balance_pct"
         ],
         "type": "string"
+      },
+      "ExpectedBar": {
+        "description": "One bar of an indicator's expected answer: `[time, open, high, low, close, volume]`, its time the open in UTC seconds.",
+        "maxItems": 6,
+        "minItems": 6,
+        "prefixItems": [
+          {
+            "format": "int64",
+            "type": "integer"
+          },
+          {
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "type": "string"
+          },
+          {
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "type": "string"
+          },
+          {
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "type": "string"
+          },
+          {
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "type": "string"
+          },
+          {
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "type": "string"
+          }
+        ],
+        "type": "array"
+      },
+      "ExpectedBarAsk": {
+        "description": "One bar of an indicator's expected answer: `[time, open, high, low, close, volume]`, its time the open in UTC seconds.",
+        "maxItems": 6,
+        "minItems": 6,
+        "prefixItems": [
+          {
+            "format": "int64",
+            "type": "integer"
+          },
+          {
+            "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          {
+            "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          {
+            "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          {
+            "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+            "type": [
+              "string",
+              "number"
+            ]
+          },
+          {
+            "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+            "type": [
+              "string",
+              "number"
+            ]
+          }
+        ],
+        "type": "array"
+      },
+      "ExpectedValue": {
+        "description": "One bar's expected value in an indicator's expected answer.",
+        "properties": {
+          "at": {
+            "description": "The bar's open, UTC seconds; for a daily or longer bar, any time on its UTC date.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "value": {
+            "description": "Expected numeric value, or `null` for na.",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "at",
+          "value"
+        ],
+        "type": "object"
+      },
+      "ExpectedValueAsk": {
+        "additionalProperties": false,
+        "description": "One bar's expected value in an indicator's expected answer.",
+        "properties": {
+          "at": {
+            "description": "The bar's open, UTC seconds; for a daily or longer bar, any time on its UTC date.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "value": {
+            "description": "Expected numeric value, or `null` for na.",
+            "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+            "type": [
+              "string",
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "at"
+        ],
+        "type": "object"
       },
       "ExpiryType": {
         "enum": [
@@ -22952,6 +23113,155 @@
         ],
         "type": "object"
       },
+      "IndicatorAnswer": {
+        "description": "One expected-answer case for a written indicator.",
+        "properties": {
+          "bars": {
+            "description": "Synthetic bars to run the indicator on.",
+            "items": {
+              "$ref": "#/components/schemas/ExpectedBar"
+            },
+            "type": "array"
+          },
+          "by": {
+            "$ref": "#/components/schemas/By",
+            "description": "Provenance of the expected answer."
+          },
+          "name": {
+            "description": "Case name, `[a-z0-9-]{1,64}`.",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "default": {},
+            "description": "Parameters passed to the indicator.",
+            "type": "object"
+          },
+          "plot": {
+            "default": null,
+            "description": "Plot name; unset selects the indicator's only plot.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "said": {
+            "description": "One line of 1 to 200 characters explaining where the answer came from.",
+            "type": "string"
+          },
+          "symbol": {
+            "description": "The item, `kind:key`.",
+            "type": "string"
+          },
+          "timeframe": {
+            "description": "Bar interval word (`15m`, `D`).",
+            "type": "string"
+          },
+          "tol": {
+            "default": null,
+            "description": "Explicit numeric tolerance; unset uses half a unit of the finest fractional digit.",
+            "pattern": "^-?\\d+(\\.\\d+)?$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "values": {
+            "description": "Expected plot values at named bar opens.",
+            "items": {
+              "$ref": "#/components/schemas/ExpectedValue"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "params",
+          "symbol",
+          "timeframe",
+          "bars",
+          "plot",
+          "by",
+          "said",
+          "tol",
+          "values"
+        ],
+        "type": "object"
+      },
+      "IndicatorAnswerAsk": {
+        "additionalProperties": false,
+        "description": "One expected-answer case for a written indicator.",
+        "properties": {
+          "bars": {
+            "description": "Synthetic bars to run the indicator on.",
+            "items": {
+              "$ref": "#/components/schemas/ExpectedBarAsk"
+            },
+            "type": "array"
+          },
+          "by": {
+            "$ref": "#/components/schemas/By",
+            "description": "Provenance of the expected answer."
+          },
+          "name": {
+            "description": "Case name, `[a-z0-9-]{1,64}`.",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "default": {},
+            "description": "Parameters passed to the indicator.",
+            "type": "object"
+          },
+          "plot": {
+            "default": null,
+            "description": "Plot name; unset selects the indicator's only plot.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "said": {
+            "description": "One line of 1 to 200 characters explaining where the answer came from.",
+            "type": "string"
+          },
+          "symbol": {
+            "description": "The item, `kind:key`.",
+            "type": "string"
+          },
+          "timeframe": {
+            "description": "Bar interval word (`15m`, `D`).",
+            "type": "string"
+          },
+          "tol": {
+            "default": null,
+            "description": "Explicit numeric tolerance; unset uses half a unit of the finest fractional digit.",
+            "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+            "type": [
+              "string",
+              "number",
+              "null"
+            ]
+          },
+          "values": {
+            "description": "Expected plot values at named bar opens.",
+            "items": {
+              "$ref": "#/components/schemas/ExpectedValueAsk"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "symbol",
+          "timeframe",
+          "bars",
+          "by",
+          "said",
+          "values"
+        ],
+        "type": "object"
+      },
       "IndicatorBindingSnapshot": {
         "description": "Data-only snapshot of indicator-binding state.\n\nNo `IndicatorHandle` dependency — the host crate reconstructs the runtime\nhandle from `definition` at restore time via the `IndicatorRegistry` trait.\nData lives in the shared substrate layer,\nbehavior lives in the host.",
         "properties": {
@@ -22994,6 +23304,25 @@
         "additionalProperties": false,
         "description": "A Rust indicator compiled and checked on the fixture without storing.",
         "properties": {
+          "expected": {
+            "default": null,
+            "description": "The answers it is held to, as `write`'s.",
+            "items": {
+              "$ref": "#/components/schemas/IndicatorAnswerAsk"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "default": null,
+            "description": "The Desk's indicator whose newest version's `expected` it is held to where `expected` is unset.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "source": {
             "description": "A Rust indicator: one file, `use taji::*;`, compiled on this machine to wasm, 256 KiB at most.",
             "type": "string"
@@ -23357,6 +23686,13 @@
             "description": "`<name>@<N>`.",
             "type": "string"
           },
+          "expected_changed": {
+            "description": "Kernel-written sentences naming each expected-answer case this write changed or dropped against the version before it; empty when none did, on a first version, or on an identical write.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "report": {
             "$ref": "#/components/schemas/CheckReport",
             "description": "The check the source passed."
@@ -23364,6 +23700,7 @@
         },
         "required": [
           "definition",
+          "expected_changed",
           "report"
         ],
         "type": "object"
@@ -23920,7 +24257,7 @@
             "type": "string"
           },
           "name": {
-            "description": "Which invariant: `determinism`, `prefix`, `ticks_then_close` or `declared` (every input read and every plot written).",
+            "description": "Which invariant: `determinism`, `prefix`, `ticks_then_close`, `declared` (every input read and every plot written) or `expected` (one of the write's own expected answers).",
             "type": "string"
           },
           "ok": {
@@ -34807,6 +35144,13 @@
             "format": "int64",
             "type": "integer"
           },
+          "expected_changed": {
+            "description": "Kernel-written sentences naming each expected-answer case this version changed or dropped against the previous stored version; empty for the first version or when none did.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "from": {
             "description": "The written plugin version, `<other>@<n>`, its `write {from}` took its files from; `null` for any other write.",
             "type": [
@@ -34842,7 +35186,8 @@
           "note",
           "at_utc",
           "hosts",
-          "from"
+          "from",
+          "expected_changed"
         ],
         "type": "object"
       },
@@ -34935,6 +35280,13 @@
             },
             "type": "array"
           },
+          "expected_changed": {
+            "description": "Kernel-written sentences naming each expected-answer case this write changed or dropped against the head it built on; empty when none did, on a new plugin, or on identical files.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "hosts": {
             "description": "Its manifest's `[grants.net] hosts` and `[sign_in] hosts`, sorted, each once.",
             "items": {
@@ -34979,6 +35331,7 @@
           "seated",
           "hosts",
           "added",
+          "expected_changed",
           "report"
         ],
         "type": "object"
@@ -73120,6 +73473,7 @@
                   "versions": [
                     {
                       "at_utc": 1796398200,
+                      "expected_changed": [],
                       "from": null,
                       "hosts": [],
                       "note": "Where each minute closed in its range",
@@ -73128,6 +73482,7 @@
                     },
                     {
                       "at_utc": 1796398200,
+                      "expected_changed": [],
                       "from": null,
                       "hosts": [],
                       "note": "Read a day back, not a week",
@@ -80016,7 +80371,7 @@
               "application/json": {
                 "example": {
                   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/chart/1/view",
-                  "seq": 1796398200000034
+                  "seq": 1796398200000033
                 },
                 "schema": {
                   "$ref": "#/components/schemas/Changed"
@@ -81002,6 +81357,7 @@
               "application/json": {
                 "example": {
                   "definition": "typical@1",
+                  "expected_changed": [],
                   "report": {
                     "bars": 1024,
                     "drawings": {
@@ -88521,6 +88877,7 @@
               "application/json": {
                 "example": {
                   "added": [],
+                  "expected_changed": [],
                   "hosts": [],
                   "name": "place@2",
                   "report": {
@@ -88866,6 +89223,7 @@
               "application/json": {
                 "example": {
                   "added": [],
+                  "expected_changed": [],
                   "hosts": [],
                   "name": "moves@1",
                   "report": {

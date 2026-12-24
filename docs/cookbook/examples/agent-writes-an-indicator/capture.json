@@ -1,7 +1,7 @@
 {
   "date": "2026-12-04",
-  "commit": "1cf3b7aaa398d9608593df38ff2ecbc07a21d26f",
-  "ran": "Darwin 27.2.0 arm64",
+  "commit": "686797df68f37d635b05461cadd040d4c5c9117c",
+  "ran": "Darwin 27.3.0 arm64",
   "sources": {
     "calls.json": "ef431df6d8a1c80a905545acaac01b35245f39698c499149b884c4fe7e258b5a",
     "stretch.rs": "aa355396a17362388e8674035053db3183bb87d398b170f39bf4ee0e65631d86"
@@ -10,6 +10,6 @@
     "bind.json": "e313eaba4731bb1c05a667a5686272d2a6c3912d2e32a36e21f2971e6a4d1103",
     "rows.json": "1b8a4d7fdb1723fc58802f06f35636b806bbc43d504ce45bdf84639d0e94511d",
     "shot.png": "130caa25807fe475cc1f2c397d1c1eedfa511ac27912caa628b2604aa9e3f10b",
-    "write.json": "ac8764b0501ff129a550d9e809721bbb40ed0e2cb88ae7dfaf03dfac5ee6174d"
+    "write.json": "42614a0f5e6c25272f9e013a41146404912068b9061e2935364a2fd29aeb1bcc"
   }
 }

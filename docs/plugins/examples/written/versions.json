@@ -9,7 +9,8 @@
       "note": "Where each minute closed in its range",
       "at_utc": 1796398200,
       "hosts": [],
-      "from": null
+      "from": null,
+      "expected_changed": []
     },
     {
       "version": 2,
@@ -17,7 +18,8 @@
       "note": "Read a day back, not a week",
       "at_utc": 1796398200,
       "hosts": [],
-      "from": null
+      "from": null,
+      "expected_changed": []
     }
   ]
 }

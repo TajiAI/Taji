@@ -12761,6 +12761,17 @@
         "additionalProperties": false,
         "description": "A Rust indicator, checked and stored on a Desk.",
         "properties": {
+          "expected": {
+            "default": null,
+            "description": "The answers this version must give, each run on its own bars before it is stored: 16 cases and 256 KiB at most. Unset carries the newest version's over, a list replaces them, `[]` drops them.",
+            "items": {
+              "$ref": "#/components/schemas/IndicatorAnswerAsk"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "name": {
             "description": "`[a-z][a-z0-9_]*`, 64 at most, and no registered indicator's, but one the Desk already holds.",
             "type": "string"
@@ -12810,6 +12821,25 @@
         "additionalProperties": false,
         "description": "A Rust indicator compiled and checked on the fixture without storing.",
         "properties": {
+          "expected": {
+            "default": null,
+            "description": "The answers it is held to, as `write`'s.",
+            "items": {
+              "$ref": "#/components/schemas/IndicatorAnswerAsk"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "default": null,
+            "description": "The Desk's indicator whose newest version's `expected` it is held to where `expected` is unset.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "source": {
             "description": "A Rust indicator: one file, `use taji::*;`, compiled on this machine to wasm, 256 KiB at most.",
             "type": "string"
