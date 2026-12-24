@@ -29,6 +29,7 @@ use crate::badge::Signal;
 use crate::plugin::readiness::{self, NeedPlan, World};
 use crate::study::runs::Kept;
 use crate::study::shelf::Shelf;
+use crate::wire::sums::CALC;
 
 /// The table's kind.
 pub const TABLE: &str = "taji.table";
@@ -931,8 +932,8 @@ impl ViewProps {
     }
 
     /// Each part's node and why it can never be answered
-    /// ([`crate::wire::data::never`]), its params at their defaults. A plugin's
-    /// product is the plugin's to hold, which may not be here yet.
+    /// ([`crate::wire::data::never`]), its params at their defaults; of a sum
+    /// that takes one, the text they make, which its place counts in.
     fn never(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for placed in self.nodes() {
@@ -941,9 +942,15 @@ impl ViewProps {
                     .map(|(word, value)| Ok((word.clone(), self.substituted(value)?)))
                     .collect::<Result<BTreeMap<_, _>, String>>();
                 if let Ok(words) = words
-                    && !read.product.contains('.')
-                    && let Some(why) = crate::wire::data::never(read.product, &words, &read.columns)
+                    && let Some(mut why) =
+                        crate::wire::data::never(read.product, &words, &read.columns)
                 {
+                    if let Some(sums) = words.get(CALC)
+                        && read.words.get(CALC) != Some(sums)
+                        && why.starts_with("calc: ")
+                    {
+                        why = format!("{why}, in `{sums}`");
+                    }
                     out.push((placed.id.clone(), why));
                 }
             }
@@ -1280,28 +1287,48 @@ pub struct NodeReadiness {
 pub fn view_readiness(props: &ViewProps, world: &World) -> Vec<NodeReadiness> {
     (props.nodes().into_iter())
         .map(|placed| {
-            let (mut products, mut needs, mut gone) = (Vec::new(), Vec::new(), Vec::new());
-            for read in placed.reads().unwrap_or_default() {
-                if !products.iter().any(|product| product == read.product) {
+            let (mut products, mut needs) = (Vec::new(), Vec::new());
+            let (mut gone, mut short) = (Vec::new(), Vec::new());
+            // `under`: the sum a read is under, as its sentence opens; none for a part's own.
+            let mut judge = |read: &ViewRead<'_>, under: &str| {
+                if read.product != CALC && !products.iter().any(|one| one == read.product) {
                     products.push(read.product.to_owned());
                 }
+                let push = |to: &mut Vec<String>, why: String| {
+                    let why = format!("{under}{why}");
+                    if !to.contains(&why) {
+                        to.push(why);
+                    }
+                };
                 match read.plans(props, world) {
                     Ok(plans) => {
+                        if plans.iter().any(|plan| plan.asks.is_empty()) {
+                            push(&mut short, world.sentence(&plans));
+                        }
                         for plan in plans {
                             if !needs.contains(&plan) {
                                 needs.push(plan);
                             }
                         }
                     }
-                    Err(why) if gone.contains(&why) => {}
-                    Err(why) => gone.push(why),
+                    Err(why) => push(&mut gone, why),
+                }
+            };
+            for read in placed.reads().unwrap_or_default() {
+                judge(&read, "");
+                for (sum, product, words) in read.under(props) {
+                    let under = ViewRead {
+                        product: &product,
+                        words: &words,
+                        columns: Vec::new(),
+                    };
+                    judge(&under, &format!("{sum}: "));
                 }
             }
-            let short = needs.iter().any(|plan: &NeedPlan| plan.asks.is_empty());
             let (status, detail) = if !gone.is_empty() {
                 (NodeStatus::NotBuilt, gone.join("; "))
-            } else if short {
-                (NodeStatus::MissingData, world.sentence(&needs))
+            } else if !short.is_empty() {
+                (NodeStatus::MissingData, short.join("; "))
             } else {
                 (NodeStatus::Ready, world.sentence(&needs))
             };
@@ -1341,13 +1368,28 @@ pub fn short(props: &ViewProps, world: &World) -> Vec<ShortPart> {
 }
 
 impl ViewRead<'_> {
-    /// Each need it comes to in `world`.
+    /// Each read its sums make, its params at their defaults, beside the sum
+    /// that first names it.
+    fn under(&self, props: &ViewProps) -> Vec<(String, String, BTreeMap<String, String>)> {
+        let words = (self.words.iter())
+            .map(|(word, value)| Ok((word.clone(), props.substituted(value)?)))
+            .collect::<Result<BTreeMap<_, _>, String>>();
+        words.map_or_else(
+            |_| Vec::new(),
+            |words| crate::wire::sums::under(self.product, &words),
+        )
+    }
+
+    /// Each need it comes to in `world`, its sums' reads aside.
     ///
     /// # Errors
     /// The sentence naming the product or column nobody holds.
     fn plans(&self, props: &ViewProps, world: &World) -> Result<Vec<NeedPlan>, String> {
         let class = props.symbol(self.words).and_then(|symbol| symbol.class());
         let product = self.product;
+        if product == CALC {
+            return Ok(Vec::new());
+        }
         if [PAYOFF_READ, SURFACE_READ].contains(&product) {
             // Both routes price off the chain.
             return Ok(world.plans(None, &[world.need("chains")], class));
@@ -1362,9 +1404,11 @@ impl ViewRead<'_> {
         let (m, decl) = (world.plugin(id))
             .and_then(|m| Some((m, m.products.iter().find(|p| p.name == name)?)))
             .ok_or_else(gone)?;
+        let sums = self.words.get(CALC).map_or("", String::as_str);
         let held = |column: &&str| {
             taji_plugin::KERNELS.contains(column)
                 || decl.columns.iter().any(|one| one.name == **column)
+                || crate::wire::sums::names(sums).any(|name| name == *column)
         };
         match self.columns.iter().find(|column| !held(column)) {
             Some(column) => Err(readiness::words::not_built(
@@ -1888,14 +1932,14 @@ fn read<'a>(kind: &str, props: &'a Value) -> Option<&'a Value> {
 /// draws: a chart, a kind whose window half declares its `source`
 /// (`Pane.source`), or a stock pane where some read of its `props` names no
 /// provider and is of a core product, a plugin's own being its plugin's alone
-/// to serve.
+/// to serve and `calc` of no provider.
 #[must_use]
 pub fn takes_pin(kind: &PaneKindRecord, props: &Value) -> bool {
     fn unnamed(props: &Value) -> bool {
         match props {
             Value::Object(held) => {
                 let core = (held.get("product").and_then(Value::as_str))
-                    .is_some_and(|product| !product.contains('.'));
+                    .is_some_and(|product| product != "calc" && !product.contains('.'));
                 let named =
                     (held.get("words")).is_some_and(|words| words.get("provider").is_some());
                 (core && !named) || held.values().any(unnamed)
@@ -3063,6 +3107,105 @@ mod tests {
         // The kernel's own column, in no product's declaration.
         assert_eq!((said[8].0, said[8].1), ("root.children[6]", MissingData));
         assert_eq!(said.len(), 9);
+
+        // A read under a sum is the node's too, its lack told by the sum; one of numbers alone reads nothing.
+        let sum = |product: &str, calc: &str| {
+            json!({"type": "tick", "value": {"product": product,
+                "words": {"symbols": "$who", "calc": calc}, "column": "x"}})
+        };
+        let props = json!({"params": {
+                "who": {"type": "select", "default": "equity:SPY", "options": [{"value": "equity:SPY"}]},
+                "risk": {"type": "number", "default": 1}},
+            "root": {"type": "stack", "children": [
+                sum("quotes", "x = last; near = chains.strike"),
+                sum("quotes", "x = quotes[symbols=$who&calc=y = last * $risk].y"),
+                {"type": "tick", "value": {"product": "calc", "words": {"calc": "x = usd(1000) * $risk%"}, "column": "x"}},
+                {"type": "tick", "value": {"product": "calc", "words": {"calc": "x = acme.flow[symbols=$who].net"}, "column": "x"}},
+                sum("taji.sessions", "x = gap_pct * 2")]}});
+        assert_eq!(check(VIEW, &props), Ok(()));
+        let view = ViewProps::deserialize(&props).expect("a view");
+        let nodes = view_readiness(&view, &world);
+        let said = |i: usize| (nodes[i].status, nodes[i].detail.as_str());
+        let products = |i: usize| nodes[i].products.join(" ");
+        assert_eq!((said(1).0, &*products(1)), (MissingData, "quotes chains"));
+        assert!(said(1).1.starts_with("near: Needs "), "{}", said(1).1);
+        assert_eq!(said(2), (Ready, "Ready: quotes from ON"));
+        assert_eq!((said(3), &*products(3)), ((Ready, "Ready"), ""));
+        assert_eq!(said(4), (NotBuilt, "x: Not built: no product acme.flow"));
+        assert_eq!(
+            said(5).0,
+            MissingData,
+            "x is its sum's column: {}",
+            said(5).1
+        );
+        assert_eq!(short(&view, &world).len(), 3);
+    }
+
+    /// A view takes a provider's pin for a read a provider answers, never for
+    /// sums alone.
+    #[test]
+    fn a_view_of_sums_alone_takes_no_pin() {
+        let view = PaneKindRecord::Plugin(VIEW.into());
+        let part =
+            |product: &str, words: Value| json!({ "rows": { "product": product, "words": words } });
+        let sums = part("calc", json!({ "calc": "a = 1" }));
+        let quotes = part("quotes", json!({ "symbols": "equity:SPY" }));
+        assert!(!takes_pin(&view, &json!({ "view": { "body": [&sums] } })));
+        assert!(takes_pin(
+            &view,
+            &json!({ "view": { "body": [&sums, &quotes] } })
+        ));
+    }
+
+    /// A sum no read ever answers is refused where its view is written, told
+    /// with its place, in the text its params make where it takes one; a sum
+    /// with params that do hold is taken, and its columns are its names.
+    #[test]
+    fn a_sum_that_never_holds_is_refused_where_its_view_is_written() {
+        let sum = |product: &str, calc: &str, column: &str| {
+            stat(
+                &json!({"product": product, "words": {"symbols": "equity:NVDA", "calc": calc}, "column": column}),
+            )
+        };
+        let figure =
+            |calc: &str| stat(&json!({"product": "calc", "words": {"calc": calc}, "column": "x"}));
+        let taken = |props: Value| {
+            assert_eq!(check(VIEW, &props), Ok(()), "{props}");
+            answerable(VIEW, &props, &Value::Null)
+        };
+        let why = |props: Value| match taken(props.clone()) {
+            Err(Refused::Bad(why)) => why,
+            other => panic!("{props}: {other:?}"),
+        };
+        let off_high = "off_high = quotes.last / high_52w - 1";
+        assert_eq!(taken(sum("details", off_high, "off_high")), Ok(()));
+        assert_eq!(taken(sum("details", off_high, "high_52w")), Ok(()));
+        assert!(
+            why(sum("details", &off_high.replace("52w", "52"), "off_high")).starts_with(
+                "root: calc: off_high: high_52 is no column of details at 26: it has "
+            )
+        );
+        assert!(why(sum("details", off_high, "nope")).contains("get/details has no column nope"));
+        let unit = why(figure("x = price(450) + 3%"));
+        assert!(
+            unit.starts_with("root: calc: x: ") && !unit.contains("in `"),
+            "{unit}"
+        );
+        assert_eq!(
+            taken(figure(
+                "risk = usd(100000) * $n%; x = floor(risk / price($free))"
+            )),
+            Ok(())
+        );
+        let unit = why(figure("x = price($free) + $n%"));
+        assert!(unit.starts_with("root: calc: x: "), "{unit}");
+        assert!(unit.ends_with(", in `x = price(5) + 5%`"), "{unit}");
+        let under = why(figure("x = quotes[symbols=$pick].last"));
+        assert!(under.starts_with("root: calc: x: "), "{under}");
+        assert_eq!(
+            taken(figure("x = acme.flow[symbols=equity:SPY].net")),
+            Ok(())
+        );
     }
 
     #[test]

@@ -1571,6 +1571,9 @@ pub fn data_word(word: &str) -> Option<Value> {
         "countries" => {
             text("Two-letter country codes, a comma list, any case; every one where absent.")
         }
+        "calc" => text(
+            "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+        ),
         "chart" => text("The chart, `desk/<id>/chart[/<pane>]`."),
         "binding" => text("The indicator binding's object id."),
         _ => return None,
@@ -1578,14 +1581,14 @@ pub fn data_word(word: &str) -> Option<Value> {
 }
 
 /// A core data route's words as a JSON Schema object: `get/<product>`'s
-/// `class`, `provider`, `refresh`, `wait`, `cursor` and its `takes`, each
+/// `class`, `provider`, `refresh`, `wait`, `cursor`, `calc` and its `takes`, each
 /// word its `requires` names alone required; `None` off a data route.
 #[must_use]
 pub fn data_route_words(route: &str) -> Option<Value> {
     let read = route.strip_prefix("/get/")?;
     let (words, required): (Vec<&str>, Vec<&str>) = match DataProduct::of_wire(read) {
         Some(product) if DataProduct::ALL.contains(&product) => {
-            let words = ["class", "provider", "refresh", "wait", "cursor"]
+            let words = ["class", "provider", "refresh", "wait", "cursor", "calc"]
                 .into_iter()
                 .chain(takes(product))
                 .collect();
@@ -1603,12 +1606,21 @@ pub fn data_route_words(route: &str) -> Option<Value> {
                     .takes()
                     .iter()
                     .copied()
-                    .chain(["provider"])
+                    .chain(["provider", "calc"])
                     .collect(),
                 vec!["from", "to"],
             ),
-            "ipos" => (DataProduct::Ipos.takes().to_vec(), vec!["from", "to"]),
-            "series" => (vec!["symbols", "from", "to", "limit"], vec!["symbols"]),
+            "ipos" => (
+                (DataProduct::Ipos.takes().iter().copied())
+                    .chain(["calc"])
+                    .collect(),
+                vec!["from", "to"],
+            ),
+            "series" => (
+                vec!["symbols", "from", "to", "limit", "calc"],
+                vec!["symbols"],
+            ),
+            "calc" => (vec!["calc", "at"], vec!["calc"]),
             "indicators" => (
                 vec!["chart", "binding", "from", "to"],
                 vec!["chart", "binding"],

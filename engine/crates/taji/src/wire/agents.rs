@@ -211,17 +211,22 @@ impl Agents {
     }
 
     /// One `agent` request of `method` against its budget, a `GET` the reads'
-    /// and any other the writes': 429 `rate_limited` naming `budget` and
+    /// by the `reads` it makes ([`super::sums::count`]) and any other the
+    /// writes' by one: 429 `rate_limited` naming `budget` and
     /// `rest_after` (UTC seconds) once it is spent. Nothing waits.
-    pub fn admit(&self, method: &str) -> Result<(), Reply> {
-        let (budget, noun) = if method == "GET" {
-            (&self.reads, "reads")
+    pub fn admit(&self, method: &str, reads: u32) -> Result<(), Reply> {
+        let (budget, noun, cost) = if method == "GET" {
+            (&self.reads, "reads", reads)
         } else {
-            (&self.writes, "writes")
+            (&self.writes, "writes", 1)
         };
         // `Read` refuses when short; `Write` would charge into debt.
         let now = (self.now)();
-        let held = match queue::admit_at(Kind::Read, vec![Charge::one(budget)], now) {
+        let charge = Charge {
+            budget: budget.clone(),
+            cost,
+        };
+        let held = match queue::admit_at(Kind::Read, vec![charge], now) {
             Ok(_) => return Ok(()),
             Err(held) => held,
         };

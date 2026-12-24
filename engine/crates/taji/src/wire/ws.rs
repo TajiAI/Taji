@@ -1822,7 +1822,7 @@ impl StyleWord {
     }
 }
 
-/// A client's one-shot read of `GET /get/<product>?<query>`, answered once under its `id`.
+/// A client's one-shot read of `GET /get/<product>?<query>`, `get/calc` included, answered once under its `id`.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Get {
@@ -1838,6 +1838,9 @@ pub struct Get {
     /// That product's query string, `cursor=<id>` included.
     #[serde(default)]
     query: Option<String>,
+    /// The products the pane that asks was granted, said by the window that frames it: a get of another, itself or under a sum (`calc`), is 403 `scope`, and so is one with `refresh`. Absent, the socket's own token alone bounds it.
+    #[serde(default)]
+    reads: Option<Vec<String>>,
 }
 
 /// A client's end of its subscription `id`.
@@ -2866,6 +2869,19 @@ fn agent_written(product: &str) -> Reply {
     )
 }
 
+/// Why a pane granted `granted` alone may not make a get of `product`, which
+/// makes `reads`.
+fn ungranted(product: &str, reads: &[super::sums::Asked], granted: &[String]) -> Option<Reply> {
+    let refused = |why: String| Some(Reply::refusal(Code::Scope, why));
+    let mut products =
+        std::iter::once(product).chain(reads.iter().map(super::sums::Asked::product));
+    if let Some(other) = products.find(|read| !granted.iter().any(|granted| granted == read)) {
+        return refused(format!("the pane may not read {other}"));
+    }
+    (reads.iter().find(|read| read.word("refresh").is_some()))
+        .and_then(|read| refused(format!("the pane may not refresh {}", read.product())))
+}
+
 const STREAMS: &str = "bars, indicators, positions, quotes, depth, trades, option_flow, status, imbalance, statistics, chains or a plugin's product";
 
 /// The core products a `stream` reads as typed frames off the hub
@@ -3600,6 +3616,9 @@ fn recorded(pipeline: &Subscriber, id: &str, query: &str) -> Option<(Market, Opt
     let recording = pipeline.recording(&key)?;
     let refused = |reply: Reply| Some((refusal(id, &reply), None));
     let bad = |why: String| refused(super::data::bad_ask(why));
+    if words.field(super::sums::CALC).is_some() {
+        return bad("calc: a snapshot's recording is its pane's bars alone".into());
+    }
     let at = match words.seconds("at") {
         Ok(at) => at,
         Err(reply) => return refused(reply),
@@ -4180,13 +4199,17 @@ pub(crate) type Wired = Arc<
 /// A `get`'s answer: `GET /get/<product>?<query>`, through the wire's own answer.
 async fn get(
     id: String,
-    product: DataProduct,
+    product: Option<DataProduct>,
     query: String,
     (token, scope): (Arc<String>, Scope),
     answer: Arc<dyn Fn(Request) -> Reply + Send + Sync>,
 ) -> (Market, Option<Vec<u8>>) {
-    let reply = get_reply(product.wire(), &query, (&token, scope), &answer).await;
-    if reply.status == 200 && reply.content_type.starts_with("application/json") {
+    let word = product.map_or(super::sums::CALC, DataProduct::wire);
+    let reply = get_reply(word, &query, (&token, scope), &answer).await;
+    if let Some(product) = product
+        && reply.status == 200
+        && reply.content_type.starts_with("application/json")
+    {
         return match serde_json::from_slice::<Value>(&reply.body) {
             Ok(body) => {
                 let answered = Answered {
@@ -4405,25 +4428,38 @@ pub(super) async fn market(
                             Ok(asked) => asked,
                             Err(error) => break 'heard refused(error),
                         };
-                        let Some(product) = super::data::asked_product(&asked.product) else {
-                            let words: Vec<_> = DataProduct::ALL.iter().chain(&super::data::UNCLASSED).map(|p| p.wire()).collect();
+                        let product = super::data::asked_product(&asked.product);
+                        if product.is_none() && asked.product != super::sums::CALC {
+                            let words: Vec<_> = DataProduct::ALL.iter().chain(&super::data::UNCLASSED).map(|p| p.wire()).chain([super::sums::CALC]).collect();
                             break 'heard refused(bad(format!("product: one of {}", words.join(" "))));
-                        };
-                        // The agent reads a written product where it can be marked (decision 16).
-                        if scope == Scope::Agent && plugins.written(product.wire()).is_some() {
-                            break 'heard vec![(refusal(&id, &agent_written(product.wire())), None)];
                         }
                         let query = asked.query.unwrap_or_default();
-                        if product == DataProduct::Bars
+                        let reads = super::sums::Asked::of(&asked.product, &query).and_then(|asked| asked.each());
+                        let reads = match reads {
+                            Ok(reads) => reads,
+                            Err(refused) => break 'heard vec![(refusal(&id, &refused), None)],
+                        };
+                        if let Some(refused) = (asked.reads.as_deref()).and_then(|granted| ungranted(&asked.product, &reads, granted)) {
+                            break 'heard vec![(refusal(&id, &refused), None)];
+                        }
+                        // The agent reads a written product where it can be marked (decision 16).
+                        if scope == Scope::Agent
+                            && let Some(written) = reads.iter().find(|read| plugins.written(read.product()).is_some())
+                        {
+                            break 'heard vec![(refusal(&id, &agent_written(written.product())), None)];
+                        }
+                        if product == Some(DataProduct::Bars)
                             && let Some(answer) = recorded(&pipeline, &asked.id, &query)
                         {
                             break 'heard vec![answer];
                         }
+                        // A sum's reads go out at once, each a turn.
+                        let many = u32::try_from(reads.len().clamp(1, GETS)).unwrap_or(1);
                         let (turns, token, answer) = (turns.clone(), token.clone(), answer.clone());
                         let turned = turned.clone();
                         gets.spawn(async move {
                             turned.fetch_add(1, Ordering::SeqCst);
-                            let Ok(_turn) = turns.acquire().await else {
+                            let Ok(_turns) = turns.acquire_many(many).await else {
                                 // The socket is ending; its set's drop aborts this task.
                                 return std::future::pending().await;
                             };
@@ -5043,7 +5079,7 @@ mod tests {
         let token = Arc::new(TOKEN.to_string());
         runtime.handle().spawn(get(
             "1".into(),
-            DataProduct::Bars,
+            Some(DataProduct::Bars),
             String::new(),
             (token, Scope::Local),
             answer,
@@ -8112,6 +8148,119 @@ mod tests {
         );
         let read = stream(&mut page, "socket-mine.levels");
         assert_eq!(scoped(&read), None, "{read}");
+    }
+
+    /// A sum's reads are judged as the asker's own gets are: the agent's
+    /// token is refused a written product under one, and a pane every product
+    /// its `reads` do not name and any refresh, itself or in a bracket's sum.
+    #[test]
+    fn a_read_under_a_sockets_sum_is_refused_whom_it_is_refused_alone() {
+        use crate::plugin::tests::{levels, of, written_at_two};
+        let (wake, _) = crate::data::wake_lanes();
+        let registry = crate::plugin::Registry::new(&wake, None);
+        let manifest = levels("sum-mine");
+        taji_host::register_products(&taji_plugin::Manifest::parse(&manifest))
+            .expect("its product");
+        (registry.seat(of(&manifest), None, None, written_at_two())).expect("seated");
+        let plugins = Arc::new(registry);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let socket = |scope: Scope| {
+            let asked = asked.clone();
+            let (addr, _) = market_wire_at(
+                TcpListener::bind("127.0.0.1:0").unwrap(),
+                Subscriber::none(),
+                unviewed(),
+                plugins.clone(),
+                move |request| {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    Reply::json(200, &json!({ "path": request.path }))
+                },
+            );
+            let mut socket = dial_at(addr, "/ws/market", None).unwrap();
+            ask(
+                &mut socket,
+                &json!({ "type": "auth", "token": tokens().of(scope) }),
+            );
+            assert_eq!(market_next(&mut socket)["type"], "hello");
+            socket
+        };
+        // The frame's status and reason, 200 where the read went on.
+        let get = |socket: &mut Client, product: &str, calc: &str, reads: Option<&[&str]>| {
+            let query = format!(
+                "calc={}",
+                percent_encoding::utf8_percent_encode(calc, percent_encoding::NON_ALPHANUMERIC)
+            );
+            let mut sent = json!({ "type": "get", "id": "g", "product": product, "query": query });
+            if let Some(reads) = reads {
+                sent["reads"] = json!(reads);
+            }
+            market_ask(socket, &sent);
+            let (frame, _) = market_next_with(socket);
+            let reason = frame["error"]["reason"].as_str().unwrap_or_default();
+            (frame["status"].as_u64().unwrap_or(200), reason.to_owned())
+        };
+        let went = || (200, String::new());
+        let mut agent = socket(Scope::Agent);
+        for calc in [
+            "x = sum-mine.levels[symbols=equity:SPY].v",
+            "x = bars[symbols=equity:SPY&calc=y = sum-mine.levels.v].y",
+        ] {
+            let (status, reason) = get(&mut agent, "calc", calc, None);
+            assert_eq!(status, 403, "{calc}");
+            assert!(reason.contains("GET /get/sum-mine.levels"), "{reason}");
+        }
+        assert_eq!(get(&mut agent, "calc", "x = 1", None), went());
+
+        let mut page = socket(Scope::Page);
+        let quotes = "x = quotes[symbols=equity:SPY].last";
+        let deep = "x = bars[symbols=equity:SPY&calc=y = close / quotes.last].y";
+        let granted: &[&str] = &["calc", "bars", "details"];
+        for (product, calc, reads, refused) in [
+            ("calc", quotes, granted, "the pane may not read quotes"),
+            ("calc", deep, granted, "the pane may not read quotes"),
+            (
+                "details",
+                "x = quotes.last",
+                granted,
+                "the pane may not read quotes",
+            ),
+            ("calc", "x = 1", &["bars"], "the pane may not read calc"),
+            (
+                "quotes",
+                "x = last",
+                granted,
+                "the pane may not read quotes",
+            ),
+            (
+                "calc",
+                "x = bars[symbols=equity:SPY&refresh=1].close",
+                granted,
+                "the pane may not refresh bars",
+            ),
+        ] {
+            assert_eq!(
+                get(&mut page, product, calc, Some(reads)),
+                (403, refused.to_owned()),
+                "{product} {calc}"
+            );
+        }
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            1,
+            "a refused get asks nothing"
+        );
+        assert_eq!(
+            get(&mut page, "calc", quotes, None),
+            went(),
+            "the window's own"
+        );
+        let all: &[&str] = &["calc", "bars", "quotes"];
+        assert_eq!(get(&mut page, "calc", deep, Some(all)), went());
+        assert_eq!(
+            get(&mut page, "calc", "x = ", Some(all)).0,
+            400,
+            "a sum off the language is refused before it is read"
+        );
     }
 
     /// An `indicators` stream hears each binding whole, then one row per

@@ -70,7 +70,7 @@ Every `POST` is admitted by its token's scope before any handler runs; a route w
 - The `agent` token cannot open the vault, set the data budget, approve a parked call, turn an account's approvals on or off, or drive the window's conversation. A link it posts with a secret field is refused 403 `secret`: you type keys in the sheet or in `taji link` ([0005](../decisions/0005-no-key-reaches-a-client.md)).
 - The `page` token reaches no verb that puts a secret in: sealing and unlocking the vault answer `local` and `sheet` only.
 - While an account's approvals are on, the default for a live one, its orders park until you approve them in the window. Only a by-hand call skips the park, so nothing your agent or a script sends can ([0008](../decisions/0008-live-orders-wait-for-approval.md)).
-- The `agent` token is charged against 600 reads and 120 other calls a sliding minute; past either, 429 `rate_limited`.
+- The `agent` token is charged against 600 reads, those [a sum](../reference/wire.md#sums) makes among them, and 120 other calls a sliding minute; past either, 429 `rate_limited`.
 
 Two refusals come before any token is read. A request whose `Host` is not `127.0.0.1`, `localhost` or an installed plugin's own frames host `<label>.localhost` (its id, `_` written `-0` and `-` written `-1`; it serves that plugin's frames alone) is 421 `host`, so a web page reaching the port through a rebound name gets nothing. A proxy request is 405 `not_a_proxy`: the kernel dials nothing for a wire request.
 

@@ -137,7 +137,8 @@ function faulted(plugin: string, grant: Grant, message: string, stack: string): 
 
 /** A `/ws/market` ask the frame may not send, as the kernel's own refusal frame: a `get` or `stream` of a product its
  *  grant does not read, of `positions` without `[ui] trades` (with it, unlisted), of another chart's `indicators`, or one
- *  carrying `refresh`. The kernel serves these on the window's own token, so whatever a grant names, the host is their only gate. */
+ *  carrying `refresh`. The kernel serves these on the window's own token, so whatever a grant names, the host is their only gate;
+ *  what a `get`'s sums read, the kernel holds to the grant's `reads` sent beside it. */
 function refusedAsk(msg: object, grant: Grant, chart: string | null): { type: "error"; id: unknown; status: 403; error: { error: string; reason: string } } | null {
   const ask = msg as { type?: unknown; id?: unknown; product?: unknown; query?: unknown; chart?: unknown };
   if (ask.type === "unsubscribe") return null;
@@ -261,7 +262,7 @@ export function serve(seat: Seat, sockets: Set<{ close(): void }>) {
         send(msg: object) {
           const refused = refusedAsk(msg, seat.grant, seat.chart());
           if (refused) to.frame(refused, null);
-          else socket.send(msg);
+          else socket.send((msg as { type?: unknown }).type === "get" ? { ...msg, reads: seat.grant.reads } : msg);
         },
         close: () => socket.close(),
       };

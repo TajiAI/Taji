@@ -14,6 +14,7 @@ export interface paths {
     "/describe/{path}": { get: { responses: { 200: { content: { "application/json": components["schemas"]["Line"] } } } } };
     "/fetch": {};
     "/get/bars": {};
+    "/get/calc": {};
     "/get/chains": {};
     "/get/constituents": {};
     "/get/corporate_actions": {};
@@ -6356,7 +6357,7 @@ export interface components {
              */
             would: string[];
         };
-        /** A client's one-shot read of `GET /get/<product>?<query>`, answered once under its `id`. */
+        /** A client's one-shot read of `GET /get/<product>?<query>`, `get/calc` included, answered once under its `id`. */
         Get: {
             /** The client's own id for the read. */
             id: string;
@@ -6364,6 +6365,8 @@ export interface components {
             product: string;
             /** That product's query string, `cursor=<id>` included. */
             query: (string | null);
+            /** The products the pane that asks was granted, said by the window that frames it: a get of another, itself or under a sum (`calc`), is 403 `scope`, and so is one with `refresh`. Absent, the socket's own token alone bounds it. */
+            reads: (string[] | null);
             /** `get`. */
             type: "get";
         };

@@ -1497,7 +1497,8 @@
                     "min_size",
                     "grid",
                     "where",
-                    "sort_by"
+                    "sort_by",
+                    "calc"
                   ]
                 }
               }

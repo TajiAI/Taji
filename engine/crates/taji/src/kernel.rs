@@ -16652,6 +16652,22 @@ mod lane_tests {
             ),
             (tick("news", &spy, "headline"), "get/news needs from"),
             (
+                tick(
+                    "details",
+                    &json!({"symbols": "equity:SPY", "calc": "x = high_52w + $days%"}),
+                    "x",
+                ),
+                ", in `x = high_52w + ",
+            ),
+            (
+                tick(
+                    "calc",
+                    &json!({"calc": "x = quotes[symbols=SPY].last"}),
+                    "x",
+                ),
+                "calc: x: ",
+            ),
+            (
                 json!({"type": "smile", "source":
                     {"product": "options/surface", "words": {"symbols": "SPY"}}}),
                 "SPY",
@@ -16685,6 +16701,11 @@ mod lane_tests {
                 "close",
             ),
             tick("mine.dcf", &json!({"growth": "$days"}), "fair"),
+            tick(
+                "calc",
+                &json!({"calc": "risk = usd(100000) * $days%; size = floor(risk / price(450))"}),
+                "size",
+            ),
         ] {
             let mut view = ViewPane::added(true);
             let (status, answer) = added(&mut view, &part);
@@ -16730,6 +16751,35 @@ mod lane_tests {
                 assert_eq!(added["short"], json!([lacks]), "{added}");
                 assert_eq!(view.said(), (json!(state), lacks["detail"].clone()));
             }
+        }
+    }
+
+    /// A view of sums names the sum with no data and what would serve it, and
+    /// is opened from the layout it was saved in as it was written.
+    #[test]
+    fn a_view_of_sums_says_which_has_no_data_and_opens_from_its_saved_layout() {
+        use serde_json::json;
+        let words = json!({"symbols": "equity:SPY",
+            "calc": "off_high = quotes.last / high_52w - $dip%; thin = count(depth[symbols=equity:SPY&from=2026-01-05&to=2026-01-06].size)"});
+        let props = json!({"params": {"dip": {"type": "number", "default": 1}},
+            "root": {"type": "stack", "children": [
+                tick("details", &words, "off_high"),
+                tick("calc", &json!({"calc": "x = usd(1000) * $dip%"}), "x")]}});
+        for provisional in [true, false] {
+            let (mut view, added) = ViewPane::adding(provisional, &props);
+            let short = added["short"].as_array().expect("its short parts").clone();
+            assert_eq!(short.len(), 1, "{added}");
+            assert_eq!(short[0]["node_id"], "root.children[0]");
+            assert_eq!(short[0]["status"], "missing_data");
+            let detail = short[0]["detail"].as_str().expect("a sentence");
+            assert!(detail.starts_with("thin: Needs "), "{detail}");
+            let root = tempfile::tempdir().expect("a desks root");
+            let said = view.said();
+            view.relaunch(root.path());
+            assert_eq!(view.props(), props);
+            assert_eq!(view.row(view.pane)["unread"], serde_json::Value::Null);
+            view.rig.seat_link(view.rig.state.path());
+            assert_eq!(view.said(), said);
         }
     }
 

@@ -18,7 +18,7 @@ The kernel's one interface is HTTP and WebSockets on loopback, used by the windo
 The token in `x-taji-token` names the caller: 32 random bytes in hex, new each launch.
 
 - `local`: the window's main process, `taji link`, `taji ui`, scripts; `<state dir>/wire-token`.
-- `agent`: the MCP bridge; `<state dir>/agent-token`. Budgeted at 600 `GET`s and 120 other requests in a sliding minute (429 `rate_limited`, naming `budget` and `rest_after`).
+- `agent`: the MCP bridge; `<state dir>/agent-token`. Budgeted at 600 reads (a `GET` is one, and each read [a sum](#sums) makes is) and 120 other requests in a sliding minute (429 `rate_limited`, naming `budget` and `rest_after`).
 - `page`: the window's page; bought once with a nonce at `POST /app/token`, kept in memory. A `ui/open` nonce with the window key buys the by-hand token.
 - `sheet`: the sheet (keys, vault, installs); bought the same way, from `ui/sheet`'s nonce.
 
@@ -59,7 +59,7 @@ The typed data products (the header's `GET /get/<word>` rows, one per product) a
 
 ## Sums
 
-`calc` on any `GET /get/<product>` is `name = formula`, more joined by `;`. Each adds a number column to every row, and a later formula may use an earlier name. A name is `[a-z_][a-z0-9_]*` and no column of the product. `GET /get/calc?calc=…` answers one row of nothing but its sums. A formula is percent-encoded in the query as any value is, its `%`, `+` and `&` included:
+`calc` on any `GET /get/<product>` but `indicators` is `name = formula`, more joined by `;`. Each adds a number column to every row, and a later formula may use an earlier name. A name is `[a-z_][a-z0-9_]*` and no column of the product. `GET /get/calc?calc=…` answers one row of nothing but its sums. A formula is percent-encoded in the query as any value is, its `%`, `+` and `&` included:
 
 ```sh
 curl -s -G -H "x-taji-token: $(cat "$TAJI_STATE_DIR/wire-token")" "http://127.0.0.1:$(cat "$TAJI_STATE_DIR/wire-port")/get/calc" \
@@ -79,9 +79,17 @@ curl -s -G -H "x-taji-token: $(cat "$TAJI_STATE_DIR/wire-token")" "http://127.0.
 
 Units are checked. The same unit adds to itself, and a plain number takes the unit beside it. A percent and a plain number under `+`, `-` or a comparison are refused with the fix (`write 1% or ratio(1)`), as are two different stated units, by name, and a column that states no unit beside one that does; a percent and a ratio are a ratio. A price by shares is money, and money over a price is shares.
 
-A null input makes a sum null, `count` aside, and so do a division by zero and an overflow: no zero stands in for a missing figure. A function over rows is refused on a page the hub cut (`cursor`), and any sum on a list, a text or a date. A read inside a sum that is refused refuses the whole. One ask holds at most 2,000 characters, 16 sums and 8 other reads. It joins on the symbol alone and has no text, dates, loops or functions of your own: a [plugin's product](../plugins/written.md) does those.
+A null input makes a sum null, `count` aside, and so do a division by zero and an overflow: no zero stands in for a missing figure. A function over the rows of a page the hub cut (`cursor`) is refused, 422 `too_many_rows`, as is any sum on a list, a text or a date, and `calc` beside `cursor`, both 400. One ask holds at most 2,000 characters, 16 sums and 8 other reads, brackets two deep. It joins on the symbol alone and has no text, dates, loops or functions of your own: a [plugin's product](../plugins/written.md) does those.
 
-A sum's field metadata holds `calc`, its formula as asked, and `unit` where it has one. `provider` names every provider of every read under it. A process plugin may not ask for one (400).
+A sum is judged before anything is read: 400 `bad_ask`, naming the sum and the character (`calc: off_high: high_52 is no column of details at 26: it has …`). Then each read inside it is made once, as if you had asked it alone:
+
+- It is as of the asking read's `at`, or a bracket's own earlier one; a later one is 400 `lookahead`. A read that takes no `at` (`quotes` now) is refused under one, as it is alone.
+- It is charged to the same budgets, and where it is refused the whole answer is that refusal.
+- It is refused to whoever is refused it alone: the agent's token a written plugin's product on `/ws/market`, and a pane a product its `[grants] reads` do not list, 403 `scope`.
+
+A process plugin may ask no sum (400, `calc is not a plugin's word`).
+
+A sum's field metadata holds `calc`, its formula as asked, and `unit` where it has one. `provider` names every provider of every read under it.
 
 ## WebSocket feeds
 
