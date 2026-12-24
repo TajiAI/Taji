@@ -1663,27 +1663,13 @@ mod tests {
         assert!(super::money(&json!({})).is_err());
     }
 
-    /// The fail-closed contract: a failed positions read is `Err`, never flat.
-    #[tokio::test]
-    async fn a_failed_positions_read_is_an_error() {
+    /// What a positions read holds, the account read answered `answer`.
+    async fn held(answer: ResponseTemplate) -> Result<Vec<InstrumentPosition>, BrokerageError> {
         let server = MockServer::start().await;
         listing(&server, "HASH-A", 1).await;
         Mock::given(method("GET"))
             .and(path("/trader/v1/accounts/HASH-A"))
-            .respond_with(ResponseTemplate::new(500))
-            .mount(&server)
-            .await;
-        let broker = SchwabBroker::new(account(&server).await);
-        assert!(broker.positions("", "").await.is_err());
-    }
-
-    /// What the account read answered `body` holds.
-    async fn held(body: Value) -> Result<Vec<InstrumentPosition>, BrokerageError> {
-        let server = MockServer::start().await;
-        listing(&server, "HASH-A", 1).await;
-        Mock::given(method("GET"))
-            .and(path("/trader/v1/accounts/HASH-A"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .respond_with(answer)
             .mount(&server)
             .await;
         SchwabBroker::new(account(&server).await)
@@ -1691,17 +1677,20 @@ mod tests {
             .await
     }
 
-    /// An answer with no positions list is flat only where its own balances
-    /// state every held value, and each is zero; any other is an error.
+    /// The fail-closed contract: an answer with no positions list is flat only
+    /// where its own balances state every held value, and each is zero; any
+    /// other, a position whose long or short quantity is missing (never a zero
+    /// on that side) and a failed read are errors.
     #[tokio::test]
-    async fn no_positions_list_is_flat_only_where_the_balances_hold_nothing() {
+    async fn a_positions_read_that_does_not_state_what_is_held_is_an_error_never_flat() {
+        let ok = |body: Value| ResponseTemplate::new(200).set_body_json(body);
         let lists_none = |balances: Value| json!({"securitiesAccount": {"type": "CASH", "currentBalances": balances}});
         let nothing = json!({"longMarketValue": 0.0, "shortMarketValue": 0.0,
             "longOptionMarketValue": 0.0, "shortOptionMarketValue": 0.0, "cashBalance": 12.34});
-        assert_eq!(held(lists_none(nothing.clone())).await.unwrap(), []);
+        assert_eq!(held(ok(lists_none(nothing.clone()))).await.unwrap(), []);
         let mut empty = lists_none(json!({}));
         empty["securitiesAccount"]["positions"] = json!([]);
-        assert_eq!(held(empty).await.unwrap(), []);
+        assert_eq!(held(ok(empty)).await.unwrap(), []);
 
         let mut unread = vec![
             json!({}),
@@ -1724,25 +1713,20 @@ mod tests {
         let mut not_a_list = lists_none(nothing);
         not_a_list["securitiesAccount"]["positions"] = json!({});
         unread.push(not_a_list);
-        for body in unread {
-            let read = held(body.clone()).await;
-            assert!(read.is_err(), "{body}: {read:?}");
-        }
-    }
-
-    /// A position whose long or short quantity is missing is an error, never
-    /// a zero on that side.
-    #[tokio::test]
-    async fn a_position_missing_a_quantity_is_an_error() {
         for field in ["longQuantity", "shortQuantity"] {
             let mut body = margin_account();
             body["securitiesAccount"]["positions"][0]
                 .as_object_mut()
                 .unwrap()
                 .remove(field);
-            let read = held(body).await;
-            assert!(read.is_err(), "no {field}: {read:?}");
+            unread.push(body);
         }
+        for body in unread {
+            let read = held(ok(body.clone())).await;
+            assert!(read.is_err(), "{body}: {read:?}");
+        }
+        let failed = held(ResponseTemplate::new(500)).await;
+        assert!(failed.is_err(), "a 500: {failed:?}");
     }
 
     #[tokio::test]
@@ -1785,6 +1769,8 @@ mod tests {
 
     #[tokio::test]
     async fn orders_since_read_the_window_in_milliseconds_utc() {
+        let at: jiff::Timestamp = "2024-03-29T00:00:00.5Z".parse().unwrap();
+        assert_eq!(stamp(at), "2024-03-29T00:00:00.500Z");
         let server = MockServer::start().await;
         listing(&server, "HASH-A", 1).await;
         Mock::given(method("GET"))
@@ -1860,12 +1846,6 @@ mod tests {
             span < jiff::SignedDuration::from_hours(365 * 24),
             "{span:?}"
         );
-    }
-
-    #[test]
-    fn the_orders_stamp_is_milliseconds_utc() {
-        let at: jiff::Timestamp = "2024-03-29T00:00:00.5Z".parse().unwrap();
-        assert_eq!(stamp(at), "2024-03-29T00:00:00.500Z");
     }
 
     fn limit_buy(symbol: &str, qty: i64, limit: Decimal) -> OrderIntent {
@@ -2051,10 +2031,14 @@ mod tests {
         );
     }
 
-    /// A cancel is listed as an `EXECUTION` activity of type `CANCELED`
-    /// whose leg names the cancelled quantity at price 0: never a fill.
+    /// A canceled order keeps its own word, and its cancel, listed as an
+    /// `EXECUTION` activity of type `CANCELED` whose leg names the cancelled
+    /// quantity at price 0, is never a fill. One canceled or expired after it
+    /// filled 2 of 5 keeps its fill too, a terminal partial where it lists no
+    /// execution; one that claims all 5 filled contradicts itself and is
+    /// unread.
     #[test]
-    fn a_canceled_activity_is_no_fill() {
+    fn a_canceled_order_keeps_its_word_and_its_fills_and_its_cancel_is_no_fill() {
         let mut order = working(1001, 120.0);
         order["status"] = json!("CANCELED");
         order["orderActivityCollection"] = json!([{"activityType": "EXECUTION",
@@ -2065,13 +2049,7 @@ mod tests {
         let snap = snapshot(&order).expect("a snapshot");
         assert_eq!(snap.state, "canceled");
         assert!(snap.legs[0].executions.is_empty(), "{:?}", snap.legs);
-    }
 
-    /// A canceled or expired order that filled 2 of 5 keeps its own word and
-    /// its fill, a terminal partial where it lists no execution; one that
-    /// claims all 5 filled contradicts itself and is unread.
-    #[test]
-    fn a_canceled_order_with_part_filled_keeps_its_word() {
         let ended = |status: &str, filled: f64| {
             let mut order = working(1001, 120.0);
             order["status"] = json!(status);
@@ -2463,112 +2441,111 @@ mod tests {
         );
     }
 
-    /// A 429 on an order POST does not say the order did not land: the
-    /// orders are read back, as after a lost answer, never re-POSTed, over
-    /// the window the read before the POST asked.
+    /// A place's answer that does not say the order is absent (a 429, a 5xx, a
+    /// 2xx naming no order, since Schwab omits `Location` on an instant fill)
+    /// is read back over the window the read before the POST asked, never
+    /// re-POSTed: the one new match, working or filled, is adopted, none is
+    /// unconfirmed. Any other 4xx is a determinate refusal.
     #[tokio::test]
-    async fn a_429_on_a_place_is_read_back() {
-        for (rows, adopted) in [(json!([working(1003, 120.0)]), true), (json!([]), false)] {
+    async fn a_place_is_read_back_unless_its_answer_refuses_it() {
+        let mut filled = working(1005, 120.0);
+        filled["status"] = json!("FILLED");
+        let no =
+            |status: u16| ResponseTemplate::new(status).set_body_json(json!({"message": "no"}));
+        for (case, answer, rows, want) in [
+            (
+                "a 429, the order listed",
+                ResponseTemplate::new(429),
+                json!([working(1003, 120.0)]),
+                "1003",
+            ),
+            (
+                "a 429, none listed",
+                ResponseTemplate::new(429),
+                json!([]),
+                "unconfirmed",
+            ),
+            (
+                "a 201 with no Location, the order filled",
+                ResponseTemplate::new(201),
+                json!([filled]),
+                "1005",
+            ),
+            (
+                "a 503, the order filled",
+                ResponseTemplate::new(503),
+                json!([filled]),
+                "1005",
+            ),
+            ("a 500, none listed", no(500), json!([]), "unconfirmed"),
+            ("a 422", no(422), json!([]), "refused 422"),
+        ] {
             let server = MockServer::start().await;
             listing(&server, "HASH-A", 1).await;
             Mock::given(method("POST"))
                 .and(path("/trader/v1/accounts/HASH-A/orders"))
-                .respond_with(ResponseTemplate::new(429))
+                .respond_with(answer)
                 .expect(1)
+                .named(case)
                 .mount(&server)
                 .await;
             listed(&server, vec![json!([]), rows]).await;
             let placed = SchwabBroker::new(account(&server).await)
                 .place_order("", &limit_buy("AAPL", 1, Decimal::new(120, 0)))
                 .await;
-            assert_eq!(one_window(&server).await, 1);
-            match (placed, adopted) {
-                (Ok(placed), true) => assert_eq!(placed.order_id, "1003"),
-                (Err(BrokerageError::AckedUnconfirmed(_)), false) => {}
-                (other, _) => panic!("{other:?}"),
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn a_4xx_is_a_determinate_refusal() {
-        for (status, refused) in [(422, true), (500, false)] {
-            let server = MockServer::start().await;
-            listing(&server, "HASH-A", 1).await;
-            listed(&server, vec![json!([])]).await;
-            Mock::given(method("POST"))
-                .and(path("/trader/v1/accounts/HASH-A/orders"))
-                .respond_with(ResponseTemplate::new(status).set_body_json(json!({"message": "no"})))
-                .mount(&server)
-                .await;
-            let err = SchwabBroker::new(account(&server).await)
-                .place_order("", &limit_buy("AAPL", 1, Decimal::new(120, 0)))
-                .await
-                .unwrap_err();
-            if refused {
-                assert!(
-                    matches!(err, BrokerageError::Refused { status: 422, .. }),
-                    "{err:?}"
-                );
-            } else {
-                assert!(
-                    matches!(err, BrokerageError::AckedUnconfirmed(_)),
-                    "{err:?}"
-                );
-            }
+            let outcome = match placed {
+                Ok(placed) => placed.order_id,
+                Err(BrokerageError::AckedUnconfirmed(_)) => "unconfirmed".to_string(),
+                Err(BrokerageError::Refused { status, .. }) => format!("refused {status}"),
+                Err(other) => panic!("{case}: {other:?}"),
+            };
+            assert_eq!(outcome, want, "{case}");
+            assert_eq!(one_window(&server).await, 1, "{case}");
         }
     }
 
     /// The POST's connection closes unanswered: the one new working AAPL buy
     /// at 120 is adopted, a twin listed before the POST and a 121 neighbour
-    /// are not.
+    /// are not; two new ones or none leave the place unconfirmed.
     #[tokio::test]
-    async fn a_transport_error_after_the_post_reads_the_order_back() {
-        let placed = lost_ack(
-            &limit_buy("AAPL", 1, Decimal::new(120, 0)),
-            json!([working(1001, 120.0)]),
-            json!([
-                working(1001, 120.0),
-                working(999000015, 121.0),
-                working(1003, 120.0)
-            ]),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            (placed.order_id.as_str(), placed.state.as_str()),
-            ("1003", "accepted")
-        );
-    }
-
-    #[tokio::test]
-    async fn a_read_back_with_two_candidates_is_acked_unconfirmed() {
-        let err = lost_ack(
-            &limit_buy("AAPL", 1, Decimal::new(120, 0)),
-            json!([]),
-            json!([working(1003, 120.0), working(1004, 120.0)]),
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            matches!(&err, BrokerageError::AckedUnconfirmed(why) if why.contains("lists 2 matching AAPL")),
-            "{err:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_read_back_with_no_candidates_is_acked_unconfirmed() {
-        let err = lost_ack(
-            &limit_buy("AAPL", 1, Decimal::new(120, 0)),
-            json!([]),
-            json!([working(999000015, 121.0)]),
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            matches!(&err, BrokerageError::AckedUnconfirmed(why) if why.contains("lists 0 matching AAPL")),
-            "{err:?}"
-        );
+    async fn a_lost_ack_adopts_an_order_only_where_one_new_one_matches() {
+        for (case, before, after, want) in [
+            (
+                "one new match",
+                json!([working(1001, 120.0)]),
+                json!([
+                    working(1001, 120.0),
+                    working(999000015, 121.0),
+                    working(1003, 120.0)
+                ]),
+                Ok(("1003", "accepted")),
+            ),
+            (
+                "two new matches",
+                json!([]),
+                json!([working(1003, 120.0), working(1004, 120.0)]),
+                Err("lists 2 matching AAPL"),
+            ),
+            (
+                "a 121 neighbour alone",
+                json!([]),
+                json!([working(999000015, 121.0)]),
+                Err("lists 0 matching AAPL"),
+            ),
+        ] {
+            let intent = limit_buy("AAPL", 1, Decimal::new(120, 0));
+            match (lost_ack(&intent, before, after).await, want) {
+                (Ok(placed), Ok(want)) => assert_eq!(
+                    (placed.order_id.as_str(), placed.state.as_str()),
+                    want,
+                    "{case}"
+                ),
+                (Err(BrokerageError::AckedUnconfirmed(why)), Err(want)) => {
+                    assert!(why.contains(want), "{case}: {why}");
+                }
+                (other, _) => panic!("{case}: {other:?}"),
+            }
+        }
     }
 
     /// A read-back never adopts an order Taji was already answered: an
@@ -2607,31 +2584,6 @@ mod tests {
                 matches!(&err, BrokerageError::AckedUnconfirmed(why) if why.contains("lists 0 matching AAPL")),
                 "{err:?}"
             );
-        }
-    }
-
-    /// A 2xx naming no order (Schwab omits `Location` on an instant fill)
-    /// and a 5xx do not say the order is absent: each is read back, and the
-    /// one new match, filled, is adopted.
-    #[tokio::test]
-    async fn a_2xx_without_location_or_a_5xx_reads_the_order_back() {
-        let mut filled = working(1005, 120.0);
-        filled["status"] = json!("FILLED");
-        for answer in [ResponseTemplate::new(201), ResponseTemplate::new(503)] {
-            let server = MockServer::start().await;
-            listing(&server, "HASH-A", 1).await;
-            listed(&server, vec![json!([]), json!([filled.clone()])]).await;
-            Mock::given(method("POST"))
-                .and(path("/trader/v1/accounts/HASH-A/orders"))
-                .respond_with(answer)
-                .expect(1)
-                .mount(&server)
-                .await;
-            let placed = SchwabBroker::new(account(&server).await)
-                .place_order("", &limit_buy("AAPL", 1, Decimal::new(120, 0)))
-                .await
-                .unwrap();
-            assert_eq!(placed.order_id, "1005");
         }
     }
 
@@ -2834,22 +2786,23 @@ mod tests {
             .map(|ack| ack.new_order_id)
     }
 
-    /// A replace answered 2xx with no `Location` names its replacement on the
-    /// old order's `replacingOrderCollection`: that one is adopted.
+    /// A replace answered 2xx with no `Location`, or 429 (which, as on a POST,
+    /// proves nothing), names its replacement on the old order's
+    /// `replacingOrderCollection`: that one is adopted.
     #[tokio::test]
     async fn a_replace_answered_without_its_id_adopts_the_old_orders_replacement() {
-        let server = MockServer::start().await;
-        listing(&server, "HASH-A", 1).await;
-        listed(&server, vec![json!([working(1001, 120.0)])]).await;
-        let mut replaced = working(1001, 120.0);
-        replaced["status"] = json!("REPLACED");
-        replaced["cancelable"] = json!(false);
-        replaced["replacingOrderCollection"] = json!([working(2002, 121.0)]);
-        read_twice(&server, working(1001, 120.0), replaced).await;
-        assert_eq!(
-            reprice(&server, ResponseTemplate::new(201)).await.unwrap(),
-            "2002"
-        );
+        for status in [201_u16, 429] {
+            let server = MockServer::start().await;
+            listing(&server, "HASH-A", 1).await;
+            listed(&server, vec![json!([working(1001, 120.0)])]).await;
+            let mut replaced = working(1001, 120.0);
+            replaced["status"] = json!("REPLACED");
+            replaced["cancelable"] = json!(false);
+            replaced["replacingOrderCollection"] = json!([working(2002, 121.0)]);
+            read_twice(&server, working(1001, 120.0), replaced).await;
+            let answer = reprice(&server, ResponseTemplate::new(status)).await;
+            assert_eq!(answer.expect("replaced"), "2002", "a {status}");
+        }
     }
 
     /// Order 1001 as Schwab lists it once replaced, `filled` of its 10 done.
@@ -2946,51 +2899,20 @@ mod tests {
         }
     }
 
-    /// An order that has filled 4 of 10 is never replaced: Schwab's
-    /// cancel-and-create could send all 10 again. Nothing is PUT.
-    #[tokio::test]
-    async fn a_replace_of_an_order_filled_in_part_is_not_in_place() {
-        let server = MockServer::start().await;
-        listing(&server, "HASH-A", 1).await;
-        let mut part = working(1001, 120.0);
-        part["quantity"] = json!(10.0);
-        part["filledQuantity"] = json!(4.0);
-        part["remainingQuantity"] = json!(6.0);
-        part["orderLegCollection"][0]["quantity"] = json!(10.0);
-        Mock::given(method("GET"))
-            .and(path("/trader/v1/accounts/HASH-A/orders/1001"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(part))
-            .mount(&server)
-            .await;
-        Mock::given(method("PUT"))
-            .respond_with(ResponseTemplate::new(201))
-            .expect(0)
-            .mount(&server)
-            .await;
-        let req = taji_plugin::vendor::brokerage::ReplaceRequest::new(
-            None,
-            Some(Decimal::new(121, 0)),
-            None,
-        )
-        .unwrap();
-        let err = SchwabBroker::new(account(&server).await)
-            .replace_order("", "1001", &req)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&err, BrokerageError::NotInPlace(why) if why.contains("filled in part")),
-            "{err:?}"
-        );
-    }
-
-    /// What a reprice of `order` (id 1001) to `to` answers, and whether it PUT anything.
-    async fn reprice_of(order: Value, to: Decimal) -> (BrokerageError, usize) {
+    /// What a replace of `order` at `limit` and `stop` answers, the new id where done, and how
+    /// many PUTs it sent.
+    async fn reprice_of(
+        order: Value,
+        limit: Option<Decimal>,
+        stop: Option<Decimal>,
+    ) -> (Result<String, BrokerageError>, usize) {
         let server = MockServer::start().await;
         listing(&server, "HASH-A", 1).await;
         listed(&server, vec![json!([])]).await;
         let orders = "/trader/v1/accounts/HASH-A/orders";
+        let id = order["orderId"].to_string();
         Mock::given(method("GET"))
-            .and(path(format!("{orders}/1001")))
+            .and(path(format!("{orders}/{id}")))
             .respond_with(ResponseTemplate::new(200).set_body_json(order))
             .mount(&server)
             .await;
@@ -3001,22 +2923,32 @@ mod tests {
             )
             .mount(&server)
             .await;
-        let req =
-            taji_plugin::vendor::brokerage::ReplaceRequest::new(None, Some(to), None).unwrap();
-        let err = SchwabBroker::new(account(&server).await)
-            .replace_order("", "1001", &req)
+        let req = taji_plugin::vendor::brokerage::ReplaceRequest::new(None, limit, stop).unwrap();
+        let answer = SchwabBroker::new(account(&server).await)
+            .replace_order("", &id, &req)
             .await
-            .expect_err("not replaced");
+            .map(|ack| ack.new_order_id);
         let puts = (server.received_requests().await.unwrap().iter())
             .filter(|r| r.method.as_str() == "PUT")
             .count();
-        (err, puts)
+        (answer, puts)
     }
 
-    /// A credit spread is not replaced: `replace_request` signs a 1.15 credit -1.15, which is
-    /// no `NET_CREDIT` price.
+    /// An order Schwab's replacement could differ from is refused as not in
+    /// place, nothing PUT: one that has filled 4 of 10, since Schwab's
+    /// cancel-and-create could send all 10 again; a credit spread, since
+    /// `replace_request` signs a 1.15 credit -1.15, which is no `NET_CREDIT`
+    /// price; a bracket's entry, since the PUT would re-create its exits too;
+    /// one the venue marks not editable, in the venue's word. A plain one moves.
     #[tokio::test]
-    async fn a_credit_spreads_reprice_is_not_in_place() {
+    async fn an_order_not_replaceable_in_place_is_refused_and_nothing_is_put() {
+        let mut part = working(1001, 120.0);
+        part["quantity"] = json!(10.0);
+        part["filledQuantity"] = json!(4.0);
+        part["remainingQuantity"] = json!(6.0);
+        part["orderLegCollection"][0]["quantity"] = json!(10.0);
+        let resent = "schwab: order has filled in part; a cancel-and-create replace would re-send its full quantity";
+
         let mut spread = working(1001, 1.20);
         spread["orderType"] = json!("NET_CREDIT");
         spread["complexOrderStrategyType"] = json!("VERTICAL");
@@ -3029,43 +2961,54 @@ mod tests {
             leg("SPY   270115P00500000", "SELL_TO_OPEN", 1),
             leg("SPY   270115P00495000", "BUY_TO_OPEN", 2),
         ]);
-        let (err, puts) = reprice_of(spread, Decimal::new(-115, 2)).await;
-        assert_eq!(
-            err.to_string(),
-            BrokerageError::NotInPlace(GROUP_UNPROVEN.into()).to_string()
-        );
-        assert_eq!(puts, 0);
-    }
 
-    /// A bracket's entry is not replaced: the PUT would re-create its exits too.
-    #[tokio::test]
-    async fn a_brackets_entry_reprice_is_not_in_place() {
         let mut entry = working(1001, 14.97);
         entry["orderStrategyType"] = json!("TRIGGER");
         entry["childOrderStrategies"] = json!([working(1003, 20.0)]);
-        let (err, puts) = reprice_of(entry, Decimal::new(1490, 2)).await;
-        assert_eq!(
-            err.to_string(),
-            BrokerageError::NotInPlace(GROUP_UNPROVEN.into()).to_string()
-        );
-        assert_eq!(puts, 0);
-    }
 
-    /// A PUT answered 429 proves nothing, as a POST's does: the orders are read back.
-    #[tokio::test]
-    async fn a_429_on_a_replace_is_read_back() {
-        let server = MockServer::start().await;
-        listing(&server, "HASH-A", 1).await;
-        listed(&server, vec![json!([working(1001, 120.0)])]).await;
-        let mut replaced = working(1001, 120.0);
-        replaced["status"] = json!("REPLACED");
-        replaced["cancelable"] = json!(false);
-        replaced["replacingOrderCollection"] = json!([working(2002, 121.0)]);
-        read_twice(&server, working(1001, 120.0), replaced).await;
-        assert_eq!(
-            reprice(&server, ResponseTemplate::new(429)).await.unwrap(),
-            "2002"
-        );
+        let mut locked = working(5001, 10.0);
+        locked["editable"] = json!(false);
+
+        for (case, order, limit, stop, why) in [
+            (
+                "filled in part",
+                part,
+                Some(Decimal::new(121, 0)),
+                None,
+                resent,
+            ),
+            (
+                "a credit spread",
+                spread,
+                Some(Decimal::new(-115, 2)),
+                None,
+                GROUP_UNPROVEN,
+            ),
+            (
+                "a bracket's entry",
+                entry,
+                Some(Decimal::new(1490, 2)),
+                None,
+                GROUP_UNPROVEN,
+            ),
+            (
+                "marked not editable",
+                locked,
+                None,
+                Some(Decimal::new(11, 0)),
+                "schwab: the venue marks order 5001 not editable",
+            ),
+        ] {
+            let (answer, puts) = reprice_of(order, limit, stop).await;
+            assert_eq!(puts, 0, "{case}");
+            assert!(
+                matches!(&answer, Err(BrokerageError::NotInPlace(said)) if said == why),
+                "{case}: {answer:?}"
+            );
+        }
+        let (answer, puts) =
+            reprice_of(working(1001, 120.0), Some(Decimal::new(121, 0)), None).await;
+        assert_eq!((answer.unwrap().as_str(), puts), ("1002", 1));
     }
 
     /// A bracket whose entry filled, its exits as `take` and `stop` stand.
@@ -3116,21 +3059,20 @@ mod tests {
     }
 
     /// A filled bracket has only its exits left to cancel, each by its own id.
+    /// The first's cancel may take its sibling down before the second's DELETE,
+    /// which is then refused: the bracket read again says which, and the cancel
+    /// is done only where no exit still works.
     #[tokio::test]
-    async fn a_cancel_of_a_filled_bracket_cancels_its_working_exits() {
-        let (answer, deleted) = cancel_filled(200, filled_bracket("CANCELED", "CANCELED")).await;
-        answer.expect("both exits are down");
-        assert_eq!(deleted, ["1003", "1004"]);
-    }
-
-    /// The first exit's cancel may take its sibling down before the second's DELETE, which is
-    /// then refused: the bracket read again says which.
-    #[tokio::test]
-    async fn a_refused_exit_cancel_is_done_only_when_the_exit_is_down() {
-        let (answer, _) = cancel_filled(400, filled_bracket("CANCELED", "CANCELED")).await;
-        answer.expect("the sibling went down with the first");
-        let (answer, _) = cancel_filled(400, filled_bracket("CANCELED", "WORKING")).await;
-        assert!(answer.is_err(), "the stop still works");
+    async fn a_cancel_of_a_filled_bracket_cancels_its_exits_and_fails_only_while_one_works() {
+        for (case, second, stop, done) in [
+            ("both answered", 200, "CANCELED", true),
+            ("the sibling down with the first", 400, "CANCELED", true),
+            ("the stop still working", 400, "WORKING", false),
+        ] {
+            let (answer, deleted) = cancel_filled(second, filled_bracket("CANCELED", stop)).await;
+            assert_eq!(deleted, ["1003", "1004"], "{case}");
+            assert_eq!(answer.is_ok(), done, "{case}: {answer:?}");
+        }
     }
 
     /// Schwab cuts a listing at `maxResults` without a word: a full page is asked again in
@@ -3313,13 +3255,12 @@ mod tests {
         ));
     }
 
-    /// A listed group fills every member's `price` (its stop, else its limit)
-    /// and an exit's `tranche`, and states why Taji does not move it; a
-    /// lone order states nothing, and a spread has no single order's asked.
+    /// A listed group fills every member's `price` (its stop, else its limit),
+    /// an exit's `tranche` and a stop-limit's `limit`, which no other member
+    /// carries, and states why Taji does not move it; a lone order states
+    /// nothing, or that the venue marks it not editable.
     #[test]
     fn a_listed_group_prices_its_members_and_says_it_is_fixed() {
-        let mut entry = working(999000014, 14.97);
-        entry["orderStrategyType"] = json!("TRIGGER");
         let mut target = working(2002, 15.27);
         target["orderLegCollection"][0]["instruction"] = json!("SELL");
         let mut stop = working(2003, 0.0);
@@ -3327,25 +3268,42 @@ mod tests {
         stop["stopPrice"] = json!(11.27);
         stop.as_object_mut().unwrap().remove("price");
         stop["orderLegCollection"][0]["instruction"] = json!("SELL");
-        entry["childOrderStrategies"] = json!([{
-            "orderStrategyType": "OCO", "status": "WORKING",
-            "childOrderStrategies": [target, stop],
-        }]);
-        let group = view(&entry).expect("a view");
-        let members: Vec<_> = group
-            .legs
-            .iter()
-            .map(|l| (l.role, l.price, l.tranche))
-            .collect();
-        assert_eq!(
-            members,
-            [
-                (Some(LegRole::Entry), Some(Decimal::new(1497, 2)), None),
-                (Some(LegRole::Take), Some(Decimal::new(1527, 2)), Some(0)),
-                (Some(LegRole::Stop), Some(Decimal::new(1127, 2)), Some(0)),
-            ]
-        );
-        assert_eq!(group.asked.unwrap().fixed.as_deref(), Some(GROUP_UNPROVEN));
+        let mut stop_limit = stop.clone();
+        stop_limit["orderType"] = json!("STOP_LIMIT");
+        stop_limit["price"] = json!(11.0);
+        for (case, stop, limit) in [
+            ("a stop", stop, None),
+            ("a stop-limit", stop_limit, Some(Decimal::new(110, 1))),
+        ] {
+            let mut entry = working(999000014, 14.97);
+            entry["orderStrategyType"] = json!("TRIGGER");
+            entry["childOrderStrategies"] = json!([{
+                "orderStrategyType": "OCO", "status": "WORKING",
+                "childOrderStrategies": [target, stop],
+            }]);
+            let group = view(&entry).expect("a view");
+            let members: Vec<_> = group
+                .legs
+                .iter()
+                .map(|l| (l.role, l.price, l.limit, l.tranche))
+                .collect();
+            let (entry, take, stop) = (
+                Decimal::new(1497, 2),
+                Decimal::new(1527, 2),
+                Decimal::new(1127, 2),
+            );
+            assert_eq!(
+                members,
+                [
+                    (Some(LegRole::Entry), Some(entry), None, None),
+                    (Some(LegRole::Take), Some(take), None, Some(0)),
+                    (Some(LegRole::Stop), Some(stop), limit, Some(0)),
+                ],
+                "{case}"
+            );
+            let fixed = group.asked.unwrap().fixed;
+            assert_eq!(fixed.as_deref(), Some(GROUP_UNPROVEN), "{case}");
+        }
 
         let lone = view(&working(7, 10.0)).expect("a view");
         assert_eq!(lone.asked.unwrap().fixed, None);
@@ -3355,40 +3313,6 @@ mod tests {
             view(&locked).unwrap().asked.unwrap().fixed.as_deref(),
             Some("schwab: the venue marks order 8 not editable")
         );
-    }
-
-    /// A listed stop-limit member carries its limit beside its stop `price`; a
-    /// plain stop and a limit member carry none.
-    #[test]
-    fn a_listed_stop_limit_member_carries_its_limit() {
-        let mut entry = working(999000014, 14.97);
-        entry["orderStrategyType"] = json!("TRIGGER");
-        let mut target = working(2002, 15.27);
-        target["orderLegCollection"][0]["instruction"] = json!("SELL");
-        let mut stop = working(2003, 11.0);
-        stop["orderType"] = json!("STOP_LIMIT");
-        stop["stopPrice"] = json!(11.27);
-        stop["orderLegCollection"][0]["instruction"] = json!("SELL");
-        entry["childOrderStrategies"] = json!([{
-            "orderStrategyType": "OCO", "status": "WORKING",
-            "childOrderStrategies": [target, stop.clone()],
-        }]);
-        let group = view(&entry).expect("a view");
-        let at: Vec<_> = group.legs.iter().map(|l| (l.price, l.limit)).collect();
-        assert_eq!(
-            at,
-            [
-                (Some(Decimal::new(1497, 2)), None),
-                (Some(Decimal::new(1527, 2)), None),
-                (Some(Decimal::new(1127, 2)), Some(Decimal::new(110, 1))),
-            ]
-        );
-
-        stop["orderType"] = json!("STOP");
-        stop.as_object_mut().unwrap().remove("price");
-        entry["childOrderStrategies"][0]["childOrderStrategies"][1] = stop;
-        let plain = view(&entry).expect("a view");
-        assert!(plain.legs.iter().all(|l| l.limit.is_none()));
     }
 
     /// An OCO container's members share one tranche, a TRIGGER's children
@@ -3420,38 +3344,6 @@ mod tests {
         two["childOrderStrategies"] = json!([working(4001, 12.0), working(4002, 8.0)]);
         let tranches: Vec<_> = view(&two).unwrap().legs.iter().map(|l| l.tranche).collect();
         assert_eq!(tranches, [None, Some(0), Some(1)]);
-    }
-
-    /// An order the venue marks not editable is not replaced: the venue's
-    /// word comes back and nothing is sent.
-    #[tokio::test]
-    async fn an_order_marked_not_editable_is_not_replaced() {
-        let server = MockServer::start().await;
-        listing(&server, "HASH-A", 1).await;
-        let mut locked = working(5001, 10.0);
-        locked["editable"] = json!(false);
-        Mock::given(method("GET"))
-            .and(path("/trader/v1/accounts/HASH-A/orders/5001"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(locked))
-            .mount(&server)
-            .await;
-        Mock::given(method("PUT"))
-            .respond_with(ResponseTemplate::new(201))
-            .expect(0)
-            .mount(&server)
-            .await;
-        let broker = SchwabBroker::new(account(&server).await);
-        let req = taji_plugin::vendor::brokerage::ReplaceRequest::new(
-            None,
-            None,
-            Some(Decimal::new(11, 0)),
-        )
-        .unwrap();
-        let err = broker.replace_order("", "5001", &req).await.unwrap_err();
-        assert!(
-            matches!(&err, BrokerageError::NotInPlace(why) if why == "schwab: the venue marks order 5001 not editable"),
-            "{err:?}"
-        );
     }
 
     /// Every word beyond the PORTAL's examples reaches the venue in its own
@@ -3608,30 +3500,18 @@ mod tests {
         assert!(!caps.future.trade && !caps.crypto.trade);
     }
 
-    /// A place whose connection is refused never left: `NotSent`, not the
-    /// "sent, unconfirmed" reconcile would end as a lost order.
+    /// A place that never left is `NotSent`, not the "sent, unconfirmed"
+    /// reconcile would end as a lost order: its connection was refused, or the
+    /// token refresh failed before its POST was built.
     #[tokio::test]
-    async fn a_connect_refused_place_is_not_sent_without_readback() {
+    async fn a_place_that_never_left_is_not_sent() {
+        use tokio::io::AsyncReadExt;
         let closed = taji_brokerage::egress::harness::REFUSED;
         let tokens =
             crate::TokenStore::unlisted(crate::auth::tests::login(Some("test-access")), closed)
                 .seeded(crate::now_unix() + 1800);
-        let account = Arc::new(SchwabAccount {
-            client: SchwabClient::new(closed, tokens),
-            number: "00001234".into(),
-            hash: Mutex::new("HASH-A".into()),
-        });
-        let err = SchwabBroker::new(account)
-            .place_order("", &limit_buy("AAPL", 1, Decimal::new(120, 0)))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
-    }
+        let refused = SchwabClient::new(closed, tokens);
 
-    /// A token refresh that fails before the POST is built is `NotSent`.
-    #[tokio::test]
-    async fn a_token_refresh_failure_before_place_is_not_sent_without_readback() {
-        use tokio::io::AsyncReadExt;
         let orders_server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/trader/v1/accounts/HASH-A/orders"))
@@ -3655,15 +3535,22 @@ mod tests {
             }
         });
         let tokens = crate::TokenStore::unlisted(crate::auth::tests::login(None), &token_base);
-        let account = Arc::new(SchwabAccount {
-            client: SchwabClient::new(&orders_server.uri(), tokens),
-            number: "00001234".into(),
-            hash: Mutex::new("HASH-A".into()),
-        });
-        let err = SchwabBroker::new(account)
-            .place_order("", &limit_buy("AAPL", 1, Decimal::new(120, 0)))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
+        let tokenless = SchwabClient::new(&orders_server.uri(), tokens);
+
+        for (case, client) in [
+            ("the connection refused", refused),
+            ("the token refresh failed", tokenless),
+        ] {
+            let account = Arc::new(SchwabAccount {
+                client,
+                number: "00001234".into(),
+                hash: Mutex::new("HASH-A".into()),
+            });
+            let err = SchwabBroker::new(account)
+                .place_order("", &limit_buy("AAPL", 1, Decimal::new(120, 0)))
+                .await
+                .unwrap_err();
+            assert!(matches!(err, BrokerageError::NotSent(_)), "{case}: {err:?}");
+        }
     }
 }
