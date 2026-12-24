@@ -613,99 +613,96 @@ pub(crate) mod tests {
         badge(&runs::studies(dir), signal)
     }
 
+    /// A built-in is named at any pin, a custom at its exact version, a product's column by a trigger's operand
+    /// or a product study's `where`, a table by a rank study on it.
     #[test]
-    fn a_built_in_is_untested_until_a_studys_trigger_names_it_at_any_pin() {
-        let dir = tempfile::tempdir().unwrap();
-        let signal = Signal::Indicator("rsi".into());
-        let untested = badge_of(dir.path(), &signal);
-        assert_eq!(
-            untested,
-            Badge {
-                tested: false,
-                text: UNTESTED.into(),
-                study: None,
-                at_utc: None,
-                short: None,
-            }
-        );
-        stored(
-            dir.path(),
-            "s1",
-            100,
-            "done",
-            trigger(rsi("rsi@1")),
-            &["2 of 3"],
-        );
-        assert_eq!(
-            badge_of(dir.path(), &signal),
-            Badge {
-                tested: true,
-                text: "tested on equity:SIMA, rsi (14) Crossing 30.00: 2 of 3: insufficient: 3 periods"
-                    .into(),
-                study: Some("s1".into()),
-                at_utc: Some(100),
-                short: Some("2 of 3".into()),
-            }
-        );
-        assert!(!badge_of(dir.path(), &Signal::Indicator("ema".into())).tested);
-    }
-
-    #[test]
-    fn a_custom_is_tested_at_its_exact_version_alone() {
-        let dir = tempfile::tempdir().unwrap();
-        stored(
-            dir.path(),
-            "s1",
-            100,
-            "done",
-            trigger(rsi("mine@2")),
-            &["2 of 3"],
-        );
-        assert!(badge_of(dir.path(), &Signal::Custom("mine@2".into())).tested);
-        assert!(!badge_of(dir.path(), &Signal::Custom("mine@3".into())).tested);
-    }
-
-    #[test]
-    fn a_product_column_is_named_by_a_trigger_operand_and_by_a_product_studys_where() {
-        let dir = tempfile::tempdir().unwrap();
-        let column = |words: Value| {
+    fn a_signal_is_untested_until_a_study_names_it_and_no_other() {
+        let built_in = |name: &str| Signal::Indicator(name.into());
+        let custom = |name: &str| Signal::Custom(name.into());
+        let column = |column: &str, words: Value| {
             Signal::Product(ProductColumn {
                 name: "fake.levels".into(),
-                column: "call_wall".into(),
+                column: column.into(),
                 words: serde_json::from_value(words).unwrap(),
                 label: None,
             })
         };
+        let table = |id: &str| Signal::Table {
+            id: id.into(),
+            columns: Vec::new(),
+        };
         let operand = json!({"product": {"name": "fake.levels", "column": "call_wall",
                                          "words": {"rate_pct": 4}}});
-        let events = json!({"trigger": {"symbol": "equity:SIMA", "when": "crosses", "of": "price",
-                                        "price": operand, "interval": "5m", "session": "regular"}});
-        stored(dir.path(), "s1", 100, "done", events, &["4 of 9"]);
-        let asked = column(json!({"rate_pct": "4"}));
-        assert_eq!(
-            badge_of(dir.path(), &asked).text,
-            "tested on equity:SIMA, Crossing call_wall: 4 of 9: insufficient: 3 periods"
-        );
-        assert!(
-            !badge_of(dir.path(), &column(json!({}))).tested,
-            "other words"
-        );
-
-        let dir = tempfile::tempdir().unwrap();
-        let events = json!({"product": "fake.levels", "where": {"call_wall": {"above": 0}},
-                            "symbols": ["equity:SIMA"]});
-        stored(dir.path(), "s2", 100, "done", events, &["1 of 2"]);
-        assert_eq!(
-            badge_of(dir.path(), &column(json!({}))).text,
-            "tested on equity:SIMA, fake.levels rows where call_wall above 0: 1 of 2: insufficient: 3 periods"
-        );
-        let other = Signal::Product(ProductColumn {
-            name: "fake.levels".into(),
-            column: "put_wall".into(),
-            words: BTreeMap::new(),
-            label: None,
-        });
-        assert!(!badge_of(dir.path(), &other).tested);
+        for (case, events, lead, named, text, other) in [
+            (
+                "a built-in at any pin",
+                trigger(rsi("rsi@1")),
+                "2 of 3",
+                built_in("rsi"),
+                "tested on equity:SIMA, rsi (14) Crossing 30.00: 2 of 3: insufficient: 3 periods",
+                built_in("ema"),
+            ),
+            (
+                "a custom at its version",
+                trigger(rsi("mine@2")),
+                "2 of 3",
+                custom("mine@2"),
+                "tested on equity:SIMA, mine (14) Crossing 30.00: 2 of 3: insufficient: 3 periods",
+                custom("mine@3"),
+            ),
+            (
+                "a column by a trigger's operand, its words any spelling",
+                json!({"trigger": {"symbol": "equity:SIMA", "when": "crosses", "of": "price",
+                                   "price": operand, "interval": "5m", "session": "regular"}}),
+                "4 of 9",
+                column("call_wall", json!({"rate_pct": "4"})),
+                "tested on equity:SIMA, Crossing call_wall: 4 of 9: insufficient: 3 periods",
+                column("call_wall", json!({})),
+            ),
+            (
+                "a column by a product study's where",
+                json!({"product": "fake.levels", "where": {"call_wall": {"above": 0}},
+                       "symbols": ["equity:SIMA"]}),
+                "1 of 2",
+                column("call_wall", json!({})),
+                "tested on equity:SIMA, fake.levels rows where call_wall above 0: 1 of 2: insufficient: 3 periods",
+                column("put_wall", json!({})),
+            ),
+            (
+                "a table by a rank study on it",
+                json!({"rank": "t1", "top": 5, "each": "week"}),
+                "6 of 10",
+                table("t1"),
+                "tested on equity:SIMA, top 5 each week: 6 of 10: insufficient: 3 periods",
+                table("t2"),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            assert_eq!(
+                badge_of(dir.path(), &named),
+                Badge {
+                    tested: false,
+                    text: UNTESTED.into(),
+                    study: None,
+                    at_utc: None,
+                    short: None,
+                },
+                "{case}"
+            );
+            stored(dir.path(), "s1", 100, "done", events, &[lead]);
+            assert_eq!(
+                badge_of(dir.path(), &named),
+                Badge {
+                    tested: true,
+                    text: text.into(),
+                    study: Some("s1".into()),
+                    at_utc: Some(100),
+                    short: Some("2 of 3".into()),
+                },
+                "{case}"
+            );
+            assert!(!badge_of(dir.path(), &other).tested, "{case}: {other:?}");
+        }
     }
 
     /// A study with an event from a `stated` row says so before its test:
@@ -732,36 +729,26 @@ pub(crate) mod tests {
         );
     }
 
+    /// A failed or cancelled study, one planted before it runs, and one done
+    /// with no card are no test, however new.
     #[test]
-    fn a_table_is_named_by_a_rank_study_on_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let events = json!({"rank": "t1", "top": 5, "each": "week"});
-        stored(dir.path(), "s1", 100, "done", events, &["6 of 10"]);
-        let table = |id: &str| Signal::Table {
-            id: id.into(),
-            columns: Vec::new(),
-        };
-        assert_eq!(
-            badge_of(dir.path(), &table("t1")).text,
-            "tested on equity:SIMA, top 5 each week: 6 of 10: insufficient: 3 periods"
-        );
-        assert!(!badge_of(dir.path(), &table("t2")).tested);
-    }
-
-    #[test]
-    fn a_failed_or_cancelled_study_is_no_test_and_the_newest_done_wins() {
+    fn only_a_done_study_with_a_card_is_a_test_and_the_newest_wins() {
         let dir = tempfile::tempdir().unwrap();
         let signal = Signal::Indicator("rsi".into());
-        stored(dir.path(), "s1", 300, "failed", trigger(rsi("rsi@1")), &[]);
-        stored(
-            dir.path(),
-            "s2",
-            200,
-            "cancelled",
-            trigger(rsi("rsi@1")),
-            &["9 of 9"],
-        );
-        assert!(!badge_of(dir.path(), &signal).tested);
+        for (id, at, state, rows) in [
+            ("s1", 300, "failed", &[][..]),
+            ("s2", 200, "cancelled", &["9 of 9"]),
+            ("s5", 0, "running", &[]),
+            ("s6", 400, "done", &[]),
+        ] {
+            stored(dir.path(), id, at, state, trigger(rsi("rsi@1")), rows);
+            let badge = badge_of(dir.path(), &signal);
+            assert_eq!(
+                (badge.tested, badge.text.as_str()),
+                (false, UNTESTED),
+                "{state}"
+            );
+        }
         stored(
             dir.path(),
             "s3",
@@ -784,16 +771,6 @@ pub(crate) mod tests {
             (Some("s4"), Some(150))
         );
         assert!(newest.text.contains(": 2 of 3: "), "{}", newest.text);
-    }
-
-    /// A study planted before it runs, or done with no card, is no test.
-    #[test]
-    fn a_study_without_a_card_is_no_test() {
-        let dir = tempfile::tempdir().unwrap();
-        let signal = Signal::Indicator("rsi".into());
-        stored(dir.path(), "s1", 0, "running", trigger(rsi("rsi@1")), &[]);
-        stored(dir.path(), "s2", 100, "done", trigger(rsi("rsi@1")), &[]);
-        assert_eq!(badge_of(dir.path(), &signal).text, UNTESTED);
     }
 
     /// An alert added with no words names the column a study tested with

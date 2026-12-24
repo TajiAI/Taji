@@ -742,54 +742,78 @@ mod tests {
     }
 
     #[test]
-    fn renko_lays_a_brick_a_box_and_turns_on_two() {
-        let rows = transform(ChartType::Renko(Decimal::ONE), &all_closed(&renko_bars())).unwrap();
+    fn each_style_builds_its_rows_off_the_bars() {
+        let built = |kind, bars: &[OHLCV]| transform(kind, &all_closed(bars)).unwrap();
+        for (case, kind, bars, rows) in [
+            (
+                "renko lays a brick a box and turns on two",
+                ChartType::Renko(Decimal::ONE),
+                renko_bars(),
+                vec![
+                    (d("10"), d("11"), true, 2, true),
+                    (d("11"), d("12"), true, 3, true),
+                    (d("11"), d("10"), false, 6, true),
+                ],
+            ),
+            (
+                "kagi runs on and turns on the reversal, its last column open",
+                ChartType::Kagi(Decimal::ONE),
+                kagi_bars(),
+                vec![
+                    (d("10"), d("11.8"), true, 4, true),
+                    (d("11.8"), d("9.5"), false, 7, false),
+                ],
+            ),
+            (
+                "line break reverses past the last three lines",
+                ChartType::LineBreak(3),
+                line_break_bars(),
+                vec![
+                    (d("10"), d("11"), true, 1, true),
+                    (d("11"), d("12"), true, 2, true),
+                    (d("12"), d("13"), true, 3, true),
+                    (d("12"), d("9.9"), false, 5, true),
+                ],
+            ),
+            (
+                "point & figure turns on three boxes, its last column open",
+                PF,
+                point_figure_bars(),
+                vec![
+                    (d("11"), d("13"), true, 4, true),
+                    (d("12"), d("10"), false, 6, false),
+                ],
+            ),
+        ] {
+            let built = built(kind, &bars);
+            assert_eq!(shape(&built), rows, "{case}");
+            assert_eq!(
+                built.iter().map(|r| r.n).collect::<Vec<_>>(),
+                (0..rows.len() as u64).collect::<Vec<_>>(),
+                "{case}"
+            );
+        }
         assert_eq!(
-            shape(&rows),
+            built(ChartType::Range(Decimal::ONE), &range_bars())
+                .iter()
+                .map(|r| (r.open, r.high, r.low, r.close, r.closed))
+                .collect::<Vec<_>>(),
             vec![
-                (d("10"), d("11"), true, 2, true),
-                (d("11"), d("12"), true, 3, true),
-                (d("11"), d("10"), false, 6, true),
-            ]
+                (d("10"), d("10.8"), d("9.8"), d("10.8"), true),
+                (d("10.8"), d("11.2"), d("10.8"), d("11.0"), false),
+            ],
+            "range closes a bar at the box and leaves the next open"
         );
-        assert_eq!(rows.iter().map(|r| r.n).collect::<Vec<_>>(), vec![0, 1, 2]);
-    }
-
-    #[test]
-    fn kagi_runs_on_and_turns_on_the_reversal_its_last_column_open() {
-        let rows = transform(ChartType::Kagi(Decimal::ONE), &all_closed(&kagi_bars())).unwrap();
         assert_eq!(
-            shape(&rows),
+            built(ChartType::Heikin, &heikin_bars())
+                .iter()
+                .map(|r| (r.open, r.high, r.low, r.close, r.time))
+                .collect::<Vec<_>>(),
             vec![
-                (d("10"), d("11.8"), true, 4, true),
-                (d("11.8"), d("9.5"), false, 7, false),
-            ]
-        );
-    }
-
-    #[test]
-    fn line_break_reverses_past_the_last_three_lines() {
-        let rows = transform(ChartType::LineBreak(3), &all_closed(&line_break_bars())).unwrap();
-        assert_eq!(
-            shape(&rows),
-            vec![
-                (d("10"), d("11"), true, 1, true),
-                (d("11"), d("12"), true, 2, true),
-                (d("12"), d("13"), true, 3, true),
-                (d("12"), d("9.9"), false, 5, true),
-            ]
-        );
-    }
-
-    #[test]
-    fn point_figure_turns_on_three_boxes_its_last_column_open() {
-        let rows = transform(PF, &all_closed(&point_figure_bars())).unwrap();
-        assert_eq!(
-            shape(&rows),
-            vec![
-                (d("11"), d("13"), true, 4, true),
-                (d("12"), d("10"), false, 6, false),
-            ]
+                (d("10.5"), d("12"), d("9"), d("10.5"), 1),
+                (d("10.5"), d("13"), d("10"), d("11.5"), 2),
+            ],
+            "heikin averages each bar on the last"
         );
     }
 
@@ -821,38 +845,6 @@ mod tests {
             vec![
                 (d("101"), d("103"), true, None),
                 (d("103"), d("104"), true, Some(d("102"))),
-            ]
-        );
-    }
-
-    #[test]
-    fn range_closes_a_bar_at_the_box_and_leaves_the_next_open() {
-        let rows = transform(ChartType::Range(Decimal::ONE), &all_closed(&range_bars())).unwrap();
-        let ohlc: Vec<_> = rows
-            .iter()
-            .map(|r| (r.open, r.high, r.low, r.close, r.closed))
-            .collect();
-        assert_eq!(
-            ohlc,
-            vec![
-                (d("10"), d("10.8"), d("9.8"), d("10.8"), true),
-                (d("10.8"), d("11.2"), d("10.8"), d("11.0"), false),
-            ]
-        );
-    }
-
-    #[test]
-    fn heikin_averages_each_bar_on_the_last() {
-        let rows = transform(ChartType::Heikin, &all_closed(&heikin_bars())).unwrap();
-        let ohlc: Vec<_> = rows
-            .iter()
-            .map(|r| (r.open, r.high, r.low, r.close, r.time))
-            .collect();
-        assert_eq!(
-            ohlc,
-            vec![
-                (d("10.5"), d("12"), d("9"), d("10.5"), 1),
-                (d("10.5"), d("13"), d("10"), d("11.5"), 2),
             ]
         );
     }
@@ -914,20 +906,7 @@ mod tests {
     }
 
     #[test]
-    fn an_older_chunk_rebuilds_from_its_seed() {
-        let bars = renko_bars();
-        let whole = transform(ChartType::Renko(Decimal::ONE), &all_closed(&bars)).unwrap();
-        let mut fold = Fold::new(ChartType::Renko(Decimal::ONE));
-        let late = fold.absorb(&bars[3..]).unwrap();
-        assert_ne!(late, whole);
-        assert_eq!(fold.absorb(&bars[..3]).unwrap(), whole);
-        let mut fold = Fold::new(ChartType::Renko(Decimal::ONE));
-        fold.absorb(&bars[1..]).unwrap();
-        assert_eq!(fold.close(&bars[0]).unwrap(), Change::All(whole));
-    }
-
-    #[test]
-    fn a_closed_bar_in_order_answers_the_rows_from_the_first_open() {
+    fn a_bar_in_order_answers_the_rows_from_the_first_open_and_an_older_one_rebuilds_the_series() {
         let bars = kagi_bars();
         let mut fold = Fold::new(ChartType::Kagi(Decimal::ONE));
         fold.absorb(&bars[..6]).unwrap();
@@ -936,23 +915,46 @@ mod tests {
         };
         let whole = transform(ChartType::Kagi(Decimal::ONE), &all_closed(&bars)).unwrap();
         assert_eq!((n, rows.as_slice()), (1, &whole[1..]));
+
+        let bars = renko_bars();
+        let whole = transform(ChartType::Renko(Decimal::ONE), &all_closed(&bars)).unwrap();
+        let mut fold = Fold::new(ChartType::Renko(Decimal::ONE));
+        let late = fold.absorb(&bars[3..]).unwrap();
+        assert_ne!(late, whole);
+        assert_eq!(fold.absorb(&bars[..3]).unwrap(), whole, "an older chunk");
+        let mut fold = Fold::new(ChartType::Renko(Decimal::ONE));
+        fold.absorb(&bars[1..]).unwrap();
+        assert_eq!(
+            fold.close(&bars[0]).unwrap(),
+            Change::All(whole),
+            "an older bar"
+        );
     }
 
+    /// A Point & figure box so small a move over it overflows a decimal is too many, not a panic.
     #[test]
     fn a_box_too_small_is_too_many_and_one_that_fits_builds_all() {
         let one = Decimal::ONE;
-        let move_up = [
-            (bar(1, d("100"), d("100"), d("100"), d("100")), true),
-            (bar(2, d("100"), d("1100"), d("100"), d("1100")), true),
-        ];
+        let up_to = |top: &str| {
+            [
+                (bar(1, d("100"), d("100"), d("100"), d("100")), true),
+                (bar(2, d("100"), d(top), d("100"), d(top)), true),
+            ]
+        };
+        let move_up = up_to("1100");
         let small = d("0.01");
         let pf = |size| ChartType::PointFigure {
             size,
             reversal: 3,
             one_step_back: false,
         };
-        for kind in [ChartType::Renko(small), ChartType::Range(small), pf(small)] {
-            assert_eq!(transform(kind, &move_up), Err(TooMany), "{kind:?}");
+        for (kind, bars) in [
+            (ChartType::Renko(small), move_up),
+            (ChartType::Range(small), move_up),
+            (pf(small), move_up),
+            (pf(d("0.0000000000000000000000000001")), up_to("110")),
+        ] {
+            assert_eq!(transform(kind, &bars), Err(TooMany), "{kind:?}");
         }
         assert_eq!(
             transform(ChartType::Renko(one), &move_up).unwrap().len(),
@@ -963,21 +965,6 @@ mod tests {
             1001
         );
         assert_eq!(transform(pf(one), &move_up).unwrap().len(), 1);
-    }
-
-    /// A Point & figure box so small a move over it overflows a decimal is too many, not a panic.
-    #[test]
-    fn a_box_a_move_overflows_is_too_many() {
-        let tiny = ChartType::PointFigure {
-            size: d("0.0000000000000000000000000001"),
-            reversal: 3,
-            one_step_back: false,
-        };
-        let move_up = [
-            (bar(1, d("100"), d("100"), d("100"), d("100")), true),
-            (bar(2, d("100"), d("110"), d("100"), d("110")), true),
-        ];
-        assert_eq!(transform(tiny, &move_up), Err(TooMany));
     }
 
     #[test]

@@ -88,14 +88,15 @@ mod tests {
         }
     }
 
+    /// Spending exactly the ceiling is not over it: `0.1 + 0.2` as doubles would be.
     #[test]
     fn the_gate_holds_every_buy_to_the_ceiling_over_the_whole_spend() {
+        let tenths = |n: i64| Decimal::new(n, 1);
         let tmp = tempfile::tempdir().expect("a temp cache");
         let store = Store::new(tmp.path().to_path_buf());
         charged(&store, &[Decimal::from(3), Decimal::ONE]);
-
-        let over = gate(&store, Decimal::TEN, Decimal::new(70, 1), false, None, None)
-            .expect_err("the ceiling");
+        let over =
+            gate(&store, Decimal::TEN, tenths(70), false, None, None).expect_err("the ceiling");
         let over = serde_json::to_value(over).expect("the 402 body");
         assert_eq!(over["error"], "budget");
         assert_eq!(over["spent_usd"], "4");
@@ -103,26 +104,25 @@ mod tests {
         assert_eq!(over["quote_usd"], "7");
         assert!(over["reason"].as_str().unwrap().contains("ui_open"));
         assert!(over.get("scope").is_none());
-
         assert_eq!(
-            gate(&store, Decimal::TEN, Decimal::new(60, 1), true, None, None)
+            gate(&store, Decimal::TEN, tenths(60), true, None, None)
                 .map(|(spent, _)| spent)
                 .ok(),
-            Some(Decimal::from(4))
+            Some(Decimal::from(4)),
+            "a quote landing on the ceiling"
         );
-    }
 
-    /// Spending exactly the cap is not over it: `0.1 + 0.2` as doubles would be.
-    #[test]
-    fn the_gate_admits_a_spend_that_lands_on_the_ceiling() {
         let tmp = tempfile::tempdir().expect("a temp cache");
         let store = Store::new(tmp.path().to_path_buf());
-        charged(&store, &[Decimal::new(1, 1), Decimal::new(2, 1)]);
-        let ceiling = Decimal::new(3, 1);
-        assert!(gate(&store, ceiling, Decimal::ZERO, false, None, None).is_ok());
+        charged(&store, &[tenths(1), tenths(2)]);
+        let ceiling = tenths(3);
+        assert!(
+            gate(&store, ceiling, Decimal::ZERO, false, None, None).is_ok(),
+            "a spend already on the ceiling"
+        );
         let over = gate(&store, ceiling, Decimal::new(1, 3), false, None, None);
         assert!(
-            matches!(over, Err(ReadError::Budget { spent_usd, .. }) if spent_usd == Decimal::new(3, 1)),
+            matches!(over, Err(ReadError::Budget { spent_usd, .. }) if spent_usd == tenths(3)),
             "a thousandth over"
         );
     }
