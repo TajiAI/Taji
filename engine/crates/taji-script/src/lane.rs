@@ -715,22 +715,25 @@ mod heavy_tests {
         lane.drop_instance(fresh);
     }
 
+    /// `rsi_ma_cross`'s history is the substrate's own RSI, SMA and crossover.
     #[test]
-    fn ticks_then_close_equal_the_close() {
+    fn a_history_replayed_as_ticks_and_closes_equals_it() {
         let bars = fixture();
-        replay(RSI, bars, &full(RSI, bars));
-    }
-
-    #[test]
-    fn rsi_ma_cross_is_rsi_sma_crossover() {
-        let bars = fixture();
-        let want = rust_cross(bars);
-        let got = full(CROSS, bars);
-        for (k, col) in got.iter().enumerate() {
-            assert_bitwise(col, &want[k], "rsi_ma_cross");
+        let crossed = rust_cross(bars);
+        assert!(
+            crossed[2].iter().any(|x| !x.is_nan()),
+            "no cross in the bars"
+        );
+        for (k, col) in full(CROSS, bars).iter().enumerate() {
+            assert_bitwise(col, &crossed[k], "rsi_ma_cross");
         }
-        assert!(want[2].iter().any(|x| !x.is_nan()), "no cross in the bars");
-        replay(CROSS, bars, &want);
+        for (name, source, want) in [
+            ("rsi", RSI, full(RSI, bars)),
+            ("rsi_ma_cross", CROSS, crossed),
+        ] {
+            eprintln!("case: {name}");
+            replay(source, bars, &want);
+        }
     }
 
     fn refused(src: &str) -> Diagnostic {
@@ -849,22 +852,6 @@ mod heavy_tests {
         }
     }
 
-    /// `dialog_inputs` plots its texts' UTF-16 length, as its golden holds: an emoji is two.
-    #[test]
-    fn dialog_inputs_plots_utf16_units() {
-        let lane = Lane::shared();
-        let def = lane.compile(DIALOG).unwrap().def;
-        let id = lane
-            .instance(def, &serde_json::json!({"label": "ab\u{1F600}"}))
-            .unwrap();
-        let n = lane
-            .history(id, &fixture()[..1], &[], false)
-            .unwrap()
-            .values[0][0];
-        lane.drop_instance(id);
-        assert_eq!(n, 4.0 + 9.0 + 2.0 + 3.0);
-    }
-
     /// A cache directory of its own, emptied first and removed after.
     struct Dir(std::path::PathBuf);
 
@@ -970,70 +957,40 @@ mod heavy_tests {
         }
     }
 
-    /// `stage.sh` lays the `.wasm` a boot wrote to its cache: the name a lookup of the same source reads.
+    /// An empty cache beside a package holding the module runs no rustc and writes nothing in the package, whether
+    /// `stage.sh` laid the `.wasm` a boot wrote to its cache or `lay` wrote it from a bundle, a cross stage's way.
     #[test]
-    fn a_packaged_module_is_named_as_the_cache_looks_it_up() {
-        let laid = Dir::new("laid");
-        let source = own("laid");
-        over(&laid).compile(&source).unwrap();
-        let wasm = laid.one(".wasm");
-        let looked = Dir::new("looked");
-        let lane = beside(&looked, &laid);
-        let name = lane.cache().unwrap().name(&source).unwrap();
-        assert_eq!(wasm.file_name().unwrap().to_str(), Some(name.as_str()));
-    }
-
-    /// What `lay` writes from a bundle, a cross stage's way, is what a kernel beside that bundle reads in its package
-    /// without running rustc.
-    #[test]
-    fn a_laid_module_is_read_from_the_package_without_rustc() {
+    fn an_empty_cache_beside_a_packaged_module_compiles_nothing() {
+        let source = own("package");
+        let booted = Dir::new("package");
+        let first = rsi_on(&over(&booted), &source);
+        std::fs::remove_file(booted.one(".cwasm")).unwrap();
         let laid = Dir::new("lay");
-        let source = own("lay");
         let rustc = format!("taji-rustc/bin/rustc{}", std::env::consts::EXE_SUFFIX);
         let bundle = taji_bun::beside(&rustc).unwrap();
         crate::lay(bundle.ancestors().nth(2).unwrap(), &source, &laid.0).unwrap();
-        laid.one(".wasm");
-        let own = Dir::new("lay-own");
-        let before = compiles();
-        beside(&own, &laid).compile(&source).unwrap();
-        assert_eq!(compiles().0, before.0, "rustc ran");
-    }
-
-    /// An empty cache beside a package holding the module runs no rustc and writes nothing in the package.
-    #[test]
-    fn an_empty_cache_beside_a_packaged_module_compiles_nothing() {
-        let package = Dir::new("package");
-        let source = own("package");
-        let first = rsi_on(&over(&package), &source);
-        std::fs::remove_file(package.one(".cwasm")).unwrap();
-        let laid = package.files();
-        let own = Dir::new("own");
-        let before = compiles();
-        let second = rsi_on(&beside(&own, &package), &source);
-        assert_eq!(compiles().0, before.0, "rustc ran");
-        assert_bitwise(&second, &first, "the packaged module");
-        assert_eq!(package.files(), laid, "the package written");
-        assert!(
-            own.files().iter().all(|f| !f.ends_with(".wasm")),
-            "{:?}",
-            own.files()
-        );
-    }
-
-    #[test]
-    fn a_second_lane_over_the_same_cache_compiles_nothing() {
-        let dir = Dir::new("second");
-        let source = own("second");
-        let before = compiles();
-        let first = rsi_on(&over(&dir), &source);
-        assert_eq!(compiles(), (before.0 + 2, before.1 + 1));
-        assert_eq!(dir.files().len(), 2, "{:?}", dir.files());
-        dir.one(".wasm");
-        dir.one(".cwasm");
-        let before = compiles();
-        let second = rsi_on(&over(&dir), &source);
-        assert_eq!(compiles(), before, "rustc and wasmtime each ran");
-        assert_bitwise(&second, &first, "the cached module");
+        for (by, package) in [("a boot", booted), ("lay", laid)] {
+            let wasm = package.one(".wasm");
+            let files = package.files();
+            let own = Dir::new("own");
+            let lane = beside(&own, &package);
+            let name = lane.cache().unwrap().name(&source).unwrap();
+            assert_eq!(
+                wasm.file_name().unwrap().to_str(),
+                Some(name.as_str()),
+                "{by}: the name a lookup of the source reads"
+            );
+            let before = compiles();
+            let second = rsi_on(&lane, &source);
+            assert_eq!(compiles().0, before.0, "{by}: rustc ran");
+            assert_bitwise(&second, &first, by);
+            assert_eq!(package.files(), files, "{by}: the package written");
+            assert!(
+                own.files().iter().all(|f| !f.ends_with(".wasm")),
+                "{by}: {:?}",
+                own.files()
+            );
+        }
     }
 
     #[test]
@@ -1107,15 +1064,30 @@ mod heavy_tests {
             .collect()
     }
 
+    /// A second lane over a cache compiles nothing. A `.cwasm` another program wrote, headed by the sha256 of its
+    /// rest (native code another program planted would run in the kernel), or one damaged is never loaded:
+    /// wasmtime compiles it again.
     #[test]
-    fn a_truncated_or_flipped_precompiled_module_is_compiled_again_and_replaced_never_loaded() {
+    fn a_planted_or_damaged_precompiled_module_is_never_loaded_but_compiled_again_and_replaced() {
         let dir = Dir::new("damaged");
         let source = own("damaged");
+        let before = compiles();
         let first = rsi_on(&over(&dir), &source);
+        assert_eq!(compiles(), (before.0 + 2, before.1 + 1));
+        assert_eq!(dir.files().len(), 2, "{:?}", dir.files());
+        dir.one(".wasm");
         let cwasm = dir.one(".cwasm");
+        let before = compiles();
+        let second = rsi_on(&over(&dir), &source);
+        assert_eq!(compiles(), before, "rustc and wasmtime each ran");
+        assert_bitwise(&second, &first, "the cached module");
+
         let whole = std::fs::read(&cwasm).unwrap();
         // The file is its seal, then the module wasmtime wrote, an ELF object.
-        let text = sections(&whole[32..])
+        let module = &whole[32..];
+        let mut planted = Sha256::digest(module).to_vec();
+        planted.extend_from_slice(module);
+        let text = sections(module)
             .into_iter()
             .find(|(name, _)| name == ".text")
             .expect("a .text section")
@@ -1124,6 +1096,7 @@ mod heavy_tests {
         let mut flipped = whole.clone();
         flipped[32 + text.start + text.len() / 2] ^= 0x40;
         for (what, damaged) in [
+            ("planted", planted),
             ("truncated", whole[..whole.len() / 2].to_vec()),
             ("flipped", flipped),
         ] {
@@ -1248,37 +1221,30 @@ mod heavy_tests {
         assert_eq!(compiles(), before);
     }
 
-    /// A scratch compile of a source a live scratch holds takes its module under an id of its own, and
-    /// carries its rustc build, so whichever is kept fills the cache.
+    /// A scratch compile of a source a live scratch holds, one kept on this lane or one kept by another into the
+    /// cache runs rustc for nothing, under an id of its own, and carries its rustc build, so whichever is kept
+    /// fills the cache. Only `keep` writes there: neither a miss nor a `.cwasm` gone, which wasmtime alone compiles
+    /// again, does.
     #[test]
-    fn a_second_scratch_compile_of_a_source_runs_rustc_for_nothing() {
-        let dir = Dir::new("twice");
+    fn a_scratch_compile_of_a_source_held_or_cached_runs_rustc_for_nothing_and_writes_nothing() {
+        let dir = Dir::new("kept");
         let lane = over(&dir);
-        let source = own("twice");
+        let source = own("kept");
         let first = lane.scratch(&source).unwrap();
+        assert_eq!(dir.files(), Vec::<String>::new(), "a miss written");
         let before = compiles();
         let second = lane.scratch(&source).unwrap();
-        assert_eq!(compiles(), before, "rustc or wasmtime ran again");
+        assert_eq!(compiles(), before, "held by a live scratch");
         assert_ne!(second.def, first.def);
         assert_eq!(second.manifest, first.manifest);
         lane.drop_def(first.def);
         let id = lane.instance(second.def, &Value::Null).unwrap();
         lane.drop_instance(id);
         assert_eq!(dir.files(), Vec::<String>::new());
-        lane.keep(second.def, &source);
-        assert_eq!(dir.files().len(), 2, "{:?}", dir.files());
-    }
-
-    /// A scratch compile of a source kept on this lane, or kept by another into the cache, runs rustc for
-    /// nothing; a `.cwasm` gone is compiled again by wasmtime alone, and not written back.
-    #[test]
-    fn a_scratch_compile_of_a_source_already_kept_runs_rustc_for_nothing() {
-        let dir = Dir::new("kept");
-        let lane = over(&dir);
-        let source = own("kept");
-        let kept = lane.scratch(&source).unwrap().def;
+        let kept = second.def;
         lane.keep(kept, &source);
-        let files = dir.files();
+        assert_eq!(dir.files().len(), 2, "{:?}", dir.files());
+
         let before = compiles();
         let again = lane.scratch(&source).unwrap().def;
         assert_eq!(compiles(), before, "held by source");
@@ -1296,27 +1262,11 @@ mod heavy_tests {
         assert!(!other.holds(&source));
         other.drop_def(scratch);
 
+        let wasm = dir.one(".wasm");
         std::fs::remove_file(dir.one(".cwasm")).unwrap();
         let read = over(&dir).scratch(&source).unwrap();
         assert_eq!(compiles(), (before.0, before.1 + 1), "wasmtime alone");
         assert_eq!(read.manifest, lane.compile(&source).unwrap().manifest);
-        assert_eq!(dir.files().len(), files.len() - 1, "{:?}", dir.files());
-    }
-
-    /// Neither a miss nor a module read without its `.cwasm` writes the cache: a scratch fills it only once
-    /// kept.
-    #[test]
-    fn a_scratch_never_fills_the_disk_cache() {
-        let dir = Dir::new("never");
-        let source = own("never");
-        let lane = over(&dir);
-        let missed = lane.scratch(&source).unwrap().def;
-        assert_eq!(dir.files(), Vec::<String>::new());
-        lane.drop_def(missed);
-        over(&dir).compile(&source).unwrap();
-        let wasm = dir.one(".wasm");
-        std::fs::remove_file(dir.one(".cwasm")).unwrap();
-        over(&dir).scratch(&source).unwrap();
         assert_eq!(dir.files(), [wasm.file_name().unwrap().to_str().unwrap()]);
     }
 
@@ -1352,28 +1302,6 @@ mod heavy_tests {
         assert_eq!(compiles(), before);
     }
 
-    /// A `.cwasm` another program wrote, headed by the sha256 of its rest, is never loaded: native code
-    /// another program planted would run in the kernel.
-    #[test]
-    fn a_planted_precompiled_module_is_never_loaded() {
-        let dir = Dir::new("planted-cwasm");
-        let source = own("planted-cwasm");
-        let first = rsi_on(&over(&dir), &source);
-        let cwasm = dir.one(".cwasm");
-        let module = std::fs::read(&cwasm).unwrap()[32..].to_vec();
-        let mut planted = Sha256::digest(&module).to_vec();
-        planted.extend_from_slice(&module);
-        std::fs::write(&cwasm, &planted).unwrap();
-        let before = compiles();
-        let again = rsi_on(&over(&dir), &source);
-        assert_eq!(
-            compiles(),
-            (before.0, before.1 + 1),
-            "the planted file loaded"
-        );
-        assert_bitwise(&again, &first, "compiled again");
-    }
-
     /// With the vault locked a second lane over the cache runs rustc for nothing, pays wasmtime's
     /// compile, and neither reads nor writes a `.cwasm`.
     #[test]
@@ -1400,9 +1328,9 @@ mod heavy_tests {
         assert!(wasm.is_file());
     }
 
-    /// Every dialog option and string kind reaches the manifest; a bad one is refused naming the input, at write and at bind.
+    /// Every dialog option and string kind reaches the manifest and the script; a bad one is refused naming the input, at write and at bind.
     #[test]
-    fn dialog_inputs_reach_the_manifest_and_refuse() {
+    fn dialog_inputs_reach_the_manifest_and_the_script_and_refuse() {
         let m = Lane::shared().compile(DIALOG).unwrap().manifest;
         let json = serde_json::to_value(&m).unwrap();
         assert_eq!(
@@ -1420,6 +1348,16 @@ mod heavy_tests {
             .instance(def, &serde_json::json!({"label": "abc", "hue": "#00ff00"}))
             .unwrap();
         lane.drop_instance(id);
+        // Its plot is its texts' UTF-16 length, as its golden holds: an emoji is two.
+        let id = lane
+            .instance(def, &serde_json::json!({"label": "ab\u{1F600}"}))
+            .unwrap();
+        let n = lane
+            .history(id, &fixture()[..1], &[], false)
+            .unwrap()
+            .values[0][0];
+        lane.drop_instance(id);
+        assert_eq!(n, 4.0 + 9.0 + 2.0 + 3.0);
         for (bad, why) in [
             (
                 serde_json::json!({"hue": "red"}),

@@ -424,69 +424,53 @@ mod heavy_tests {
     }
 
     #[test]
-    fn a_trap_is_a_trap_fault() {
-        let fault = Guest {
-            body: &|f| {
-                f.unreachable();
-            },
-            ..Guest::default()
-        }
-        .fault_at_turn();
-        assert_eq!(fault.kind, FaultKind::Trap, "{fault:?}");
-    }
-
-    #[test]
-    fn a_loop_past_its_fuel_is_a_fuel_fault() {
+    fn a_loop_past_its_fuel_is_a_fuel_fault_and_a_trap_past_a_refused_growth_a_memory_fault() {
         // A thousand operators an iteration, so the fuel runs out in microseconds, long before the deadline.
-        let fault = Guest {
-            body: &|f| {
-                f.loop_(wasm_encoder::BlockType::Empty);
-                for _ in 0..1000 {
-                    f.i32_const(0).drop();
-                }
-                f.br(0).end().unreachable();
-            },
-            ..Guest::default()
+        fn spin(f: &mut InstructionSink) {
+            f.loop_(wasm_encoder::BlockType::Empty);
+            for _ in 0..1000 {
+                f.i32_const(0).drop();
+            }
+            f.br(0).end().unreachable();
         }
-        .fault_at_turn();
-        assert_eq!(
-            fault,
-            Fault::new(FaultKind::Fuel, "ran past its fuel (50000000 on one batch)")
-        );
-    }
-
-    #[test]
-    fn a_refused_growth_the_module_survives_then_a_loop_past_its_fuel_is_a_fuel_fault() {
-        let fault = Guest {
-            body: &|f| {
-                f.i32_const((MEMORY_CAP >> 16) as i32)
-                    .memory_grow(0)
-                    .drop()
-                    .loop_(wasm_encoder::BlockType::Empty);
-                for _ in 0..1000 {
-                    f.i32_const(0).drop();
-                }
-                f.br(0).end().unreachable();
-            },
-            ..Guest::default()
+        fn grow(f: &mut InstructionSink) {
+            f.i32_const((MEMORY_CAP >> 16) as i32).memory_grow(0).drop();
         }
-        .fault_at_turn();
-        assert_eq!(fault.kind, FaultKind::Fuel, "{fault:?}");
-    }
-
-    #[test]
-    fn a_trap_after_a_refused_growth_is_a_memory_fault() {
-        let fault = Guest {
-            body: &|f| {
-                f.i32_const((MEMORY_CAP >> 16) as i32)
-                    .memory_grow(0)
-                    .drop()
-                    .unreachable();
-            },
-            ..Guest::default()
+        let fuel = Fault::new(FaultKind::Fuel, "ran past its fuel (50000000 on one batch)");
+        for (case, guest, fault) in [
+            (
+                "a loop",
+                Guest {
+                    body: &spin,
+                    ..Guest::default()
+                },
+                fuel.clone(),
+            ),
+            (
+                "a refused growth the module survives, then a loop",
+                Guest {
+                    body: &|f| {
+                        grow(f);
+                        spin(f);
+                    },
+                    ..Guest::default()
+                },
+                fuel,
+            ),
+            (
+                "a refused growth, then a trap",
+                Guest {
+                    body: &|f| {
+                        grow(f);
+                        f.unreachable();
+                    },
+                    ..Guest::default()
+                },
+                Fault::new(FaultKind::Memory, "memory past 64 MiB"),
+            ),
+        ] {
+            assert_eq!(guest.fault_at_turn(), fault, "{case}");
         }
-        .fault_at_turn();
-        assert_eq!(fault, Fault::new(FaultKind::Memory, "memory past 64 MiB"));
     }
 
     #[test]
@@ -506,17 +490,6 @@ mod heavy_tests {
             s.turn(&Batch::default()).unwrap_err(),
             Fault::new(FaultKind::Trap, "faulted on an earlier batch")
         );
-    }
-
-    #[test]
-    fn a_module_of_two_memories_is_a_module_fault() {
-        let fault = Guest {
-            two_memories: true,
-            ..Guest::default()
-        }
-        .fault_at_new();
-        assert_eq!(fault.kind, FaultKind::Module, "{fault:?}");
-        assert!(fault.detail.contains("multiple memories"), "{fault:?}");
     }
 
     #[test]
@@ -548,102 +521,81 @@ mod heavy_tests {
     }
 
     #[test]
-    fn a_module_importing_a_function_is_an_import_fault() {
+    fn a_module_past_what_a_strategy_may_be_is_refused_by_kind_at_new() {
+        for (case, guest, fault) in [
+            (
+                "an import",
+                Guest {
+                    import: true,
+                    ..Guest::default()
+                },
+                Fault::new(FaultKind::Import, "env.clock: a strategy imports nothing"),
+            ),
+            (
+                "no `on_batch`",
+                Guest {
+                    on_batch: false,
+                    ..Guest::default()
+                },
+                Fault::new(FaultKind::Export, "the module exports no `on_batch`"),
+            ),
+            (
+                "a memory past 64 MiB",
+                Guest {
+                    pages: (MEMORY_CAP >> 16) as u64 + 1,
+                    ..Guest::default()
+                },
+                Fault::new(FaultKind::Memory, "memory past 64 MiB"),
+            ),
+        ] {
+            assert_eq!(guest.fault_at_new(), fault, "{case}");
+        }
         let fault = Guest {
-            import: true,
+            two_memories: true,
             ..Guest::default()
         }
         .fault_at_new();
+        assert_eq!(fault.kind, FaultKind::Module, "{fault:?}");
+        assert!(fault.detail.contains("multiple memories"), "{fault:?}");
+    }
+
+    /// `on_batch` answers the module's first bytes: a length, then what it says is a turn.
+    #[test]
+    fn an_answer_that_cannot_be_read_as_a_turn_is_a_json_or_a_pointer_fault() {
+        let answering = |data: &[u8]| {
+            Guest {
+                data,
+                body: &|f| {
+                    f.i32_const(0);
+                },
+                ..Guest::default()
+            }
+            .fault_at_turn()
+        };
         assert_eq!(
-            fault,
-            Fault::new(FaultKind::Import, "env.clock: a strategy imports nothing")
+            answering(&(JSON_CAP as u32 + 1).to_le_bytes()),
+            Fault::new(FaultKind::Json, "the turn: 1048577 bytes, past 1048576"),
+            "a length past 1 MiB, before any read"
         );
-    }
-
-    #[test]
-    fn a_module_without_on_batch_is_an_export_fault() {
-        let fault = Guest {
-            on_batch: false,
-            ..Guest::default()
-        }
-        .fault_at_new();
+        let fault = answering(&(1_u32 << 16).to_le_bytes());
         assert_eq!(
-            fault,
-            Fault::new(FaultKind::Export, "the module exports no `on_batch`")
+            fault.kind,
+            FaultKind::Pointer,
+            "a length past memory: {fault:?}"
         );
-    }
+        let fault = answering(b"\x03\0\0\0no!");
+        assert_eq!(fault.kind, FaultKind::Json, "not JSON: {fault:?}");
 
-    #[test]
-    fn a_memory_past_64_mib_is_a_memory_fault() {
-        let fault = Guest {
-            pages: (MEMORY_CAP >> 16) as u64 + 1,
-            ..Guest::default()
-        }
-        .fault_at_new();
-        assert_eq!(fault, Fault::new(FaultKind::Memory, "memory past 64 MiB"));
-    }
-
-    #[test]
-    fn an_answer_that_is_not_a_turn_is_a_json_fault() {
-        let fault = Guest {
-            data: b"\x03\0\0\0no!",
-            body: &|f| {
-                f.i32_const(0);
-            },
-            ..Guest::default()
-        }
-        .fault_at_turn();
-        assert_eq!(fault.kind, FaultKind::Json, "{fault:?}");
-    }
-
-    #[test]
-    fn a_length_past_1_mib_is_a_json_fault_before_any_read() {
-        let fault = Guest {
-            data: &(JSON_CAP as u32 + 1).to_le_bytes(),
-            body: &|f| {
-                f.i32_const(0);
-            },
-            ..Guest::default()
-        }
-        .fault_at_turn();
-        assert_eq!(
-            fault,
-            Fault::new(FaultKind::Json, "the turn: 1048577 bytes, past 1048576")
-        );
-    }
-
-    #[test]
-    fn a_fault_quoting_a_long_answer_is_clipped() {
-        // Below 1024, where `alloc` lays the batch.
+        // A fault quoting a long answer is clipped. Below 1024, where `alloc` lays the batch.
         let mut data = vec![0; 4];
         data.extend(br#"{"acts":""#);
         data.extend([b'x'; 900]);
         data.extend(br#""}"#);
         let n = (data.len() - 4) as u32;
         data[..4].copy_from_slice(&n.to_le_bytes());
-        let fault = Guest {
-            data: &data,
-            body: &|f| {
-                f.i32_const(0);
-            },
-            ..Guest::default()
-        }
-        .fault_at_turn();
+        let fault = answering(&data);
         assert_eq!(fault.kind, FaultKind::Json, "{fault:?}");
         assert_eq!(fault.detail.chars().count(), DETAIL_CAP, "{fault:?}");
-    }
-
-    #[test]
-    fn a_length_past_memory_is_a_pointer_fault() {
-        let fault = Guest {
-            data: &(1_u32 << 16).to_le_bytes(),
-            body: &|f| {
-                f.i32_const(0);
-            },
-            ..Guest::default()
-        }
-        .fault_at_turn();
-        assert_eq!(fault.kind, FaultKind::Pointer, "{fault:?}");
     }
 
     #[test]

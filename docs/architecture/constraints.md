@@ -215,7 +215,7 @@ A script compiles against `core`, `alloc` and the SDK alone, so it has no clock,
 
 - **Why.** A script that read the clock would compute differently in a replay than it did live.
 - **Enforced by.** `engine/crates/taji-script/src/rustc.rs`: a sysroot holding no `std`, and `env_clear` on rustc; `engine/crates/taji-script/src/check.rs`: `determinism`.
-- **Held by.** `extern_crate_std_is_e0463_at_its_line` and `rustc_sees_its_bundles_path_alone_and_no_cc` in `engine/crates/taji-script/src/rustc.rs`.
+- **Held by.** `std_and_unsafe_code_are_compile_errors_at_their_line` and `rustc_sees_its_bundles_path_alone_and_no_cc` in `engine/crates/taji-script/src/rustc.rs`.
 
 ### C6. A statistic shown for a signal is a kernel study, entered after the event was knowable
 
@@ -310,7 +310,7 @@ A script is one Rust file the kernel compiles to wasm with the `rustc` Taji ship
 
 - **Why.** An agent's or a plugin's script is untrusted code. Fuel and a memory cap bound it, and a module with nothing imported has nothing to call.
 - **Enforced by.** `engine/crates/taji-script/src/wasm.rs`: one engine with fuel on (`STEP_FUEL` for `new`, one step and each read; `STEP_FUEL` plus `BAR_FUEL` a bar for a history) and relaxed SIMD off; a limiter capping each instance's memory at 4 MiB and its table at 65,536 entries; `Def::new` refusing a module that imports anything, naming it; every pointer and length the script hands back checked against its memory before a read, each JSON answer cut at 1 MiB, and every NaN it answers read back as `f64::NAN`. `engine/crates/taji-script/src/rustc.rs`: a sysroot without `std`, `-F unsafe_code`, an empty environment, and a watchdog killing rustc past 60 seconds or 1 GiB. `engine/crates/taji-script/src/floor.rs`: the names that read a file or a variable at compile time, refused before rustc runs.
-- **Held by.** `a_runaway_stops_at_its_fuel_and_a_sibling_steps_on`, `allocating_past_the_cap_is_a_memory_fault_on_a_close_and_a_forming_bar`, `a_module_importing_a_function_is_refused_naming_it`, `a_relaxed_simd_module_is_refused`, `a_nan_the_author_writes_reads_back_as_f64_nans_bits` and `a_module_answering_past_its_memory_is_a_fault_not_a_panic` in `engine/crates/taji-script/src/wasm.rs`; `extern_crate_std_is_e0463_at_its_line`, `allowing_unsafe_code_is_e0453_at_its_line`, `a_compile_time_read_is_the_floors_refusal_before_rustc_runs`, `a_const_loop_is_killed_at_the_wall_and_answers_its_sentence` and `rustc_sees_its_bundles_path_alone_and_no_cc` in `engine/crates/taji-script/src/rustc.rs`; `every_spelling_of_path_is_refused_at_path` in `engine/crates/taji-script/src/floor.rs`.
+- **Held by.** `a_runaway_stops_at_its_fuel_and_a_sibling_steps_on`, `allocating_past_the_cap_is_a_memory_fault_on_a_close_and_a_forming_bar`, `a_module_importing_a_function_is_refused_naming_it`, `a_module_of_relaxed_simd_or_of_two_memories_is_refused`, `a_nan_the_author_writes_reads_back_as_f64_nans_bits` and `a_module_answering_past_its_memory_is_a_fault_not_a_panic` in `engine/crates/taji-script/src/wasm.rs`; `std_and_unsafe_code_are_compile_errors_at_their_line`, `a_compile_time_read_is_the_floors_refusal_before_rustc_runs`, `a_const_loop_past_the_wall_or_its_resident_figure_is_killed_and_answers_its_sentence` and `rustc_sees_its_bundles_path_alone_and_no_cc` in `engine/crates/taji-script/src/rustc.rs`; `every_spelling_of_path_is_refused_at_path` in `engine/crates/taji-script/src/floor.rs`.
 
 ### P8. An unconfined helper is part of the build
 
