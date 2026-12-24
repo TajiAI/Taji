@@ -45,7 +45,7 @@ One set of parts draws both a `taji.view` and a pane you write. Take the lowest 
 
 ## The trading parts
 
-Same import. Each reads its product itself (`of={{ product, words }}`, or a `value` binding with a `column`) and says so where nothing serves it: grant the product in `[grants] reads`, and each product its `calc` reads. A `taji.view` ejected to TSX is these parts. While shown, a figure that moves with a symbol's price is read again as it moves, so write no timer: at most every 15 s, a minute off a delayed feed. Grant `quotes` beside the product of any part that names `symbols` and moves with their price (options, chains, bars, statistics, trades, a plugin's own) or whose `calc` reads quotes: without it the part never hears the price move.
+Same import. Each reads its product itself (`of={{ product, words }}`, or a `value` binding with a `column`) and says so where nothing serves it: grant the product in `[grants] reads`, and each product its `calc` reads. A `taji.view` ejected to TSX is these parts. While shown, a figure that moves with a symbol's price is read again as it moves, so write no timer: at most every 15 s, a minute off a delayed feed, and each minute for a symbol no quote is streamed of (a currency pair). Grant `quotes` beside the product of any part that names `symbols` and moves with their price (options, chains, bars, statistics, trades, a plugin's own) or whose `calc` reads quotes: without it the part never hears the price move.
 
 | Part | Reads |
 |---|---|
@@ -54,7 +54,7 @@ Same import. Each reads its product itself (`of={{ product, words }}`, or a `val
 | `Listing` | Any product's rows, as a table that sorts; a row's click moves the linked chart |
 | `Each` | Any product's rows, its child drawn once a row |
 | `Lines` | A row a point, a number column a line: a path fan's percentiles |
-| `Candles` | One symbol's `bars`, the newest 260; `levels`, each `{label, tone, value}`, are lines named with their price |
+| `Candles` | One symbol's `bars`, the newest 260, captioned with their timeframe and style; `levels`, each `{label, tone, value}`, are lines named with their price |
 | `Histogram` | One number column over the rows |
 | `Profile` | The latest row's lists: `price`, then one or two of sizes, as long as it |
 | `Levels` | A price column and one per level; `LevelTable` takes figures already read |

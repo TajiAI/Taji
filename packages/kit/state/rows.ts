@@ -12,8 +12,9 @@ export type ArrowRow = Record<string, unknown>;
  *  `missing` is each symbol asked that no row is of, with why; `fields` what a column counts (the manifest's unit word) and
  *  means, that its text is a `decimal`'s, never an id's, and for a sum the `calc` asked, its formula; `follows` the items
  *  whose quotes a sum read; `feed` and `delay_s` a chain's, by its underlying: the
- *  provider's feed that quoted it and how many seconds late a delayed one runs. Each is absent where there is none. */
-export type RowsBody = { rows: ArrowRow[]; provider: string | null; lapsed: string | null; lost: number; providers?: string[]; summary?: Record<string, Record<string, unknown>>; computed_by?: { plugin: string; version: string }; model?: string; missing?: { symbol: string; reason: string }[]; fields?: Record<string, { unit?: string; doc?: string; decimal?: true; calc?: string }>; follows?: string[]; feed?: Record<string, string>; delay_s?: Record<string, number> };
+ *  provider's feed that quoted it and how many seconds late a delayed one runs; `cut` how many rows the kernel stopped at,
+ *  more left, the ask naming no `limit`. Each is absent where there is none. */
+export type RowsBody = { rows: ArrowRow[]; provider: string | null; lapsed: string | null; lost: number; providers?: string[]; summary?: Record<string, Record<string, unknown>>; computed_by?: { plugin: string; version: string }; model?: string; missing?: { symbol: string; reason: string }[]; fields?: Record<string, { unit?: string; doc?: string; decimal?: true; calc?: string }>; follows?: string[]; feed?: Record<string, string>; delay_s?: Record<string, number>; cut?: number };
 
 /** The reads whose answer moves with a symbol's price, a plugin's own beside them; any other stands for the day. */
 const MOVING: ReadonlySet<string> = new Set(["bars", "calc", "chains", "quotes", "statistics", "trades"]);

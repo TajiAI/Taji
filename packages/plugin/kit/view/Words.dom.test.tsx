@@ -9,7 +9,7 @@ registerDom();
 const { act } = await import("react");
 const { QueryClientProvider } = await import("@tanstack/react-query");
 const { dayQuotesArrow, install, live, PaneShown, queryClient, sent } = await import("../../test");
-const { Card } = await import("./parts");
+const { Card, Live } = await import("./parts");
 const { Words } = await import("./Words");
 
 /** Mon, Sep 21 2026, 1:00 PM in New York. */
@@ -111,18 +111,39 @@ test("in a card its foot says once whose the figures are, and one only last know
   expect(sentence(host).querySelector('[data-eid="view.off"]')!.getAttribute("data-tip")).toBe("the feed closed");
 });
 
-test("another symbol's words keep no figure of the last one's, and the same symbol's dim it until theirs is in", async () => {
-  serve("details", { symbols: "equity:NVDA" }, [{ symbol: "equity:NVDA", high_52w: "212.19", provider: "yahoo" }]);
+test("words that change leave no figure of the old ones in the sentence, whichever word it was", async () => {
+  serve("mine.avg", { symbols: "equity:NVDA", days: "50" }, [{ symbol: "equity:NVDA", avg: "150" }]);
   let ask = (_: Record<string, string>) => {};
   function Asked() {
-    const [words, set] = useState<Record<string, string>>({ symbols: "equity:NVDA" });
+    const [words, set] = useState<Record<string, string>>({ symbols: "equity:NVDA", days: "50" });
     ask = set;
-    return <Words text="Its high is {high}." figures={{ high: { value: { ...HIGH(), words } } }} />;
+    return <Words text={`The ${words.days}-day average is {avg}.`} figures={{ avg: { value: { product: "mine.avg", words, column: "avg" }, format: "price" } }} />;
   }
   const host = await draw(<Asked />);
-  await act(async () => ask({ symbols: "equity:NVDA", provider: "yahoo" }));
-  expect(sentence(host).textContent).toBe("Its high is 212.19.");
-  expect(host.querySelector(".vw-held")!.textContent).toBe("212.19");
-  await act(async () => ask({ symbols: "equity:AMD" }));
-  expect(sentence(host).textContent).toBe("Its high is ….");
+  expect(sentence(host).textContent).toBe("The 50-day average is 150.00.");
+  for (const words of [{ symbols: "equity:NVDA", days: "200" }, { symbols: "equity:AMD", days: "50" }]) {
+    await act(async () => ask(words));
+    expect(sentence(host).textContent).toBe(`The ${words.days}-day average is ….`);
+    expect(sentence(host).getAttribute("aria-busy")).toBe("true");
+  }
+});
+
+test("another symbol's price is no move of the last one's, in a sentence and on its own", async () => {
+  const last = (symbols: string) => ({ product: "quotes", words: { symbols }, column: "last" });
+  let to = (_: string) => {};
+  function Asked() {
+    const [symbols, set] = useState("equity:NVDA");
+    to = set;
+    return (
+      <>
+        <Words text="At {last}" figures={{ last: { value: last(symbols), format: "price" } }} />
+        <Live value={last(symbols)} format="price" />
+      </>
+    );
+  }
+  const host = await draw(<><Asked /><Words text="AMD {last}" figures={{ last: { value: last("equity:AMD") } }} /></>);
+  await quote("AMD", "161.80", "1");
+  await quote("NVDA", "187.40", "1");
+  await act(async () => to("equity:AMD"));
+  expect([...host.querySelectorAll(".tick")].slice(0, 2).map((one) => [one.textContent, one.getAttribute("data-tick")])).toEqual([["161.80", null], ["161.80", null]]);
 });

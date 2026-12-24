@@ -273,6 +273,17 @@ test("a partly served answer is its rows, `missing` only the symbols with none; 
   expect(await readStatistics(partly([], ["equity:AMD"])).catch((error) => error.status)).toBe(501);
 });
 
+test("a page the kernel cut says how many rows it holds, where the ask named no limit of its own", async () => {
+  const cut = async (product: "statistics" | "fundamentals", query: string, cursor: string | null) => {
+    const read = getProduct<RowsBody>(product, query);
+    await until(() => sent.some((one) => one.type === "get" && one.query === query));
+    live().frame({ type: "rows", id: sent.findLast((one) => one.type === "get" && one.query === query)!.id, cursor }, partly(["NVDA", "AMD"], []));
+    return (await read).cut;
+  };
+  expect([await cut("statistics", "symbols=equity:A", "abc"), await cut("fundamentals", "symbols=equity:B", "abc")]).toEqual([2, 2]);
+  expect([await cut("statistics", "symbols=equity:C", null), await cut("statistics", "symbols=equity:D&limit=2", "abc")]).toEqual([undefined, undefined]);
+});
+
 test("rowsBodyOf keeps a chain's feed and how late it runs by underlying, and neither where the page states none", () => {
   const meta = { ...chains.metadata, feed: JSON.stringify({ "equity:SPY": "delayed" }), delay_s: JSON.stringify({ "equity:SPY": 900 }) };
   const of = (said: Record<string, string>) => rowsBodyOf(new Table(new Schema([new Field("contract", new Utf8())], new Map(Object.entries(said)))));

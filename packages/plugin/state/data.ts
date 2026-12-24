@@ -19,21 +19,24 @@ export function missingOf(table: Table): { symbol: string; status: number; error
   return json === undefined ? [] : JSON.parse(json);
 }
 
+/** `cut`: whether `table` is a page the kernel stopped at a length the ask did not name. */
+type Decode<T> = (table: Table, cut?: boolean) => T;
+
 /** `table` decoded; where it has no row, its first `missing` entry is the refusal, thrown as the JSON one is. */
-function decoded<T>(path: string, table: Table, decode: (table: Table) => T): T {
+function decoded<T>(path: string, table: Table, decode: Decode<T>, cut: boolean): T {
   const missing = missingOf(table);
   if (missing.length > 0 && table.numRows === 0) throw new Refused(path, missing[0]!.status, { missing });
-  return decode(table);
+  return decode(table, cut);
 }
 
 /** `path`'s read on `/ws/market`, keyed by its queries at key 1 (`["data", path]` for bars and chains, `["read", path]` for `useProduct`'s) so the store's `/ws/live` invalidation matches it, as it does `useNode`'s: the socket's `error` frame a `Refused` of its status and body; a `json` frame resolves its body whole. */
-function getOnSocket<T>(path: string, decode?: (table: Table) => T, signal?: AbortSignal): Promise<T> {
+function getOnSocket<T>(path: string, decode?: Decode<T>, signal?: AbortSignal): Promise<T> {
   const [route, query = ""] = path.split("?");
   return new Promise((resolve, reject) => {
-    const stop = socketGet(route!.slice("get/".length), query, (table, refusal, json) => {
+    const stop = socketGet(route!.slice("get/".length), query, (table, refusal, json, cursor) => {
       try {
         if (refusal) throw new Refused(path, refusal.status, refusal.body);
-        resolve(json ? (json.body as T) : decoded(path, table, decode ?? (rowsBodyOf as (table: Table) => T)));
+        resolve(json ? (json.body as T) : decoded(path, table, decode ?? (rowsBodyOf as Decode<T>), cursor != null && !new URLSearchParams(query).has("limit")));
       } catch (error) {
         reject(error);
       }
@@ -366,7 +369,7 @@ const factsOf = (table: Table): NonNullable<RowsBody["fields"]> =>
   );
 
 /** A row product's answer: `rowsFromArrow`'s rows and the metadata beside them. */
-export function rowsBodyOf(table: Table): RowsBody {
+export function rowsBodyOf(table: Table, cut = false): RowsBody {
   const rows = rowsFromArrow<ArrowRow>(table);
   const meta = table.schema.metadata;
   const providers = meta.get("providers");
@@ -376,23 +379,23 @@ export function rowsBodyOf(table: Table): RowsBody {
   const missing = rowless(table, rows);
   const fields = factsOf(table);
   const [feed, delay_s, follows] = [meta.get("feed"), meta.get("delay_s"), meta.get("follows")];
-  return { rows, provider: providerOf(meta), lapsed: meta.get("lapsed") ?? null, lost: Number(meta.get("lost") ?? 0), ...(computedBy === undefined ? {} : { computed_by: JSON.parse(computedBy) as { plugin: string; version: string } }), ...(model === undefined ? {} : { model }), ...(providers === undefined ? {} : { providers: JSON.parse(providers) as string[] }), ...(summary === undefined ? {} : { summary: JSON.parse(summary) }), ...(missing.length === 0 ? {} : { missing }), ...(Object.keys(fields).length === 0 ? {} : { fields }), ...(follows === undefined ? {} : { follows: JSON.parse(follows) as string[] }), ...(feed === undefined ? {} : { feed: JSON.parse(feed) as Record<string, string> }), ...(delay_s === undefined ? {} : { delay_s: JSON.parse(delay_s) as Record<string, number> }) };
+  return { rows, provider: providerOf(meta), lapsed: meta.get("lapsed") ?? null, lost: Number(meta.get("lost") ?? 0), ...(computedBy === undefined ? {} : { computed_by: JSON.parse(computedBy) as { plugin: string; version: string } }), ...(model === undefined ? {} : { model }), ...(providers === undefined ? {} : { providers: JSON.parse(providers) as string[] }), ...(summary === undefined ? {} : { summary: JSON.parse(summary) }), ...(missing.length === 0 ? {} : { missing }), ...(Object.keys(fields).length === 0 ? {} : { fields }), ...(follows === undefined ? {} : { follows: JSON.parse(follows) as string[] }), ...(feed === undefined ? {} : { feed: JSON.parse(feed) as Record<string, string> }), ...(delay_s === undefined ? {} : { delay_s: JSON.parse(delay_s) as Record<string, number> }), ...(cut && { cut: rows.length }) };
 }
 
-/** An answer's `{rows}` alone, or its whole `RowsBody` where a sum is among them, whose reader says how it was worked out. */
-function bareOf(table: Table): { rows: ArrowRow[] } {
-  const body = rowsBodyOf(table);
-  return summed(body) ? body : { rows: body.rows };
+/** An answer's `{rows}` alone, or its whole `RowsBody` where a sum is among them or it was cut, which its reader says. */
+function bareOf(table: Table, cut?: boolean): { rows: ArrowRow[] } {
+  const body = rowsBodyOf(table, cut);
+  return summed(body) || cut ? body : { rows: body.rows };
 }
 
 /** The products that answer Arrow through `useProduct`, each as its readers take it: `bareOf`, details its one row
  *  (null where the answer holds none) or, of several symbols or with a sum, its `RowsBody`, a row product its `RowsBody`. */
-const DECODERS: Partial<Record<Product, (table: Table) => unknown>> = {
+const DECODERS: Partial<Record<Product, Decode<unknown>>> = {
   search: bareOf,
   instrument: bareOf,
   fundamentals: bareOf,
-  details: (table) => {
-    const body = rowsBodyOf(table);
+  details: (table, cut) => {
+    const body = rowsBodyOf(table, cut);
     if (summed(body) || body.rows.length + (body.missing?.length ?? 0) > 1) return body;
     const [row] = body.rows;
     return row ? { ...row, fields: body.fields ?? {} } : null;

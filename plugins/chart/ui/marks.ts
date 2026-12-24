@@ -211,27 +211,6 @@ export const FOOTPRINT_REASON = "Needs a footprint plugin";
 export const footprintLayer = (plugins: (PluginRow & { enabled?: boolean })[] | undefined): string | null =>
   plugins?.filter((plugin) => plugin.enabled !== false).flatMap((plugin) => plugin.layers ?? []).find((layer) => layer.slot === "main" && layer.renderer === "taji.footprint")?.id ?? null;
 
-export const STYLES: readonly { id: Style; name: string }[] = [
-  { id: "bars", name: "Bars" },
-  { id: "candles", name: "Candles" },
-  { id: "hollow_candles", name: "Hollow candles" },
-  { id: "volume_candles", name: "Volume candles" },
-  { id: "line", name: "Line" },
-  { id: "line_markers", name: "Line with markers" },
-  { id: "step_line", name: "Step line" },
-  { id: "area", name: "Area" },
-  { id: "hlc_area", name: "HLC area" },
-  { id: "baseline", name: "Baseline" },
-  { id: "columns", name: "Columns" },
-  { id: "high_low", name: "High-low" },
-  { id: "heikin", name: "Heikin Ashi" },
-  { id: "renko", name: "Renko" },
-  { id: "line_break", name: "Line break" },
-  { id: "kagi", name: "Kagi" },
-  { id: "point_figure", name: "Point & figure" },
-  { id: "range", name: "Range" },
-];
-
 export const TICK_STYLES: readonly { id: TickStyle; name: string }[] = [
   { id: "volume_footprint", name: "Volume footprint" },
   { id: "tpo", name: "Time price opportunity" },

@@ -9,15 +9,16 @@ import type { Tone } from "./Levels";
 registerDom();
 const { act } = await import("react");
 const { QueryClientProvider } = await import("@tanstack/react-query");
-const { dayQuotesArrow, install, live, PaneShown, queryClient, sent } = await import("../../test");
+const { barsArrow, dayQuotesArrow, install, live, PaneShown, queryClient, sent } = await import("../../test");
 const { Card } = await import("./parts");
 const { Candles } = await import("./Candles");
 
 // happy-dom lays nothing out: the plot reads its size from this observer.
+let width = 400;
 globalThis.ResizeObserver = class {
   constructor(private seen: ResizeObserverCallback) {}
   observe() {
-    this.seen([{ contentRect: { width: 400, height: 240 } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+    this.seen([{ contentRect: { width, height: 240 } } as ResizeObserverEntry], this as unknown as ResizeObserver);
   }
   unobserve() {}
   disconnect() {}
@@ -31,6 +32,7 @@ const DAY = 86_400;
 const TODAY = Math.floor(NOW / DAY) * DAY;
 const real = globalThis.fetch;
 beforeEach(() => {
+  width = 400;
   install();
   setSystemTime(NOW * 1000);
   setProviders([{ id: "yahoo", name: "Yahoo Finance" }]);
@@ -94,10 +96,10 @@ test("each bar is a wick and a body in its side's colour, one that closed where 
   expect(axis(host, 1)).toEqual(["Sep 19", "Sep 20", "Sep 21"]);
 });
 
-test("the arrow keys walk bar to bar from one tab stop", async () => {
+test("the arrow keys walk bar to bar from one tab stop, the newest bar", async () => {
   bars([["10", "14", "6", "12"], ["12", "13", "7", "8"], ["8", "10", "8", "9"]]);
   const host = await draw(<Candles of={{ product: "bars", words: NVDA }} />);
-  expect(host.querySelectorAll('[tabindex="0"]')).toHaveLength(1);
+  expect(tiles(host).map((tile) => tile.tabIndex)).toEqual([-1, -1, 0]);
   await act(async () => tiles(host)[0]!.focus());
   await press(document.activeElement!, "ArrowRight");
   await press(document.activeElement!, "ArrowRight");
@@ -221,3 +223,55 @@ test("another symbol's words keep no bar of the last one's, and the same symbol'
   expect(tiles(host)).toEqual([]);
   expect(host.querySelector("[role=status]")!.textContent).toBe("Reading the chart…");
 });
+
+test("a read the kernel cut at its page says once that bars are missing, never that its own are the last", async () => {
+  const words = { symbols: "equity:NVDA", timeframe: "5m", from: "2026-01-02" };
+  const of = { product: "bars", words };
+  const host = await draw(<><Candles of={of} /><Card title="Bars"><Candles of={of} /></Card></>);
+  const ask = () => sent.find((one) => one.type === "get" && one.product === "bars");
+  await until(() => ask() !== undefined);
+  const t = Array.from({ length: 5_000 }, (_, i) => Date.UTC(2026, 0, 2, 14, 30) / 1000 + i * 300);
+  const all = (n: number) => t.map(() => n);
+  await act(async () => live().frame({ type: "rows", id: ask()!.id, cursor: "abc" }, barsArrow({ parts: [{ symbol: "NVDA", provider: "yahoo", rows: { timeframe: "5m", t, o: all(10), h: all(12), l: all(9), c: all(11), v: all(1) } }] }, new URLSearchParams(words))));
+  await answered(queryClient);
+  const line = "Yahoo Finance · Jan 19 · Only the first 5,000 bars: ask for fewer";
+  expect([...host.querySelectorAll('[data-eid="view.by"]')].map((one) => one.textContent)).toEqual([line, line]);
+  expect(host.textContent).not.toContain("The last");
+});
+
+for (const [n, px] of [[252, 160], [100, 290]] as const)
+  test(`no pixel column is painted by two candles: ${n} bars on ${px} px`, async () => {
+    width = px;
+    bars(Array.from({ length: n }, (_, i): Ohlc => (i % 2 ? ["10", "14", "6", "12"] : ["12", "14", "6", "10"])));
+    const host = await draw(<Candles of={{ product: "bars", words: NVDA }} />);
+    // Each body is `M left top L right top …`.
+    const columns = paths(host).filter(([fill]) => fill !== "none").flatMap(([, , d]) => [...d!.matchAll(/M([\d.]+) [\d.]+L([\d.]+) /g)]).flatMap(([, from, to]) => Array.from({ length: Number(to) - Number(from) }, (_, i) => Number(from) + i));
+    expect(columns.length).toBeGreaterThan(90);
+    expect(columns.length).toBe(new Set(columns).size);
+    expect(tiles(host)).toHaveLength(n);
+  });
+
+test("bars that share a pixel column are one candle: the first's open, the last's close, the highest high and the lowest low", async () => {
+  width = 1;
+  bars([["10", "11", "9", "9"], ["9", "14", "8", "13"], ["13", "13", "6", "12"]]);
+  const host = await draw(<Candles of={{ product: "bars", words: NVDA }} />);
+  const at = (price: number) => ((14.32 - price) / 8.64) * 240;
+  expect(paths(host)).toEqual([
+    [UP, null, `M0 ${Math.round(at(12))}L1 ${Math.round(at(12))}L1 ${Math.round(at(10))}L0 ${Math.round(at(10))}Z`],
+    ["none", UP, `M0.5 ${at(14)}L0.5 ${at(6)}`],
+  ]);
+});
+
+for (const [words, said] of [
+  [{ timeframe: "5m" }, "NVDA, 5m, Sep 21"],
+  [{ timeframe: "W" }, "NVDA, 1W, Sep 21"],
+  [{ timeframe: "1d" }, "NVDA, Sep 21"],
+  [{ timeframe: "D", style: "heikin" }, "NVDA, 1D Heikin Ashi, Sep 21 · Worked-out prices"],
+  [{ timeframe: "1h", style: "point_figure", box: "1" }, "NVDA, 1h Point & figure, Sep 21 · Worked-out prices"],
+] as const)
+  test(`the caption says which bars they are, as the chart does: ${Object.values(words).join(" ")}`, async () => {
+    const asked = { symbols: "equity:NVDA", ...words };
+    bars([["10", "14", "6", "12"]], asked);
+    const host = await draw(<Candles of={{ product: "bars", words: asked }} />);
+    expect(notes(host)[0]).toBe(said);
+  });

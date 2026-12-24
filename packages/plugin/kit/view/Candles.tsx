@@ -1,5 +1,7 @@
 // One symbol's bars as candles, with named prices as lines across them.
 import { useMemo } from "react";
+import { intervalWord } from "@taji/kit/chart/interval";
+import { STYLES } from "@taji/kit/chart/styles";
 import { itemsIn } from "@taji/kit/state/item";
 import { OffChip } from "@taji/kit/ui/DelayedChip";
 import Tipped from "@taji/kit/ui/Tipped";
@@ -20,14 +22,17 @@ type Bar = { open: number; high: number; low: number; close: number };
 /** What a bar's tip says of it. */
 type Said = { Date: string; Open: string; High: string; Low: string; Close: string };
 
-/** `bars` in a plot `w` by `h`, a wick and a body each, up and down apart, and over each a clear box the pointer and the arrow keys find it by. */
+/** `bars` in a plot `w` by `h`, a wick and a body each, those of one pixel column one candle, up and down apart, and over each bar a clear box the pointer
+ *  and the arrow keys find it by. */
 function shapesOf(bars: Bar[], [lo, hi]: [number, number], { w, h }: { w: number; h: number }, tokens: { up: number; down: number }) {
   const slot = w / bars.length;
   const down = (price: number) => ((hi - price) / (hi - lo)) * h;
   // An odd width about a pixel's middle is sharp at both edges, as the wick is.
-  const half = Math.max(1, Math.min(15, 2 * Math.floor(slot * 0.35) + 1)) / 2;
-  const drawn = bars.map((bar, i) => {
-    const x = Math.floor((i + 0.5) * slot) + 0.5;
+  const half = Math.min(15, 2 * Math.floor(slot / 3) + 1) / 2;
+  const columns = Map.groupBy(bars.keys(), (i) => Math.floor((i + 0.5) * slot) + 0.5);
+  const drawn = [...columns].map(([x, at]) => {
+    const all = at.map((i) => bars[i]!);
+    const bar = { open: all[0]!.open, close: all.at(-1)!.close, high: Math.max(...all.map((one) => one.high)), low: Math.min(...all.map((one) => one.low)) };
     const top = Math.round(down(Math.max(bar.open, bar.close)));
     // A bar that closed where it opened is a line.
     return { up: bar.close >= bar.open, x, top, foot: Math.max(top + 1, Math.round(down(Math.min(bar.open, bar.close)))), high: down(bar.high), low: down(bar.low) };
@@ -81,6 +86,12 @@ function Key({ levels, item }: { levels: (Named & { figure: ReturnType<typeof us
   );
 }
 
+/** Which bars they are, as the chart words it: their timeframe and style, days in the ordinary one unsaid. */
+function kindOf({ timeframe = "", style }: Record<string, string> = {}) {
+  if (!style && /^1?d$/i.test(timeframe)) return "";
+  return [intervalWord(timeframe), STYLES.find((one) => one.id === style)?.name].filter(Boolean).join(" ");
+}
+
 /** The bars `of` asks for, the newest `MOST_BARS` of them, each level always in the prices they are drawn over. */
 export function Candles({ of, levels = [] }: { of: Source; levels?: Named[] }) {
   const zone = useDisplayTz();
@@ -106,7 +117,14 @@ export function Candles({ of, levels = [] }: { of: Source; levels?: Named[] }) {
   }, [data, zone, item]);
   if (several) return <Waiting label="The chart" of={of} error={null} pending={false} empty={`Candles draw one symbol, not ${asked.map(textOf).join(", ")}`} />;
   if (!pending && drawn.bars.length === 0) return <Waiting label="The chart" of={of} error={error} pending={false} />;
-  const caption = [[textOf(item), drawn.over].filter(Boolean).join(", "), drawn.of > drawn.bars.length && `The last ${drawn.bars.length} of ${drawn.of} bars`].filter(Boolean).join(" · ");
+  const caption = [
+    [textOf(item), kindOf(of.words), drawn.over].filter(Boolean).join(", "),
+    // No trade was at one: a style's prices are off the bars'.
+    of.words?.style && "Worked-out prices",
+    drawn.of > drawn.bars.length && data?.cut === undefined && `The last ${drawn.bars.length} of ${drawn.of} bars`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <Joined>
       <Figures of={levels.map((level) => level.value)}>
@@ -114,7 +132,7 @@ export function Candles({ of, levels = [] }: { of: Source; levels?: Named[] }) {
           if (!data) return <Waiting label="The chart" of={of} error={null} pending charts={1} plot={PLOT} lines={levels.length ? 3 : 2} />;
           const named = levels.map((level, i) => ({ ...level, figure: figures[i]! }));
           return (
-            <Drawn held={held} whose={whoseOf(data)}>
+            <Drawn held={held} whose={whoseOf(data, undefined, "bars")}>
               <p style={NOTE}>{caption}</p>
               {named.length > 0 && <Key levels={named} item={item} />}
               <Plot
@@ -143,7 +161,7 @@ function Plot({ label, bars, text, acrossText, across, levels }: { label: string
         {levels.map(({ tone, price, held }, i) => (
           <i key={i} aria-hidden data-eid="view.candles.line" className={held ? "vw-rule lvl-line vw-held" : "vw-rule lvl-line"} data-tone={tone} style={{ top: `${((hi - price) / (hi - lo)) * 100}%` }} />
         ))}
-        <Chart<Said> label={label} rows={rows} shapes={(size, tokens) => shapesOf(bars, y, size, tokens)} />
+        <Chart<Said> label={label} startsLast rows={rows} shapes={(size, tokens) => shapesOf(bars, y, size, tokens)} />
       </>
     </Axes>
   );

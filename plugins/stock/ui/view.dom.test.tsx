@@ -576,6 +576,27 @@ test("a smile beside a surface is read again as soon as one alone, though both d
   });
 });
 
+test("a read of symbols nobody streams a quote of is asked again each minute, once for the parts that share it, and never while hidden", async () => {
+  const [pair, mixed] = [{ symbols: "forex:EUR/USD", timeframe: "5m" }, { symbols: "forex:EUR/USD,equity:SPY", timeframe: "5m" }];
+  for (const words of [pair, mixed]) serve("bars", words, [{ symbol: "forex:EUR/USD", start_dt: NOW - 300, open: "1.08", high: "1.09", low: "1.07", close: "1.085" }]);
+  const table = (words: Record<string, string>): ViewNode => ({ type: "table", source: { product: "bars", words }, columns: [{ column: "close" }] });
+  const view = root({ type: "stack", children: [{ type: "candles", source: { product: "bars", words: pair } }, table(pair), table(mixed)] });
+  const asked = () => sent.filter((one) => one.type === "get" && one.product === "bars").map((one) => new URLSearchParams(one.query).get("symbols"));
+  await clocked(async (later) => {
+    await mount(view, { shown: false, unread: true });
+    await later(120_000);
+    expect(asked()).toEqual([]);
+    await mount(view, { unread: true });
+    await later(59_999);
+    expect(asked()).toEqual([]);
+    await later(1);
+    expect(asked()).toEqual([pair.symbols]);
+    await refuse("the vendor is out");
+    await later(60_000);
+    expect(asked()).toEqual([pair.symbols, pair.symbols]);
+  });
+});
+
 test("a hidden view follows no price", async () => {
   await mount(root({ type: "smile", source: { product: "options/surface", words: SPY } }), { shown: false });
   expect(sent.filter((one) => one.type === "stream")).toEqual([]);
@@ -646,6 +667,18 @@ test("a reread keeps the old drawing, dimmed, until the new words are answered; 
   await answered(queryClient);
   expect([host.querySelector(".vw-stat"), curves(host)]).toEqual([null, []]);
   expect(host.textContent).toContain("Discount is under growth");
+});
+
+test("a symbol in any other word keeps nothing of the last one's either", async () => {
+  const beta = (against: string) => ({ symbols: "equity:SPY", against });
+  serve("mine.beta", beta("equity:NVDA"), [{ symbol: "equity:SPY", beta: "1.75" }]);
+  const view: ViewProps = { params: { sym: { type: "symbol", default: "equity:NVDA" } }, root: { type: "stack", children: [{ type: "symbol_input", param: "sym" }, { type: "stat", label: "Beta", value: { product: "mine.beta", words: beta("$sym"), column: "beta" } }] } };
+  const host = await mount(view);
+  expect(stat(host, "Beta")).toBe("1.75");
+  picks.push("equity:AMD");
+  await press(picker(host));
+  await until(() => picker(host).textContent === "AMD");
+  expect(stat(host, "Beta")).toBe("…");
 });
 
 test("words that change the symbol keep nothing of the last one's", async () => {
@@ -780,6 +813,14 @@ test("a card draws one line for all its parts, a provider once, and keeps what i
   expect(card.querySelector(".vw-card-in")!.lastElementChild!.getAttribute("data-eid")).toBe("view.by");
   expect(card.querySelector(".vw-stat-by")).toBeNull();
   expect(whose(await mount(root({ type: "stack", children: parts })))).toEqual(["FRED · Sep 16", "Yahoo Finance · 12:45 PM · 15 min late", "Yahoo Finance · Sep 13 Not served: AMD"]);
+});
+
+test("a read cut at its page says so once: at a card's foot for all its parts, under a part on its own", async () => {
+  serve("news", SPY, [{ headline: "Up", ts_utc: NOW - 60 }], { cut: 5_000 });
+  const table: ViewNode = { type: "table", source: { product: "news", words: SPY }, columns: [{ column: "headline" }] };
+  const host = await mount(root({ type: "stack", children: [{ type: "card", children: [table, { type: "stat", label: "Newest", value: { ...table.source, column: "headline" } }] }, table] }));
+  const line = "Yahoo Finance · 12:59 PM · Only the first 5,000 rows: ask for fewer";
+  expect(whose(host)).toEqual([line, line]);
 });
 
 test("a card's line stands while its parts are read, and a row's card with nothing to say has none", async () => {
