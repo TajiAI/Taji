@@ -4669,11 +4669,12 @@ impl Build {
 mod tests {
     use serde_json::json;
 
-    /// The schema's stock renderers are the parser's, so a renderer added
-    /// to one shape is added to the schema's enum, an additive change.
+    /// The schema's closed lists are the parser's, so an editor and the kernel
+    /// agree: a renderer added to one shape is added to its enum, and the names
+    /// it keeps from a product's words and columns are those the parser refuses.
     #[test]
-    fn the_schemas_stock_renderers_are_the_parsers() {
-        let schema: serde_json::Value = serde_json::from_slice(
+    fn the_schemas_renderers_and_reserved_names_are_the_parsers() {
+        let schema: Value = serde_json::from_slice(
             &std::fs::read(concat!(env!("TAJI_CHECKOUT"), "/schema/taji.json")).unwrap(),
         )
         .unwrap();
@@ -4688,28 +4689,20 @@ mod tests {
                 parsed.push(r);
             }
         }
-        assert_eq!(*stock, serde_json::json!(parsed));
-    }
-
-    /// The names the schema keeps from a product's words and columns are the
-    /// ones the parser refuses, so an editor and the kernel agree.
-    #[test]
-    fn the_schemas_reserved_words_and_columns_are_the_kernels() {
-        let schema: Value = serde_json::from_slice(
-            &std::fs::read(concat!(env!("TAJI_CHECKOUT"), "/schema/taji.json")).unwrap(),
-        )
-        .unwrap();
+        assert_eq!(*stock, json!(parsed), "stock renderers");
         let reserved = |at: &str| {
             let names = schema.pointer(at).unwrap_or(&Value::Null).clone();
             serde_json::from_value::<Vec<String>>(names).unwrap_or_else(|e| panic!("{at}: {e}"))
         };
         assert_eq!(
             reserved("/$defs/Product/properties/words/items/properties/name/not/enum"),
-            READ_WORDS
+            READ_WORDS,
+            "a product's words"
         );
         assert_eq!(
             reserved("/$defs/Column/properties/name/not/enum"),
-            [&KERNELS[..], &["forming"]].concat()
+            [&KERNELS[..], &["forming"]].concat(),
+            "a product's columns"
         );
     }
 
@@ -4786,7 +4779,7 @@ description = "the waves, on the root"
     }
 
     #[test]
-    fn an_unknown_table_or_key_is_named() {
+    fn an_unknown_table_or_key_is_named_unless_the_range_asks_for_a_later_kernel() {
         let err = Manifest::try_parse(&MANIFEST.replace("[[kernel.nodes]]", "[[kernel.node]]"))
             .unwrap_err();
         assert!(err.contains("unknown field `node`"), "{err}");
@@ -4799,15 +4792,30 @@ description = "the waves, on the root"
             err.ends_with(&format!("; this kernel speaks {API}")),
             "{err}"
         );
+
+        let asks =
+            |range: &str| format!("taji = \"{range}\"\n{MANIFEST}\n[future]\nkind = \"new\"\n");
+        refused(
+            &asks(">=9.0"),
+            &format!("asks for taji `>=9.0`; this kernel speaks {API}"),
+        );
+        let err = Manifest::try_parse(&asks(">=9.0")).unwrap_err();
+        assert!(!err.contains("unknown field"), "{err}");
+        refused(&asks(">=0.4, <0.5"), "unknown field `future`");
+        refused(&format!("{MANIFEST}\n[future]\n"), "unknown field `future`");
     }
 
+    /// A failure prints `why` and `text`, which name the row of a table.
+    #[track_caller]
     fn refused(text: &str, why: &str) {
-        let err = Manifest::try_parse(text).map(|_| ()).unwrap_err();
-        assert!(err.contains(why), "{err}");
+        let Err(err) = Manifest::try_parse(text) else {
+            panic!("parsed, not refused for {why:?}:\n{text}");
+        };
+        assert!(err.contains(why), "{err}\nis not {why:?}:\n{text}");
     }
 
     #[test]
-    fn an_id_is_a_word() {
+    fn a_manifests_id_version_claims_and_names_are_held_to_their_patterns() {
         let named = |id: &str| MANIFEST.replace("id = \"hi\"", &format!("id = \"{id}\""));
         for id in ["h-i", "hi_2"] {
             assert_eq!(Manifest::parse(&named(id)).id, id);
@@ -4815,10 +4823,7 @@ description = "the waves, on the root"
         for id in ["", "Hi", "h/i", "{hi}", "h.i"] {
             refused(&named(id), &format!("`id` `{id}` is not ^[a-z0-9_-]+$"));
         }
-    }
 
-    #[test]
-    fn a_version_is_semver() {
         let versioned =
             |v: &str| MANIFEST.replace("version = \"0.1.0\"", &format!("version = \"{v}\""));
         for v in ["2.0.0", "0.1.0-beta.1"] {
@@ -4832,10 +4837,7 @@ description = "the waves, on the root"
                 ),
             );
         }
-    }
 
-    #[test]
-    fn a_claim_is_words_joined_by_a_slash() {
         let claimed =
             |claim: &str| MANIFEST.replace("skill =", &format!("claims = [\"{claim}\"]\nskill ="));
         for claim in ["link/hi_2", "hi", "link/h-i"] {
@@ -4850,20 +4852,14 @@ description = "the waves, on the root"
                 &format!("claim `{claim}` is not ^[a-z0-9_-]+(/[a-z0-9_-]+)*$"),
             );
         }
-    }
 
-    #[test]
-    fn a_verbs_name_is_a_word() {
         for name in ["", "hi-wave", "hi/wave", "Hi"] {
             refused(
                 &MANIFEST.replace("name = \"hi_wave\"", &format!("name = \"{name}\"")),
                 &format!("[[kernel.verbs]] `name` `{name}` is not ^[a-z0-9_]+$"),
             );
         }
-    }
 
-    #[test]
-    fn a_fields_key_is_a_named_word() {
         let keyed = |key: &str| MANIFEST.replace("key = \"hi_waves\"", &format!("key = \"{key}\""));
         assert_eq!(
             Manifest::parse(&keyed("hi-waves")).fields[0].key,
@@ -4970,9 +4966,24 @@ description = "the waves, on the root"
     }
 
     #[test]
-    fn desk_records_and_notices_are_false_unless_declared() {
-        let m = Manifest::parse(MANIFEST);
-        assert_eq!((m.desk_records, m.notices), (false, false));
+    fn a_manifests_flags_are_false_unless_declared() {
+        let bare = Manifest::parse(MANIFEST);
+        assert!(!bare.verbs[0].held);
+        assert!(
+            serde_json::to_value(&bare.verbs[0])
+                .unwrap()
+                .get("held")
+                .is_none(),
+            "an unheld verb says nothing"
+        );
+        assert_eq!((bare.desk_records, bare.notices), (false, false));
+        let m = Manifest::try_parse(&MANIFEST.replace(
+            "schema = { type = \"object\", properties = {} }",
+            "schema = { type = \"object\", properties = {} }\nheld = true",
+        ))
+        .unwrap();
+        assert!(m.verbs[0].held);
+        assert_eq!(serde_json::to_value(&m.verbs[0]).unwrap()["held"], true);
         let m = Manifest::parse(&format!("desk_records = true\nnotices = true\n{MANIFEST}"));
         assert_eq!((m.desk_records, m.notices), (true, true));
     }
@@ -5006,7 +5017,31 @@ fields = [{ name = "key", label = "API key", kind = "secret" }, { name = "callba
             form.fields[1].default.as_deref(),
             Some("https://127.0.0.1:8182")
         );
+        assert_eq!(form.after, None);
         assert!(Manifest::parse(MANIFEST).link.is_empty());
+
+        let with = |key: &str| {
+            Manifest::parse(&format!(
+                "{MANIFEST}{}",
+                FORM.replace(
+                    "act = \"Link paper\"",
+                    &format!("act = \"Link paper\"\n{key}")
+                )
+            ))
+        };
+        let m = with("after = \"Message your app in Slack.\"");
+        assert_eq!(
+            m.link[0].after.as_deref(),
+            Some("Message your app in Slack.")
+        );
+        let m = with(
+            "after_open = { to = \"https://hi.example/admin\", label = \"Turn off key expiry\" }",
+        );
+        let open = m.link[0].after_open.as_ref().expect("after_open");
+        assert_eq!(
+            (open.to.as_str(), open.label.as_str()),
+            ("https://hi.example/admin", "Turn off key expiry")
+        );
     }
 
     #[test]
@@ -5334,77 +5369,61 @@ steps = [{ id = "a", title = "T", say = "S." }, { id = "b", title = "T", say = "
     }
 
     #[test]
-    fn a_marks_bytes_are_registered_when_and_only_when_declared() {
-        let with = format!("{}{MANIFEST}", "mark = { file = \"ui/mark.svg\" }\n");
-        let m = Manifest::parse(&with);
-        let mut b = built();
-        assert_eq!(
-            b.agrees(&m).unwrap_err(),
-            "plugin `hi` declares `mark` in its taji-plugin.toml, but registers no bytes for it with Build::mark"
+    fn a_link_form_is_refused_off_its_rules() {
+        let with = |from: &str, to: &str| format!("{MANIFEST}{}", FORM.replace(from, to));
+        refused(
+            &with(
+                "kind = \"secret\" }",
+                "kind = \"secret\", default = \"hunter2\" }",
+            ),
+            "[[link]] `hi-paper`: secret field `key` has a default",
         );
-        b.mark(&b"<svg/>"[..]);
-        b.agrees(&m).unwrap();
-        assert_eq!(
-            b.agrees(&Manifest::parse(MANIFEST)).unwrap_err(),
-            "plugin `hi` registers bytes with Build::mark, but its taji-plugin.toml declares no `mark`"
-        );
-    }
-
-    #[test]
-    fn a_link_form_is_its_plugins_own() {
         for form in ["hi", "hi-live", "hi-paper_2"] {
-            let _ = Manifest::parse(&format!(
-                "{MANIFEST}{}",
-                FORM.replace("\"hi-paper\"", &format!("\"{form}\""))
-            ));
+            let _ = Manifest::parse(&with("\"hi-paper\"", &format!("\"{form}\"")));
         }
         for form in ["ho", "hi-", "hix", "hi-Paper", "hi-pa-per", "ho-hi"] {
             refused(
-                &format!(
-                    "{MANIFEST}{}",
-                    FORM.replace("\"hi-paper\"", &format!("\"{form}\""))
-                ),
+                &with("\"hi-paper\"", &format!("\"{form}\"")),
                 &format!("[[link]] `form` `{form}` is not `hi` or `hi-<word>`"),
             );
         }
-    }
-
-    #[test]
-    fn a_link_forms_words_are_held_to_their_caps() {
-        let long = |n: usize| "x".repeat(n);
-        for (key, cap) in [("title", 80), ("lede", 500), ("next", 400), ("risk", 400)] {
-            let line = FORM
-                .lines()
-                .find(|l| l.starts_with(&format!("{key} =")))
-                .unwrap();
-            let at = |n: usize| {
-                format!(
-                    "{MANIFEST}{}",
-                    FORM.replace(line, &format!("{key} = \"{}\"", long(n)))
-                )
-            };
-            let _ = Manifest::parse(&at(cap));
+        for name in ["", "api-key", "Key", "a b", "venue/x"] {
             refused(
-                &at(cap + 1),
-                &format!("[[link]] `hi-paper`: `{key}` is over {cap} characters"),
+                &with("name = \"key\"", &format!("name = \"{name}\"")),
+                &format!("[[link]] `hi-paper`: field `name` `{name}` is not ^[a-z0-9_]+$"),
             );
         }
-        let labelled = |n: usize| {
-            format!(
-                "{MANIFEST}{}",
-                FORM.replace("label = \"API key\"", &format!("label = \"{}\"", long(n)))
+        for url in [
+            "http://hi.example/docs",
+            "javascript:alert(1)",
+            "hi.example",
+        ] {
+            refused(
+                &with("https://hi.example/docs", url),
+                &format!("[[link]] `hi-paper`: source `{url}` is not https://"),
+            );
+        }
+        let opens = |to: &str, label: &str| {
+            with(
+                "act = \"Link paper\"",
+                &format!(
+                    "act = \"Link paper\"\nafter_open = {{ to = \"{to}\", label = \"{label}\" }}"
+                ),
             )
         };
-        let _ = Manifest::parse(&labelled(40));
         refused(
-            &labelled(41),
-            "[[link]] `hi-paper`: `label` is over 40 characters",
+            &opens("http://hi.example/admin", "Open"),
+            "[[link]] `hi-paper`: after_open `http://hi.example/admin` is not https://",
+        );
+        refused(
+            &opens("https://hi.example/admin", &"x".repeat(41)),
+            "[[link]] `hi-paper`: `after_open label` is over 40 characters",
         );
     }
 
-    /// Every other free text a form shows, each at its cap and one over.
+    /// Every free text a form shows, each at its cap and one over.
     #[test]
-    fn a_link_forms_other_words_are_held_to_their_caps() {
+    fn a_link_forms_words_are_held_to_their_caps() {
         let long = |n: usize| "x".repeat(n);
         let spelled = FORM
             .replace(
@@ -5415,26 +5434,39 @@ steps = [{ id = "a", title = "T", say = "S." }, { id = "b", title = "T", say = "
                 "label = \"API key\"",
                 "label = \"API key\", help = \"From the site.\"",
             );
-        for (key, was, cap) in [
-            ("group", "group = \"Brokerages\"", 40),
-            ("act", "act = \"Link paper\"", 40),
-            ("waiting", "waiting = \"Linking\"", 40),
-            ("relink", "relink = \"Signs out.\"", 200),
-            ("why", "why = \"Why.\"", 300),
-            ("reads", "reads = \"Reads.\"", 300),
-            ("never", "never = \"Never.\"", 300),
-            ("need", "need = \"Need.\"", 300),
-            ("help", "help = \"From the site.\"", 200),
-            ("default", "default = \"https://127.0.0.1:8182\"", 200),
-            ("source", "[\"Docs\", ", 40),
+        let spelled = spelled.as_str();
+        for (key, form, was, cap) in [
+            ("title", FORM, "title = \"Hi\"", 80),
+            ("lede", FORM, "lede = \"Paste the pair.\"", 500),
+            ("next", FORM, "next = \"Paste the pair\"", 400),
+            ("risk", FORM, "risk = \"No real money.\"", 400),
+            ("label", FORM, "label = \"API key\"", 40),
+            ("after", FORM, "act = \"Link paper\"", 200),
+            ("group", spelled, "group = \"Brokerages\"", 40),
+            ("act", spelled, "act = \"Link paper\"", 40),
+            ("waiting", spelled, "waiting = \"Linking\"", 40),
+            ("relink", spelled, "relink = \"Signs out.\"", 200),
+            ("why", spelled, "why = \"Why.\"", 300),
+            ("reads", spelled, "reads = \"Reads.\"", 300),
+            ("never", spelled, "never = \"Never.\"", 300),
+            ("need", spelled, "need = \"Need.\"", 300),
+            ("help", spelled, "help = \"From the site.\"", 200),
+            (
+                "default",
+                spelled,
+                "default = \"https://127.0.0.1:8182\"",
+                200,
+            ),
+            ("source", spelled, "[\"Docs\", ", 40),
         ] {
             let at = |n: usize| {
                 let to = match key {
+                    "after" => format!("{was}\nafter = \"{}\"", long(n)),
                     "source" => format!("[\"{}\", ", long(n)),
                     "default" => format!("default = \"https://{}\"", long(n - 8)),
                     _ => format!("{key} = \"{}\"", long(n)),
                 };
-                format!("{MANIFEST}{}", spelled.replace(was, &to))
+                format!("{MANIFEST}{}", form.replace(was, &to))
             };
             let _ = Manifest::parse(&at(cap));
             refused(
@@ -5442,33 +5474,6 @@ steps = [{ id = "a", title = "T", say = "S." }, { id = "b", title = "T", say = "
                 &format!("[[link]] `hi-paper`: `{key}` is over {cap} characters"),
             );
         }
-    }
-
-    #[test]
-    fn a_forms_after_parses_and_is_held_to_its_cap() {
-        let bare = Manifest::parse(&format!("{MANIFEST}{FORM}"));
-        assert_eq!(bare.link[0].after, None);
-
-        let with_after = |value: &str| {
-            format!(
-                "{MANIFEST}{}",
-                FORM.replace(
-                    "act = \"Link paper\"",
-                    &format!("act = \"Link paper\"\nafter = \"{value}\""),
-                )
-            )
-        };
-        let m = Manifest::parse(&with_after("Message your app in Slack."));
-        assert_eq!(
-            m.link[0].after.as_deref(),
-            Some("Message your app in Slack.")
-        );
-
-        let _ = Manifest::parse(&with_after(&"x".repeat(200)));
-        refused(
-            &with_after(&"x".repeat(201)),
-            "[[link]] `hi-paper`: `after` is over 200 characters",
-        );
     }
 
     #[test]
@@ -5498,72 +5503,6 @@ steps = [{ id = "a", title = "T", say = "S." }, { id = "b", title = "T", say = "
         };
         let _ = Manifest::parse(&forms(8));
         refused(&forms(9), "9 [[link]] forms; at most 8");
-    }
-
-    #[test]
-    fn a_link_fields_name_is_a_word_and_a_secret_has_no_default() {
-        for name in ["", "api-key", "Key", "a b", "venue/x"] {
-            refused(
-                &format!(
-                    "{MANIFEST}{}",
-                    FORM.replace("name = \"key\"", &format!("name = \"{name}\""))
-                ),
-                &format!("[[link]] `hi-paper`: field `name` `{name}` is not ^[a-z0-9_]+$"),
-            );
-        }
-        refused(
-            &format!(
-                "{MANIFEST}{}",
-                FORM.replace(
-                    "kind = \"secret\" }",
-                    "kind = \"secret\", default = \"hunter2\" }"
-                )
-            ),
-            "[[link]] `hi-paper`: secret field `key` has a default",
-        );
-    }
-
-    #[test]
-    fn a_forms_after_open_is_https_and_its_label_held_to_40() {
-        let with = |to: &str, label: &str| {
-            format!(
-                "{MANIFEST}{}",
-                FORM.replace(
-                    "act = \"Link paper\"",
-                    &format!(
-                        "act = \"Link paper\"\nafter_open = {{ to = \"{to}\", label = \"{label}\" }}"
-                    ),
-                )
-            )
-        };
-        let m = Manifest::parse(&with("https://hi.example/admin", "Turn off key expiry"));
-        let open = m.link[0].after_open.as_ref().expect("after_open");
-        assert_eq!(
-            (open.to.as_str(), open.label.as_str()),
-            ("https://hi.example/admin", "Turn off key expiry")
-        );
-        refused(
-            &with("http://hi.example/admin", "Open"),
-            "[[link]] `hi-paper`: after_open `http://hi.example/admin` is not https://",
-        );
-        refused(
-            &with("https://hi.example/admin", &"x".repeat(41)),
-            "[[link]] `hi-paper`: `after_open label` is over 40 characters",
-        );
-    }
-
-    #[test]
-    fn a_link_forms_source_is_https() {
-        for url in [
-            "http://hi.example/docs",
-            "javascript:alert(1)",
-            "hi.example",
-        ] {
-            refused(
-                &format!("{MANIFEST}{}", FORM.replace("https://hi.example/docs", url)),
-                &format!("[[link]] `hi-paper`: source `{url}` is not https://"),
-            );
-        }
     }
 
     #[test]
@@ -5661,7 +5600,7 @@ steps = [{ id = "a", title = "T", say = "S." }, { id = "b", title = "T", say = "
     }
 
     #[test]
-    fn process_python_takes_a_lock_or_none() {
+    fn process_runs_on_python_or_bun_and_never_both() {
         let with = |table: &str| Manifest::try_parse(&format!("{MANIFEST}\n[process]\n{table}\n"));
         let python = |table: &str| with(table).unwrap().process.unwrap().python;
         assert_eq!(python("run = [\"main.py\"]"), None);
@@ -5679,13 +5618,6 @@ steps = [{ id = "a", title = "T", say = "S." }, { id = "b", title = "T", say = "
                 packages: vec![]
             })
         );
-        let err = with("run = [\"main.py\"]\npython = { version = \"3.15\" }").unwrap_err();
-        assert!(err.contains("unknown field `version`"), "{err}");
-    }
-
-    #[test]
-    fn process_bun_runs_a_ts_script_and_never_beside_python() {
-        let with = |table: &str| Manifest::try_parse(&format!("{MANIFEST}\n[process]\n{table}\n"));
         let p = with("run = [\"main.ts\"]\n[process.bun]")
             .unwrap()
             .process
@@ -5696,6 +5628,10 @@ steps = [{ id = "a", title = "T", say = "S." }, { id = "b", title = "T", say = "
             None
         );
         for (table, why) in [
+            (
+                "run = [\"main.py\"]\npython = { version = \"3.15\" }",
+                "unknown field `version`",
+            ),
             (
                 "run = [\"main.py\"]\n[process.bun]",
                 "[process.bun] runs a `.ts` script; `run[0]` is `main.py`: name the script, as `run = [\"main.ts\"]`",
@@ -5772,28 +5708,35 @@ steps = [{ id = "a", title = "T", say = "S." }, { id = "b", title = "T", say = "
     }
 
     #[test]
-    fn a_process_manifests_sidecars_are_not_held_to_build_sidecar() {
-        let m = Manifest::parse(&and(&format!(
-            "{PROCESS}\n[[sidecars]]\nname = \"chat\"\nrun = [\"bin/chat\"]"
-        )));
-        built().agrees(&m).unwrap();
-    }
-
-    #[test]
-    fn a_sidecar_name_twice_is_refused() {
+    fn a_sidecar_row_is_refused_off_its_rules() {
         let row = "[[sidecars]]\nname = \"chat\"\nrun = [\"a\"]\n";
-        refused(
-            &and(&format!("{row}{row}")),
-            "[[sidecars]] `chat`: named twice",
-        );
-    }
-
-    #[test]
-    fn a_sidecar_named_main_is_refused() {
-        refused(
-            &and("[[sidecars]]\nname = \"main\"\nrun = [\"a\"]"),
-            "[[sidecars]] `main`: the plugin's own process is `main`; name its helper otherwise",
-        );
+        for (tail, why) in [
+            (format!("{row}{row}"), "[[sidecars]] `chat`: named twice"),
+            (
+                "[[sidecars]]\nname = \"main\"\nrun = [\"a\"]".into(),
+                "[[sidecars]] `main`: the plugin's own process is `main`; name its helper otherwise",
+            ),
+            (
+                "[[sidecars]]\nname = \"chat\"\nrun = []".into(),
+                "[[sidecars]] `chat`: `run` names no program",
+            ),
+            (
+                "[[sidecars]]\nname = \"chat\"\nrun = [\"a\"]\nruntime = \"python\"".into(),
+                "unknown variant `python`",
+            ),
+            (
+                format!(
+                    "{PROCESS}\n[[sidecars]]\nname = \"chat\"\nrun = [\"chat.js\"]\nruntime = \"bun\"\nsource = \"chat.ts\""
+                ),
+                "[[sidecars]] `chat`: `source` is a compiled-in helper's; a process plugin's helper runs `run[0]` from its package",
+            ),
+            (
+                "[[sidecars]]\nname = \"chat\"\nrun = [\"chat\"]\nsource = \"chat.ts\"".into(),
+                "[[sidecars]] `chat`: `source` is the checkout script of a `runtime = \"bun\"` row",
+            ),
+        ] {
+            refused(&and(&tail), why);
+        }
         for name in ["", "1st", "Chat", "a_b", &"a".repeat(33)] {
             refused(
                 &and(&format!("[[sidecars]]\nname = \"{name}\"\nrun = [\"a\"]")),
@@ -5808,28 +5751,6 @@ steps = [{ id = "a", title = "T", say = "S." }, { id = "b", title = "T", say = "
             .sidecars
             .len(),
             1
-        );
-        refused(
-            &and("[[sidecars]]\nname = \"chat\"\nrun = []"),
-            "[[sidecars]] `chat`: `run` names no program",
-        );
-        refused(
-            &and("[[sidecars]]\nname = \"chat\"\nrun = [\"a\"]\nruntime = \"python\""),
-            "unknown variant `python`",
-        );
-    }
-
-    #[test]
-    fn a_process_sidecar_with_source_is_refused() {
-        refused(
-            &and(&format!(
-                "{PROCESS}\n[[sidecars]]\nname = \"chat\"\nrun = [\"chat.js\"]\nruntime = \"bun\"\nsource = \"chat.ts\""
-            )),
-            "[[sidecars]] `chat`: `source` is a compiled-in helper's; a process plugin's helper runs `run[0]` from its package",
-        );
-        refused(
-            &and("[[sidecars]]\nname = \"chat\"\nrun = [\"chat\"]\nsource = \"chat.ts\""),
-            "[[sidecars]] `chat`: `source` is the checkout script of a `runtime = \"bun\"` row",
         );
     }
 
@@ -6125,6 +6046,16 @@ hint = "a symbol or two"
         );
         let json = serde_json::to_value(&ui).unwrap();
         assert_eq!(serde_json::from_value::<UiDecl>(json).unwrap(), ui);
+        assert_eq!(
+            serde_json::to_string(&ui.panes).unwrap(),
+            r#"[{"kind":"hi.levels","label":"Levels","description":"Each session's levels.","reads":["/get/bars","/read/desk/<id>/layout"],"icon":"ui/levels.svg"},{"kind":"hi.say","label":"Say"}]"#,
+            "`page` absent is false, and serializes as before"
+        );
+        let paged = "[[ui.panes]]\nkind = \"hi.book\"\nlabel = \"Book\"\npage = true\n";
+        assert_eq!(
+            serde_json::to_value(&Manifest::parse(&windowed(paged)).ui.unwrap().panes[0]).unwrap(),
+            json!({ "kind": "hi.book", "label": "Book", "page": true })
+        );
         assert_eq!(Manifest::parse(MANIFEST).ui, None);
         let panes = "[[ui.panes]]\nkind = \"hi.levels\"\nlabel = \"Levels\"\n";
         let one = Manifest::parse(&windowed(panes)).ui.unwrap();
@@ -6140,22 +6071,6 @@ hint = "a symbol or two"
                 &format!("unknown field `{gone}`"),
             );
         }
-    }
-
-    #[test]
-    fn a_page_pane_parses_and_absent_is_false() {
-        let paged = "[[ui.panes]]\nkind = \"hi.book\"\nlabel = \"Book\"\npage = true\n";
-        let ui = Manifest::parse(&windowed(paged)).ui.unwrap();
-        assert_eq!(
-            serde_json::to_value(&ui.panes[0]).unwrap(),
-            serde_json::json!({ "kind": "hi.book", "label": "Book", "page": true })
-        );
-        let plain = Manifest::parse(&windowed(UI)).ui.unwrap();
-        assert_eq!(
-            serde_json::to_string(&plain.panes).unwrap(),
-            r#"[{"kind":"hi.levels","label":"Levels","description":"Each session's levels.","reads":["/get/bars","/read/desk/<id>/layout"],"icon":"ui/levels.svg"},{"kind":"hi.say","label":"Say"}]"#,
-            "absent is false, and serializes as before"
-        );
     }
 
     #[test]
@@ -6369,32 +6284,12 @@ columns = [{ name = "price", type = "decimal" }]
     }
 
     #[test]
-    fn orders_with_no_classes_is_refused() {
+    fn an_orders_table_is_refused_off_its_rules() {
         Manifest::try_parse(&ordering(ORDERS)).unwrap();
-        for (member, empty) in [
-            ("classes", "classes = []"),
-            ("kinds", "kinds = []"),
-            ("runs", "runs = []"),
-        ] {
-            let at = ORDERS.find(member).unwrap();
-            let line = ORDERS[at..].split('\n').next().unwrap();
-            refused(
-                &ordering(&ORDERS.replace(line, empty)),
-                &format!("[orders] {member} lists none"),
-            );
-        }
-    }
-
-    #[test]
-    fn orders_in_a_compiled_in_manifest_is_refused() {
         refused(
             &format!("{MANIFEST}\n[orders]\n{ORDERS}"),
             "[orders]: a [process] plugin's alone",
         );
-    }
-
-    #[test]
-    fn an_unknown_order_word_is_refused() {
         for (from, to, why) in [
             (
                 "[\"equity\"]",
@@ -6423,29 +6318,118 @@ columns = [{ name = "price", type = "decimal" }]
             &ordering(&format!("{ORDERS}tif = [\"day\"]\n")),
             "unknown field `tif`",
         );
+        for (member, empty) in [
+            ("classes", "classes = []"),
+            ("kinds", "kinds = []"),
+            ("runs", "runs = []"),
+        ] {
+            let at = ORDERS.find(member).unwrap();
+            let line = ORDERS[at..].split('\n').next().unwrap();
+            refused(
+                &ordering(&ORDERS.replace(line, empty)),
+                &format!("[orders] {member} lists none"),
+            );
+        }
     }
 
     #[test]
-    fn a_handler_and_its_declaration_must_agree() {
-        let mut m = Manifest::parse(MANIFEST);
-        m.verbs[0].route = "hi/bow".into();
-        assert_eq!(
-            built().agrees(&m).unwrap_err(),
-            "plugin `hi` registers `hi/wave` with Build::verb, but no [[kernel.verbs]] in its taji-plugin.toml declares it"
-        );
-        let m = Manifest::parse(MANIFEST);
-        let mut b = built();
-        b.fields.clear();
-        assert_eq!(
-            b.agrees(&m).unwrap_err(),
-            "plugin `hi` declares `hi_waves in node \"\"` under [[kernel.fields]] in its taji-plugin.toml, but registers no handler for it with Build::field"
-        );
-        let mut b = built();
-        b.skill("SKILL.md", "again");
-        assert_eq!(
-            b.agrees(&m).unwrap_err(),
-            "plugin `hi` registers `SKILL.md` twice with Build::skill"
-        );
+    fn what_a_build_registers_and_its_manifest_declares_must_agree() {
+        type Row<'a> = (&'a str, &'a Manifest, fn(&mut Build), Result<(), &'a str>);
+        let hi = Manifest::parse(MANIFEST);
+        let mut bowed = hi.clone();
+        bowed.verbs[0].route = "hi/bow".into();
+        let marked = format!("{}{MANIFEST}", "mark = { file = \"ui/mark.svg\" }\n");
+        let marked = Manifest::parse(&marked);
+        let sourced = Manifest::parse(&format!("{MANIFEST}\n[[sources]]\nid = \"toy\"\n"));
+        let helped = Manifest::parse(&and(&format!(
+            "{PROCESS}\n[[sidecars]]\nname = \"chat\"\nrun = [\"bin/chat\"]"
+        )));
+        let rows: [Row<'_>; 11] = [
+            (
+                "a verb not declared",
+                &bowed,
+                |_| {},
+                Err(
+                    "plugin `hi` registers `hi/wave` with Build::verb, but no [[kernel.verbs]] in its taji-plugin.toml declares it",
+                ),
+            ),
+            (
+                "a field not registered",
+                &hi,
+                |b| b.fields.clear(),
+                Err(
+                    "plugin `hi` declares `hi_waves in node \"\"` under [[kernel.fields]] in its taji-plugin.toml, but registers no handler for it with Build::field",
+                ),
+            ),
+            (
+                "a skill registered twice",
+                &hi,
+                |b| b.skill("SKILL.md", "again"),
+                Err("plugin `hi` registers `SKILL.md` twice with Build::skill"),
+            ),
+            (
+                "a mark not registered",
+                &marked,
+                |_| {},
+                Err(
+                    "plugin `hi` declares `mark` in its taji-plugin.toml, but registers no bytes for it with Build::mark",
+                ),
+            ),
+            (
+                "a mark declared and registered",
+                &marked,
+                |b| b.mark(&b"<svg/>"[..]),
+                Ok(()),
+            ),
+            (
+                "a mark not declared",
+                &hi,
+                |b| b.mark(&b"<svg/>"[..]),
+                Err(
+                    "plugin `hi` registers bytes with Build::mark, but its taji-plugin.toml declares no `mark`",
+                ),
+            ),
+            (
+                "a source not registered",
+                &sourced,
+                |_| {},
+                Err("plugin hi: it registers sources {} and declares {\"toy\"}"),
+            ),
+            (
+                "a declared node's line",
+                &hi,
+                |b| b.line("hi", |_| Some("2 waves".into())),
+                Ok(()),
+            ),
+            (
+                "a line registered twice",
+                &hi,
+                |b| {
+                    b.line("hi", |_| Some("2 waves".into()));
+                    b.line("hi", |_| None);
+                },
+                Err("plugin `hi` registers `hi` twice with Build::line"),
+            ),
+            (
+                "a line of no declared node",
+                &hi,
+                |b| b.line("bye", |_| None),
+                Err(
+                    "plugin `hi` registers `bye` with Build::line, but no [[kernel.nodes]] in its taji-plugin.toml declares it",
+                ),
+            ),
+            (
+                "a process plugin's sidecar, not held to Build::sidecar",
+                &helped,
+                |_| {},
+                Ok(()),
+            ),
+        ];
+        for (case, manifest, register, agreed) in rows {
+            let mut b = built();
+            register(&mut b);
+            assert_eq!(b.agrees(manifest), agreed.map_err(String::from), "{case}");
+        }
     }
 
     #[tokio::test]
@@ -6695,7 +6679,7 @@ columns = [{ name = "price", type = "decimal" }]
     }
 
     #[test]
-    fn a_script_names_a_built_in_category() {
+    fn a_script_row_names_a_built_in_category_and_holds_no_test() {
         let row = |category: &str| {
             format!(
                 "{MANIFEST}\n[[kernel.indicators]]\nname = \"i\"\nsource = \"i.rs\"\ncategory = \"{category}\"\ndescription = \"One line.\"\n"
@@ -6708,10 +6692,7 @@ columns = [{ name = "price", type = "decimal" }]
             &row("Options"),
             "indicator i: category `Options` is no built-in indicator's",
         );
-    }
 
-    #[test]
-    fn a_script_row_holds_no_test() {
         refused(
             &format!(
                 "{MANIFEST}\n[[kernel.indicators]]\nname = \"i\"\nsource = \"i.rs\"\ntest = \"i_test.rs\"\n"
@@ -6816,16 +6797,43 @@ columns = [{ name = "price", type = "decimal" }]
     }
 
     #[test]
-    fn store_is_a_feature_products() {
-        refused(
-            &feature("store = true", TS),
-            "product p: store records a feature product's rows: declare its shape",
-        );
-        refused(
-            &feature("shape = \"values\"\nstore = true", TS)
-                .replace("[process]\nrun = [\"toy\"]\n", ""),
-            "product p: store records the rows a process pushes and answers: a compiled-in plugin's source answers its own",
-        );
+    fn a_products_store_model_estimate_and_unit_are_refused_off_their_rules() {
+        let model = "product p: model is 1 to 1,000 characters";
+        for (text, why) in [
+            (
+                feature("store = true", TS),
+                "product p: store records a feature product's rows: declare its shape",
+            ),
+            (
+                feature("shape = \"values\"\nstore = true", TS)
+                    .replace("[process]\nrun = [\"toy\"]\n", ""),
+                "product p: store records the rows a process pushes and answers: a compiled-in plugin's source answers its own",
+            ),
+            (feature("model = \"\"", TS), model),
+            (
+                feature(&format!("model = \"{}\"", "é".repeat(1_001)), TS),
+                model,
+            ),
+            (
+                feature("", "{ name = \"net\", type = \"float\", estimated = true }"),
+                "product p: column net is estimated, so the product declares model: one sentence of how it is computed",
+            ),
+        ] {
+            refused(&text, why);
+        }
+        let longest = feature(&format!("model = \"{}\"", "é".repeat(1_000)), TS);
+        assert!(Manifest::try_parse(&longest).is_ok());
+        for r#type in ["string", "bool", "date"] {
+            refused(
+                &feature(
+                    "",
+                    &format!("{{ name = \"a\", type = \"{type}\", unit = \"price\" }}"),
+                ),
+                &format!(
+                    "product p: column a is {type}, so it takes no unit: a unit is an int, float, decimal or list column's"
+                ),
+            );
+        }
     }
 
     #[test]
@@ -6848,41 +6856,6 @@ columns = [{ name = "price", type = "decimal" }]
                 &(feature(&format!("{key} = 300"), TS) + &read("live")),
                 &format!(
                     "product p: {key} bounds its history asks: declare a [[sources]] row reading it at history"
-                ),
-            );
-        }
-    }
-
-    #[test]
-    fn a_model_is_1_to_1000_characters() {
-        let why = "product p: model is 1 to 1,000 characters";
-        refused(&feature("model = \"\"", TS), why);
-        refused(
-            &feature(&format!("model = \"{}\"", "é".repeat(1_001)), TS),
-            why,
-        );
-        let longest = feature(&format!("model = \"{}\"", "é".repeat(1_000)), TS);
-        assert!(Manifest::try_parse(&longest).is_ok());
-    }
-
-    #[test]
-    fn an_estimated_column_needs_the_products_model() {
-        refused(
-            &feature("", "{ name = \"net\", type = \"float\", estimated = true }"),
-            "product p: column net is estimated, so the product declares model: one sentence of how it is computed",
-        );
-    }
-
-    #[test]
-    fn a_unit_is_a_numeric_or_list_columns() {
-        for r#type in ["string", "bool", "date"] {
-            refused(
-                &feature(
-                    "",
-                    &format!("{{ name = \"a\", type = \"{type}\", unit = \"price\" }}"),
-                ),
-                &format!(
-                    "product p: column a is {type}, so it takes no unit: a unit is an int, float, decimal or list column's"
                 ),
             );
         }
@@ -7094,14 +7067,7 @@ columns = [{ name = "price", type = "decimal" }]
     }
 
     #[test]
-    fn a_words_name_is_lettered_and_none_the_kernel_reads() {
-        refused(
-            &feature(
-                "words = [{ name = \"day1\", type = \"int\", default = 1 }]",
-                TS,
-            ),
-            "product p: word `day1` is not ^[a-z_]+$",
-        );
+    fn a_words_name_default_and_bounds_are_refused_off_their_rules() {
         for w in READ_WORDS {
             refused(
                 &feature(
@@ -7113,10 +7079,6 @@ columns = [{ name = "price", type = "decimal" }]
                 ),
             );
         }
-    }
-
-    #[test]
-    fn a_words_default_is_of_its_type() {
         for (r#type, default, a) in [
             ("int", "1.5", "an int"),
             ("float", "\"1\"", "a float"),
@@ -7134,42 +7096,39 @@ columns = [{ name = "price", type = "decimal" }]
                 &format!("product p: word w: default {value} is not {a}"),
             );
         }
-        let float = feature(
-            "words = [{ name = \"w\", type = \"float\", default = 1 }]",
-            TS,
-        );
-        assert!(Manifest::try_parse(&float).is_ok(), "an integer is a float");
-    }
-
-    #[test]
-    fn min_and_max_bound_a_numeric_word_around_its_default() {
-        refused(
-            &feature(
+        let outside = "product p: word w: default 5 is outside min to max";
+        for (words, why) in [
+            (
+                "words = [{ name = \"day1\", type = \"int\", default = 1 }]",
+                "product p: word `day1` is not ^[a-z_]+$",
+            ),
+            (
                 "words = [{ name = \"w\", type = \"string\", default = \"a\", min = 1 }]",
-                TS,
+                "product p: word w: min and max bound an int or float word alone",
             ),
-            "product p: word w: min and max bound an int or float word alone",
-        );
-        let why = "product p: word w: default 5 is outside min to max";
-        refused(
-            &feature(
+            (
                 "words = [{ name = \"w\", type = \"int\", default = 5, min = 6 }]",
-                TS,
+                outside,
             ),
-            why,
-        );
-        refused(
-            &feature(
+            (
                 "words = [{ name = \"w\", type = \"int\", default = 5, max = 4.5 }]",
-                TS,
+                outside,
             ),
-            why,
-        );
-        let edges = feature(
-            "words = [{ name = \"w\", type = \"int\", default = 5, min = 5, max = 5 }]",
-            TS,
-        );
-        assert!(Manifest::try_parse(&edges).is_ok());
+        ] {
+            refused(&feature(words, TS), why);
+        }
+        for (case, words) in [
+            (
+                "an integer is a float",
+                "words = [{ name = \"w\", type = \"float\", default = 1 }]",
+            ),
+            (
+                "a default on its min and max",
+                "words = [{ name = \"w\", type = \"int\", default = 5, min = 5, max = 5 }]",
+            ),
+        ] {
+            assert!(Manifest::try_parse(&feature(words, TS)).is_ok(), "{case}");
+        }
     }
 
     fn lens(word: &str) -> String {
@@ -7177,7 +7136,7 @@ columns = [{ name = "price", type = "decimal" }]
     }
 
     #[test]
-    fn a_string_words_values_parse_and_hold_its_default() {
+    fn a_words_values_are_1_to_32_distinct_strings_and_hold_its_default() {
         let p = &Manifest::parse(&lens(
             "type = \"string\", default = \"gamma\", values = [\"gamma\", \"vanna\"]",
         ))
@@ -7186,61 +7145,45 @@ columns = [{ name = "price", type = "decimal" }]
             p.words[0].values.as_deref(),
             Some(&["gamma".to_string(), "vanna".to_string()][..])
         );
-    }
-
-    #[test]
-    fn values_are_a_string_words_alone() {
-        refused(
-            &lens("type = \"int\", default = 1, values = [\"1\"]"),
-            "product p: word lens: values list a string word's choices alone",
-        );
-    }
-
-    #[test]
-    fn values_hold_1_to_32_strings() {
-        let why = "product p: word lens: values holds 1 to 32 strings";
-        refused(
-            &lens("type = \"string\", default = \"a\", values = []"),
-            why,
-        );
         let many: Vec<String> = (0..33).map(|i| format!("\"v{i}\"")).collect();
-        refused(
-            &lens(&format!(
+        let of = |values: &[String]| {
+            lens(&format!(
                 "type = \"string\", default = \"v0\", values = [{}]",
-                many.join(", ")
-            )),
-            why,
-        );
-        let most = many[..32].join(", ");
-        let at_most = lens(&format!(
-            "type = \"string\", default = \"v0\", values = [{most}]"
-        ));
-        assert!(Manifest::try_parse(&at_most).is_ok());
-    }
-
-    #[test]
-    fn values_are_distinct() {
-        refused(
-            &lens("type = \"string\", default = \"a\", values = [\"a\", \"b\", \"a\"]"),
-            "product p: word lens: values lists `a` twice",
-        );
-    }
-
-    #[test]
-    fn a_default_is_one_of_its_values() {
-        refused(
-            &lens("type = \"string\", default = \"rho\", values = [\"gamma\", \"vanna\"]"),
-            "product p: word lens: default \"rho\" is not one of values",
-        );
-        refused(
-            &layered(&layer(
-                "hi.walls",
-                "hi.levels",
-                "taji.levels",
-                "style = [{ name = \"tone\", type = \"string\", default = \"red\", values = [\"blue\"] }]\n",
-            )),
-            "[[ui.layers]] `hi.walls`: style word tone: default \"red\" is not one of values",
-        );
+                values.join(", ")
+            ))
+        };
+        assert!(Manifest::try_parse(&of(&many[..32])).is_ok());
+        let count = "product p: word lens: values holds 1 to 32 strings";
+        for (text, why) in [
+            (
+                lens("type = \"int\", default = 1, values = [\"1\"]"),
+                "product p: word lens: values list a string word's choices alone",
+            ),
+            (
+                lens("type = \"string\", default = \"a\", values = []"),
+                count,
+            ),
+            (of(&many), count),
+            (
+                lens("type = \"string\", default = \"a\", values = [\"a\", \"b\", \"a\"]"),
+                "product p: word lens: values lists `a` twice",
+            ),
+            (
+                lens("type = \"string\", default = \"rho\", values = [\"gamma\", \"vanna\"]"),
+                "product p: word lens: default \"rho\" is not one of values",
+            ),
+            (
+                layered(&layer(
+                    "hi.walls",
+                    "hi.levels",
+                    "taji.levels",
+                    "style = [{ name = \"tone\", type = \"string\", default = \"red\", values = [\"blue\"] }]\n",
+                )),
+                "[[ui.layers]] `hi.walls`: style word tone: default \"red\" is not one of values",
+            ),
+        ] {
+            refused(&text, why);
+        }
     }
 
     #[test]
@@ -7265,74 +7208,43 @@ columns = [{ name = "price", type = "decimal" }]
                 &why,
             );
         }
-    }
 
-    #[test]
-    fn a_feature_product_declares_ts_utc() {
-        let why = "product p: a marks product declares ts_utc, a non-nullable int column of epoch seconds";
-        let marks =
-            "{ name = \"price\", type = \"decimal\" }, { name = \"size\", type = \"float\" }";
-        for ts in [
-            "",
-            "{ name = \"ts_utc\", type = \"int\", nullable = true }, ",
-            "{ name = \"ts_utc\", type = \"float\" }, ",
-        ] {
-            refused(&feature("shape = \"marks\"", &format!("{ts}{marks}")), why);
-        }
-    }
-
-    #[test]
-    fn ts_ms_is_a_non_nullable_int_on_cells_and_marks() {
-        let marks = format!(
-            "{TS}, {{ name = \"price\", type = \"decimal\" }}, {{ name = \"size\", type = \"float\" }}"
-        );
-        assert!(
-            Manifest::try_parse(&feature(
-                "shape = \"marks\"",
-                &format!("{marks}, {{ name = \"ts_ms\", type = \"int\" }}")
-            ))
-            .is_ok()
-        );
         refused(
             &feature(
                 "shape = \"values\"",
-                &format!("{TS}, {{ name = \"ts_ms\", type = \"int\" }}"),
+                &format!(
+                    "{TS}, {{ name = \"forming\", type = \"bool\" }}, {{ name = \"v\", type = \"float\" }}"
+                ),
             ),
-            "product p: ts_ms is a cells or marks product's, not a values product's",
-        );
-        refused(
-            &feature(
-                "shape = \"marks\"",
-                &format!("{marks}, {{ name = \"ts_ms\", type = \"int\", nullable = true }}"),
-            ),
-            "product p: ts_ms is a non-nullable int column of epoch milliseconds",
+            "product p: column forming is the kernel's: a folded read adds it to each row, so drop it",
         );
     }
 
     #[test]
-    fn a_values_product_declares_a_number_besides_ts_utc() {
-        refused(
-            &feature(
-                "shape = \"values\"",
-                &format!("{TS}, {{ name = \"note\", type = \"string\" }}"),
-            ),
-            "product p: a values product declares a numeric column besides ts_utc",
-        );
-        assert!(
-            Manifest::try_parse(&feature(
-                "shape = \"values\"",
-                &format!("{TS}, {{ name = \"v\", type = \"decimal\" }}")
-            ))
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn a_profile_cells_or_marks_product_declares_its_columns() {
+    fn a_feature_product_declares_the_columns_its_shape_reads() {
         let price = "{ name = \"price\", type = \"list<decimal>\" }";
         let value = "{ name = \"value\", type = \"list<float>\" }";
         let span = "{ name = \"span_ms\", type = \"int\" }";
+        let mark =
+            "{ name = \"price\", type = \"decimal\" }, { name = \"size\", type = \"float\" }";
+        let undated = "a marks product declares ts_utc, a non-nullable int column of epoch seconds";
         for (shape, columns, why) in [
+            ("marks", mark.to_string(), undated),
+            (
+                "marks",
+                format!("{{ name = \"ts_utc\", type = \"int\", nullable = true }}, {mark}"),
+                undated,
+            ),
+            (
+                "marks",
+                format!("{{ name = \"ts_utc\", type = \"float\" }}, {mark}"),
+                undated,
+            ),
+            (
+                "values",
+                format!("{TS}, {{ name = \"note\", type = \"string\" }}"),
+                "a values product declares a numeric column besides ts_utc",
+            ),
             (
                 "profile",
                 format!("{TS}, {value}"),
@@ -7363,6 +7275,16 @@ columns = [{ name = "price", type = "decimal" }]
                 format!("{TS}, {{ name = \"price\", type = \"decimal\" }}"),
                 "a marks product declares size: float",
             ),
+            (
+                "values",
+                format!("{TS}, {{ name = \"ts_ms\", type = \"int\" }}"),
+                "ts_ms is a cells or marks product's, not a values product's",
+            ),
+            (
+                "marks",
+                format!("{TS}, {mark}, {{ name = \"ts_ms\", type = \"int\", nullable = true }}"),
+                "ts_ms is a non-nullable int column of epoch milliseconds",
+            ),
         ] {
             refused(
                 &feature(&format!("shape = \"{shape}\""), &columns),
@@ -7370,8 +7292,16 @@ columns = [{ name = "price", type = "decimal" }]
             );
         }
         for (shape, columns) in [
+            (
+                "values",
+                format!("{TS}, {{ name = \"v\", type = \"decimal\" }}"),
+            ),
             ("profile", format!("{TS}, {price}, {value}")),
             ("cells", format!("{TS}, {span}, {price}, {value}")),
+            (
+                "marks",
+                format!("{TS}, {mark}, {{ name = \"ts_ms\", type = \"int\" }}"),
+            ),
         ] {
             assert!(
                 Manifest::try_parse(&feature(&format!("shape = \"{shape}\""), &columns)).is_ok(),
@@ -7466,7 +7396,7 @@ columns = [{ name = "price", type = "decimal" }]
     }
 
     #[test]
-    fn a_layer_draws_one_of_its_own_shaped_products() {
+    fn a_layer_draws_one_of_its_own_products_with_a_renderer_that_fits_it() {
         for product in ["hi.raw", "hi.none", "other.levels"] {
             refused(
                 &layered(&layer("hi.walls", product, "taji.levels", "")),
@@ -7475,10 +7405,7 @@ columns = [{ name = "price", type = "decimal" }]
                 ),
             );
         }
-    }
 
-    #[test]
-    fn a_layers_renderer_fits_its_products_shape() {
         refused(
             &layered(&layer("hi.walls", "hi.levels", "taji.bubbles", "")),
             "[[ui.layers]] `hi.walls`: renderer `taji.bubbles` does not draw a values product: use taji.levels or taji.columns or taji.stats or taji.marks or ui/<name>.js",
@@ -7497,6 +7424,24 @@ columns = [{ name = "price", type = "decimal" }]
         refused(
             &layered(&layer("hi.dots", "hi.prints", "ui/dots.ts", "")),
             "[[ui.layers]] `hi.dots`: renderer `ui/dots.ts` does not draw a marks product: use taji.bubbles or taji.marks or ui/<name>.js",
+        );
+
+        for renderer in ["taji.stats", "taji.columns"] {
+            refused(
+                &layered(&layer("hi.band", "hi.levels", renderer, "")),
+                &format!(
+                    "[[ui.layers]] `hi.band`: {renderer} draws in the foot slot: set slot = \"foot\""
+                ),
+            );
+        }
+
+        let cells = format!(
+            "[[products]]\nname = \"book\"\ndescription = \"B.\"\nshape = \"cells\"\ncolumns = [{TS}, {{ name = \"span_ms\", type = \"int\" }}, {{ name = \"price\", type = \"list<decimal>\" }}, {{ name = \"value\", type = \"list<float>\" }}]\n\n"
+        );
+        refused(
+            &layered(&layer("hi.profile", "hi.book", "taji.volume_profile", ""))
+                .replace("[[ui.layers]]", &format!("{cells}[[ui.layers]]")),
+            "[[ui.layers]] `hi.profile`: taji.volume_profile draws a footprint's profile: declare `figures = \"footprint\"` on product `hi.book`",
         );
     }
 
@@ -7626,7 +7571,7 @@ slot = "behind"
     }
 
     #[test]
-    fn a_marks_layer_declares_its_marks_on_taji_marks_alone() {
+    fn a_marks_layer_declares_its_marks_and_draws_behind_or_above() {
         refused(
             &windowed(ZONES),
             r#"[[ui.layers]] `hi.zones`: taji.marks draws its `marks`: declare at least one, as marks = [{ mark = "circle", y = "<a price column>" }]"#,
@@ -7647,10 +7592,7 @@ slot = "behind"
         );
         let eight = [r#"{ mark = "circle", y = "mid" }"#; 8].join(", ");
         assert!(Manifest::try_parse(&marked(&eight, "")).is_ok());
-    }
 
-    #[test]
-    fn a_marks_layer_draws_behind_or_above() {
         for slot in ["dock", "main", "foot"] {
             refused(
                 &marked(r#"{ mark = "circle", y = "mid" }"#, "")
@@ -7668,7 +7610,7 @@ slot = "behind"
     }
 
     #[test]
-    fn a_mark_names_its_products_columns() {
+    fn a_marks_fields_name_columns_of_its_product_and_of_the_kind_each_draws() {
         refused(
             &marked(r#"{ mark = "rect", y = "low", y2 = "top" }"#, ""),
             "[[ui.layers]] `hi.zones` mark 1 (rect): `y2` names `top`, no column of product `hi.zones`: it serves ts_utc, until_utc, low, high, mid, bias, width, note, up; a figure a mark needs is a column the product serves",
@@ -7680,10 +7622,7 @@ slot = "behind"
             ),
             "[[ui.layers]] `hi.zones` mark 2 (circle): `y` names `knowable_utc`, no column",
         );
-    }
 
-    #[test]
-    fn a_marks_y_is_a_price_column() {
         for (field, col) in [("y", "bias"), ("y", "note"), ("y2", "until_utc")] {
             let mark = if field == "y" {
                 format!(r#"{{ mark = "rect", y = "{col}", y2 = "high" }}"#)
@@ -7697,10 +7636,7 @@ slot = "behind"
                 ),
             );
         }
-    }
 
-    #[test]
-    fn a_marks_x_is_an_epoch_seconds_column() {
         for (field, col) in [("x", "bias"), ("x2", "mid")] {
             refused(
                 &marked(
@@ -7712,18 +7648,12 @@ slot = "behind"
                 ),
             );
         }
-    }
 
-    #[test]
-    fn a_marks_side_is_an_int_or_float_column() {
         refused(
             &marked(r#"{ mark = "circle", y = "mid", side = "mid" }"#, ""),
             "[[ui.layers]] `hi.zones` mark 1 (circle): `side` `mid` is decimal: an int or float column, above 0 drawn in up and below 0 in down",
         );
-    }
 
-    #[test]
-    fn a_labels_text_is_a_scalar_column() {
         refused(
             &marked(r#"{ mark = "label", y = "mid", text = "up" }"#, ""),
             "[[ui.layers]] `hi.zones` mark 1 (label): `text` `up` is bool: a string, int, float or decimal column",
@@ -7738,7 +7668,7 @@ slot = "behind"
     }
 
     #[test]
-    fn a_mark_takes_its_kinds_fields_alone() {
+    fn a_mark_holds_its_kinds_fields_alone_each_in_range() {
         for (mark, kind, field) in [
             (
                 r#"{ mark = "rect", y = "low", y2 = "high", r = 3 }"#,
@@ -7773,10 +7703,7 @@ slot = "behind"
                 ),
             );
         }
-    }
 
-    #[test]
-    fn a_mark_holds_its_kinds_required_fields() {
         for (mark, kind, field) in [
             (r#"{ mark = "rect", y = "low" }"#, "rect", "y2"),
             (r#"{ mark = "band", y = "low" }"#, "band", "y2"),
@@ -7788,18 +7715,12 @@ slot = "behind"
             );
         }
         refused(&marked(r#"{ mark = "circle" }"#, ""), "missing field `y`");
-    }
 
-    #[test]
-    fn a_sloped_segment_names_its_end() {
         refused(
             &marked(r#"{ mark = "segment", y = "low", y2 = "high" }"#, ""),
             "[[ui.layers]] `hi.zones` mark 1 (segment): `y2` is its end's price at `x2`: name `x2` or drop `y2`",
         );
-    }
 
-    #[test]
-    fn a_mark_is_coloured_one_way() {
         refused(
             &marked(
                 r#"{ mark = "circle", y = "mid", tone = "up", side = "bias" }"#,
@@ -7807,10 +7728,7 @@ slot = "behind"
             ),
             "[[ui.layers]] `hi.zones` mark 1 (circle): `tone` and `side` both colour it: keep one",
         );
-    }
 
-    #[test]
-    fn a_marks_width_and_radius_are_in_range() {
         for (mark, kind, why) in [
             (
                 r#"{ mark = "segment", y = "low", width = 4 }"#,
@@ -7836,18 +7754,6 @@ slot = "behind"
             refused(
                 &marked(mark, ""),
                 &format!("[[ui.layers]] `hi.zones` mark 1 ({kind}): {why}"),
-            );
-        }
-    }
-
-    #[test]
-    fn a_stock_renderer_draws_in_its_slot() {
-        for renderer in ["taji.stats", "taji.columns"] {
-            refused(
-                &layered(&layer("hi.band", "hi.levels", renderer, "")),
-                &format!(
-                    "[[ui.layers]] `hi.band`: {renderer} draws in the foot slot: set slot = \"foot\""
-                ),
             );
         }
     }
@@ -7911,19 +7817,7 @@ slot = "behind"
     }
 
     #[test]
-    fn a_volume_profile_layer_reads_a_figures_product() {
-        let cells = format!(
-            "[[products]]\nname = \"book\"\ndescription = \"B.\"\nshape = \"cells\"\ncolumns = [{TS}, {{ name = \"span_ms\", type = \"int\" }}, {{ name = \"price\", type = \"list<decimal>\" }}, {{ name = \"value\", type = \"list<float>\" }}]\n\n"
-        );
-        refused(
-            &layered(&layer("hi.profile", "hi.book", "taji.volume_profile", ""))
-                .replace("[[ui.layers]]", &format!("{cells}[[ui.layers]]")),
-            "[[ui.layers]] `hi.profile`: taji.volume_profile draws a footprint's profile: declare `figures = \"footprint\"` on product `hi.book`",
-        );
-    }
-
-    #[test]
-    fn a_layers_shader_is_a_wgsl_file_of_its_package() {
+    fn a_layers_shader_is_a_wgsl_file_on_a_renderer_it_recolours() {
         refused(
             &layered(&layer(
                 "hi.walls",
@@ -7933,10 +7827,7 @@ slot = "behind"
             )),
             "[[ui.layers]] `hi.walls`: `shader` `walls.wgsl` is not ^ui/[a-z0-9_-]+\\.wgsl$",
         );
-    }
 
-    #[test]
-    fn a_shader_does_not_recolour_taji_levels() {
         refused(
             &layered(&layer(
                 "hi.walls",
@@ -7946,10 +7837,7 @@ slot = "behind"
             )),
             "[[ui.layers]] `hi.walls`: taji.levels draws lines, which a shader does not recolour: drop `shader`",
         );
-    }
 
-    #[test]
-    fn a_shader_does_not_recolour_the_raster_or_the_circles() {
         let cells = format!(
             "[[products]]\nname = \"book\"\ndescription = \"B.\"\nshape = \"cells\"\ncolumns = [{TS}, {{ name = \"span_ms\", type = \"int\" }}, {{ name = \"price\", type = \"list<decimal>\" }}, {{ name = \"value\", type = \"list<float>\" }}]\n\n"
         );
@@ -7970,19 +7858,6 @@ slot = "behind"
                 &format!("[[ui.layers]] `hi.walls`: {renderer} ships no shader: drop `shader`"),
             );
         }
-    }
-
-    #[test]
-    fn a_product_leaves_forming_to_the_kernel() {
-        refused(
-            &feature(
-                "shape = \"values\"",
-                &format!(
-                    "{TS}, {{ name = \"forming\", type = \"bool\" }}, {{ name = \"v\", type = \"float\" }}"
-                ),
-            ),
-            "product p: column forming is the kernel's: a folded read adds it to each row, so drop it",
-        );
     }
 
     #[test]
@@ -8139,20 +8014,6 @@ slot = "behind"
                 &format!("sign_in: a seal may not replace {field}"),
             );
         }
-    }
-
-    #[test]
-    fn a_later_manifest_is_refused_by_its_range() {
-        let asks =
-            |range: &str| format!("taji = \"{range}\"\n{MANIFEST}\n[future]\nkind = \"new\"\n");
-        refused(
-            &asks(">=9.0"),
-            &format!("asks for taji `>=9.0`; this kernel speaks {API}"),
-        );
-        let err = Manifest::try_parse(&asks(">=9.0")).unwrap_err();
-        assert!(!err.contains("unknown field"), "{err}");
-        refused(&asks(">=0.4, <0.5"), "unknown field `future`");
-        refused(&format!("{MANIFEST}\n[future]\n"), "unknown field `future`");
     }
 
     #[test]
@@ -8394,15 +8255,6 @@ slot = "behind"
         }
     }
 
-    #[test]
-    fn a_declared_source_is_registered() {
-        let m = Manifest::parse(&format!("{MANIFEST}\n[[sources]]\nid = \"toy\"\n"));
-        assert_eq!(
-            built().agrees(&m).unwrap_err(),
-            "plugin hi: it registers sources {} and declares {\"toy\"}"
-        );
-    }
-
     #[cfg(feature = "vendor")]
     #[test]
     fn a_registered_source_is_declared() {
@@ -8438,44 +8290,6 @@ slot = "behind"
             "{MANIFEST}\n[[sources]]\nid = \"toy\"\n"
         )))
         .unwrap();
-    }
-
-    #[test]
-    fn a_line_is_a_declared_nodes() {
-        let m = Manifest::parse(MANIFEST);
-        let mut b = built();
-        b.line("hi", |_| Some("2 waves".into()));
-        b.agrees(&m).unwrap();
-        b.line("hi", |_| None);
-        assert_eq!(
-            b.agrees(&m).unwrap_err(),
-            "plugin `hi` registers `hi` twice with Build::line"
-        );
-        let mut b = built();
-        b.line("bye", |_| None);
-        assert_eq!(
-            b.agrees(&m).unwrap_err(),
-            "plugin `hi` registers `bye` with Build::line, but no [[kernel.nodes]] in its taji-plugin.toml declares it"
-        );
-    }
-
-    #[test]
-    fn a_held_verb_says_so_and_an_unheld_one_says_nothing() {
-        let m = Manifest::try_parse(&MANIFEST.replace(
-            "schema = { type = \"object\", properties = {} }",
-            "schema = { type = \"object\", properties = {} }\nheld = true",
-        ))
-        .unwrap();
-        assert!(m.verbs[0].held);
-        assert_eq!(serde_json::to_value(&m.verbs[0]).unwrap()["held"], true);
-        let m = Manifest::parse(MANIFEST);
-        assert!(!m.verbs[0].held);
-        assert!(
-            serde_json::to_value(&m.verbs[0])
-                .unwrap()
-                .get("held")
-                .is_none()
-        );
     }
 
     #[test]
