@@ -115,20 +115,15 @@ fn sums(files: &BTreeMap<String, String>) -> String {
 }
 
 #[test]
-fn this_version_left_its_tools() {
+fn every_release_left_its_tools_and_none_was_edited() {
     let version = env!("CARGO_PKG_VERSION");
     // 0.6.0 is the first to leave any.
-    if version.starts_with("0.5.") {
-        return;
+    if !version.starts_with("0.5.") {
+        assert!(
+            made().join(version).is_dir(),
+            "{version} left no tools for later releases to open: run `cargo test -p taji --lib made::write_this_releases_tools -- --ignored` and commit made/{version}"
+        );
     }
-    assert!(
-        made().join(version).is_dir(),
-        "{version} left no tools for later releases to open: run `cargo test -p taji --lib made::write_this_releases_tools -- --ignored` and commit made/{version}"
-    );
-}
-
-#[test]
-fn no_released_tool_was_edited() {
     for (release, dir) in releases() {
         if release == "next" {
             continue;

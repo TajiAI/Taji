@@ -1286,158 +1286,145 @@ mod tests {
         .expect("plugin answer")
     }
 
+    /// Bars closing at 10, 12 and 14, held to their two-bar means on the plot `v`.
+    fn two_bar_mean() -> IndicatorAnswer {
+        let mut case = crate::customs::tests::two_bar_mean();
+        case["plot"] = json!("v");
+        serde_json::from_value(case).expect("a case")
+    }
+
     #[test]
-    fn a_whole_number_is_held_exactly() {
+    fn an_answer_is_held_in_one_row_to_its_finest_digit_or_its_tol() {
         let d = decl(&[
             ("ts_utc", ColumnType::Int, false),
             ("score", ColumnType::Float, false),
             ("count", ColumnType::Int, false),
-        ]);
-        let ans = plugin_answer(
-            json!([{"ts_utc": 1_769_731_200, "score": 1, "count": 1500}]),
-            None,
-        );
-        assert!(
-            compare_plugin(
-                "whole",
-                &ans,
-                &d,
-                &[json!({"ts_utc": 1_769_731_200, "score": 1.0, "count": 1500})],
-            )
-            .is_ok()
-        );
-        let err = compare_plugin(
-            "whole",
-            &ans,
-            &d,
-            &[json!({"ts_utc": 1_769_731_200, "score": 1.4, "count": 1500})],
-        )
-        .expect_err("1 must never accept 1.4");
-        assert!(
-            err.contains("`score` at 2026-01-30 expected 1, got 1.4"),
-            "{err}"
-        );
-
-        let ind: IndicatorAnswer = serde_json::from_value(json!({
-            "name": "whole-ind",
-            "params": {},
-            "symbol": "equity:TOY",
-            "timeframe": "15m",
-            "bars": [[1_767_623_400, 10, 10, 10, 10, 100]],
-            "by": "hand",
-            "said": "exact one",
-            "values": [{"at": 1_767_623_400, "value": 1}]
-        }))
-        .unwrap();
-        assert!(compare_indicator(&ind, &[1_767_623_400], &[1.0], false).is_ok());
-        assert!(compare_indicator(&ind, &[1_767_623_400], &[1.4], false).is_err());
-
-        // A share of 0 is nothing: float rounding passes with no `tol`, and no more than that.
-        let dust = std::hint::black_box(0.1_f64) + 0.2 - 0.3;
-        for (tol, got, agrees) in [
-            (None, dust, true),
-            (None, 1e-6, false),
-            (Some("0"), dust, false),
-        ] {
-            let zero = plugin_answer(json!([{"ts_utc": 1_769_731_200, "score": 0}]), tol);
-            let row = json!({"ts_utc": 1_769_731_200, "score": got});
-            assert_eq!(
-                compare_plugin("zero", &zero, &d, &[row]).is_ok(),
-                agrees,
-                "{tol:?} {got}"
-            );
-            let mut zero = ind.clone();
-            zero.tol = tol.and_then(parse_decimal);
-            zero.values[0].value = Some(Decimal::ZERO);
-            assert_eq!(
-                compare_indicator(&zero, &[1_767_623_400], &[got], false).is_ok(),
-                agrees,
-                "{tol:?} {got}"
-            );
-        }
-    }
-
-    #[test]
-    fn half_a_unit_of_the_finest_digit_agrees() {
-        let d = decl(&[
-            ("ts_utc", ColumnType::Int, false),
-            ("score", ColumnType::Float, false),
-        ]);
-        // Two rows: 31.4 beside 31.42 -> finest digit is 0.01 -> half unit is 0.005.
-        let ans = plugin_answer(
-            json!([
-                {"ts_utc": 1_769_644_800, "score": 31.4},
-                {"ts_utc": 1_769_731_200, "score": 31.42}
-            ]),
-            None,
-        );
-        assert!(
-            compare_plugin(
-                "fine",
-                &ans,
-                &d,
-                &[
-                    json!({"ts_utc": 1_769_644_800, "score": 31.404}),
-                    json!({"ts_utc": 1_769_731_200, "score": 31.425}),
-                ],
-            )
-            .is_ok()
-        );
-        let err = compare_plugin(
-            "fine",
-            &ans,
-            &d,
-            &[
-                json!({"ts_utc": 1_769_644_800, "score": 31.406}),
-                json!({"ts_utc": 1_769_731_200, "score": 31.42}),
-            ],
-        )
-        .expect_err("0.006 off should fail at scale 2");
-        assert!(err.contains("expected 31.4, got 31.406"), "{err}");
-
-        // Explicit tol overrides finest digit.
-        let loose = plugin_answer(
-            json!([{"ts_utc": 1_769_731_200, "score": 31.42}]),
-            Some("0.5"),
-        );
-        assert!(
-            compare_plugin(
-                "loose",
-                &loose,
-                &d,
-                &[json!({"ts_utc": 1_769_731_200, "score": 31.9})],
-            )
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn one_candidate_row_must_agree_on_every_named_column() {
-        let d = decl(&[
-            ("ts_utc", ColumnType::Int, false),
             ("a", ColumnType::Int, false),
             ("b", ColumnType::Int, false),
             ("extra", ColumnType::String, false),
         ]);
-        let ans = plugin_answer(json!([{"ts_utc": 1_769_731_200, "a": 1, "b": 2}]), None);
-        // Two rows at the same instant: first matches `a`, second matches `b`, neither matches both.
-        let split = [
-            json!({"ts_utc": 1_769_731_200, "a": 1, "b": 99, "extra": "x"}),
-            json!({"ts_utc": 1_769_731_200, "a": 99, "b": 2, "extra": "y"}),
-        ];
-        assert!(compare_plugin("multi", &ans, &d, &split).is_err());
+        let whole = json!([{"ts_utc": 1_769_731_200, "score": 1, "count": 1500}]);
+        // The finest digit of the two is 0.01, half of it 0.005.
+        let fine = json!([
+            {"ts_utc": 1_769_644_800, "score": 31.4},
+            {"ts_utc": 1_769_731_200, "score": 31.42}
+        ]);
+        let both = json!([{"ts_utc": 1_769_731_200, "a": 1, "b": 2}]);
+        for (case, rows, tol, got, differs) in [
+            (
+                "a whole number",
+                &whole,
+                None,
+                json!([{"ts_utc": 1_769_731_200, "score": 1.0, "count": 1500}]),
+                None,
+            ),
+            (
+                "1 never accepts 1.4",
+                &whole,
+                None,
+                json!([{"ts_utc": 1_769_731_200, "score": 1.4, "count": 1500}]),
+                Some("`score` at 2026-01-30 expected 1, got 1.4"),
+            ),
+            (
+                "half a unit of the finest digit",
+                &fine,
+                None,
+                json!([
+                    {"ts_utc": 1_769_644_800, "score": 31.404},
+                    {"ts_utc": 1_769_731_200, "score": 31.425}
+                ]),
+                None,
+            ),
+            (
+                "0.006 off at two digits",
+                &fine,
+                None,
+                json!([
+                    {"ts_utc": 1_769_644_800, "score": 31.406},
+                    {"ts_utc": 1_769_731_200, "score": 31.42}
+                ]),
+                Some("`score` at 2026-01-29 expected 31.4, got 31.406"),
+            ),
+            (
+                "a tol over the finest digit",
+                &json!([{"ts_utc": 1_769_731_200, "score": 31.42}]),
+                Some("0.5"),
+                json!([{"ts_utc": 1_769_731_200, "score": 31.9}]),
+                None,
+            ),
+            (
+                "two rows of the instant, each right in one column",
+                &both,
+                None,
+                json!([
+                    {"ts_utc": 1_769_731_200, "a": 1, "b": 99, "extra": "x"},
+                    {"ts_utc": 1_769_731_200, "a": 99, "b": 2, "extra": "y"}
+                ]),
+                Some("`b` at 2026-01-30 expected 2, got 99"),
+            ),
+            (
+                "one right in both, beside other rows and an unnamed column",
+                &both,
+                None,
+                json!([
+                    {"ts_utc": 1_769_644_800, "a": 0, "b": 0, "extra": "other"},
+                    {"ts_utc": 1_769_731_200, "a": 1, "b": 99, "extra": "wrong"},
+                    {"ts_utc": 1_769_731_200, "a": 1, "b": 2, "extra": "ignored"}
+                ]),
+                None,
+            ),
+        ] {
+            let answer = plugin_answer(rows.clone(), tol);
+            let held = compare_plugin(case, &answer, &d, got.as_array().unwrap());
+            let said = "(the trader said so: 1,500 short on 30 January)";
+            let differs = differs.map(|differs| format!("{case}: {differs} {said}"));
+            assert_eq!(held.err(), differs, "{case}");
+        }
 
-        // When one candidate agrees on every named column, extra rows and unnamed columns are ignored.
-        let matched = [
-            json!({"ts_utc": 1_769_644_800, "a": 0, "b": 0, "extra": "other"}),
-            json!({"ts_utc": 1_769_731_200, "a": 1, "b": 99, "extra": "wrong"}),
-            json!({"ts_utc": 1_769_731_200, "a": 1, "b": 2, "extra": "ignored"}),
-        ];
-        assert!(compare_plugin("multi", &ans, &d, &matched).is_ok());
+        // One figure, in a plugin's row and on an indicator's bar. A share of 0 is nothing:
+        // float rounding passes with no `tol`, and no more than that.
+        let base = two_bar_mean();
+        let dust = std::hint::black_box(0.1_f64) + 0.2 - 0.3;
+        for (tol, expected, got, agrees) in [
+            (None, 1, 1.0, true),
+            (None, 1, 1.4, false),
+            (None, 0, dust, true),
+            (None, 0, 1e-6, false),
+            (Some("0"), 0, dust, false),
+        ] {
+            let case = format!("{expected} within {tol:?}, got {got}");
+            let answer = plugin_answer(json!([{"ts_utc": 1_769_731_200, "score": expected}]), tol);
+            let row = json!({"ts_utc": 1_769_731_200, "score": got});
+            let held = compare_plugin("figure", &answer, &d, &[row]);
+            assert_eq!(held.is_ok(), agrees, "{case}: {held:?}");
+            let mut answer = base.clone();
+            answer.tol = tol.and_then(parse_decimal);
+            answer.values = vec![ExpectedValue {
+                at: 1_767_623_400,
+                value: Some(Decimal::from(expected)),
+            }];
+            let held = compare_indicator(&answer, &[1_767_623_400], &[got], false);
+            assert_eq!(held.is_ok(), agrees, "{case}: {held:?}");
+        }
+
+        // An expected null is na, and no figure.
+        let opens = [1_767_623_400, 1_767_624_300, 1_767_625_200];
+        for (got, differs) in [
+            ([f64::NAN, 11.0, 13.0], None),
+            (
+                [0.0, 11.0, 13.5],
+                Some(
+                    "two-bar-mean: at 2026-01-05T14:30:00Z expected null, got 0; at 2026-01-05T15:00:00Z expected 13, got 13.5 (worked by hand: (10+12)/2, (12+14)/2)",
+                ),
+            ),
+        ] {
+            let held = compare_indicator(&base, &opens, &got, false);
+            assert_eq!(held.err().as_deref(), differs, "{got:?}");
+        }
     }
 
     #[test]
-    fn moved_tells_a_value_an_input_a_tolerance_and_a_drop() {
+    fn moved_tells_each_change_the_traders_first_and_quotes_no_agent_text() {
         let case = |name: &str, rows: Value, tol: Option<&str>, body: &str| PluginCase {
             name: name.into(),
             answer: plugin_answer(rows, tol),
@@ -1445,6 +1432,16 @@ mod tests {
             fixtures: BTreeMap::new(),
         };
         let row = |v: Value| json!([{"ts_utc": 1_769_731_200, "short_interest": v}]);
+        // Every string of its own is the agent's, down to its file's name.
+        let prose = |when: &str| {
+            let note = json!([{"ts_utc": 1_769_731_200, "note": format!("SECRET_{when}_VAL")}]);
+            let mut prose = case("prose-check", note, None, "");
+            prose.answer.said = format!("SECRET_SAID_{when}");
+            prose.answer.words = BTreeMap::from([("mode".into(), format!("SECRET_WORD_{when}"))]);
+            prose.bodies =
+                BTreeMap::from([("SECRET_FILE.csv".into(), format!("SECRET_BODY_{when}"))]);
+            prose
+        };
         let was = "a,b\n1,2\n";
         let mut before: Vec<PluginCase> = [
             "added-row",
@@ -1458,6 +1455,7 @@ mod tests {
         .map(|name| case(name, row(json!(100)), None, was))
         .into();
         before.push(case("tolerated", row(json!(100)), Some("5"), was));
+        before.push(prose("OLD"));
         let mut said = case("said", row(json!(100)), None, was);
         said.answer.said = "another sentence".into();
         let added = json!([
@@ -1472,15 +1470,18 @@ mod tests {
             case("respelt", row(json!("100.00")), None, was),
             case("tolerated", row(json!("100.00")), Some("5"), was),
             said,
+            prose("NEW"),
             // An added case is not told.
             case("added", row(json!(50)), None, was),
         ];
+        let told = moved(&before, &after);
         assert_eq!(
-            moved(&before, &after),
+            told,
             [
                 "added-row (the trader said so): `short_interest` held to 0.05, was exact; row at 2026-01-31 was added",
                 "dropped (the trader said so): case was dropped",
                 "input (the trader said so): inputs changed",
+                "prose-check (the trader said so): `note` at 2026-01-30 changed; its words changed; query words changed; inputs changed",
                 "respelt (the trader said so): `short_interest` held to 0.005, was exact; `short_interest` at 2026-01-30 was 100, now 100.00",
                 "said (the trader said so): its words changed",
                 "tol (the trader said so): tolerance set to 0.5; `short_interest` at 2026-01-30 was 100, now 100.0",
@@ -1488,58 +1489,32 @@ mod tests {
                 "value (the trader said so): `short_interest` at 2026-01-30 was 100, now 3000",
             ]
         );
-    }
 
-    #[test]
-    fn moved_quotes_no_agent_text() {
-        let mut before_ans = plugin_answer(
-            json!([{"ts_utc": 1_769_731_200, "note": "SECRET_OLD_VAL"}]),
-            None,
-        );
-        before_ans.said = "SECRET_SAID_BEFORE".into();
-        before_ans.words = BTreeMap::from([("mode".into(), "SECRET_WORD_OLD".into())]);
-        let mut after_ans = plugin_answer(
-            json!([{"ts_utc": 1_769_731_200, "note": "SECRET_NEW_VAL"}]),
-            None,
-        );
-        after_ans.said = "SECRET_SAID_AFTER".into();
-        after_ans.words = BTreeMap::from([("mode".into(), "SECRET_WORD_NEW".into())]);
-
-        let before = vec![PluginCase {
-            name: "prose-check".into(),
-            answer: before_ans,
-            bodies: BTreeMap::from([("SECRET_FILE.csv".into(), "SECRET_BODY_OLD".into())]),
-            fixtures: BTreeMap::new(),
-        }];
-        let after = vec![PluginCase {
-            name: "prose-check".into(),
-            answer: after_ans,
-            bodies: BTreeMap::from([("SECRET_FILE.csv".into(), "SECRET_BODY_NEW".into())]),
-            fixtures: BTreeMap::new(),
-        }];
-        let lines = moved(&before, &after);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        for forbidden in [
-            "SECRET_OLD_VAL",
-            "SECRET_NEW_VAL",
-            "SECRET_SAID_BEFORE",
-            "SECRET_SAID_AFTER",
-            "SECRET_WORD_OLD",
-            "SECRET_WORD_NEW",
-            "SECRET_FILE",
-            "SECRET_BODY_OLD",
-            "SECRET_BODY_NEW",
+        let base = two_bar_mean();
+        let mut respelt = base.clone();
+        respelt.values[1].value = parse_decimal("11.0");
+        let mut changed = base.clone();
+        changed.by = By::Last;
+        changed.params.insert("length".into(), json!(3));
+        changed.values[1].value = Some(Decimal::from(12));
+        changed.said = "AGENT_PROSE_MUST_NOT_APPEAR".into();
+        for (was, now, clauses) in [
+            (&base, &respelt, "held to 0.05, was exact"),
+            (&respelt, &base, "held exact, was to 0.05"),
+            (
+                &base,
+                &changed,
+                "basis is now only what the last version answered; at 2026-01-05T14:45:00Z was 11, now 12; its words changed; parameters changed",
+            ),
         ] {
-            assert!(
-                !lines[0].contains(forbidden),
-                "quoted agent text {forbidden}: {}",
-                lines[0]
+            let told = format!("two-bar-mean (worked by hand): {clauses}");
+            assert_eq!(
+                moved(std::slice::from_ref(was), std::slice::from_ref(now)),
+                [told]
             );
         }
-    }
 
-    #[test]
-    fn moved_tells_every_case_the_traders_first_and_ten_rows_of_each() {
+        // Every case is told, the trader's first, and ten rows of each.
         let case = |name: String, by: &str, tol: Option<&str>, days: i64, value: i64| {
             let values: Vec<Value> = (0..days)
                 .map(|day| json!({"at": day * 86_400, "value": value}))
@@ -1562,87 +1537,31 @@ mod tests {
         };
         let told = moved(&cases(1, None, 1), &cases(2, Some("1000"), 23));
         assert_eq!(told.len(), 14, "{told:?}");
-        let begins =
-            "z-trader (the trader said so): tolerance set to 1000; at 1970-01-02 was added; ";
-        assert!(told[0].starts_with(begins), "{}", told[0]);
-        let ends = "; at 1970-01-11 was added; and 12 more rows";
-        assert!(told[0].ends_with(ends), "{}", told[0]);
-        let ends = "; at 1970-01-10 was 1, now 2; and 1 more row";
-        assert!(
-            told[1].starts_with("y-hand (worked by hand): ") && told[1].ends_with(ends),
-            "{}",
-            told[1]
-        );
+        for (at, begins, ends) in [
+            (
+                0,
+                "z-trader (the trader said so): tolerance set to 1000; at 1970-01-02 was added; ",
+                "; at 1970-01-11 was added; and 12 more rows",
+            ),
+            (
+                1,
+                "y-hand (worked by hand): ",
+                "; at 1970-01-10 was 1, now 2; and 1 more row",
+            ),
+        ] {
+            let told = &told[at];
+            assert!(told.starts_with(begins) && told.ends_with(ends), "{told}");
+        }
         assert_eq!(
             told[13],
             "a11 (only what the last version answered): at 1970-01-01 was 1, now 2"
         );
     }
 
+    /// Refused in a write and, naming it, in a version's file, as is a file that
+    /// does not parse.
     #[test]
-    fn indicator_cases_compare_null_values_and_report_moved() {
-        let base: IndicatorAnswer = serde_json::from_value(json!({
-            "name": "two-bar-mean",
-            "params": {"length": 2},
-            "symbol": "equity:TOY",
-            "timeframe": "15m",
-            "bars": [
-                [1_767_623_400, 10, 10, 10, 10, 100],
-                [1_767_624_300, 12, 12, 12, 12, 100],
-                [1_767_625_200, 14, 14, 14, 14, 100]
-            ],
-            "plot": "v",
-            "by": "hand",
-            "said": "(10+12)/2, (12+14)/2",
-            "values": [
-                {"at": 1_767_623_400, "value": null},
-                {"at": 1_767_624_300, "value": 11},
-                {"at": 1_767_625_200, "value": 13}
-            ]
-        }))
-        .unwrap();
-        assert!(base.validate().is_ok());
-        let opens = [1_767_623_400, 1_767_624_300, 1_767_625_200];
-        assert!(compare_indicator(&base, &opens, &[f64::NAN, 11.0, 13.0], false).is_ok());
-        let err = compare_indicator(&base, &opens, &[0.0, 11.0, 13.5], false).unwrap_err();
-        assert!(err.contains("expected null, got 0"), "{err}");
-        assert!(err.contains("expected 13, got 13.5"), "{err}");
-
-        let mut changed = base.clone();
-        changed.by = By::Last;
-        changed.params.insert("length".into(), json!(3));
-        changed.values[1].value = Some(Decimal::from(12));
-        changed.said = "AGENT_PROSE_MUST_NOT_APPEAR".into();
-        let mut respelt = base.clone();
-        respelt.values[1].value = parse_decimal("11.0");
-        for (was, now, clause) in [
-            (&base, &respelt, "held to 0.05, was exact"),
-            (&respelt, &base, "held exact, was to 0.05"),
-        ] {
-            let told = format!("two-bar-mean (worked by hand): {clause}");
-            assert_eq!(
-                moved(std::slice::from_ref(was), std::slice::from_ref(now)),
-                [told]
-            );
-        }
-
-        let lines = moved(&[base], &[changed]);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].contains("worked by hand"), "{lines:?}");
-        assert!(lines[0].contains("was 11, now 12"), "{lines:?}");
-        assert!(lines[0].contains("parameters changed"), "{lines:?}");
-        assert!(
-            lines[0].contains("only what the last version answered"),
-            "{lines:?}"
-        );
-        assert!(
-            !lines[0].contains("AGENT_PROSE_MUST_NOT_APPEAR"),
-            "{lines:?}"
-        );
-    }
-
-    #[test]
-    fn validation_rejects_unknown_fields_bad_names_and_multiline_said() {
+    fn a_case_nothing_can_be_held_to_is_refused_saying_why() {
         let unknown = json!({
             "product": "interest",
             "by": "trader",
@@ -1650,53 +1569,59 @@ mod tests {
             "extra_field": 1,
             "rows": [{"ts_utc": 1_769_731_200}]
         });
-        assert!(serde_json::from_value::<PluginAnswer>(unknown).is_err());
-        assert!(!valid_name(""));
-        assert!(!valid_name("Bad_Name"));
-        assert!(!valid_name(&"a".repeat(65)));
-        assert!(valid_name("two-prints-2"));
-        assert!(valid_said("").is_err());
-        assert!(valid_said("line1\nline2").is_err());
-        assert!(valid_said(&"x".repeat(201)).is_err());
-        assert!(valid_said("1,500 short on 30 January").is_ok());
-    }
+        let why = serde_json::from_value::<PluginAnswer>(unknown).unwrap_err();
+        assert!(
+            (why.to_string()).starts_with("unknown field `extra_field`"),
+            "{why}"
+        );
+        for (name, valid) in [
+            ("", false),
+            ("Bad_Name", false),
+            (&"a".repeat(65), false),
+            ("two-prints-2", true),
+        ] {
+            assert_eq!(valid_name(name), valid, "{name:?}");
+        }
+        for (said, why) in [
+            ("", Some("`said` must be 1 to 200 characters")),
+            (
+                "line1\nline2",
+                Some("`said` must be one line with no control characters"),
+            ),
+            (
+                &"x".repeat(201),
+                Some("`said` is 201 characters, at most 200"),
+            ),
+            ("1,500 short on 30 January", None),
+        ] {
+            assert_eq!(valid_said(said).err().as_deref(), why, "{said:?}");
+        }
 
-    /// A row of no instant is held against every row answered, so another day's would pass for it.
-    #[test]
-    fn a_row_names_its_instant_where_its_product_has_one() {
+        // A row of no instant is held against every row answered, so another day's would pass for it.
         let timed = decl(&[
             ("ts_utc", ColumnType::Int, true),
             ("v", ColumnType::Int, false),
         ]);
         let untimed = decl(&[("v", ColumnType::Int, false)]);
-        let refused = |row: &str| {
-            let why = format!(
-                "{row} names no `ts_utc`: say the instant it is of, or any row's would pass"
-            );
-            Err(why)
-        };
-        for (decl, rows, held) in [
-            (&timed, json!([{"ts_utc": 86_400, "v": 1}]), Ok(())),
-            (&timed, json!([{"v": 1}]), refused("row 0")),
+        for (decl, rows, unnamed) in [
+            (&timed, json!([{"ts_utc": 86_400, "v": 1}]), None),
+            (&timed, json!([{"v": 1}]), Some("row 0")),
             (
                 &timed,
                 json!([{"ts_utc": 86_400, "v": 1}, {"ts_utc": null, "v": 1}]),
-                refused("row 1"),
+                Some("row 1"),
             ),
-            (&untimed, json!([{"v": 1}]), Ok(())),
+            (&untimed, json!([{"v": 1}]), None),
         ] {
-            assert_eq!(
-                validate_plugin_against(&plugin_answer(rows.clone(), None), decl),
-                held,
-                "{rows}"
-            );
+            let why = unnamed.map(|row| {
+                format!(
+                    "{row} names no `ts_utc`: say the instant it is of, or any row's would pass"
+                )
+            });
+            let held = validate_plugin_against(&plugin_answer(rows.clone(), None), decl);
+            assert_eq!(held.err(), why, "{rows}");
         }
-    }
 
-    /// Cases past a bound are refused in a write, and in a version's file by
-    /// its name, as is a file that does not parse.
-    #[test]
-    fn an_indicators_cases_past_a_bound_are_refused_and_so_is_their_file() {
         let case = |name: &str, times: &[i64]| -> IndicatorAnswer {
             let bars: Vec<Value> = times.iter().map(|t| json!([t, 1, 1, 1, 1, 1])).collect();
             serde_json::from_value(json!({
@@ -1710,6 +1635,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("1.expected.json");
         for (cases, why) in [
+            (vec![two_bar_mean()], None),
             (named(MAX_CASES), None),
             (
                 named(MAX_CASES + 1),

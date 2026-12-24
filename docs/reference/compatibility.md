@@ -79,7 +79,7 @@ Each release leaves such a set of tools in `engine/crates/taji/tests/fixtures/ma
 | A pane | `plugins/stock/ui/eject.test.ts` type-checks its source; `packages/plugin/frame/kit.runtime.test.tsx` mounts the bundle its release made |
 | A backend's and a pane's manifest | `every_releases_manifest_is_admitted` (`engine/crates/taji/src/written.rs`) |
 
-`no_released_tool_was_edited` (`engine/crates/taji/src/made.rs`) refuses an edit of a frozen one. The next release's set, `made/next/`, uses every part of a view (`the_next_view_uses_every_part`) and every name a written pane may import (`packages/plugin/entries.test.ts`), and holds sums, expected answers and a word of a backend's own (`the_next_tools_ask_sums_and_keep_expected_answers`, `engine/crates/taji/src/made.rs`); nothing holds it to every name of a backend's or an indicator's SDK, or every function of a sum. The tests hold that a tool opens and that its expected answers stand, not that it draws every figure it drew.
+`every_release_left_its_tools_and_none_was_edited` (`engine/crates/taji/src/made.rs`) refuses an edit of a frozen one. The next release's set, `made/next/`, uses every part of a view (`the_next_view_uses_every_part`) and every name a written pane may import (`packages/plugin/entries.test.ts`), and holds sums, expected answers and a word of a backend's own (`the_next_tools_ask_sums_and_keep_expected_answers`, `engine/crates/taji/src/made.rs`); nothing holds it to every name of a backend's or an indicator's SDK, or every function of a sum. The tests hold that a tool opens and that its expected answers stand, not that it draws every figure it drew.
 
 A tool also states what it was written for:
 

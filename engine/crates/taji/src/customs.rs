@@ -906,14 +906,32 @@ pub(crate) mod tests {
         }
     }
 
-    /// Each write is refused with its sentence and its fix, over a version that
-    /// passed and as a first one, and leaves the versions and the one running.
+    /// A case is computed as a chart computes it: its symbol's tick is there to
+    /// read, and what a script spends once is not held to three bars' fuel. A
+    /// write that misses one is refused with its sentence and its fix, over a
+    /// version that passed and as a first one, and leaves the versions and the
+    /// one running.
     #[test]
-    fn heavy_a_write_that_alters_an_expected_value_stores_nothing() {
+    fn heavy_a_write_answers_its_cases_as_a_chart_would_or_stores_nothing() {
         const BY_HAND: &str = "work it again by hand, then correct the code or the answer";
         const MISFIT: &str = "correct the case, or drop it";
         let sma = "self.sma.next(ctx.source(self.src))";
         let doubled = MEAN.replace(sma, &format!("2.0 * {sma}"));
+        let once = MEAN
+            .replace("(ctx.source(self.src))", "(self.once + ctx.syminfo().mintick)")
+            .replace("    src: Source,\n", "    src: Source,\n    once: f64,\n")
+            .replace("            src,\n", "            src,\n            once: 0.0,\n")
+            .replace(
+                "out.set(",
+                "if self.once == 0.0 {\n            let mut n = ctx.source(self.src);\n            for _ in 0..20_000 { n = n * 0.5 + 1.0; }\n            self.once = n;\n        }\n        out.set(",
+            );
+        let ticked = json!({"values": [{"at": 1_767_625_200, "value": "2.01"}]});
+        assert_eq!(
+            Held::new().wrote(&once, Some(vec![case(ticked)])),
+            ("mean@1".into(), vec![]),
+            "a tick read and fuel spent once"
+        );
+
         let throws = MEAN.replace(
             "out.set(",
             "if _bar.close == 12.0 { panic!(\"twelve\"); }\n        out.set(",
@@ -999,65 +1017,21 @@ pub(crate) mod tests {
         }
     }
 
-    /// The head's cases run on a write that names none, and stay with the
-    /// version it stores; `[]` drops them, which is told once. A head whose
-    /// answers do not load refuses a write.
-    #[test]
-    fn heavy_an_omitted_expected_carries_over() {
-        let held = Held::new();
-        let sources = [1, 2, 3, 4].map(|n| format!("{MEAN}// {n}\n"));
-        let cases = vec![case(json!({}))];
-        held.wrote(&sources[0], Some(cases.clone()));
-        assert_eq!(held.wrote(&sources[1], None), ("mean@2".into(), vec![]));
-        let of =
-            |n| desks_dir::expected(&held.0.path().join(desks_dir::INDICATORS).join("mean"), n);
-        assert_eq!(of(2), Ok(cases));
-        let dropped = "two-bar-mean (worked by hand): case was dropped".to_owned();
-        assert_eq!(
-            held.wrote(&sources[2], Some(vec![])),
-            ("mean@3".into(), vec![dropped.clone()])
-        );
-        assert_eq!(held.wrote(&sources[3], None), ("mean@4".into(), vec![]));
-        assert_eq!(
-            held.files(),
-            [
-                "1.expected.json",
-                "1.rs",
-                "2.expected.json",
-                "2.rs",
-                "3.rs",
-                "4.rs"
-            ]
-        );
-
-        // Answers that do not load refuse a write naming their file, whether or not it brings its own.
-        let file = (held.0.path().join(desks_dir::INDICATORS)).join("mean/4.expected.json");
-        let later = crate::expected::indicator_file(&[case(json!({}))]);
-        std::fs::write(&file, later.replacen("{\"", "{\"since\":1,\"", 1)).unwrap();
-        let before = held.files();
-        for expected in [None, Some(vec![])] {
-            let refused = held.write(&sources[0], expected).expect_err("unread");
-            let why = refused.reason();
-            assert_eq!(refused.status, 500, "{why}");
-            assert!(
-                why.starts_with(&format!("{}: unknown field `since`", file.display())),
-                "{why}"
-            );
-        }
-        assert_eq!(held.files(), before);
-    }
-
     /// The same source under another answer is a version of its own, told; the
-    /// same under the same is the head. One checked against a head whose
-    /// answers moved meanwhile is refused. A seat tells the same of an older one.
+    /// same under the same is the head. One checked against a head whose answers
+    /// moved meanwhile is refused. A seat tells the same of an older one. A write
+    /// that names no case is held to the head's, which stay with the version it
+    /// stores; `[]` drops them, told once. A head whose answers do not load
+    /// refuses a write.
     #[test]
-    fn heavy_a_changed_expected_is_a_new_version() {
+    fn heavy_a_write_keeps_its_heads_answers_or_tells_what_it_changed() {
         let held = Held::new();
         let cases = |with| Some(vec![case(with)]);
         held.wrote(MEAN, cases(json!({})));
         assert_eq!(
             held.wrote(MEAN, cases(json!({}))),
-            ("mean@1".into(), vec![])
+            ("mean@1".into(), vec![]),
+            "the head again"
         );
         let respelt = json!([
             {"at": 1_767_623_400, "value": null},
@@ -1098,25 +1072,64 @@ pub(crate) mod tests {
             assert_eq!(answer.expected_changed, told, "{n}");
             assert_eq!(versions(&held.1, held.2, held.0.path(), "mean"), answer);
         }
-    }
 
-    /// A case is computed as a chart computes it: its symbol's tick is there to
-    /// read, and what a script spends once is not held to three bars' fuel.
-    #[test]
-    fn heavy_an_expected_case_is_computed_as_a_chart_computes_it() {
-        let source = MEAN
-            .replace("(ctx.source(self.src))", "(self.once + ctx.syminfo().mintick)")
-            .replace("    src: Source,\n", "    src: Source,\n    once: f64,\n")
-            .replace("            src,\n", "            src,\n            once: 0.0,\n")
-            .replace(
-                "out.set(",
-                "if self.once == 0.0 {\n            let mut n = ctx.source(self.src);\n            for _ in 0..20_000 { n = n * 0.5 + 1.0; }\n            self.once = n;\n        }\n        out.set(",
-            );
-        let values = json!([{"at": 1_767_625_200, "value": "2.01"}]);
+        let sources = [4, 5, 6, 7].map(|n| format!("{MEAN}// {n}\n"));
         assert_eq!(
-            Held::new().wrote(&source, Some(vec![case(json!({"values": values}))])),
-            ("mean@1".into(), vec![])
+            held.wrote(&sources[0], cases(json!({}))),
+            ("mean@4".into(), vec![told.into()])
         );
+        assert_eq!(
+            held.wrote(&sources[1], None),
+            ("mean@5".into(), vec![]),
+            "the head's carried over"
+        );
+        let at = held.0.path().join(desks_dir::INDICATORS).join("mean");
+        assert_eq!(Some(desks_dir::expected(&at, 5).unwrap()), cases(json!({})));
+        assert_eq!(
+            held.wrote(&sources[2], Some(vec![])),
+            (
+                "mean@6".into(),
+                vec!["two-bar-mean (worked by hand): case was dropped".into()]
+            )
+        );
+        assert_eq!(
+            held.wrote(&sources[3], None),
+            ("mean@7".into(), vec![]),
+            "a drop is told once"
+        );
+        assert_eq!(
+            held.files(),
+            [
+                "1.expected.json",
+                "1.rs",
+                "2.expected.json",
+                "2.rs",
+                "3.expected.json",
+                "3.rs",
+                "4.expected.json",
+                "4.rs",
+                "5.expected.json",
+                "5.rs",
+                "6.rs",
+                "7.rs"
+            ]
+        );
+
+        // Answers that do not load refuse a write naming their file, whether or not it brings its own.
+        let file = at.join("7.expected.json");
+        let later = crate::expected::indicator_file(&[case(json!({}))]);
+        std::fs::write(&file, later.replacen("{\"", "{\"since\":1,\"", 1)).unwrap();
+        let before = held.files();
+        for expected in [None, Some(vec![])] {
+            let refused = held.write(&sources[0], expected).expect_err("unread");
+            let why = refused.reason();
+            assert_eq!(refused.status, 500, "{why}");
+            assert!(
+                why.starts_with(&format!("{}: unknown field `since`", file.display())),
+                "{why}"
+            );
+        }
+        assert_eq!(held.files(), before);
     }
 
     #[test]

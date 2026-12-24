@@ -93,7 +93,7 @@ It rewrites `engine/crates/taji/tests/fixtures/wire/*.json`, `schema/wire.json`,
 
 ## Freeze a release's tools
 
-`this_version_left_its_tools` (`cargo test -p taji --lib made::`) fails, naming the fix, when the version moved and left no tools for later releases to open:
+`every_release_left_its_tools_and_none_was_edited` (`cargo test -p taji --lib made::`) fails, naming the fix, when the version moved and left no tools for later releases to open:
 
 ```sh
 cargo test -p taji --lib made::write_this_releases_tools -- --ignored

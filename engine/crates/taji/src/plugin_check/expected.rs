@@ -277,6 +277,89 @@ p.read("shorts.interest", async (ask) => {
 p.run();
 "#;
 
+    /// One that ignores `bodies` and asks its vendor.
+    const FETCHES: &str = r#"
+import { plugin } from "@taji/process";
+const p = plugin();
+p.read("shorts.interest", async () => {
+  const res = await fetch("https://api.example.com/short_interest");
+  return [{ ts_utc: 1769731200, short_interest: res.status }];
+});
+p.run();
+"#;
+
+    const BACKEND_TOML: &str = r#"
+id = "be"
+name = "Backend"
+version = "0.1.0"
+taji = ">=0.4, <0.5"
+
+[process]
+run = ["main.ts"]
+
+[process.bun]
+
+[grants]
+reads = ["bars"]
+
+[[sources]]
+id = "be"
+reads = [
+  { class = "equity", product = "be.close_x2", span = "history" },
+  { class = "equity", product = "be.close_x2", span = "live", delay_s = 0 },
+]
+
+[[products]]
+name = "close_x2"
+description = "Twice each bar's close."
+shape = "values"
+needs = [{ product = "bars", span = "history" }]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "val", type = "float" },
+]
+"#;
+
+    const BACKEND_SCRIPT: &str = r#"
+import { plugin } from "@taji/process";
+
+const p = plugin();
+
+async function bars(item: string, upto?: number) {
+  const seen = new Map<number, number>();
+  let at = upto === undefined ? "" : `&at=${upto}`;
+  for (;;) {
+    const batch = await p.get("bars", `symbols=${item}&timeframe=15m&from=0${at}`, { rows: true });
+    if (batch.rows.length === 0) break;
+    let oldest = Number.MAX_SAFE_INTEGER;
+    for (const r of batch.rows) {
+      const ts = Math.floor(Number(r.start_dt) / 1_000_000);
+      const know = Math.floor(Number(r.knowable) / 1_000_000);
+      if (!seen.has(ts)) seen.set(ts, Number(r.close) * 2);
+      if (know < oldest) oldest = know;
+    }
+    if (oldest === Number.MAX_SAFE_INTEGER) break;
+    at = `&at=${oldest - 1}`;
+  }
+  return [...seen.entries()].sort((a, b) => a[0] - b[0]).map(([ts_utc, val]) => ({ ts_utc, val }));
+}
+
+p.stream(async (sub) => {
+  const rows = await bars(`${sub.class}:${sub.asked}`);
+  for (let i = 0; i < rows.length; i += 128) p.push(sub.sub, rows.slice(i, i + 128));
+  p.end(sub.sub, 503, "done");
+});
+
+p.read("be.close_x2", async (ask) => {
+  const rows = await bars(`${ask.class}:${ask.asked}`, ask.to === null ? undefined : ask.to);
+  const from = ask.from ?? 0;
+  const to = ask.to ?? Number.MAX_SAFE_INTEGER;
+  return rows.filter((r) => r.ts_utc >= from && r.ts_utc < to);
+});
+
+p.run();
+"#;
+
     fn write_case(
         dir: &Path,
         name: &str,
@@ -355,241 +438,29 @@ description = "Synthetic pane."
         );
     }
 
+    /// A source is fed its case's bodies and a backend its fixtures, with no
+    /// network, and a case that misses says what it wanted, what it got and on
+    /// whose word.
     #[cfg(not(windows))]
     #[test]
-    fn heavy_expected_source_answers_from_its_bodies() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("taji-plugin.toml"), SOURCE_TOML).unwrap();
-        std::fs::write(tmp.path().join("main.ts"), SOURCE_SCRIPT).unwrap();
-        write_case(
-            tmp.path(),
-            "two-prints",
+    fn heavy_a_case_is_answered_from_its_own_files_and_a_miss_says_what_it_got() {
+        const PASSED: (&str, &str) = ("PASS expected: 1 case", "");
+        const TRADER: &str = "(the trader said so: 1,500 short on 30 January) — correct the code; change this answer only on the trader's word";
+        let short = |by: &str, said: &str, at: i64| {
             json!({
                 "product": "interest",
                 "symbol": "equity:TOY",
                 "words": {},
                 "from": 1_768_435_200,
                 "to": 1_769_904_000,
-                "by": "trader",
-                "said": "1,500 short on 30 January",
-                "rows": [{"ts_utc": 1_769_731_200, "short_interest": 1500}]
-            }),
-            &[(
-                "short_interest.csv",
-                "settlement_date,short_interest\n2026-01-15,1200\n2026-01-30,1500\n",
-            )],
-            &[],
-        );
-        let rep = report(tmp.path(), &source_with(Upto::Hello));
-        assert_eq!(rep.fails(), 0, "{:?}", rep.printed());
-        assert!(
-            rep.printed().iter().any(|l| l == "PASS expected: 1 case"),
-            "{:?}",
-            rep.printed()
-        );
-
-        // A source that ignores `bodies` and tries to fetch reaches no network and fails with that error as "got".
-        let ignores = tempfile::tempdir().unwrap();
-        std::fs::write(ignores.path().join("taji-plugin.toml"), SOURCE_TOML).unwrap();
-        std::fs::write(
-            ignores.path().join("main.ts"),
-            r#"
-import { plugin } from "@taji/process";
-const p = plugin();
-p.read("shorts.interest", async () => {
-  const res = await fetch("https://api.example.com/short_interest");
-  return [{ ts_utc: 1769731200, short_interest: res.status }];
-});
-p.run();
-"#,
-        )
-        .unwrap();
-        write_case(
-            ignores.path(),
-            "two-prints",
-            json!({
-                "product": "interest",
-                "symbol": "equity:TOY",
-                "words": {},
-                "from": 1_768_435_200,
-                "to": 1_769_904_000,
-                "by": "trader",
-                "said": "1,500 short on 30 January",
-                "rows": [{"ts_utc": 1_769_731_200, "short_interest": 1500}]
-            }),
-            &[(
-                "short_interest.csv",
-                "settlement_date,short_interest\n2026-01-30,1500\n",
-            )],
-            &[],
-        );
-        let failed = report(ignores.path(), &source_with(Upto::Hello));
-        assert!(failed.fails() > 0, "{:?}", failed.printed());
-        assert!(
-            failed.printed().iter().any(|l| {
-                l.starts_with("FAIL expected: two-prints: got ")
-                    && l.contains("(the trader said so: 1,500 short on 30 January)")
-            }),
-            "{:?}",
-            failed.printed()
-        );
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn heavy_expected_mismatch_names_row_expected_and_got() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("taji-plugin.toml"), SOURCE_TOML).unwrap();
-        std::fs::write(
-            tmp.path().join("main.ts"),
-            SOURCE_SCRIPT.replace("Number(val)", "Number(val) * 2"),
-        )
-        .unwrap();
-        write_case(
-            tmp.path(),
-            "two-prints",
-            json!({
-                "product": "interest",
-                "symbol": "equity:TOY",
-                "words": {},
-                "from": 1_768_435_200,
-                "to": 1_769_904_000,
-                "by": "trader",
-                "said": "1,500 short on 30 January",
-                "rows": [{"ts_utc": 1_769_731_200, "short_interest": 1500}]
-            }),
-            &[(
-                "short_interest.csv",
-                "settlement_date,short_interest\n2026-01-15,1200\n2026-01-30,1500\n",
-            )],
-            &[],
-        );
-        let rep = report(tmp.path(), &source_with(Upto::Hello));
-        assert_eq!(rep.fails(), 1, "{:?}", rep.printed());
-        assert!(
-            rep.printed().iter().any(|l| {
-                l == "FAIL expected: two-prints: `short_interest` at 2026-01-30 expected 1500, got 3000 (the trader said so: 1,500 short on 30 January) — correct the code; change this answer only on the trader's word"
-            }),
-            "{:?}",
-            rep.printed()
-        );
-
-        // Missing row at the expected instant reports "got no row", and unknown columns fail `expected` (not `manifest`).
-        let missing = tempfile::tempdir().unwrap();
-        std::fs::write(missing.path().join("taji-plugin.toml"), SOURCE_TOML).unwrap();
-        std::fs::write(missing.path().join("main.ts"), SOURCE_SCRIPT).unwrap();
-        write_case(
-            missing.path(),
-            "missing-date",
-            json!({
-                "product": "interest",
-                "symbol": "equity:TOY",
-                "words": {},
-                "from": 1_768_435_200,
-                "to": 1_769_904_000,
-                "by": "hand",
-                "said": "row should be present",
-                "rows": [{"ts_utc": 1_769_817_600, "short_interest": 1500}]
-            }),
-            &[(
-                "short_interest.csv",
-                "settlement_date,short_interest\n2026-01-15,1200\n",
-            )],
-            &[],
-        );
-        let miss_rep = report(missing.path(), &source_with(Upto::Hello));
-        assert!(
-            miss_rep.printed().iter().any(|l| {
-                l.contains("got no row")
-                    && l.ends_with("work it again by hand, then correct the code or the answer")
-            }),
-            "{:?}",
-            miss_rep.printed()
-        );
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn heavy_expected_backend_reads_its_own_bars() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(
-            tmp.path().join("taji-plugin.toml"),
-            r#"
-id = "be"
-name = "Backend"
-version = "0.1.0"
-taji = ">=0.4, <0.5"
-
-[process]
-run = ["main.ts"]
-
-[process.bun]
-
-[grants]
-reads = ["bars"]
-
-[[sources]]
-id = "be"
-reads = [
-  { class = "equity", product = "be.close_x2", span = "history" },
-  { class = "equity", product = "be.close_x2", span = "live", delay_s = 0 },
-]
-
-[[products]]
-name = "close_x2"
-description = "Twice each bar's close."
-shape = "values"
-needs = [{ product = "bars", span = "history" }]
-columns = [
-  { name = "ts_utc", type = "int" },
-  { name = "val", type = "float" },
-]
-"#,
-        )
-        .unwrap();
-        std::fs::write(
-            tmp.path().join("main.ts"),
-            r#"
-import { plugin } from "@taji/process";
-
-const p = plugin();
-
-async function bars(item: string, upto?: number) {
-  const seen = new Map<number, number>();
-  let at = upto === undefined ? "" : `&at=${upto}`;
-  for (;;) {
-    const batch = await p.get("bars", `symbols=${item}&timeframe=15m&from=0${at}`, { rows: true });
-    if (batch.rows.length === 0) break;
-    let oldest = Number.MAX_SAFE_INTEGER;
-    for (const r of batch.rows) {
-      const ts = Math.floor(Number(r.start_dt) / 1_000_000);
-      const know = Math.floor(Number(r.knowable) / 1_000_000);
-      if (!seen.has(ts)) seen.set(ts, Number(r.close) * 2);
-      if (know < oldest) oldest = know;
-    }
-    if (oldest === Number.MAX_SAFE_INTEGER) break;
-    at = `&at=${oldest - 1}`;
-  }
-  return [...seen.entries()].sort((a, b) => a[0] - b[0]).map(([ts_utc, val]) => ({ ts_utc, val }));
-}
-
-p.stream(async (sub) => {
-  const rows = await bars(`${sub.class}:${sub.asked}`);
-  for (let i = 0; i < rows.length; i += 128) p.push(sub.sub, rows.slice(i, i + 128));
-  p.end(sub.sub, 503, "done");
-});
-
-p.read("be.close_x2", async (ask) => {
-  const rows = await bars(`${ask.class}:${ask.asked}`, ask.to === null ? undefined : ask.to);
-  const from = ask.from ?? 0;
-  const to = ask.to ?? Number.MAX_SAFE_INTEGER;
-  return rows.filter((r) => r.ts_utc >= from && r.ts_utc < to);
-});
-
-p.run();
-"#,
-        )
-        .unwrap();
+                "by": by,
+                "said": said,
+                "rows": [{"ts_utc": at, "short_interest": 1500}]
+            })
+        };
+        let trader = short("trader", "1,500 short on 30 January", 1_769_731_200);
+        let prints = "settlement_date,short_interest\n2026-01-15,1200\n2026-01-30,1500\n";
+        let doubled = SOURCE_SCRIPT.replace("Number(val)", "Number(val) * 2");
         // Distinct synthetic bars whose close (777) does not exist in the kernel's bars.
         let bars_jsonl = concat!(
             "{\"item\":\"equity:TOY\"}\n",
@@ -597,37 +468,103 @@ p.run();
             "{\"start_dt\":1767623400000000,\"knowable\":1767624300000000,\"open\":\"777\",\"high\":\"777\",\"low\":\"777\",\"close\":\"777\",\"volume\":\"100\"}",
             "]}\n"
         );
-        write_case(
-            tmp.path(),
-            "own-bars",
-            json!({
-                "product": "close_x2",
-                "symbol": "equity:TOY",
-                "words": {},
-                "from": 1_767_620_000,
-                "to": 1_767_630_000,
-                "by": "hand",
-                "said": "777 * 2 = 1554",
-                "rows": [{"ts_utc": 1_767_623_400, "val": 1554}]
-            }),
-            &[],
-            &[("bars", bars_jsonl)],
-        );
-        let m = crate::plugin_check::manifest(tmp.path(), Kind::Written { version: 0 }).unwrap();
-        let with = With {
-            fixtures: Some(crate::plugin_check::with(tmp.path(), &m).unwrap()),
-            strict: true,
-            upto: Upto::Read,
-            kind: Kind::Written { version: 0 },
-            out: None,
-            state: None,
-        };
-        let rep = report(tmp.path(), &with);
-        assert_eq!(rep.fails(), 0, "{:?}", rep.printed());
-        assert!(
-            rep.printed().iter().any(|l| l == "PASS expected: 1 case"),
-            "{:?}",
-            rep.printed()
-        );
+        for (case, toml, script, upto, name, answer, body, fixture, (begins, ends)) in [
+            (
+                "a source's bodies",
+                SOURCE_TOML,
+                SOURCE_SCRIPT,
+                Upto::Hello,
+                "two-prints",
+                &trader,
+                Some(prints),
+                None,
+                PASSED,
+            ),
+            (
+                "a fetch in their place, which reaches no network",
+                SOURCE_TOML,
+                FETCHES,
+                Upto::Hello,
+                "two-prints",
+                &trader,
+                Some("settlement_date,short_interest\n2026-01-30,1500\n"),
+                None,
+                ("FAIL expected: two-prints: got ", TRADER),
+            ),
+            (
+                "another figure",
+                SOURCE_TOML,
+                &doubled,
+                Upto::Hello,
+                "two-prints",
+                &trader,
+                Some(prints),
+                None,
+                (
+                    "FAIL expected: two-prints: `short_interest` at 2026-01-30 expected 1500, got 3000 ",
+                    TRADER,
+                ),
+            ),
+            (
+                "no row of the day",
+                SOURCE_TOML,
+                SOURCE_SCRIPT,
+                Upto::Hello,
+                "missing-date",
+                &short("hand", "row should be present", 1_769_817_600),
+                Some("settlement_date,short_interest\n2026-01-15,1200\n"),
+                None,
+                (
+                    "FAIL expected: missing-date: `short_interest` at 2026-01-31 expected 1500, got no row ",
+                    "(worked by hand: row should be present) — work it again by hand, then correct the code or the answer",
+                ),
+            ),
+            (
+                "a backend's bars",
+                BACKEND_TOML,
+                BACKEND_SCRIPT,
+                Upto::Read,
+                "own-bars",
+                &json!({
+                    "product": "close_x2",
+                    "symbol": "equity:TOY",
+                    "words": {},
+                    "from": 1_767_620_000,
+                    "to": 1_767_630_000,
+                    "by": "hand",
+                    "said": "777 * 2 = 1554",
+                    "rows": [{"ts_utc": 1_767_623_400, "val": 1554}]
+                }),
+                None,
+                Some(bars_jsonl),
+                PASSED,
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::write(tmp.path().join("taji-plugin.toml"), toml).unwrap();
+            std::fs::write(tmp.path().join("main.ts"), script).unwrap();
+            write_case(
+                tmp.path(),
+                name,
+                answer.clone(),
+                body.map(|text| ("short_interest.csv", text)).as_slice(),
+                fixture.map(|text| ("bars", text)).as_slice(),
+            );
+            let mut with = source_with(upto);
+            if upto == Upto::Read {
+                let m = crate::plugin_check::manifest(tmp.path(), with.kind).unwrap();
+                with.fixtures = Some(crate::plugin_check::with(tmp.path(), &m).unwrap());
+            }
+            let rep = report(tmp.path(), &with);
+            let said = rep.printed();
+            let fails = usize::from(begins.starts_with("FAIL"));
+            assert_eq!(rep.fails(), fails, "{case}: {said:?}");
+            let told = |l: &String| match l.strip_prefix(begins) {
+                Some(rest) if ends.is_empty() => rest.is_empty(),
+                rest => rest.is_some_and(|rest| rest.ends_with(ends)),
+            };
+            assert!(said.iter().any(told), "{case}: {said:?}");
+        }
     }
 }
