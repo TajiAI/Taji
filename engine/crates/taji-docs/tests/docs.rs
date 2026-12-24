@@ -539,7 +539,7 @@ fn paths_resolve() {
             }
         }
     }
-    // tag.sh refuses a release whose heading has no link, which nothing else reads before the tag.
+    // A release cannot be tagged while its heading has no link, and nothing else reads that before the tag.
     let changelog = read("CHANGELOG.md");
     for heading in changelog.lines().filter(|line| line.starts_with("## [")) {
         let version = heading[4..].split(']').next().unwrap_or_default();
