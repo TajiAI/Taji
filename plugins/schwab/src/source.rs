@@ -1894,8 +1894,12 @@ pub mod rows {
             ]})
         }
 
+        fn bond() -> Value {
+            json!({"instruments": [{"symbol": "912828", "assetType": "BOND"}]})
+        }
+
         #[test]
-        fn a_listing_is_an_instrument_row() {
+        fn a_listing_is_an_instrument_row_and_its_reference_states_the_borrow() {
             let rows = instrument_rows(&listing(), SEEN);
             assert_eq!(rows.len(), 1);
             let r = &rows[0];
@@ -1908,11 +1912,8 @@ pub mod rows {
                 (r.tick_size, r.tradable, r.currency.as_ref()),
                 (None, None, None)
             );
+            assert_eq!((r.shortable, r.easy_to_borrow), (None, None), "unstated");
             instrument::to_batch(&rows).unwrap();
-        }
-
-        #[test]
-        fn a_schwab_reference_states_shortable_and_borrow() {
             let mut raw = listing();
             raw["instruments"][0]["reference"] =
                 json!({"isShortable": true, "isHardToBorrow": true});
@@ -1921,22 +1922,12 @@ pub mod rows {
                 (row.shortable, row.easy_to_borrow),
                 (Some(true), Some(false))
             );
-            let bare = instrument_rows(&listing(), SEEN);
-            assert_eq!((bare[0].shortable, bare[0].easy_to_borrow), (None, None));
             holds(InstrumentClass::Equity, DataProduct::Instrument, &[row]);
-        }
-
-        #[test]
-        fn a_bond_has_a_kind_and_no_class() {
-            let raw = json!({"instruments": [{"symbol": "912828", "assetType": "BOND"}]});
-            let (i, s) = (instrument_rows(&raw, SEEN), search_rows(&raw, SEEN));
+            let bond = &instrument_rows(&bond(), SEEN)[0];
             assert_eq!(
-                (i[0].class.as_deref(), i[0].kind.as_deref()),
-                (None, Some("bond"))
-            );
-            assert_eq!(
-                (s[0].class.as_deref(), s[0].kind.as_deref()),
-                (None, Some("bond"))
+                (bond.class.as_deref(), bond.kind.as_deref()),
+                (None, Some("bond")),
+                "a bond has a kind and no class"
             );
         }
 
@@ -1955,6 +1946,12 @@ pub mod rows {
             assert_eq!((r.active, r.underlying.as_ref()), (None, None));
             search::to_batch(&rows).unwrap();
             holds(InstrumentClass::Equity, DataProduct::Search, &rows);
+            let bond = &search_rows(&bond(), SEEN)[0];
+            assert_eq!(
+                (bond.class.as_deref(), bond.kind.as_deref()),
+                (None, Some("bond")),
+                "a bond has a kind and no class"
+            );
         }
 
         fn d(s: &str) -> Option<Decimal> {
@@ -2031,15 +2028,7 @@ pub mod rows {
         }
 
         #[test]
-        fn depth_levels_number_only_the_priced_ones() {
-            let book = json!({"SYMBOL": "AAPL", "BOOK_TIME": 1,
-                "BIDS": [{"TOTAL_VOLUME": 5}, {"BID_PRICE": 10.5, "TOTAL_VOLUME": 7}]});
-            let rows = depth_rows(&book, 9);
-            assert_eq!((rows.len(), rows[0].level), (1, 0));
-        }
-
-        #[test]
-        fn a_book_frame_is_one_row_per_level() {
+        fn a_book_frame_is_one_row_per_priced_level() {
             let book = json!({"key": "AAPL", "SYMBOL": "AAPL", "BOOK_TIME": 1_790_000_001_500_i64,
                 "BIDS": [
                     {"BID_PRICE": 213.49, "TOTAL_VOLUME": 700, "NUM_BIDS": 2,
@@ -2069,6 +2058,14 @@ pub mod rows {
                 assert_eq!(r.count, None);
             }
             depth::to_batch(&rows).unwrap();
+            let unpriced = json!({"SYMBOL": "AAPL", "BOOK_TIME": 1,
+                "BIDS": [{"TOTAL_VOLUME": 5}, {"BID_PRICE": 10.5, "TOTAL_VOLUME": 7}]});
+            let rows = depth_rows(&unpriced, 9);
+            assert_eq!(
+                (rows.len(), rows[0].level),
+                (1, 0),
+                "a level with no price takes no number"
+            );
         }
     }
 }
@@ -2120,27 +2117,32 @@ pub(crate) mod tests {
         );
     }
 
-    /// A broad text search's huge answer costs the rows asked for, in order and
-    /// without duplicates: comparing all of them held a runtime worker for minutes,
-    /// and a quit behind it.
+    /// Each listing once, the symbol matches first. A broad text search's huge
+    /// answer costs the rows asked for: comparing all of them held a runtime
+    /// worker for minutes, and a quit behind it.
     #[test]
-    fn a_huge_search_answer_reads_only_its_limit() {
-        let instruments: Vec<serde_json::Value> = (0..200_000)
-            .map(|i| serde_json::json!({"symbol": format!("S{i}"), "description": "x"}))
+    fn a_search_lists_each_symbol_once_in_order_and_reads_only_its_limit() {
+        let symbols = |bodies: &[Value]| -> Vec<String> {
+            (found(bodies, 25).iter())
+                .map(|row| row["symbol"].as_str().expect("a symbol").to_owned())
+                .collect()
+        };
+        let by_name = json!({"instruments": [
+            {"symbol": "AAPL", "description": "Apple Inc"},
+            {"symbol": "APLE", "description": "Apple Hospitality"},
+        ]});
+        assert_eq!(symbols(&[apple(), by_name]), ["AAPL", "APLE"]);
+        let instruments: Vec<Value> = (0..200_000)
+            .map(|i| json!({"symbol": format!("S{i}"), "description": "x"}))
             .collect();
         let mut first = instruments[..2].to_vec();
         first.push(instruments[0].clone());
-        let bodies = [
-            serde_json::json!({"instruments": first}),
-            serde_json::json!({"instruments": instruments}),
-        ];
-        let rows = super::found(&bodies, 25);
-        let symbols: Vec<&str> = rows
-            .iter()
-            .map(|r| r["symbol"].as_str().expect("a symbol"))
-            .collect();
-        assert_eq!(symbols.len(), 25);
-        assert_eq!(symbols[..3], ["S0", "S1", "S2"]);
+        let huge = symbols(&[
+            json!({"instruments": first}),
+            json!({"instruments": instruments}),
+        ]);
+        assert_eq!(huge.len(), 25);
+        assert_eq!(huge[..3], ["S0", "S1", "S2"]);
     }
 
     /// A root's listing tries each month it trades in from this month on, two
@@ -2178,21 +2180,17 @@ pub(crate) mod tests {
         );
     }
 
-    /// A future's root answers under its front's name.
+    /// A future's root answers under its front's name: `@NQ`'s quote is
+    /// `/NQZ26`'s, and its `instrument` is keyed by that contract, which it
+    /// trades as through its expiry; a dated contract's is its own.
     #[test]
-    fn a_roots_quote_is_its_fronts() {
-        let body = serde_json::json!({"/NQZ26": {"quote": {"closePrice": 20000.75}}});
-        assert!(super::entry_of(&body, "/NQ").is_some());
-        assert!(super::entry_of(&body, "/ES").is_none());
-        assert!(super::entry_of(&body, "/NQZ26").is_some());
-    }
-
-    /// `@NQ`'s `instrument` is its `/NQ` quote, keyed by the contract it
-    /// trades as through that contract's expiry; a dated contract's is its own.
-    #[test]
-    fn a_roots_instrument_trades_as_its_quoted_contract() {
+    fn a_root_quotes_and_trades_as_its_front() {
         let body = json!({"/NQZ26": {"assetMainType": "FUTURE", "symbol": "/NQZ26",
+            "quote": {"closePrice": 20000.75},
             "reference": {"futureExpirationDate": 1_797_627_600_000_i64}}});
+        assert!(entry_of(&body, "/NQ").is_some());
+        assert!(entry_of(&body, "/ES").is_none());
+        assert!(entry_of(&body, "/NQZ26").is_some());
         let ask = |item: &str| Unit {
             product: DataProduct::Instrument,
             class: InstrumentClass::Future,
@@ -2594,29 +2592,18 @@ pub(crate) mod tests {
         holds(InstrumentClass::Future, DataProduct::Search, &found);
     }
 
-    #[test]
-    fn search_and_listing_read_in_their_keys() {
-        let listing = json!({"instruments": [{"symbol": "AAPL", "description": "Apple Inc", "cusip": "037833100",
+    /// `/instruments`' answer for one symbol.
+    fn apple() -> Value {
+        json!({"instruments": [{"symbol": "AAPL", "description": "Apple Inc", "cusip": "037833100",
                 "exchange": "NASDAQ", "assetType": "EQUITY",
-                "fundamental": {"peRatio": 30.1, "symbol": "AAPL"}}]});
-        let by_name = json!({"instruments": [
-            {"symbol": "AAPL", "description": "Apple Inc"},
-            {"symbol": "APLE", "description": "Apple Hospitality"},
-        ]});
-        let rows = found(&[listing.clone(), by_name], 25);
-        assert_eq!(
-            rows.iter().map(|r| r["symbol"].clone()).collect::<Vec<_>>(),
-            [json!("AAPL"), json!("APLE")]
-        );
-        let listed = instrument_rows(&listing, NOW);
-        assert_eq!(listed[0]["cusip"], "037833100");
+                "fundamental": {"peRatio": 30.1, "symbol": "AAPL"}}]})
     }
 
     /// A US stock's or ETF's row states Rule 612's ladder, so the route
     /// refuses an off-tick price before Schwab answers it 400; a fund's
-    /// states none.
+    /// states none. A `reference` block is the row's flags, null without one.
     #[test]
-    fn a_stock_listing_states_its_tick_ladder() {
+    fn a_listings_instrument_row_states_its_tick_ladder_flags_and_cusip() {
         let asset = |kind: &str| {
             let listing = json!({"instruments": [{"symbol": "AAPL", "assetType": kind}]});
             taji_trading::route::AssetFacts::of(&instrument_rows(&listing, NOW)[0])
@@ -2628,25 +2615,22 @@ pub(crate) mod tests {
             assert!(facts.on_tick(Decimal::new(5_001, 4)), "{kind}");
         }
         assert_eq!(asset("MUTUAL_FUND").facts.ticks, None);
-    }
-
-    #[test]
-    fn a_reference_block_is_the_instrument_rows_flags() {
-        let mut listing = json!({"instruments": [{"symbol": "AAPL"}]});
-        listing["instruments"][0]["reference"] =
-            json!({"isShortable": true, "isHardToBorrow": true});
-        let [row] = instrument_rows(&listing, NOW).try_into().unwrap();
-        assert_eq!(
-            (&row["shortable"], &row["easy_to_borrow"]),
-            (&json!(true), &json!(false))
-        );
-        let [bare] = instrument_rows(&json!({"instruments": [{"symbol": "AAPL"}]}), NOW)
-            .try_into()
-            .unwrap();
-        assert_eq!(
-            (&bare["shortable"], &bare["easy_to_borrow"]),
-            (&Value::Null, &Value::Null)
-        );
+        let bare = json!({"symbol": "AAPL"});
+        let mut flagged = bare.clone();
+        flagged["reference"] = json!({"isShortable": true, "isHardToBorrow": true});
+        for (listed, shortable, easy) in [
+            (flagged, json!(true), json!(false)),
+            (bare, Value::Null, Value::Null),
+        ] {
+            let [row] = instrument_rows(&json!({"instruments": [listed]}), NOW)
+                .try_into()
+                .unwrap();
+            assert_eq!(
+                (&row["shortable"], &row["easy_to_borrow"]),
+                (&shortable, &easy)
+            );
+        }
+        assert_eq!(instrument_rows(&apple(), NOW)[0]["cusip"], "037833100");
     }
 
     #[test]

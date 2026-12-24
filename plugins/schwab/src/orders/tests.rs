@@ -81,13 +81,6 @@ fn body(kind: OrderKind) -> Value {
     order_body(&intent(kind)).unwrap()
 }
 
-fn refused(kind: OrderKind) -> String {
-    match order_body(&intent(kind)) {
-        Err(BrokerageError::Unsupported(why)) => why,
-        other => panic!("{other:?}"),
-    }
-}
-
 fn pair() -> Tranche {
     Tranche {
         qty: Decimal::ONE,
@@ -358,14 +351,6 @@ fn groups() -> Vec<(OrderKind, &'static str)> {
     ]
 }
 
-/// Each named group is sent under its name.
-#[test]
-fn each_groups_shape_is_sent_under_its_name() {
-    for (kind, name) in groups() {
-        assert_eq!(body(kind)["complexOrderStrategyType"], name, "{name}");
-    }
-}
-
 /// Every order this adapter builds to exercise its words.
 fn every_order() -> Vec<OrderKind> {
     use OptionRight::Call;
@@ -571,10 +556,14 @@ fn every_order() -> Vec<OrderKind> {
     kinds
 }
 
-/// Each mapped member is sent by some order this adapter builds, and no
-/// deferred one is; each field beyond the pin likewise.
+/// Each named group is sent under its name. Each mapped member is sent by some
+/// order this adapter builds, and no deferred one is; each field beyond the pin
+/// likewise.
 #[test]
-fn every_mapped_member_is_sent_and_no_deferred_one() {
+fn every_group_is_sent_under_its_name_every_mapped_member_and_no_deferred_one() {
+    for (kind, name) in groups() {
+        assert_eq!(body(kind)["complexOrderStrategyType"], name, "{name}");
+    }
     let mut sent = BTreeSet::new();
     let mut keys = BTreeSet::new();
     for kind in every_order().into_iter().chain(fielded()) {
@@ -885,31 +874,15 @@ fn the_portals_examples_are_the_bodies_sent() {
 }
 
 /// Futures, future options and crypto never reach a body, nor a shape
-/// Schwab does not take.
+/// Schwab does not take. An order with exits is sent for the regular session
+/// alone, since a stop works in no other, never as the regular one. A share
+/// group's entry opens and its pair over a held position closes: one asked to
+/// do the other is never sent as a short or an opening buy.
 #[test]
 fn what_schwab_does_not_take_is_refused_before_any_http() {
-    let future = OrderKind::Order {
-        instrument: Instrument::Future {
-            root: "ES".into(),
-            year: 2026,
-            month: 12,
-        },
-        side: Side::Buy,
-        qty: d("1"),
-        entry: Some(taji_plugin::vendor::brokerage::intent::Exec::Market),
-        exits: vec![],
-        tif: Tif::Day,
-        session: EquitySession::Regular,
-        notional: None,
-        effect: None,
-        constraints: None,
-        chase: None,
-    };
-    assert!(refused(future).contains("equities and options alone"));
-    let crypto = OrderKind::Order {
-        instrument: Instrument::Crypto {
-            pair: "BTC/USD".into(),
-        },
+    use PositionIntentEffect::{Close, Open};
+    let one_of = |instrument| OrderKind::Order {
+        instrument,
         side: Side::Buy,
         qty: d("1"),
         entry: Some(Exec::Market),
@@ -921,43 +894,125 @@ fn what_schwab_does_not_take_is_refused_before_any_http() {
         constraints: None,
         chase: None,
     };
-    assert!(refused(crypto).contains("equities and options alone"));
-    assert!(refused(equity(Side::Buy, Exec::Market, Tif::Dtc)).contains("tif"));
-    assert!(refused(equity(Side::Buy, Exec::Moo, Tif::Day)).contains("moo"));
-    let mut fractional = equity(Side::Buy, Exec::Market, Tif::Day);
-    if let OrderKind::Order { qty, .. } = &mut fractional {
-        *qty = d("0.5");
+    let but = |mut kind: OrderKind, change: fn(&mut OrderKind)| {
+        change(&mut kind);
+        kind
+    };
+    let under = |exec, asked: Constraints| {
+        let mut kind = equity(Side::Buy, exec, Tif::Day);
+        if let OrderKind::Order { constraints, .. } = &mut kind {
+            *constraints = Some(asked);
+        }
+        kind
+    };
+    let market = || equity(Side::Buy, Exec::Market, Tif::Day);
+    let mut asked = vec![
+        (
+            "a future".to_string(),
+            one_of(Instrument::Future {
+                root: "ES".into(),
+                year: 2026,
+                month: 12,
+            }),
+            "equities and options alone",
+        ),
+        (
+            "crypto".into(),
+            one_of(Instrument::Crypto {
+                pair: "BTC/USD".into(),
+            }),
+            "equities and options alone",
+        ),
+        (
+            "day till cancelled".into(),
+            equity(Side::Buy, Exec::Market, Tif::Dtc),
+            "tif",
+        ),
+        (
+            "at the open".into(),
+            equity(Side::Buy, Exec::Moo, Tif::Day),
+            "moo",
+        ),
+        (
+            "half a share".into(),
+            but(market(), |kind| {
+                if let OrderKind::Order { qty, .. } = kind {
+                    *qty = d("0.5");
+                }
+            }),
+            "qty",
+        ),
+        (
+            "a market order off hours".into(),
+            but(market(), |kind| {
+                if let OrderKind::Order { session, .. } = kind {
+                    *session = EquitySession::Extended;
+                }
+            }),
+            "session",
+        ),
+        (
+            "an unknown route".into(),
+            under(
+                Exec::Limit(d("1")),
+                Constraints {
+                    route: Some("SOHO".into()),
+                    ..Constraints::default()
+                },
+            ),
+            "route SOHO",
+        ),
+        (
+            "a least fill".into(),
+            under(
+                Exec::Limit(d("1")),
+                Constraints {
+                    min_qty: Some(1),
+                    ..Constraints::default()
+                },
+            ),
+            "constraint min_qty",
+        ),
+        (
+            "a buy of the whole position".into(),
+            under(
+                Exec::Market,
+                Constraints {
+                    all_shares: true,
+                    ..Constraints::default()
+                },
+            ),
+            "all_shares",
+        ),
+    ];
+    for (class, instrument) in [("stock", stock()), ("option", option())] {
+        for shape in ["bracket", "oto", "oco"] {
+            asked.push((
+                format!("{class} {shape} off hours"),
+                exits(shape, &instrument, EquitySession::Extended, None),
+                "session extended",
+            ));
+        }
     }
-    assert!(refused(fractional).contains("qty"));
-    let mut extended = equity(Side::Buy, Exec::Market, Tif::Day);
-    if let OrderKind::Order { session, .. } = &mut extended {
-        *session = EquitySession::Extended;
+    for (shape, asks, why) in [
+        ("bracket", Close, "a group entry that closes"),
+        ("oto", Close, "a group entry that closes"),
+        ("oco", Open, "an OCO that opens"),
+    ] {
+        let mut kind = exits(shape, &stock(), EquitySession::Regular, None);
+        if let OrderKind::Order { effect, .. } = &mut kind {
+            *effect = Some(asks);
+        }
+        asked.push((format!("a stock {shape} to {asks:?}"), kind, why));
     }
-    assert!(refused(extended).contains("session"));
-    let mut routed = equity(Side::Buy, Exec::Limit(d("1")), Tif::Day);
-    if let OrderKind::Order { constraints, .. } = &mut routed {
-        *constraints = Some(Constraints {
-            route: Some("SOHO".into()),
-            ..Constraints::default()
-        });
+    for (case, kind, word) in asked {
+        match order_body(&intent(kind)) {
+            Err(BrokerageError::Unsupported(why)) => {
+                assert!(why.contains(word), "{case}: {why}");
+            }
+            other => panic!("{case}: {other:?}"),
+        }
     }
-    assert!(refused(routed).contains("route SOHO"));
-    let mut pegged = equity(Side::Buy, Exec::Limit(d("1")), Tif::Day);
-    if let OrderKind::Order { constraints, .. } = &mut pegged {
-        *constraints = Some(Constraints {
-            min_qty: Some(1),
-            ..Constraints::default()
-        });
-    }
-    assert!(refused(pegged).contains("constraint min_qty"));
-    let mut opening = equity(Side::Buy, Exec::Market, Tif::Day);
-    if let OrderKind::Order { constraints, .. } = &mut opening {
-        *constraints = Some(Constraints {
-            all_shares: true,
-            ..Constraints::default()
-        });
-    }
-    assert!(refused(opening).contains("all_shares"));
 }
 
 fn stock() -> Instrument {
@@ -1003,42 +1058,6 @@ fn exits(
         effect: Some(effect),
         constraints,
         chase: None,
-    }
-}
-
-/// An order with exits is sent for the regular session alone, since a stop
-/// works in no other: another asked is refused, never sent as the regular one.
-#[test]
-fn exits_off_the_regular_session_are_refused() {
-    for (shape, instrument) in [
-        ("bracket", stock()),
-        ("oto", stock()),
-        ("oco", stock()),
-        ("oco", option()),
-        ("bracket", option()),
-        ("oto", option()),
-    ] {
-        let asked = exits(shape, &instrument, EquitySession::Extended, None);
-        let why = refused(asked);
-        assert!(why.contains("session extended"), "{shape}: {why}");
-    }
-}
-
-/// A share group's entry opens and its pair over a held position closes, so one
-/// asked to do the other is refused, never sent as a short or an opening buy.
-#[test]
-fn a_share_groups_effect_against_its_shape_is_refused() {
-    use PositionIntentEffect::{Close, Open};
-    for (shape, asked, why) in [
-        ("bracket", Close, "a group entry that closes"),
-        ("oto", Close, "a group entry that closes"),
-        ("oco", Open, "an OCO that opens"),
-    ] {
-        let mut kind = exits(shape, &stock(), EquitySession::Regular, None);
-        if let OrderKind::Order { effect, .. } = &mut kind {
-            *effect = Some(asked);
-        }
-        assert!(refused(kind).contains(why), "{shape}");
     }
 }
 

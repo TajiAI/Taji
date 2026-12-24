@@ -478,8 +478,10 @@ mod tests {
             .await;
     }
 
+    /// A batch takes every class, futures included; `fields` ride it and the
+    /// one-symbol path, which refuses what it cannot carry before any HTTP.
     #[tokio::test]
-    async fn quotes_take_every_class_in_one_call_futures_included() {
+    async fn quotes_take_every_class_and_fields_in_a_batch_or_on_the_one_symbol_path() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/marketdata/v1/quotes"))
@@ -494,18 +496,6 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let symbols = ["AAPL", "AAPL  251219C00200000", "/ESZ26", "$SPX"].map(String::from);
-        let body = quotes(&client(&server), &symbols).await.unwrap();
-        assert_eq!(body["/ESZ26"]["quote"]["lastPrice"], 6000.25);
-        let many = vec!["X".to_string(); QUOTE_BATCH + 1];
-        assert!(quotes(&client(&server), &many).await.is_err());
-    }
-
-    /// `fields` ride the batch and the one-symbol path, which refuses what it
-    /// cannot carry before any HTTP.
-    #[tokio::test]
-    async fn quotes_take_fields_and_the_one_symbol_path() {
-        let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/marketdata/v1/quotes"))
             .and(query_param("symbols", "SPY"))
@@ -526,20 +516,28 @@ mod tests {
             .mount(&server)
             .await;
         let c = client(&server);
+        let symbols = ["AAPL", "AAPL  251219C00200000", "/ESZ26", "$SPX"].map(String::from);
+        let body = quotes(&c, &symbols).await.unwrap();
+        assert_eq!(body["/ESZ26"]["quote"]["lastPrice"], 6000.25);
         let body = quotes_with(&c, &["SPY".into()], &["quote", "reference"])
             .await
             .unwrap();
         assert_eq!(body["SPY"]["quote"]["lastPrice"], 500.0);
         let one = quote(&c, "AAPL", &["fundamental"]).await.unwrap();
         assert_eq!(one["AAPL"]["fundamental"]["peRatio"], 30.1);
-        assert!(quote(&c, "/ESZ26", &[]).await.is_err());
-        assert!(quotes_with(&c, &["SPY".into()], &["greeks"]).await.is_err());
+        let many = vec!["X".to_string(); QUOTE_BATCH + 1];
+        assert!(quotes(&c, &many).await.is_err(), "past the batch");
+        assert!(quote(&c, "/ESZ26", &[]).await.is_err(), "a future's path");
+        assert!(
+            quotes_with(&c, &["SPY".into()], &["greeks"]).await.is_err(),
+            "a field Schwab has not"
+        );
     }
 
-    /// Every chain parameter rides the ask as named; an unknown one is
-    /// refused before HTTP. Movers take each sort and frequency.
+    /// Every chain parameter rides the ask as named, an unknown one refused
+    /// before HTTP; chains and expirations each ask the underlying.
     #[tokio::test]
-    async fn chains_take_every_parameter_and_movers_each_sort() {
+    async fn chains_take_every_parameter_and_expirations_ask_the_underlying() {
         let server = MockServer::start().await;
         let mut chain = Mock::given(method("GET")).and(path("/marketdata/v1/chains"));
         let values: Vec<(&str, String)> = CHAIN_PARAMS
@@ -554,31 +552,6 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        Mock::given(method("GET"))
-            .and(path("/marketdata/v1/movers/$SPX"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"screeners": []})))
-            .expect((MOVER_SORTS.len() * MOVER_FREQUENCIES.len()) as u64)
-            .mount(&server)
-            .await;
-        let c = client(&server);
-        assert_eq!(
-            first(chains_raw(&c, "AAPL", &values).await).unwrap()["status"],
-            "SUCCESS"
-        );
-        assert!(first(chains_raw(&c, "AAPL", &[("greeks", "1".into())]).await).is_err());
-        for sort in MOVER_SORTS {
-            for frequency in MOVER_FREQUENCIES {
-                first(movers_raw(&c, "$SPX", Some(sort), Some(frequency)).await).unwrap();
-            }
-        }
-        assert!(first(movers_raw(&c, "$SPX", Some("NAME"), None).await).is_err());
-        assert!(first(movers_raw(&c, "$SPX", None, Some(2)).await).is_err());
-        server.verify().await;
-    }
-
-    #[tokio::test]
-    async fn chains_and_expirations_ask_the_underlying() {
-        let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/marketdata/v1/chains"))
             .and(query_param("symbol", "AAPL"))
@@ -597,95 +570,70 @@ mod tests {
         )
         .await;
         let c = client(&server);
-        let chain = first(
-            chains_raw(
-                &c,
-                "AAPL",
-                &[
-                    ("fromDate", "2026-12-18".into()),
-                    ("contractType", "CALL".into()),
-                ],
-            )
-            .await,
-        )
-        .unwrap();
-        assert_eq!(chain["status"], "SUCCESS");
+        let dated: [(&str, String); 2] = [
+            ("fromDate", "2026-12-18".into()),
+            ("contractType", "CALL".into()),
+        ];
+        for (case, params) in [("every parameter", &values[..]), ("two", &dated[..])] {
+            let chain = first(chains_raw(&c, "AAPL", params).await).unwrap();
+            assert_eq!(chain["status"], "SUCCESS", "{case}");
+        }
+        assert!(first(chains_raw(&c, "AAPL", &[("greeks", "1".into())]).await).is_err());
         let list = first(expirations_raw(&c, "AAPL").await).unwrap();
         assert_eq!(list["expirationList"][0]["daysToExpiration"], 78);
     }
 
     #[tokio::test]
-    async fn movers_rank_one_listed_index() {
+    async fn movers_rank_a_listed_index_by_each_sort_and_frequency_and_no_other() {
         let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/marketdata/v1/movers/$SPX"))
-            .and(query_param("sort", "VOLUME"))
-            .and(query_param("frequency", "5"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "screeners": [{"symbol": "AAPL", "description": "Apple", "last": 190.5,
-                               "change": 1.2, "direction": "up", "totalVolume": 1000}],
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
         let c = client(&server);
-        let body = first(movers_raw(&c, "$SPX", Some("VOLUME"), Some(5)).await).unwrap();
-        assert_eq!(body["screeners"][0]["symbol"], "AAPL");
-        assert!(first(movers_raw(&c, "$NDX", None, None).await).is_err());
-    }
-
-    #[tokio::test]
-    async fn instruments_answer_each_projection_and_a_cusip() {
-        let server = MockServer::start().await;
-        for projection in [
-            Projection::SymbolSearch,
-            Projection::SymbolRegex,
-            Projection::DescSearch,
-            Projection::DescRegex,
-            Projection::Search,
-            Projection::Fundamental,
-        ] {
-            Mock::given(method("GET"))
-                .and(path("/marketdata/v1/instruments"))
-                .and(query_param("symbol", "AAPL"))
-                .and(query_param("projection", projection.word()))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                    "instruments": [{"symbol": "AAPL", "cusip": "037833100",
-                                     "assetType": "EQUITY", "exchange": "NASDAQ"}],
-                })))
-                .expect(1)
-                .mount(&server)
-                .await;
+        for sort in MOVER_SORTS {
+            for frequency in MOVER_FREQUENCIES {
+                Mock::given(method("GET"))
+                    .and(path("/marketdata/v1/movers/$SPX"))
+                    .and(query_param("sort", sort))
+                    .and(query_param("frequency", frequency.to_string()))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                        "screeners": [{"symbol": "AAPL", "description": "Apple", "last": 190.5,
+                                       "change": 1.2, "direction": "up", "totalVolume": 1000}],
+                    })))
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+                let body = first(movers_raw(&c, "$SPX", Some(sort), Some(frequency)).await)
+                    .unwrap_or_else(|e| panic!("{sort} {frequency}: {e}"));
+                assert_eq!(body["screeners"][0]["symbol"], "AAPL", "{sort} {frequency}");
+            }
         }
-        answer(
-            &server,
-            "/marketdata/v1/instruments/037833100",
-            json!({"symbol": "AAPL", "cusip": "037833100"}),
-        )
-        .await;
-        let c = client(&server);
-        for projection in [
-            Projection::SymbolSearch,
-            Projection::SymbolRegex,
-            Projection::DescSearch,
-            Projection::DescRegex,
-            Projection::Search,
-            Projection::Fundamental,
+        for (case, index, sort, frequency) in [
+            ("a sort", "$SPX", Some("NAME"), None),
+            ("a frequency", "$SPX", None, Some(2)),
+            ("an index", "$NDX", None, None),
         ] {
-            let body =
-                first(instruments_raw(&c, SEARCH_FORMAT, &[("AAPL", projection)]).await).unwrap();
-            assert_eq!(body["instruments"][0]["cusip"], "037833100");
+            assert!(
+                first(movers_raw(&c, index, sort, frequency).await).is_err(),
+                "{case} Schwab has not"
+            );
         }
         assert_eq!(
-            first(instrument_raw(&c, "037833100").await).unwrap()["symbol"],
-            "AAPL"
+            server.received_requests().await.unwrap().len(),
+            MOVER_SORTS.len() * MOVER_FREQUENCIES.len(),
+            "a refused ask was sent"
         );
     }
 
     /// A cusip word that is not nine letters or digits is refused before
     /// any request: `../` would reach another Trader API path with the bearer.
     #[tokio::test]
-    async fn a_cusip_that_is_not_nine_alphanumerics_sends_nothing() {
+    async fn instruments_answer_each_projection_and_a_cusip_of_nine_alphanumerics_alone() {
+        const PROJECTIONS: [Projection; 6] = [
+            Projection::SymbolSearch,
+            Projection::SymbolRegex,
+            Projection::DescSearch,
+            Projection::DescRegex,
+            Projection::Search,
+            Projection::Fundamental,
+        ];
         let server = MockServer::start().await;
         let c = client(&server);
         for cusip in [
@@ -700,6 +648,37 @@ mod tests {
             );
         }
         assert!(server.received_requests().await.unwrap().is_empty());
+        answer(
+            &server,
+            "/marketdata/v1/instruments/037833100",
+            json!({"symbol": "AAPL", "cusip": "037833100"}),
+        )
+        .await;
+        assert_eq!(
+            first(instrument_raw(&c, "037833100").await).unwrap()["symbol"],
+            "AAPL"
+        );
+        for projection in PROJECTIONS {
+            Mock::given(method("GET"))
+                .and(path("/marketdata/v1/instruments"))
+                .and(query_param("symbol", "AAPL"))
+                .and(query_param("projection", projection.word()))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "instruments": [{"symbol": "AAPL", "cusip": "037833100",
+                                     "assetType": "EQUITY", "exchange": "NASDAQ"}],
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        for projection in PROJECTIONS {
+            let body =
+                first(instruments_raw(&c, SEARCH_FORMAT, &[("AAPL", projection)]).await).unwrap();
+            assert_eq!(
+                body["instruments"][0]["cusip"], "037833100",
+                "{projection:?}"
+            );
+        }
     }
 
     #[tokio::test]

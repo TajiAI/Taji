@@ -174,42 +174,33 @@ async fn a_streamer_on_an_ungranted_host_hears_no_login() {
     );
 }
 
-/// A read answered with a redirect is that answer: the bearer is not sent on.
+/// An order POST or a read answered with a redirect is that answer: the order
+/// is not sent twice, nor the bearer sent on.
 #[tokio::test]
-async fn a_read_redirect_is_not_followed() {
-    let up = Upstream::start().await;
-    up.redirect(307, &format!("{}/elsewhere", up.http())).await;
-    up.answer(200, "{}").await;
-    let got = market::quotes(&client(&up), &["AAPL".into()]).await;
-    assert!(
-        matches!(got, Err(SchwabError::Status { status: 307, .. })),
-        "{got:?}"
-    );
-    assert_eq!(
-        up.sent().await.len(),
-        1,
-        "one request, never the redirect's"
-    );
-}
-
-/// An order POST answered with a redirect is that answer: the order is not sent twice.
-#[tokio::test]
-async fn a_write_redirect_is_not_followed() {
-    let up = Upstream::start().await;
-    up.redirect(307, &format!("{}/elsewhere", up.http())).await;
-    up.answer(201, "").await;
-    let got = client(&up)
-        .write(reqwest::Method::POST, ORDERS, Some(&json!({})))
-        .await;
-    assert!(
-        matches!(got, Err(SchwabError::Status { status: 307, .. })),
-        "{got:?}"
-    );
-    assert_eq!(
-        up.sent().await.len(),
-        1,
-        "one request, never the redirect's"
-    );
+async fn a_write_or_read_redirect_is_not_followed() {
+    for (case, status, body) in [("a write", 201, ""), ("a read", 200, "{}")] {
+        let up = Upstream::start().await;
+        up.redirect(307, &format!("{}/elsewhere", up.http())).await;
+        up.answer(status, body).await;
+        let client = client(&up);
+        let got = if case == "a write" {
+            client
+                .write(reqwest::Method::POST, ORDERS, Some(&json!({})))
+                .await
+                .map(drop)
+        } else {
+            market::quotes(&client, &["AAPL".into()]).await.map(drop)
+        };
+        assert_eq!(
+            up.sent().await.len(),
+            1,
+            "{case}: one request, never the redirect's"
+        );
+        assert!(
+            matches!(got, Err(SchwabError::Status { status: 307, .. })),
+            "{case}: {got:?}"
+        );
+    }
 }
 
 /// A refresh answered with a redirect is that answer: the Basic credential
