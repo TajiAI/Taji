@@ -81,7 +81,7 @@ pub use model::{ExitAt, ExitBy, ExitUnit, Funds, PairAsk};
 pub use model::{Glyph, HeldLeg, LabelSide, Placement, RoundTrips, VenueOrder};
 pub use model::{Inferred, LineState, LiveIntent, ModelEvent, live_intent};
 pub use model::{LOT, PLAN_TRANCHES};
-pub use model::{Moved, waits_for_open};
+pub use model::{Moved, sells_calls, waits_for_open};
 pub use model::{OrderRow, PendingLeg, PendingReprice, Plan, PlanLeg};
 pub use model::{RefreshFailure, StopCover, StopHolder};
 pub use model::{Refusal, RepriceAnswer, Reseat};

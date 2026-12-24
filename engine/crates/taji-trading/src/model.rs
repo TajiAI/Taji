@@ -3518,6 +3518,23 @@ impl Moved {
     }
 }
 
+/// Whether `kind` alone sells calls and does not say it closes them.
+#[must_use]
+pub fn sells_calls(kind: &OrderKind) -> bool {
+    matches!(
+        kind,
+        OrderKind::Order {
+            instrument: Instrument::Option {
+                right: intent::OptionRight::Call,
+                ..
+            },
+            side: Side::Sell,
+            effect,
+            ..
+        } if *effect != Some(intent::PositionIntentEffect::Close)
+    )
+}
+
 /// [`Draft::queues_for_open`] of an order as it is sent.
 #[must_use]
 pub fn waits_for_open(kind: &OrderKind, clock: EquitySession) -> bool {
@@ -5873,38 +5890,45 @@ impl TradingModel {
         ours.chain(theirs).filter(|qty| !qty.is_zero()).collect()
     }
 
-    /// Whether `kind` sells a call to open with no long share or call on its
-    /// underlying held to cover it: its loss has no bound. False where what is
-    /// held is unknown.
+    /// Whether `kind` sells calls to open past what the account holds to cover
+    /// them, so its loss has no bound: each short call on the underlying takes
+    /// a contract's shares or a long call that ends no sooner than `kind`'s.
+    /// `None` where what is held is unknown; `replaces` as in [`Self::moves`].
     #[must_use]
-    pub fn naked_call(&self, kind: &OrderKind) -> bool {
-        let OrderKind::Order {
-            instrument:
-                on @ Instrument::Option {
-                    right: intent::OptionRight::Call,
-                    ..
-                },
-            side: Side::Sell,
-            ..
-        } = kind
-        else {
-            return false;
+    pub fn naked_call(&self, kind: &OrderKind, replaces: Option<Uuid>) -> Option<bool> {
+        if !sells_calls(kind) {
+            return Some(false);
+        }
+        let on = kind.instrument();
+        let short = -(self.moves(kind, replaces)?.first()?.after());
+        self.held_net(on.underlying()).ok()?;
+        if short <= Decimal::ZERO {
+            return Some(false);
+        }
+        let per = self.per_point(&Subject::Instrument(on.clone()));
+        let ends = |instrument: &Instrument| match instrument {
+            Instrument::Option {
+                expiry,
+                right: intent::OptionRight::Call,
+                ..
+            } => Some(*expiry),
+            _ => None,
         };
-        let opens = (self.moves(kind, None))
-            .is_some_and(|moves| moves.iter().all(|moved| moved.after() < Decimal::ZERO));
-        opens
-            && self.held_net(on.underlying()).is_ok()
-            && !self.book().iter().any(|row| {
-                row.net > Decimal::ZERO
-                    && row.instrument.underlying() == on.underlying()
-                    && !matches!(
-                        row.instrument,
-                        Instrument::Option {
-                            right: intent::OptionRight::Put,
-                            ..
-                        }
-                    )
+        let spare: Decimal = (self.book().iter())
+            .filter(|row| {
+                row.instrument.underlying() == on.underlying() && row.instrument.id() != on.id()
             })
+            .map(|row| match (&row.instrument, ends(&row.instrument)) {
+                (Instrument::Equity { .. }, _) => per
+                    .and_then(|per| row.net.checked_div(per))
+                    .unwrap_or_default()
+                    .floor(),
+                (_, Some(_)) if row.net < Decimal::ZERO => row.net,
+                (_, held) if held.is_some() && held >= ends(on) => row.net,
+                _ => Decimal::ZERO,
+            })
+            .sum();
+        Some(short > spare)
     }
 
     /// On the sim a price only the caller states would be the fill itself, so
@@ -33129,36 +33153,56 @@ mod tests {
         }
     }
 
-    /// A call sold to open is naked with nothing long on its underlying, and
-    /// covered by a share or a call held, never by a put.
+    /// Calls sold to open are naked past what covers them: a contract's shares
+    /// each, or a long call that ends no sooner, less the calls already short;
+    /// never a put or another underlying. Not known before the venue is listed.
     #[tokio::test]
-    async fn a_call_sold_over_nothing_long_is_naked() {
-        for (held, naked) in [
-            (None, true),
-            (Some("AMD"), false),
-            (Some("AMD301220C00110000"), false),
-            (Some("AMD301220P00110000"), true),
-            (Some("MSFT"), true),
+    async fn calls_sold_past_what_covers_them_are_naked() {
+        let (later, sooner) = ("AMD301220C00110000", "AMD200117C00110000");
+        for (held, sold, naked) in [
+            (&[][..], 1, true),
+            (&[("AMD", 100)], 1, false),
+            (&[("AMD", 99)], 1, true),
+            (&[("AMD", 100)], 2, true),
+            (&[(later, 1)], 1, false),
+            (&[(later, 1)], 2, true),
+            (&[(sooner, 1)], 1, true),
+            (&[("AMD", 100), (later, -1)], 1, true),
+            (&[("AMD", 200), (later, -1)], 1, false),
+            (&[("AMD301220P00110000", 1)], 1, true),
+            (&[("MSFT", 100)], 1, true),
         ] {
             let dir = tempfile::tempdir().expect("a temp state dir");
             let (sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
             sim.set_positions(
                 ACCOUNT,
-                (held.into_iter())
-                    .map(|symbol| taji_brokerage::execution::InstrumentPosition {
-                        instrument_id: symbol.to_string(),
-                        side_quantity: d(100, 0),
-                        avg_entry_price: Some(d(1, 0)),
-                        current_price: Some(d(1, 0)),
-                    })
+                (held.iter())
+                    .map(
+                        |(symbol, qty)| taji_brokerage::execution::InstrumentPosition {
+                            instrument_id: (*symbol).to_string(),
+                            side_quantity: d(*qty, 0),
+                            avg_entry_price: Some(d(1, 0)),
+                            current_price: Some(d(1, 0)),
+                        },
+                    )
                     .collect(),
             );
             let model = launch(dir.path(), &ops).await;
+            let call = |side, effect| call_order(side, sold, intent::Exec::Limit(d(5, 0)), effect);
+            let to_open = call(Side::Sell, None);
+            assert_eq!(model.naked_call(&to_open, None), None, "not listed yet");
             model.root.sighted(ACCOUNT).await.expect("a pass");
-            let call = |side| call_order(side, 200, intent::Exec::Limit(d(5, 0)), None);
-            assert_eq!(model.naked_call(&call(Side::Sell)), naked, "over {held:?}");
-            let bought = call(Side::Buy);
-            assert!(!model.naked_call(&bought), "a call bought");
+            assert_eq!(
+                model.naked_call(&to_open, None),
+                Some(naked),
+                "{sold} over {held:?}"
+            );
+            for other in [
+                call(Side::Buy, None),
+                call(Side::Sell, Some(intent::PositionIntentEffect::Close)),
+            ] {
+                assert_eq!(model.naked_call(&other, None), Some(false), "{other:?}");
+            }
         }
     }
 

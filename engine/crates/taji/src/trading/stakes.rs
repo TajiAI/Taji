@@ -14,7 +14,7 @@ use taji_brokerage::intent::{
 };
 use taji_brokerage::{EquitySession, InstrumentClass, Subject, calendar};
 use taji_trading::{Moved, Track, TradingModel};
-use taji_trading::{buying_power_of, funds_pct, next_open_words, waits_for_open};
+use taji_trading::{buying_power_of, funds_pct, next_open_words, sells_calls, waits_for_open};
 use uuid::Uuid;
 
 use super::ticket::{break_notice, combos_of, face, px, shares, sized, usd, words};
@@ -84,7 +84,7 @@ pub struct Stands {
     /// Dollars per unit of its price, `None` where not known.
     pub per_point: Option<Decimal>,
     /// [`TradingModel::naked_call`].
-    pub naked: bool,
+    pub naked: Option<bool>,
     /// The ticket's line on each break open on what it trades.
     pub broken: Option<String>,
 }
@@ -104,7 +104,7 @@ impl Stands {
         Self {
             moves: model.moves(kind, replaces),
             per_point: model.per_point(&Subject::Instrument(kind.instrument().clone())),
-            naked: model.naked_call(kind),
+            naked: model.naked_call(kind, replaces),
             broken: (!broken.is_empty()).then(|| broken.join(" ")),
         }
     }
@@ -599,7 +599,7 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
     let fee = decimal(&preview["fee"]);
     let at = |p: Decimal| px(&item, p);
     let on = contract(kind.instrument());
-    let naked = stands.naked.then(|| match (kind.instrument(), priced) {
+    let naked = (stands.naked == Some(true)).then(|| match (kind.instrument(), priced) {
         (Instrument::Option { strike, .. }, Some(premium)) => {
             format!("unlimited above {}", px(&item, strike + premium))
         }
@@ -780,6 +780,10 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
             None if stops.is_empty() => {}
             None => details.extend(unpriced.map(|why| row("Risk to stop", why))),
         },
+    }
+    if stands.naked.is_none() && sells_calls(kind) {
+        let why = unknown("what the account holds to cover it");
+        details.push(warned("Risk", &why));
     }
     details.extend(naked.map(|words| warned("Risk", &capital(&words))));
     details.extend(hours(kind, inputs.now).map(|hours| row("Session", hours)));
@@ -1489,7 +1493,7 @@ mod tests {
         };
         let market = || aapl(json!("Market"), "Buy", "10", json!([]));
         let naked = || Stands {
-            naked: true,
+            naked: Some(true),
             ..moves("0", Side::Sell, "1", &[])
         };
         for (order, beside, want) in [
@@ -1581,6 +1585,15 @@ mod tests {
                 call(),
                 stands(naked()),
                 ("Risk", "Unlimited above 105.00", true),
+            ),
+            (
+                call(),
+                at(NOON),
+                (
+                    "Risk",
+                    "Not known: what the account holds to cover it",
+                    true,
+                ),
             ),
             (
                 market(),
