@@ -8620,100 +8620,131 @@ fn an_annotation_added_over_tcp_reads_back_and_the_stream_names_it() {
     );
 }
 
+/// A drawing added over TCP reads back as posted, and `set_anchors` moves its anchors alone: a
+/// fib keeps its levels and its extension, a position its side, a drawing its tool, a text its
+/// label until it is relabelled. A move the shape refuses, before the good one or after it,
+/// leaves the drawing where it was.
 #[test]
-fn a_vertical_line_added_over_tcp_reads_back_and_moves() {
-    let (stack, _pane) = stack_with_pane("equity:AAPL");
-    let id = stack.active_id().expect("the fixture stack has a Desk");
-    let changes = Stamper::booted();
-    let addr = chart_wire(stack, &changes);
-    let verb = format!("/verb/desk/{id}/chart");
-    let at = |time: f64| json!({ "kind": "time_only", "time": time });
-
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/add_annotation"),
-        &json!({
-            "primitive": { "kind": "vertical", "payload": { "anchor": at(1_700_000_000.0) } },
-            "style": { "color": "#3b82f6", "opacity": 1.0, "width": "thin", "line_style": "solid" },
-            "scope": { "kind": "desk" },
-        })
-        .to_string(),
-    );
-    assert_eq!(status, 200, "{body}");
-    let node = json(&body)["node"].as_str().expect("the node").to_string();
-    let object_id = node.rsplit('/').next().expect("its id").to_string();
-    let read = json(&get(addr, &format!("/read/{node}")).1);
-    assert_eq!(read["primitive"]["kind"], "vertical", "{read}");
-    assert_eq!(
-        read["primitive"]["payload"]["anchor"],
-        at(1_700_000_000.0),
-        "{read}"
-    );
-
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/set_anchors"),
-        &json!({ "id": object_id, "anchors": { "kind": "vertical", "payload": { "anchor": at(1_700_000_300.0) } } })
-            .to_string(),
-    );
-    assert_eq!(status, 200, "{body}");
-    let read = json(&get(addr, &format!("/read/{node}")).1);
-    assert_eq!(
-        read["primitive"]["payload"]["anchor"],
-        at(1_700_000_300.0),
-        "{read}"
-    );
-}
-
-#[test]
-fn a_fib_added_over_tcp_reads_back_moves_and_keeps_its_levels() {
+fn a_drawing_added_over_tcp_reads_back_and_moves_by_its_anchors_alone() {
     let (stack, _pane) = stack_with_pane("equity:AAPL");
     let id = stack.active_id().expect("the fixture stack has a Desk");
     let changes = Stamper::booted();
     let addr = chart_wire(stack, &changes);
     let verb = format!("/verb/desk/{id}/chart");
     let at = |time: f64, price: f64| json!({ "kind": "time_price", "time": time, "price": price });
-    let levels = json!([0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0]);
-
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/add_annotation"),
-        &json!({
-            "primitive": { "kind": "fib_retracement", "payload": {
+    let end = |time: f64| json!({ "kind": "time_only", "time": time });
+    let position = |stop: f64| json!({ "entry": at(1_700_000_300.0, 185.0), "end": end(1_700_009_000.0), "stop": stop, "target": 187.0 });
+    for (kind, label, payload, moved, refused) in [
+        (
+            "vertical",
+            None,
+            json!({ "anchor": end(1_700_000_000.0) }),
+            json!({ "anchor": end(1_700_000_300.0) }),
+            None,
+        ),
+        (
+            "fib_retracement",
+            None,
+            json!({
                 "a": at(1_700_000_000.0, 180.0), "b": at(1_700_003_000.0, 190.0),
-                "levels": levels, "extend_right": true } },
+                "levels": [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0], "extend_right": true }),
+            json!({ "a": at(1_700_000_300.0, 181.0), "b": at(1_700_003_300.0, 191.0) }),
+            None,
+        ),
+        (
+            "text",
+            Some("Breakout?"),
+            json!({ "anchor": at(1_700_000_000.0, 185.0) }),
+            json!({ "anchor": at(1_700_000_300.0, 186.0) }),
+            None,
+        ),
+        (
+            "position",
+            None,
+            json!({
+                "side": "long", "entry": at(1_700_000_000.0, 184.8),
+                "end": end(1_700_006_000.0), "stop": 183.9, "target": 186.2 }),
+            position(184.0),
+            // A long's stop above its entry.
+            Some((position(185.5), "/anchors/payload")),
+        ),
+        (
+            "drawing",
+            None,
+            json!({ "tool": "parallel_channel", "points": [
+                at(1_700_000_000.0, 1.0), at(1_700_003_000.0, 2.0), at(1_700_006_000.0, 1.5)] }),
+            json!({ "points": [
+                at(1_700_000_300.0, 1.1), at(1_700_003_300.0, 2.1), at(1_700_006_300.0, 1.6)] }),
+            // One point of a channel's three.
+            Some((json!({ "points": [at(1.0, 1.0)] }), "/anchors")),
+        ),
+    ] {
+        let mut body = json!({
+            "primitive": { "kind": kind, "payload": payload },
             "style": { "color": "#3b82f6", "opacity": 1.0, "width": "thin", "line_style": "solid" },
             "scope": { "kind": "desk" },
-        })
-        .to_string(),
-    );
-    assert_eq!(status, 200, "{body}");
-    let node = json(&body)["node"].as_str().expect("the node").to_string();
-    let object_id = node.rsplit('/').next().expect("its id").to_string();
-    let read = json(&get(addr, &format!("/read/{node}")).1);
-    assert_eq!(read["primitive"]["kind"], "fib_retracement", "{read}");
-    assert_eq!(read["primitive"]["payload"]["levels"], levels, "{read}");
+        });
+        if let Some(label) = label {
+            body["label"] = json!(label);
+        }
+        let (status, body) = post(addr, &format!("{verb}/add_annotation"), &body.to_string());
+        assert_eq!(status, 200, "{kind}: {body}");
+        let node = json(&body)["node"].as_str().expect("the node").to_string();
+        let object_id = node.rsplit('/').next().expect("its id").to_string();
+        let read = || {
+            let read = json(&get(addr, &format!("/read/{node}")).1);
+            (read["primitive"].clone(), read["label"].clone())
+        };
+        let set_anchors = |payload: &Value| {
+            post(
+                addr,
+                &format!("{verb}/set_anchors"),
+                &json!({ "id": object_id, "anchors": { "kind": kind, "payload": payload } })
+                    .to_string(),
+            )
+        };
+        let mut after = payload.clone();
+        for (anchor, to) in moved.as_object().expect("the anchors") {
+            after[anchor] = to.clone();
+        }
+        let refuses = |held: &Value| {
+            let Some((bad, pointer)) = &refused else {
+                return;
+            };
+            let (status, body) = set_anchors(bad);
+            assert_eq!(status, 400, "{kind}: {body}");
+            assert_eq!(json(&body)["violations"][0]["pointer"], *pointer, "{kind}");
+            assert_eq!(read().0["payload"], *held, "{kind}: a refused move");
+        };
 
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/set_anchors"),
-        &json!({ "id": object_id, "anchors": { "kind": "fib_retracement", "payload": {
-            "a": at(1_700_000_300.0, 181.0), "b": at(1_700_003_300.0, 191.0) } } })
-        .to_string(),
-    );
-    assert_eq!(status, 200, "{body}");
-    let read = json(&get(addr, &format!("/read/{node}")).1);
-    let payload = &read["primitive"]["payload"];
-    assert_eq!(payload["a"], at(1_700_000_300.0, 181.0), "{read}");
-    assert_eq!(payload["levels"], levels, "{read}");
-    assert_eq!(payload["extend_right"], true, "{read}");
+        let added = (json!({ "kind": kind, "payload": payload }), json!(label));
+        assert_eq!(read(), added, "{kind}: as added");
+        refuses(&payload);
+        let (status, body) = set_anchors(&moved);
+        assert_eq!(status, 200, "{kind}: {body}");
+        let there = (json!({ "kind": kind, "payload": after }), json!(label));
+        assert_eq!(read(), there, "{kind}: moved");
+        refuses(&after);
+
+        if label.is_some() {
+            let (status, body) = post(
+                addr,
+                &format!("{verb}/update_annotation"),
+                &json!({ "id": object_id, "patch": { "label": { "set": "Breakout" } } })
+                    .to_string(),
+            );
+            assert_eq!(status, 200, "{kind}: {body}");
+            assert_eq!(read(), (there.0, json!("Breakout")), "{kind}: relabelled");
+        }
+    }
 }
 
 /// Every drawing kind the strip draws, posted as the window posts it, reads
-/// back as posted and comes back from the Desk's directory on a relaunch.
+/// back as posted and comes back from the Desk's directory on a relaunch, the
+/// picker's Opacity of one restyled with it.
 #[test]
-fn every_drawing_kind_round_trips_the_wire_and_a_relaunch() {
-    let (stack, _pane) = stack_with_pane("equity:AAPL");
+fn every_drawing_kind_and_a_restyle_round_trip_the_wire_and_a_relaunch() {
+    let (stack, pane) = stack_with_pane("equity:AAPL");
     let id = stack.active_id().expect("the fixture stack has a Desk");
     let home = tempfile::tempdir().expect("a desks dir");
     let dir = desks_dir::create(home.path(), stack.active().expect("a Desk")).expect("its dir");
@@ -8797,6 +8828,25 @@ fn every_drawing_kind_round_trips_the_wire_and_a_relaunch() {
         ));
     }
 
+    let (restyled, _) = (drawn.iter())
+        .find(|(_, primitive)| primitive["kind"] == "horizontal")
+        .expect("a horizontal line");
+    let restyled = restyled.clone();
+    let style =
+        json!({ "color": "#dbdbdb", "opacity": 0.4, "width": "thin", "line_style": "solid" });
+    let (status, body) = post(
+        addr,
+        &format!("/verb/desk/{id}/chart/update_annotation"),
+        &json!({ "id": restyled, "patch": { "style": style } }).to_string(),
+    );
+    assert_eq!(status, 200, "{body}");
+    let node = format!("desk/{id}/chart/{pane}/objects/{restyled}");
+    let read = json(&get(addr, &format!("/read/{node}")).1);
+    assert!(
+        (read["style"]["opacity"].as_f64().expect("an opacity") - 0.4).abs() < 1e-6,
+        "{read}"
+    );
+
     desks_dir::write_if_changed(
         &dir,
         stack
@@ -8815,277 +8865,27 @@ fn every_drawing_kind_round_trips_the_wire_and_a_relaunch() {
             .find(|a| a.id.0.to_string() == object)
             .expect("the drawing is kept");
         assert_eq!(json!(one.primitive), primitive);
+        let opacity = if object == restyled { 0.4 } else { 1.0 };
+        assert!(
+            (one.style.opacity - opacity).abs() < 1e-6,
+            "{primitive}: {}",
+            one.style.opacity
+        );
     }
 }
 
-/// The picker's Opacity, posted as the window restyles, reads back and comes
-/// back from the Desk's directory on a relaunch.
+/// A verb the chart lacks is 404, and a body that does not check is 400 over the violation that
+/// names its field, whether the gate refuses it or the dispatcher: a drawing whose points do not
+/// fit its tool, or a non-fib tool given levels, among them.
 #[test]
-fn a_drawing_keeps_its_opacity_across_a_relaunch() {
-    let (stack, _pane) = stack_with_pane("equity:AAPL");
-    let id = stack.active_id().expect("the fixture stack has a Desk");
-    let home = tempfile::tempdir().expect("a desks dir");
-    let dir = desks_dir::create(home.path(), stack.active().expect("a Desk")).expect("its dir");
-    let stack = Arc::new(Mutex::new(stack));
-    let changes = Stamper::booted();
-    let addr = chart_wire_on(stack.clone(), &changes);
-    let verb = format!("/verb/desk/{id}/chart");
-    let style = |opacity: f64| json!({ "color": "#dbdbdb", "opacity": opacity, "width": "thin", "line_style": "solid" });
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/add_annotation"),
-        &json!({
-            "primitive": { "kind": "horizontal", "payload": { "anchor": { "kind": "price_only", "price": 185.0 } } },
-            "style": style(1.0),
-            "scope": { "kind": "desk" },
-        })
-        .to_string(),
-    );
-    assert_eq!(status, 200, "{body}");
-    let node = json(&body)["node"].as_str().expect("the node").to_string();
-    let object = node.rsplit('/').next().expect("its id").to_string();
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/update_annotation"),
-        &json!({ "id": object, "patch": { "style": style(0.4) } }).to_string(),
-    );
-    assert_eq!(status, 200, "{body}");
-    let read = json(&get(addr, &format!("/read/{node}")).1);
-    assert!(
-        (read["style"]["opacity"].as_f64().expect("an opacity") - 0.4).abs() < 1e-6,
-        "{read}"
-    );
-
-    desks_dir::write_if_changed(
-        &dir,
-        stack
-            .lock()
-            .expect("the stack")
-            .active_mut()
-            .expect("a Desk"),
-        &mut Default::default(),
-    );
-    let relaunched = desks_dir::load(home.path());
-    let kept = relaunched[0].2.annotations["equity:AAPL"]
-        .iter()
-        .find(|a| a.id.0.to_string() == object)
-        .expect("the drawing is kept");
-    assert!(
-        (kept.style.opacity - 0.4).abs() < 1e-6,
-        "{}",
-        kept.style.opacity
-    );
-}
-
-/// A drawing whose points do not fit its tool, or a non-fib tool given levels,
-/// is refused with the field that is wrong; a move keeps the tool's count.
-#[test]
-fn a_drawing_is_refused_off_its_tool_and_moves_by_its_points() {
-    let (stack, _pane) = stack_with_pane("equity:AAPL");
-    let id = stack.active_id().expect("the fixture stack has a Desk");
-    let changes = Stamper::booted();
-    let addr = chart_wire(stack, &changes);
-    let verb = format!("/verb/desk/{id}/chart");
-    let at = |time: f64, price: f64| json!({ "kind": "time_price", "time": time, "price": price });
-    let add = |payload: Value| {
-        post(
-            addr,
-            &format!("{verb}/add_annotation"),
-            &json!({
-                "primitive": { "kind": "drawing", "payload": payload },
-                "style": { "color": "#dbdbdb", "opacity": 1.0, "width": "thin", "line_style": "solid" },
-                "scope": { "kind": "desk" },
-            })
-            .to_string(),
-        )
-    };
-    let (status, body) =
-        add(json!({ "tool": "parallel_channel", "points": [at(1.0, 1.0), at(2.0, 2.0)] }));
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(
-        json(&body)["violations"][0]["pointer"],
-        "/primitive/payload/points"
-    );
-    let (status, body) = add(
-        json!({ "tool": "price_range", "points": [at(1.0, 1.0), at(2.0, 2.0)], "levels": [0.5] }),
-    );
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(
-        json(&body)["violations"][0]["pointer"],
-        "/primitive/payload/levels"
-    );
-
-    let (status, body) = add(json!({ "tool": "brush", "points": [at(1.0, 1.0)] }));
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(
-        json(&body)["violations"][0]["pointer"],
-        "/primitive/payload/points"
-    );
-    let (status, body) = add(json!({ "tool": "note", "points": [at(1.0, 1.0), at(2.0, 2.0)] }));
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(json(&body)["violations"][0]["pointer"], "/label");
-    let (status, body) = add(
-        json!({ "tool": "fib_time_zone", "points": [at(1.0, 1.0), at(2.0, 2.0)], "levels": [0.0, 1.0, 2.0, 3.0, 5.0, 8.0, 13.0, 21.0, 34.0, 55.0, 89.0] }),
-    );
-    assert_eq!(status, 200, "{body}");
-    let (status, body) = add(
-        json!({ "tool": "fib_circles", "points": [at(1.0, 1.0), at(2.0, 2.0)], "levels": [8.0] }),
-    );
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(
-        json(&body)["violations"][0]["pointer"],
-        "/primitive/payload/levels/0"
-    );
-
-    let three = || {
-        json!([
-            at(1_700_000_000.0, 1.0),
-            at(1_700_003_000.0, 2.0),
-            at(1_700_006_000.0, 1.5)
-        ])
-    };
-    let (status, body) = add(json!({ "tool": "parallel_channel", "points": three() }));
-    assert_eq!(status, 200, "{body}");
-    let node = json(&body)["node"].as_str().expect("the node").to_string();
-    let object_id = node.rsplit('/').next().expect("its id").to_string();
-    let moved = |points: Value| {
-        json!({ "id": object_id, "anchors": { "kind": "drawing", "payload": { "points": points } } }).to_string()
-    };
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/set_anchors"),
-        &moved(json!([at(1.0, 1.0)])),
-    );
-    assert_eq!(status, 400, "{body}");
-    let shifted = json!([
-        at(1_700_000_300.0, 1.1),
-        at(1_700_003_300.0, 2.1),
-        at(1_700_006_300.0, 1.6)
-    ]);
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/set_anchors"),
-        &moved(shifted.clone()),
-    );
-    assert_eq!(status, 200, "{body}");
-    let read = json(&get(addr, &format!("/read/{node}")).1);
-    assert_eq!(read["primitive"]["payload"]["points"], shifted, "{read}");
-    assert_eq!(
-        read["primitive"]["payload"]["tool"], "parallel_channel",
-        "{read}"
-    );
-}
-
-#[test]
-fn a_position_added_over_tcp_reads_back_and_moves() {
-    let (stack, _pane) = stack_with_pane("equity:AAPL");
-    let id = stack.active_id().expect("the fixture stack has a Desk");
-    let changes = Stamper::booted();
-    let addr = chart_wire(stack, &changes);
-    let verb = format!("/verb/desk/{id}/chart");
-    let at = |time: f64, price: f64| json!({ "kind": "time_price", "time": time, "price": price });
-    let end = |time: f64| json!({ "kind": "time_only", "time": time });
-
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/add_annotation"),
-        &json!({
-            "primitive": { "kind": "position", "payload": {
-                "side": "long", "entry": at(1_700_000_000.0, 184.8),
-                "end": end(1_700_006_000.0), "stop": 183.9, "target": 186.2 } },
-            "style": { "color": "#3b82f6", "opacity": 1.0, "width": "thin", "line_style": "solid" },
-            "scope": { "kind": "desk" },
-        })
-        .to_string(),
-    );
-    assert_eq!(status, 200, "{body}");
-    let node = json(&body)["node"].as_str().expect("the node").to_string();
-    let object_id = node.rsplit('/').next().expect("its id").to_string();
-    let read = json(&get(addr, &format!("/read/{node}")).1);
-    assert_eq!(read["primitive"]["kind"], "position", "{read}");
-    assert_eq!(read["primitive"]["payload"]["side"], "long", "{read}");
-    assert_eq!(read["primitive"]["payload"]["stop"], 183.9, "{read}");
-
-    let moved = |stop: f64| {
-        json!({ "id": object_id, "anchors": { "kind": "position", "payload": {
-            "entry": at(1_700_000_300.0, 185.0), "end": end(1_700_009_000.0),
-            "stop": stop, "target": 187.0 } } })
-        .to_string()
-    };
-    let (status, body) = post(addr, &format!("{verb}/set_anchors"), &moved(184.0));
-    assert_eq!(status, 200, "{body}");
-    let read = json(&get(addr, &format!("/read/{node}")).1);
-    let payload = &read["primitive"]["payload"];
-    assert_eq!(payload["entry"], at(1_700_000_300.0, 185.0), "{read}");
-    assert_eq!(payload["end"], end(1_700_009_000.0), "{read}");
-    assert_eq!(payload["target"], 187.0, "{read}");
-    assert_eq!(payload["side"], "long", "{read}");
-
-    let (status, body) = post(addr, &format!("{verb}/set_anchors"), &moved(185.5));
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(json(&body)["violations"][0]["pointer"], "/anchors/payload");
-    let read = json(&get(addr, &format!("/read/{node}")).1);
-    assert_eq!(read["primitive"]["payload"]["stop"], 184.0, "{read}");
-}
-
-#[test]
-fn a_text_added_over_tcp_reads_back_moves_and_is_relabelled() {
-    let (stack, _pane) = stack_with_pane("equity:AAPL");
-    let id = stack.active_id().expect("the fixture stack has a Desk");
-    let changes = Stamper::booted();
-    let addr = chart_wire(stack, &changes);
-    let verb = format!("/verb/desk/{id}/chart");
-    let at = |time: f64, price: f64| json!({ "kind": "time_price", "time": time, "price": price });
-
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/add_annotation"),
-        &json!({
-            "primitive": { "kind": "text", "payload": { "anchor": at(1_700_000_000.0, 185.0) } },
-            "style": { "color": "#3b82f6", "opacity": 1.0, "width": "thin", "line_style": "solid" },
-            "scope": { "kind": "desk" },
-            "label": "Breakout?",
-        })
-        .to_string(),
-    );
-    assert_eq!(status, 200, "{body}");
-    let node = json(&body)["node"].as_str().expect("the node").to_string();
-    let object_id = node.rsplit('/').next().expect("its id").to_string();
-    let read = json(&get(addr, &format!("/read/{node}")).1);
-    assert_eq!(read["primitive"]["kind"], "text", "{read}");
-    assert_eq!(read["label"], "Breakout?", "{read}");
-
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/set_anchors"),
-        &json!({ "id": object_id, "anchors": { "kind": "text", "payload": { "anchor": at(1_700_000_300.0, 186.0) } } })
-            .to_string(),
-    );
-    assert_eq!(status, 200, "{body}");
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/update_annotation"),
-        &json!({ "id": object_id, "patch": { "label": { "set": "Breakout" } } }).to_string(),
-    );
-    assert_eq!(status, 200, "{body}");
-    let read = json(&get(addr, &format!("/read/{node}")).1);
-    assert_eq!(
-        read["primitive"]["payload"]["anchor"],
-        at(1_700_000_300.0, 186.0),
-        "{read}"
-    );
-    assert_eq!(read["label"], "Breakout", "{read}");
-}
-
-#[test]
-fn a_chart_verb_that_is_not_one_is_refused() {
+fn a_chart_verb_that_is_not_one_or_does_not_check_is_refused_by_its_field() {
     let (stack, pane) = stack_with_pane("equity:AAPL");
     let id = stack.active_id().expect("the fixture stack has a Desk");
     let changes = Stamper::booted();
     let addr = chart_wire(stack, &changes);
     let verb = format!("/verb/desk/{id}/chart");
 
-    // Pane structure belongs to the `layout` node, which is not built yet.
+    // Pane structure belongs to the `layout` node.
     assert_eq!(post(addr, &format!("{verb}/set_layout"), "").0, 404);
 
     let mut echoed = add_annotation_json(150.0, "x");
@@ -9094,33 +8894,77 @@ fn a_chart_verb_that_is_not_one_is_refused() {
     assert_eq!(status, 400, "{body}");
     assert_eq!(json(&body)["reason"], "pane_id is the path's");
 
-    // The gate's refusal and the dispatcher's are the same answer to a client:
-    // 400 over the violations that name the field.
-    let mut bad = add_annotation_json(150.0, "x");
-    bad["style"]["color"] = json!("#zz");
-    let (status, body) = post(addr, &format!("{verb}/add_annotation"), &bad.to_string());
-    assert_eq!(status, 400, "{body}");
-    let violations = json(&body)["violations"].clone();
-    assert!(
-        violations.as_array().is_some_and(|v| !v.is_empty()),
-        "a refusal carries its violations: {body}",
+    let at = |time: f64, price: f64| json!({ "kind": "time_price", "time": time, "price": price });
+    let drawing = |payload: Value| {
+        json!({
+            "primitive": { "kind": "drawing", "payload": payload },
+            "style": { "color": "#dbdbdb", "opacity": 1.0, "width": "thin", "line_style": "solid" },
+            "scope": { "kind": "desk" },
+        })
+    };
+    let (one, two) = (json!([at(1.0, 1.0)]), json!([at(1.0, 1.0), at(2.0, 2.0)]));
+    let mut colour = add_annotation_json(150.0, "x");
+    colour["style"]["color"] = json!("#zz");
+    for (case, tool, body, pointer) in [
+        (
+            "a colour that is none",
+            "add_annotation",
+            colour,
+            "/style/color",
+        ),
+        (
+            "an object the chart does not hold",
+            "update_annotation",
+            json!({
+                "id": taji_types::ids::mint("object").to_string(),
+                "patch": { "label": { "set": "moved" } },
+            }),
+            "/id",
+        ),
+        (
+            "two points of a channel's three",
+            "add_annotation",
+            drawing(json!({ "tool": "parallel_channel", "points": two })),
+            "/primitive/payload/points",
+        ),
+        (
+            "levels on a tool that takes none",
+            "add_annotation",
+            drawing(json!({ "tool": "price_range", "points": two, "levels": [0.5] })),
+            "/primitive/payload/levels",
+        ),
+        (
+            "a stroke of one point",
+            "add_annotation",
+            drawing(json!({ "tool": "brush", "points": one })),
+            "/primitive/payload/points",
+        ),
+        (
+            "a note with no label",
+            "add_annotation",
+            drawing(json!({ "tool": "note", "points": two })),
+            "/label",
+        ),
+        (
+            "a ratio past the circles' range",
+            "add_annotation",
+            drawing(json!({ "tool": "fib_circles", "points": two, "levels": [8.0] })),
+            "/primitive/payload/levels/0",
+        ),
+    ] {
+        let (status, body) = post(addr, &format!("{verb}/{tool}"), &body.to_string());
+        assert_eq!(status, 400, "{case}: {body}");
+        assert_eq!(
+            json(&body)["violations"][0]["pointer"],
+            pointer,
+            "{case}: {body}"
+        );
+    }
+    let zones = drawing(
+        json!({ "tool": "fib_time_zone", "points": two, "levels": [0.0, 1.0, 2.0, 3.0, 5.0, 8.0, 13.0, 21.0, 34.0, 55.0, 89.0] }),
     );
-
-    let stale = json!({
-        "id": taji_types::ids::mint("object").to_string(),
-        "patch": { "label": { "set": "moved" } },
-    });
-    let (status, body) = post(
-        addr,
-        &format!("{verb}/update_annotation"),
-        &stale.to_string(),
-    );
-    assert_eq!(status, 400, "{body}");
-    let violations = json(&body)["violations"].clone();
-    assert!(
-        violations.as_array().is_some_and(|v| !v.is_empty()),
-        "an unknown object is refused with a violation: {body}",
-    );
+    let (status, body) = post(addr, &format!("{verb}/add_annotation"), &zones.to_string());
+    assert_eq!(status, 200, "a time zone's ratios run to 100: {body}");
 }
 
 /// A pane holding `n` bars and revealed — what a read answers from. The engine
@@ -9222,9 +9066,11 @@ fn a_visible_range_set_over_tcp_plans_that_range() {
 
 /// Each chart tool answers `Changed` whether its path names a pane or not: 200
 /// with the `seq` of its frame, and a `set_visible_range` that loads history
-/// 202 with none. The apply is a stub; each input still goes through the ingest gate.
+/// 202 with none. With a member the tool lacks it is 400 `bad_ask` after the ingest gate has
+/// passed the rest, and a body may echo the path's `pane_id`. The apply is a stub; each input
+/// still goes through the ingest gate.
 #[test]
-fn a_chart_tool_answers_changed_with_or_without_a_pane_in_the_path() {
+fn a_chart_tool_answers_changed_and_refuses_an_unknown_member_on_either_path() {
     use crate::agent_dispatch::{DispatchOutcome, DispatchSeam};
     use std::sync::atomic::{AtomicBool, Ordering};
     let (stack, pane) = stack_with_pane("equity:AAPL");
@@ -9307,6 +9153,11 @@ fn a_chart_tool_answers_changed_with_or_without_a_pane_in_the_path() {
             DispatchSeam::PaneObjects,
         ),
         (
+            "update_indicator",
+            json!({ "id": named, "params": {}, "preview": true, "client": "c1" }),
+            DispatchSeam::PaneObjects,
+        ),
+        (
             "remove_indicator",
             json!({ "id": named }),
             DispatchSeam::PaneObjects,
@@ -9326,6 +9177,11 @@ fn a_chart_tool_answers_changed_with_or_without_a_pane_in_the_path() {
             json!({ "from": 1_000_000, "to": 1_003_000 }),
             DispatchSeam::Nav,
         ),
+        (
+            "set_visible_range",
+            json!({ "from": 1_000_000, "to": 1_003_000, "pan": true }),
+            DispatchSeam::Nav,
+        ),
     ] {
         *seam.lock().expect("the seam") = kind;
         for path in [
@@ -9337,6 +9193,14 @@ fn a_chart_tool_answers_changed_with_or_without_a_pane_in_the_path() {
             let answered = json(&answered);
             assert_eq!(answered["seq"], 7, "{path}: {answered}");
             assert!(answered["node"].as_str().is_some(), "{path}: {answered}");
+            assert_eq!(
+                refuses_an_unknown_member(addr, &path, &body.to_string()),
+                200,
+                "{path}"
+            );
+            let mut echoed = body.clone();
+            echoed["pane_id"] = json!(pane);
+            assert_eq!(post(addr, &path, &echoed.to_string()).0, 200, "{path}");
         }
     }
     loading.store(true, Ordering::SeqCst);
@@ -9737,108 +9601,12 @@ fn layout_wire(id: DeskId, changes: &Stamper) -> LayoutWire {
 /// code as the tool answer spells it, and the message that carries the counts.
 const REFUSAL: &str = "would_close_user_panes: the desk holds 2 panes";
 
-/// The window as verbs: the four pane-structure commands reach the App's
-/// pane-plan path with the Desk the path named, the answer carries the ids
-/// the apply returned, a body the schema refuses never leaves the wire, and the
-/// plan's refusal is the 409.
+/// Each layout verb reaches the App's pane-plan path as its own command on the Desk its path
+/// names, and answers the ids the apply returned. A body the schema refuses never leaves the
+/// wire, and the plan's refusal answers by its own code over the sentence alone, an unknown
+/// layout as `layouts/pick` does and any other as `declined` in the engine's words.
 #[test]
-fn the_layout_verbs_route_and_answer_pane_ids() {
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, asked) = layout_wire(id, &changes);
-    let layout = format!("/verb/desk/{id}/layout");
-
-    let (status, body) = post(
-        addr,
-        &format!("{layout}/set_layout"),
-        &json!({ "preset": "two_col", "panes": [{ "slot": 1, "symbol": "equity:MSFT" }] })
-            .to_string(),
-    );
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["node"], format!("desk/{id}/layout"), "{body}");
-    assert_eq!(json(&body)["pane_ids"], json!([7, 8]), "{body}");
-
-    // The path IS the Desk, and the body is the generated schema's own.
-    {
-        let heard = asked.lock().expect("the log");
-        let [(desk, AgentCommand::SetLayout(cmd))] = heard.as_slice() else {
-            panic!("the app heard {heard:?}");
-        };
-        assert_eq!(*desk, id);
-        assert_eq!(
-            cmd.panes[0].symbol.as_deref(),
-            Some("equity:MSFT"),
-            "{cmd:?}"
-        );
-    }
-
-    // A body the schema refuses is the client's to fix, and never reaches the app.
-    let (status, body) = post(
-        addr,
-        &format!("{layout}/add_pane"),
-        &json!({ "position": "diagonal", "symbol": "equity:AAPL", "timeframe": "1h" }).to_string(),
-    );
-    assert_eq!(status, 400, "{body}");
-    assert!(body.contains("position"), "{body}");
-    assert_eq!(
-        asked.lock().expect("the log").len(),
-        1,
-        "the ingest gate held"
-    );
-
-    // The other three answer the ids the apply returned too.
-    for (verb, body) in [
-        (
-            "add_pane",
-            json!({ "anchor_pane_id": 7, "position": "below", "symbol": "equity:AAPL", "timeframe": "1h" }),
-        ),
-        ("focus_pane", json!({ "pane_id": 7 })),
-        ("remove_pane", json!({ "pane_id": 8 })),
-    ] {
-        let (status, body) = post(addr, &format!("{layout}/{verb}"), &body.to_string());
-        assert_eq!(status, 200, "{verb} {body}");
-        assert_eq!(json(&body)["pane_ids"], json!([7, 8]), "{verb} {body}");
-    }
-
-    // The plan's refusal, in the engine's own words.
-    let (status, body) = post(
-        addr,
-        &format!("{layout}/remove_pane"),
-        &json!({ "pane_id": 3 }).to_string(),
-    );
-    assert_eq!(status, 409, "{body}");
-    assert_eq!(json(&body)["error"], "declined", "{body}");
-    assert_eq!(json(&body)["reason"], REFUSAL, "{body}");
-
-    // A pane changes kind in place; a pane the Desk has none of is 404.
-    let set_kind = format!("{layout}/set_kind");
-    let (status, body) = post(addr, &set_kind, r#"{"pane_id": 8, "kind": "book"}"#);
-    assert_eq!(status, 200, "{body}");
-    assert!(matches!(
-        asked.lock().expect("the log").last(),
-        Some((_, AgentCommand::SetKind(cmd))) if cmd.pane_id == 8
-    ));
-    assert_eq!(
-        post(addr, &set_kind, r#"{"pane_id": 9, "kind": "chart"}"#).0,
-        404
-    );
-    let (status, body) = post(
-        addr,
-        &set_kind,
-        r#"{"pane_id": 8, "kind": "book", "symbol": "equity:SPY"}"#,
-    );
-    assert_eq!(status, 400, "{body}");
-
-    // A word this node does not know is no verb of it.
-    assert_eq!(post(addr, &format!("{layout}/swap_columns"), "{}").0, 404);
-}
-
-/// `move_pane`, `resize` and `popup` reach the pane-plan path as their own
-/// commands and answer `Panes`; no room, a popup of another kind and an
-/// unknown split each refuse by their own code, an unknown layout as
-/// `layouts/pick` does.
-#[test]
-fn the_layout_canvas_verbs_route_and_refuse_by_their_codes() {
+fn the_layout_verbs_route_answer_pane_ids_and_refuse_by_their_codes() {
     let id = desk_id();
     let changes = Stamper::booted();
     let (addr, asked) = layout_wire(id, &changes);
@@ -9846,6 +9614,17 @@ fn the_layout_canvas_verbs_route_and_refuse_by_their_codes() {
     let verb = |name: &str, body: Value| post(addr, &format!("{layout}/{name}"), &body.to_string());
 
     for (name, body) in [
+        (
+            "set_layout",
+            json!({ "preset": "two_col", "panes": [{ "slot": 1, "symbol": "equity:MSFT" }] }),
+        ),
+        (
+            "add_pane",
+            json!({ "anchor_pane_id": 7, "position": "below", "symbol": "equity:AAPL", "timeframe": "1h" }),
+        ),
+        ("focus_pane", json!({ "pane_id": 7 })),
+        ("remove_pane", json!({ "pane_id": 8 })),
+        ("set_kind", json!({ "pane_id": 8, "kind": "book" })),
         (
             "move_pane",
             json!({ "pane_id": 8, "anchor_pane_id": 7, "position": "tab" }),
@@ -9855,12 +9634,41 @@ fn the_layout_canvas_verbs_route_and_refuse_by_their_codes() {
         ("add_pane", json!({ "kind": "book", "position": "above" })),
     ] {
         let (status, said) = verb(name, body);
-        assert_eq!(status, 200, "{name} {said}");
-        assert_eq!(json(&said)["node"], format!("desk/{id}/layout"), "{said}");
+        assert_eq!(status, 200, "{name}: {said}");
+        let said = json(&said);
+        assert_eq!(said["node"], format!("desk/{id}/layout"), "{name}: {said}");
+        assert_eq!(said["pane_ids"], json!([7, 8]), "{name}: {said}");
     }
+    let (status, said) = verb(
+        "add_pane",
+        json!({ "position": "diagonal", "symbol": "equity:AAPL", "timeframe": "1h" }),
+    );
+    assert_eq!(status, 400, "{said}");
+    assert!(said.contains("position"), "{said}");
+    for (name, body, status) in [
+        (
+            "set_kind",
+            json!({ "pane_id": 8, "kind": "book", "symbol": "equity:SPY" }),
+            400,
+        ),
+        ("resize", json!({ "split": 4, "at": 25 }), 400),
+        // A word this node does not know is no verb of it.
+        ("swap_columns", json!({}), 404),
+    ] {
+        let (got, said) = verb(name, body);
+        assert_eq!(got, status, "{name}: {said}");
+    }
+
+    // The app heard the nine it answered and none that the gate refused.
     {
         let heard = asked.lock().expect("the log");
+        assert!(heard.iter().all(|(desk, _)| *desk == id), "{heard:?}");
         let [
+            (_, AgentCommand::SetLayout(set)),
+            (_, AgentCommand::AddPane(_)),
+            (_, AgentCommand::FocusPane(_)),
+            (_, AgentCommand::RemovePane(_)),
+            (_, AgentCommand::SetKind(kind)),
             (_, AgentCommand::MovePane(moved)),
             (_, AgentCommand::Resize(resized)),
             (_, AgentCommand::Popup(_)),
@@ -9869,6 +9677,12 @@ fn the_layout_canvas_verbs_route_and_refuse_by_their_codes() {
         else {
             panic!("the app heard {heard:?}");
         };
+        assert_eq!(
+            set.panes[0].symbol.as_deref(),
+            Some("equity:MSFT"),
+            "{set:?}"
+        );
+        assert_eq!(kind.pane_id, 8);
         assert_eq!(
             (moved.pane_id, moved.anchor_pane_id, moved.position),
             (8, Some(7), taji_chart_objects::AgentPanePosition::Tab)
@@ -9880,39 +9694,58 @@ fn the_layout_canvas_verbs_route_and_refuse_by_their_codes() {
         );
     }
 
-    for (name, body, status, code) in [
+    for (name, body, status, code, reason) in [
+        (
+            "remove_pane",
+            json!({ "pane_id": 3 }),
+            409,
+            "declined",
+            REFUSAL,
+        ),
+        (
+            "set_kind",
+            json!({ "pane_id": 9, "kind": "chart" }),
+            404,
+            "unknown_pane",
+            "no pane 9",
+        ),
         (
             "move_pane",
             json!({ "pane_id": 3, "position": "left" }),
             409,
             "no_room",
+            "a pane there would sit under its least size",
         ),
-        ("popup", json!({ "kind": "ladder" }), 409, "popup_open"),
+        (
+            "popup",
+            json!({ "kind": "ladder" }),
+            409,
+            "popup_open",
+            "a pane of another kind is the popup",
+        ),
         (
             "move_pane",
             json!({ "pane_id": 8, "position": "left", "layout": 9 }),
             404,
             "layout",
+            "no layout 9",
         ),
         (
             "resize",
             json!({ "split": 9, "at": 12 }),
             404,
             "unknown_split",
+            "no split 9",
         ),
     ] {
         let (got, said) = verb(name, body);
+        let said = json(&said);
         assert_eq!(
-            (got, &json(&said)["error"]),
-            (status, &json!(code)),
-            "{said}"
-        );
-        assert!(
-            !json(&said)["reason"].as_str().unwrap().starts_with(code),
-            "the reason is the sentence alone: {said}"
+            (got, &said["error"], &said["reason"]),
+            (status, &json!(code), &json!(reason)),
+            "{name}: {said}"
         );
     }
-    assert_eq!(verb("resize", json!({ "split": 4, "at": 25 })).0, 400);
 }
 
 #[test]
@@ -10049,42 +9882,6 @@ fn the_catalog_reads_and_describes() {
     // The root names the catalog nowhere: the manifest is ~400 KB.
     let (_, root) = get(addr, "/");
     assert!(json(&root).get("catalog").is_none(), "{root}");
-}
-
-#[test]
-fn the_desk_nodes_answer_over_tcp() {
-    let id = desk_id();
-    let tree = Tree::new(id).with_meta(meta(id));
-    let changes = Stamper::booted();
-    let addr = wire(
-        move |request| {
-            answer(
-                &app_root(Some(id)),
-                &Some(&tree),
-                &|_| None,
-                &request,
-                &mut WireCtx {
-                    plugins: &crate::plugin::Registry::default(),
-                    installed: &crate::install::Installed::idle(
-                        tempfile::tempdir().unwrap().path(),
-                    ),
-                    spawn: &unspawned(),
-                    chart: &mut |_| panic!("no chart verb expected"),
-                    layout: &mut |_, _| panic!("no layout verb expected"),
-                    app: &mut judges_nothing,
-                },
-            )
-        },
-        changes,
-    );
-
-    let (status, body) = get(addr, &format!("/read/desk/{id}/meta"));
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["name"], "open drive", "{body}");
-
-    let (status, body) = get(addr, &format!("/read/desk/{id}/layout"));
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["sync"]["crosshair"], true, "{body}");
 }
 
 #[test]
@@ -10350,21 +10147,73 @@ fn the_layout_read_says_an_answer_over_a_throwing_written_product_is_fault() {
     assert_eq!(row(other), (Value::Null, Value::Null), "{body}");
 }
 
-/// A pane kind no enabled plugin holds draws "Not built", from the kernel.
+/// The kernel's words for each pane: "Not built" for a kind no enabled plugin holds, the need no
+/// linked provider serves with the unlinked ones that would, and `ready` for the chart beside
+/// them. A pane no item of the recipe judges, the popup, reads `null`, not `ready`. A Desk whose
+/// recipe does not check (a table pane whose props boot kept but `check` refuses) still judges
+/// each pane from the pane alone; this world holds no `taji.table` kind.
 #[test]
-fn the_layout_read_says_a_pane_kind_nobody_holds_is_not_built() {
+fn the_layout_read_judges_each_pane_and_names_who_would_serve_it() {
+    use taji_pane_layout::PaneKindRecord;
+    let flow = || PaneKindRecord::Plugin("acme.flow".into());
+    for (kind, state, sentence, would) in [
+        (flow(), "not_built", "Not built: no pane acme.flow", None),
+        (
+            PaneKindRecord::News,
+            "no_data",
+            "Needs news on equities: link FAR; Needs instrument details on equities: link FAR",
+            Some(json!(["far"])),
+        ),
+    ] {
+        let (mut stack, chart) = stack_with_pane("equity:AAPL");
+        let pane = with_pane(&mut stack, kind, Value::Null);
+        let rows = judged_layout(&stack, world_without_news());
+        assert_eq!(judged(&rows, pane), (json!(state), json!(sentence)));
+        assert_eq!(
+            judged(&rows, chart),
+            (json!("ready"), json!("Ready: bars from ON")),
+            "beside {state}"
+        );
+        let served_by = |pane: u32| {
+            (rows.iter())
+                .find(|row| row["paneId"] == pane)
+                .expect("a row")
+                .get("would")
+        };
+        assert_eq!(served_by(pane), would.as_ref(), "{rows:?}");
+        assert_eq!(served_by(chart), None, "{rows:?}");
+    }
+
     let (mut stack, chart) = stack_with_pane("equity:AAPL");
-    let flow = with_pane(
+    let popup = stack.mint_pane_id();
+    stack
+        .active_mut()
+        .and_then(|desk| desk.layout.as_grid_mut())
+        .expect("a Grid")
+        .popup_pane(&PaneKindRecord::Ladder, || {
+            let kind = PaneKindRecord::Ladder;
+            let pane = taji_pane_layout::KindPane {
+                id: popup,
+                kind,
+                props: Value::Null,
+            };
+            (popup, Box::new(pane))
+        })
+        .expect("a popup");
+    let rows = judged_layout(&stack, world_without_news());
+    assert_eq!(judged(&rows, popup), (Value::Null, Value::Null), "{rows:?}");
+    assert_eq!(judged(&rows, chart).0, "ready", "{rows:?}");
+
+    let (mut stack, chart) = stack_with_pane("equity:AAPL");
+    let flow = with_pane(&mut stack, flow(), Value::Null);
+    let table = with_pane(
         &mut stack,
-        taji_pane_layout::PaneKindRecord::Plugin("acme.flow".into()),
-        Value::Null,
+        PaneKindRecord::Plugin("taji.table".into()),
+        json!({"source": 5}),
     );
     let rows = judged_layout(&stack, world_without_news());
-    assert_eq!(
-        judged(&rows, flow),
-        (json!("not_built"), json!("Not built: no pane acme.flow"))
-    );
-    assert_eq!(judged(&rows, chart).0, "ready", "{rows:?}");
+    let states = [chart, flow, table].map(|pane| judged(&rows, pane).0);
+    assert_eq!(states, ["ready", "not_built", "not_built"], "{rows:?}");
 }
 
 /// A pane built from a tool names it in the layout read; a pane without one has no `from` key.
@@ -10391,97 +10240,6 @@ fn the_layout_read_names_the_tool_a_pane_was_built_from() {
     };
     assert_eq!(row(ladder)["from"], "Thinkorswim", "{rows:?}");
     assert!(row(chart).get("from").is_none(), "{rows:?}");
-}
-
-/// A pane whose need no linked provider serves says so in the kernel's words;
-/// the chart its data is read for is ready.
-#[test]
-fn the_layout_read_says_a_pane_no_linked_provider_serves_has_no_data() {
-    let (mut stack, chart) = stack_with_pane("equity:AAPL");
-    let news = with_pane(
-        &mut stack,
-        taji_pane_layout::PaneKindRecord::News,
-        Value::Null,
-    );
-    let rows = judged_layout(&stack, world_without_news());
-    assert_eq!(
-        judged(&rows, news),
-        (
-            json!("no_data"),
-            json!(
-                "Needs news on equities: link FAR; Needs instrument details on equities: link FAR"
-            )
-        )
-    );
-    assert_eq!(
-        judged(&rows, chart),
-        (json!("ready"), json!("Ready: bars from ON"))
-    );
-}
-
-/// A `no_data` pane names the unlinked providers that would serve it; a ready
-/// one carries no `would`.
-#[test]
-fn the_layout_read_names_who_would_serve_a_pane_with_no_data() {
-    let (mut stack, chart) = stack_with_pane("equity:AAPL");
-    let news = with_pane(
-        &mut stack,
-        taji_pane_layout::PaneKindRecord::News,
-        Value::Null,
-    );
-    let rows = judged_layout(&stack, world_without_news());
-    let row = |pane| {
-        (rows.iter())
-            .find(|row| row["paneId"] == pane)
-            .expect("a row")
-    };
-    assert_eq!(row(news)["would"], json!(["far"]), "{rows:?}");
-    assert!(row(chart).get("would").is_none(), "{rows:?}");
-}
-
-/// A pane no item of the recipe judges, the popup, reads `null`, not `ready`.
-#[test]
-fn the_layout_read_leaves_the_popup_unjudged() {
-    let (mut stack, chart) = stack_with_pane("equity:AAPL");
-    let popup = stack.mint_pane_id();
-    stack
-        .active_mut()
-        .and_then(|desk| desk.layout.as_grid_mut())
-        .expect("a Grid")
-        .popup_pane(&taji_pane_layout::PaneKindRecord::Ladder, || {
-            let kind = taji_pane_layout::PaneKindRecord::Ladder;
-            let pane = taji_pane_layout::KindPane {
-                id: popup,
-                kind,
-                props: Value::Null,
-            };
-            (popup, Box::new(pane))
-        })
-        .expect("a popup");
-    let rows = judged_layout(&stack, world_without_news());
-    assert_eq!(judged(&rows, popup), (Value::Null, Value::Null), "{rows:?}");
-    assert_eq!(judged(&rows, chart).0, "ready", "{rows:?}");
-}
-
-/// A Desk whose recipe does not check (a table pane whose props boot kept
-/// but `check` refuses) still judges each pane from the pane alone; this
-/// world holds no `taji.table` kind.
-#[test]
-fn the_layout_read_judges_each_pane_where_the_recipe_is_refused() {
-    let (mut stack, chart) = stack_with_pane("equity:AAPL");
-    let flow = with_pane(
-        &mut stack,
-        taji_pane_layout::PaneKindRecord::Plugin("acme.flow".into()),
-        Value::Null,
-    );
-    let table = with_pane(
-        &mut stack,
-        taji_pane_layout::PaneKindRecord::Plugin("taji.table".into()),
-        json!({"source": 5}),
-    );
-    let rows = judged_layout(&stack, world_without_news());
-    let states = [chart, flow, table].map(|pane| judged(&rows, pane).0);
-    assert_eq!(states, ["ready", "not_built", "not_built"], "{rows:?}");
 }
 
 /// A `taji.table` pane or answer on a stored table carries the badge of a rank
@@ -10702,8 +10460,10 @@ fn heavy_the_layout_read_badges_an_indicator_card_as_the_badge_route() {
 /// over it, by its props or its lease, a titled table too. A written plugin
 /// the registry does not seat (its version no longer loads) is named off its
 /// record. A built plugin's pane and layer, and a stored table's pane, carry none.
+/// The pane's own badge is on whichever column of the product a study tests:
+/// `untested` until one does.
 #[test]
-fn the_layout_read_names_the_written_plugin_each_pane_shows() {
+fn the_layout_read_names_the_written_plugin_each_pane_shows_and_badges_its_table() {
     use crate::plugin::tests::{levels, of, written_at_two};
     use taji_pane_layout::PaneKindRecord;
     let (wake, _) = crate::data::wake_lanes();
@@ -10844,6 +10604,14 @@ fn the_layout_read_names_the_written_plugin_each_pane_shows() {
         "reach": reach,
     });
     assert_eq!(origin("panes", "paneId", panes[0]), mine, "a table over it");
+    let table = (layout["panes"].as_array().expect("panes").iter())
+        .find(|row| row["paneId"] == panes[0])
+        .expect("the table's row");
+    assert_eq!(
+        (&table["badge"]["tested"], &table["badge"]["text"]),
+        (&json!(false), &json!("untested")),
+        "{table}"
+    );
     assert_eq!(origin("panes", "paneId", panes[1]), mine, "a card over it");
     assert_eq!(origin("panes", "paneId", panes[4]), mine, "a titled table");
     assert_eq!(
@@ -10873,62 +10641,6 @@ fn the_layout_read_names_the_written_plugin_each_pane_shows() {
     ] {
         assert_eq!(origin(rows, key, pane), Value::Null, "{what}");
     }
-}
-
-/// A `taji.table` pane over a seated written plugin's product is badged on
-/// whichever column a study tests: `untested` until one does.
-#[test]
-fn a_table_over_a_written_product_reads_untested() {
-    use crate::plugin::tests::{levels, of, written_at_two};
-    let (wake, _) = crate::data::wake_lanes();
-    let registry = crate::plugin::Registry::new(&wake, None);
-    let manifest = levels("badge-mine");
-    taji_host::register_products(&taji_plugin::Manifest::parse(&manifest)).expect("its product");
-    (registry.seat(of(&manifest), None, None, written_at_two())).expect("seated");
-    let (mut stack, _) = stack_with_pane("equity:AAPL");
-    let pane = with_pane(
-        &mut stack,
-        taji_pane_layout::PaneKindRecord::Plugin("taji.table".into()),
-        json!({"source": {"product": "badge-mine.levels"}}),
-    );
-    let id = stack.active_id().expect("a Desk");
-    let tree = Tree::from_desk(stack.active().expect("a Desk"));
-    let mut root = app_root(Some(id));
-    root.indicators = registry.indicators();
-    let state = tempfile::tempdir().unwrap();
-    let installed = crate::install::Installed::idle(state.path());
-    let addr = wire(
-        move |request| {
-            answer(
-                &root,
-                &Some(&tree),
-                &|_| None,
-                &request,
-                &mut WireCtx {
-                    plugins: &registry,
-                    installed: &installed,
-                    spawn: &unspawned(),
-                    chart: &mut |_| panic!("no chart verb expected"),
-                    layout: &mut |_, _| panic!("no layout verb expected"),
-                    app: &mut judges_nothing,
-                },
-            )
-        },
-        Stamper::booted(),
-    );
-
-    let (status, body) = get(addr, &format!("/read/desk/{id}/layout"));
-    assert_eq!(status, 200, "{body}");
-    let layout = json(&body);
-    let row = (layout["panes"].as_array().expect("panes").iter())
-        .find(|row| row["paneId"] == pane)
-        .unwrap_or_else(|| panic!("{pane}: {body}"));
-    assert_eq!(
-        (&row["badge"]["tested"], &row["badge"]["text"]),
-        (&json!(false), &json!("untested")),
-        "{row}"
-    );
-    assert_eq!(row["origin"]["badge"], Value::Null, "{row}");
 }
 
 // ── the app level: Desks and the window ───────────────────────────────────
@@ -11763,10 +11475,11 @@ fn app_wire(changes: &Stamper, id: Option<DeskId>) -> (SocketAddr, Arc<Mutex<Tes
     (addr, app)
 }
 
-/// A Desk the list holds but is not on: the tree is the active one's, and the
-/// other's is built on demand, as `App::tree_of` builds it.
+/// A Desk's `meta` and `layout` read and describe whether it is the active one, whose tree the
+/// root carries, or another the list holds, whose tree is built on demand as `App::tree_of`
+/// builds it.
 #[test]
-fn another_desks_nodes_read_without_switching() {
+fn a_desks_nodes_read_whether_or_not_it_is_the_active_one() {
     let (active, other) = (desk_id(), desk_id());
     let changes = Stamper::booted();
     let addr = wire(
@@ -11800,15 +11513,19 @@ fn another_desks_nodes_read_without_switching() {
         changes,
     );
 
-    let (status, body) = get(addr, &format!("/read/desk/{other}/layout"));
-    assert_eq!(status, 200, "{body}");
+    for desk in [active, other] {
+        let (status, body) = get(addr, &format!("/read/desk/{desk}/layout"));
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(json(&body)["sync"]["crosshair"], true, "{body}");
 
-    let (status, body) = get(addr, &format!("/read/desk/{other}/meta"));
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["id"], other.to_string(), "{body}");
+        let (status, body) = get(addr, &format!("/read/desk/{desk}/meta"));
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(json(&body)["id"], desk.to_string(), "{body}");
+        assert_eq!(json(&body)["name"], "open drive", "{body}");
 
-    let (status, body) = get(addr, &format!("/describe/desk/{other}/meta"));
-    assert_eq!(status, 200, "{body}");
+        let (status, body) = get(addr, &format!("/describe/desk/{desk}/meta"));
+        assert_eq!(status, 200, "{body}");
+    }
 
     // Reading another Desk is not switching to it: the root still names the
     // one the window is on, and its tree is still what `GET /` carries.
@@ -11901,63 +11618,28 @@ fn a_snapshot_is_written_on_demand() {
     );
 }
 
-/// Cmd+Z over the wire acts on the active Desk's pane, so another Desk's chart
-/// refuses it rather than undoing the wrong one.
+/// ⌘Z and ⌘⇧Z over the wire act on the active Desk's pane, so another Desk's chart refuses each
+/// rather than undoing the wrong one.
 #[test]
-fn undo_on_a_desk_that_is_not_active_is_409() {
+fn undo_and_redo_act_on_the_active_desk_alone() {
     let id = desk_id();
     let other = desk_id();
     let changes = Stamper::booted();
     let (addr, app) = app_wire(&changes, Some(id));
     app.lock().expect("the app").desks.push(meta(other));
 
-    let (status, body) = post(addr, &format!("/verb/desk/{other}/chart/undo"), "");
-    assert_eq!(status, 409, "{body}");
-    assert_eq!(json(&body)["reason"], "not the active Desk");
+    let mut heard = Vec::new();
+    for (verb, redo) in [("undo", false), ("redo", true), ("undo", false)] {
+        let (status, body) = post(addr, &format!("/verb/desk/{other}/chart/{verb}"), "");
+        assert_eq!(status, 409, "{verb}: {body}");
+        assert_eq!(json(&body)["reason"], "not the active Desk", "{verb}");
 
-    let (status, body) = post(addr, &format!("/verb/desk/{id}/chart/undo"), "");
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["node"], format!("desk/{id}/chart"));
-}
-
-/// ⌘⇧Z is `undo`'s twin: the same seam, the same active-Desk refusal.
-#[test]
-fn redo_routes_beside_undo() {
-    let id = desk_id();
-    let other = desk_id();
-    let changes = Stamper::booted();
-    let (addr, app) = app_wire(&changes, Some(id));
-    app.lock().expect("the app").desks.push(meta(other));
-
-    let (status, body) = post(addr, &format!("/verb/desk/{other}/chart/redo"), "");
-    assert_eq!(status, 409, "{body}");
-    assert_eq!(json(&body)["reason"], "not the active Desk");
-
-    let (status, body) = post(addr, &format!("/verb/desk/{id}/chart/redo"), "");
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["node"], format!("desk/{id}/chart"));
-
-    assert_eq!(
-        post(addr, &format!("/verb/desk/{id}/chart/undo"), "").0,
-        200
-    );
-    assert_eq!(
-        app.lock().expect("the app").heard,
-        [
-            AppVerb::Undo {
-                desk: other,
-                redo: true,
-            },
-            AppVerb::Undo {
-                desk: id,
-                redo: true,
-            },
-            AppVerb::Undo {
-                desk: id,
-                redo: false,
-            },
-        ],
-    );
+        let (status, body) = post(addr, &format!("/verb/desk/{id}/chart/{verb}"), "");
+        assert_eq!(status, 200, "{verb}: {body}");
+        assert_eq!(json(&body)["node"], format!("desk/{id}/chart"), "{verb}");
+        heard.extend([other, id].map(|desk| AppVerb::Undo { desk, redo }));
+    }
+    assert_eq!(app.lock().expect("the app").heard, heard);
 }
 
 /// The watchlist's two verbs: a symbol is its own key, listed once, upper-cased
@@ -12010,11 +11692,21 @@ fn the_watchlist_adds_once_and_removes_by_symbol() {
     );
 }
 
-/// `series/remove` answers the Desk's series node.
+/// A registered column is bound to a pane, read back as `SeriesBindings` and removed, which
+/// answers the Desk's series node.
 #[test]
-fn a_series_removed_over_the_wire_answers_the_series_node() {
+fn a_series_add_read_and_remove_answer_their_types() {
     let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
+    let changes = Stamper::booted();
+    let (addr, _app) = app_wire(&changes, Some(id));
+    let (status, body) = post(
+        addr,
+        &format!("/verb/desk/{id}/series/add"),
+        r#"{"pane_id":1,"dataset":"series:vix"}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = get(addr, &format!("/read/desk/{id}/series"));
+    assert_eq!((status, json(&body)), (200, json!([])));
     let body = json!({ "id": taji_types::ids::mint("series").to_string() }).to_string();
     let (status, answered) = post(addr, &format!("/verb/desk/{id}/series/remove"), &body);
     assert_eq!(status, 200, "{answered}");
@@ -12280,52 +11972,49 @@ fn the_layouts_verbs_reach_the_app_parsed() {
     );
 }
 
-/// A directed crossing is a `when` the wire takes and reads back by its word.
+/// A directed crossing is a `when`, and an instant a `fire` on a calendar: each reads back by its
+/// own words, the instant with its next one and no level, and one that does not decode is refused.
 #[test]
-fn a_crosses_up_watch_reads_back() {
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(id));
-    let add = format!("/verb/desk/{id}/watches/add");
-    assert_eq!(
-        post(
-            addr,
-            &add,
-            r#"{"symbol":"equity:AAPL","when":"crosses_sideways","price":100}"#
-        )
-        .0,
-        400
-    );
-    let (status, body) = post(
-        addr,
-        &add,
-        r#"{"symbol":"equity:aapl","when":"crosses_up","price":100.5}"#,
-    );
-    assert_eq!(status, 200, "{body}");
-    let (status, body) = get(addr, &format!("/read/desk/{id}/watches"));
-    assert_eq!(status, 200, "{body}");
-    let rows = json(&body);
-    assert_eq!(rows[0]["when"], "crosses_up", "{body}");
-    assert_eq!(
-        (rows[0]["symbol"].clone(), rows[0]["price"].clone()),
-        (json!("equity:AAPL"), json!(100.5))
-    );
-}
-
-/// A registered column is bound to a pane and read back as `SeriesBindings`.
-#[test]
-fn a_series_add_and_read_answer_their_types() {
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(id));
-    let (status, body) = post(
-        addr,
-        &format!("/verb/desk/{id}/series/add"),
-        r#"{"pane_id":1,"dataset":"series:vix"}"#,
-    );
-    assert_eq!(status, 200, "{body}");
-    let (status, body) = get(addr, &format!("/read/desk/{id}/series"));
-    assert_eq!((status, json(&body)), (200, json!([])));
+fn a_crossing_and_an_instant_watch_read_back_and_a_word_they_lack_is_refused() {
+    for (case, bad, good, want, instant) in [
+        (
+            "a directed crossing",
+            vec![r#"{"symbol":"equity:AAPL","when":"crosses_sideways","price":100}"#],
+            r#"{"symbol":"equity:aapl","when":"crosses_up","price":100.5}"#,
+            json!({ "when": "crosses_up", "symbol": "equity:AAPL", "price": 100.5 }),
+            false,
+        ),
+        (
+            "an instant",
+            vec![
+                r#"{"fire":{"kind":"et_wall","hour":24,"minute":0}}"#,
+                r#"{"fire":{"kind":"at_noon"}}"#,
+                r#"{"fire":{"kind":"et_wall","hour":9,"minute":31},"calendar":"lse"}"#,
+            ],
+            r#"{"fire":{"kind":"et_wall","hour":9,"minute":31},"calendar":"us-equities"}"#,
+            json!({
+                "fire": { "kind": "et_wall", "hour": 9, "minute": 31 },
+                "calendar": "us-equities", "symbol": null, "price": null }),
+            true,
+        ),
+    ] {
+        let id = desk_id();
+        let changes = Stamper::booted();
+        let (addr, _app) = app_wire(&changes, Some(id));
+        let add = format!("/verb/desk/{id}/watches/add");
+        for body in bad {
+            assert_eq!(post(addr, &add, body).0, 400, "{body}");
+        }
+        let (status, body) = post(addr, &add, good);
+        assert_eq!(status, 200, "{case}: {body}");
+        let (status, body) = get(addr, &format!("/read/desk/{id}/watches"));
+        assert_eq!(status, 200, "{case}: {body}");
+        let row = &json(&body)[0];
+        for (key, value) in want.as_object().expect("its fields") {
+            assert_eq!(&row[key], value, "{case}, {key}: {body}");
+        }
+        assert_eq!(row["next_utc"].is_i64(), instant, "{case}: {body}");
+    }
 }
 
 /// The user's own sounds are added, read and removed as their types.
@@ -12394,190 +12083,62 @@ fn clone_copies_an_active_alert() {
     assert_eq!(post(addr, &verb("clone"), &missing).0, 404);
 }
 
+/// Each watch, watchlist and pane verb takes its type's members and no other, a chart's with or
+/// without a pane in the path.
 #[test]
-fn watches_add_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    refuses_an_unknown_member(
-        addr,
-        &format!("/verb/desk/{id}/watches/add"),
-        r#"{"symbol":"equity:AAPL","when":"above","price":100}"#,
-    );
-}
+fn a_watch_watchlist_or_pane_verb_refuses_an_unknown_member() {
+    let watch = r#"{"id":"0190c1f2-0000-7000-8000-000000000001"}"#;
+    for (verb, valid) in [
+        (
+            "watches/add",
+            r#"{"symbol":"equity:AAPL","when":"above","price":100}"#,
+        ),
+        ("watches/clear_log", "{}"),
+        (
+            "watches/clone",
+            r#"{"ids":["0190c1f2-0000-7000-8000-000000000001"]}"#,
+        ),
+        (
+            "watches/edit",
+            r#"{"id":"0190c1f2-0000-7000-8000-000000000001","price":101}"#,
+        ),
+        ("watches/pause", watch),
+        ("watches/read", "{}"),
+        ("watches/remove", watch),
+        ("watchlist/add", r#"{"symbol":"equity:AAPL"}"#),
+        ("watchlist/clear", "{}"),
+        ("watchlist/copy", r#"{"name":"Spare"}"#),
+        ("watchlist/create", r#"{"name":"Futures"}"#),
+        ("watchlist/delete", r#"{"name":"Lost"}"#),
+        ("watchlist/flag", r#"{"symbol":"equity:AAPL","flag":"red"}"#),
+        ("watchlist/pick", r#"{"name":"Lost"}"#),
+        ("watchlist/remove", r#"{"symbol":"equity:AAPL"}"#),
+        ("watchlist/rename", r#"{"name":"Core"}"#),
+        ("watchlist/set", r#"{"logo":false}"#),
+        ("watchlist/unflag_all", "{}"),
+    ] {
+        let id = desk_id();
+        let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
+        refuses_an_unknown_member(addr, &format!("/verb/desk/{id}/{verb}"), valid);
+    }
 
-#[test]
-fn watches_clear_log_refuses_an_unknown_member() {
     let id = desk_id();
     let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    refuses_an_unknown_member(addr, &format!("/verb/desk/{id}/watches/clear_log"), r#"{}"#);
-}
-
-#[test]
-fn watches_clone_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    refuses_an_unknown_member(
-        addr,
-        &format!("/verb/desk/{id}/watches/clone"),
-        r#"{"ids":["0190c1f2-0000-7000-8000-000000000001"]}"#,
-    );
-}
-
-#[test]
-fn watches_edit_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    refuses_an_unknown_member(
-        addr,
-        &format!("/verb/desk/{id}/watches/edit"),
-        r#"{"id":"0190c1f2-0000-7000-8000-000000000001","price":101}"#,
-    );
-}
-
-#[test]
-fn watches_pause_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    refuses_an_unknown_member(
-        addr,
-        &format!("/verb/desk/{id}/watches/pause"),
-        r#"{"id":"0190c1f2-0000-7000-8000-000000000001"}"#,
-    );
-}
-
-#[test]
-fn watches_read_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    refuses_an_unknown_member(addr, &format!("/verb/desk/{id}/watches/read"), r#"{}"#);
-}
-
-#[test]
-fn watches_remove_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    refuses_an_unknown_member(
-        addr,
-        &format!("/verb/desk/{id}/watches/remove"),
-        r#"{"id":"0190c1f2-0000-7000-8000-000000000001"}"#,
-    );
-}
-
-#[test]
-fn watchlist_add_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    refuses_an_unknown_member(
-        addr,
-        &format!("/verb/desk/{id}/watchlist/add"),
-        r#"{"symbol":"equity:AAPL"}"#,
-    );
-}
-
-#[test]
-fn watchlist_clear_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    refuses_an_unknown_member(addr, &format!("/verb/desk/{id}/watchlist/clear"), r#"{}"#);
-}
-
-#[test]
-fn watchlist_copy_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    refuses_an_unknown_member(
-        addr,
-        &format!("/verb/desk/{id}/watchlist/copy"),
-        r#"{"name":"Spare"}"#,
-    );
-}
-
-#[test]
-fn watchlist_create_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    refuses_an_unknown_member(
-        addr,
-        &format!("/verb/desk/{id}/watchlist/create"),
-        r#"{"name":"Futures"}"#,
-    );
-}
-
-#[test]
-fn watchlist_delete_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    refuses_an_unknown_member(
-        addr,
-        &format!("/verb/desk/{id}/watchlist/delete"),
-        r#"{"name":"Lost"}"#,
-    );
-}
-
-#[test]
-fn watchlist_flag_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    refuses_an_unknown_member(
-        addr,
-        &format!("/verb/desk/{id}/watchlist/flag"),
-        r#"{"symbol":"equity:AAPL","flag":"red"}"#,
-    );
-}
-
-#[test]
-fn watchlist_pick_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    refuses_an_unknown_member(
-        addr,
-        &format!("/verb/desk/{id}/watchlist/pick"),
-        r#"{"name":"Lost"}"#,
-    );
-}
-
-#[test]
-fn watchlist_remove_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    refuses_an_unknown_member(
-        addr,
-        &format!("/verb/desk/{id}/watchlist/remove"),
-        r#"{"symbol":"equity:AAPL"}"#,
-    );
-}
-
-#[test]
-fn watchlist_rename_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    refuses_an_unknown_member(
-        addr,
-        &format!("/verb/desk/{id}/watchlist/rename"),
-        r#"{"name":"Core"}"#,
-    );
-}
-
-#[test]
-fn watchlist_set_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    refuses_an_unknown_member(
-        addr,
-        &format!("/verb/desk/{id}/watchlist/set"),
-        r#"{"logo":false}"#,
-    );
-}
-
-#[test]
-fn watchlist_unflag_all_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    refuses_an_unknown_member(
-        addr,
-        &format!("/verb/desk/{id}/watchlist/unflag_all"),
-        r#"{}"#,
-    );
+    for (verb, valid) in [
+        ("chart/set_view", r#"{"profile": true}"#),
+        ("chart/1/set_view", r#"{"profile": true}"#),
+        ("chart/set_width", r#"{"width": 900, "spacing": 6}"#),
+        ("chart/1/set_width", r#"{"width": 900, "spacing": 6}"#),
+        ("chart/set_provider", r#"{"provider": null}"#),
+        ("chart/1/set_provider", r#"{"provider": null}"#),
+        ("chart/undo", "{}"),
+        ("chart/redo", "{}"),
+        ("layout/close_pane", r#"{"pane_id": 2}"#),
+        ("layout/set_sync", r#"{"symbol": true}"#),
+    ] {
+        let path = format!("/verb/desk/{id}/{verb}");
+        assert_eq!(refuses_an_unknown_member(addr, &path, valid), 200, "{path}");
+    }
 }
 
 /// The Create alert dialog's body reads back whole; edit restarts, pause
@@ -12669,8 +12230,6 @@ fn an_alert_adds_edits_and_pauses() {
     assert_eq!(json(&body)["removed"], watch, "{body}");
 }
 
-/// A class's sessions off the one calendar: Thanksgiving week is four days,
-/// the Friday a half day; a market that never closes has none to list.
 /// The Alerts log's Mark as read and Clear log: a row's one fire, a watch's,
 /// then every one read; the log cleared with each alert's state kept.
 #[test]
@@ -12748,15 +12307,148 @@ fn the_log_reads_and_clears() {
     assert_eq!(row(1), (json!("triggered"), json!([]), json!(null)));
 }
 
+/// A class's sessions off the one calendar, a futures root's off its own and an option's closing
+/// by its root, each with the extended session it has: Thanksgiving week is four days, the Friday
+/// a half day. A market that never closes has none to list.
 #[test]
-fn the_calendar_lists_a_classs_sessions() {
+fn the_calendar_serves_each_class_and_root_its_own_sessions() {
     let changes = Stamper::booted();
     let (addr, _app) = app_wire(&changes, Some(desk_id()));
-    let (status, body) = get(addr, "/read/calendar/equity?from=2024-11-25&to=2024-11-29");
-    assert_eq!(status, 200, "{body}");
-    let body = json(&body);
-    assert_eq!(body["calendar"], "us-equities");
-    let days: Vec<(String, bool)> = body["sessions"]
+    // Tue 2026-11-10 from 09:30 EST, one session with no extended hours.
+    let option = |close: i64| {
+        vec![
+            (0, "open_utc", Some(1_794_321_000)),
+            (0, "close_utc", Some(close)),
+            (0, "ext_open_utc", None),
+            (0, "ext_close_utc", None),
+        ]
+    };
+    for (query, calendar, figures) in [
+        // 13:00 ET on the half day, its extended session 04:00 to 17:00 ET.
+        (
+            "equity?from=2024-11-25&to=2024-11-29",
+            "us-equities",
+            vec![
+                (3, "close_utc", Some(1_732_903_200)),
+                (3, "ext_open_utc", Some(1_732_870_800)),
+                (3, "ext_close_utc", Some(1_732_917_600)),
+            ],
+        ),
+        // An index closes ten minutes on, 16:10 EST, and with equities on the half day; it has
+        // one session, no extended one.
+        (
+            "index?from=2024-11-25&to=2024-11-29",
+            "us-equities",
+            vec![
+                (0, "close_utc", Some(1_732_569_000)),
+                (3, "close_utc", Some(1_732_903_200)),
+                (0, "ext_open_utc", None),
+                (0, "ext_close_utc", None),
+            ],
+        ),
+        // A future's extended session is its Globex day: Sun 18:00 to Mon 17:00 EST.
+        (
+            "future?from=2024-11-25&to=2024-11-29",
+            "cme-equity-index-futures",
+            vec![
+                (0, "ext_open_utc", Some(1_732_489_200)),
+                (0, "ext_close_utc", Some(1_732_572_000)),
+            ],
+        ),
+        // Corn: Tue 2026-09-15 14:20 EDT; its Globex day opens Mon 20:00 EDT.
+        (
+            "future?from=2026-09-15&to=2026-09-15&root=ZC",
+            "cme-grains",
+            vec![
+                (0, "close_utc", Some(1_789_496_400)),
+                (0, "ext_open_utc", Some(1_789_430_400)),
+            ],
+        ),
+        // Bitcoin's Monday opens the Friday before, 17:02 EDT: it trades the weekend.
+        (
+            "future?from=2026-09-14&to=2026-09-14&root=BTC",
+            "cme-crypto",
+            vec![
+                (0, "ext_open_utc", Some(1_789_160_520)),
+                (0, "ext_close_utc", Some(1_789_419_600)),
+            ],
+        ),
+        // Crude: Tue 2026-09-15 09:30 to 16:15 EDT; its Globex day Mon 18:00 to Tue 17:00 EDT.
+        (
+            "future?from=2026-09-15&to=2026-09-15&root=CL",
+            "cme-globex",
+            vec![
+                (0, "open_utc", Some(1_789_479_000)),
+                (0, "close_utc", Some(1_789_503_300)),
+                (0, "ext_open_utc", Some(1_789_423_200)),
+                (0, "ext_close_utc", Some(1_789_506_000)),
+            ],
+        ),
+        // Livestock is one session, Tue 09:30 to 14:05 EDT, and no extended one, as an index.
+        (
+            "future?from=2026-09-15&to=2026-09-15&root=LE",
+            "cme-livestock",
+            vec![
+                (0, "open_utc", Some(1_789_479_000)),
+                (0, "close_utc", Some(1_789_495_500)),
+                (0, "ext_open_utc", None),
+                (0, "ext_close_utc", None),
+            ],
+        ),
+        // An option closes 16:15 on SPY, 16:00 on a stock's root, and on an expiring SPXW
+        // series' last day.
+        (
+            "option?from=2026-11-10&to=2026-11-10&root=SPY",
+            "us-equities",
+            option(1_794_345_300),
+        ),
+        (
+            "option?from=2026-11-10&to=2026-11-10&root=spy",
+            "us-equities",
+            option(1_794_345_300),
+        ),
+        (
+            "option?from=2026-11-10&to=2026-11-10&root=AAPL",
+            "us-equities",
+            option(1_794_344_400),
+        ),
+        (
+            "option?from=2026-11-10&to=2026-11-10",
+            "us-equities",
+            option(1_794_344_400),
+        ),
+        (
+            "option?from=2026-11-10&to=2026-11-10&root=SPXW&expiry=2026-11-10",
+            "us-equities",
+            option(1_794_344_400),
+        ),
+        (
+            "option?from=2026-11-10&to=2026-11-10&root=SPXW&expiry=2026-11-11",
+            "us-equities",
+            option(1_794_345_300),
+        ),
+        // SPY to 13:15 on the 2026-11-27 half day.
+        (
+            "option?from=2026-11-27&to=2026-11-27&root=SPY",
+            "us-equities",
+            vec![(0, "close_utc", Some(1_795_803_300))],
+        ),
+    ] {
+        let (status, body) = get(addr, &format!("/read/calendar/{query}"));
+        assert_eq!(status, 200, "{query}: {body}");
+        let body = json(&body);
+        assert_eq!(body["calendar"], calendar, "{query}");
+        for (day, key, at) in figures {
+            assert_eq!(
+                body["sessions"][day][key],
+                json!(at),
+                "{query}: {key} of day {day}"
+            );
+        }
+    }
+
+    let (_, week) = get(addr, "/read/calendar/equity?from=2024-11-25&to=2024-11-29");
+    let days: Vec<(String, bool)> = json(&week)["sessions"]
         .as_array()
         .expect("sessions")
         .iter()
@@ -12776,169 +12468,18 @@ fn the_calendar_lists_a_classs_sessions() {
             ("2024-11-29".to_string(), true),
         ]
     );
-    // 13:00 ET on the half day, its extended session 04:00 to 17:00 ET.
-    assert_eq!(body["sessions"][3]["close_utc"], 1_732_903_200);
-    assert_eq!(body["sessions"][3]["ext_open_utc"], 1_732_870_800);
-    assert_eq!(body["sessions"][3]["ext_close_utc"], 1_732_917_600);
-    // An index closes ten minutes on, 16:10 EST, and with equities on the half day.
-    let (status, body) = get(addr, "/read/calendar/index?from=2024-11-25&to=2024-11-29");
-    assert_eq!(status, 200, "{body}");
-    let body = json(&body);
-    assert_eq!(body["calendar"], "us-equities");
-    assert_eq!(body["sessions"][0]["close_utc"], 1_732_569_000);
-    assert_eq!(body["sessions"][3]["close_utc"], 1_732_903_200);
-    // An index has one session, no extended one.
-    assert_eq!(
-        (
-            &body["sessions"][0]["ext_open_utc"],
-            &body["sessions"][0]["ext_close_utc"]
-        ),
-        (&Value::Null, &Value::Null)
-    );
-    for path in [
-        "/read/calendar/crypto?from=2024-11-25&to=2024-11-29",
-        "/read/calendar/bonds?from=2024-11-25&to=2024-11-29",
-        "/read/calendar/equity?from=2024-11-25",
-        "/read/calendar/equity?from=2024-11-29&to=2024-11-25",
-        "/read/calendar/equity?from=2023-01-01&to=2024-11-25",
+
+    for query in [
+        "crypto?from=2024-11-25&to=2024-11-29",
+        "bonds?from=2024-11-25&to=2024-11-29",
+        "equity?from=2024-11-25",
+        "equity?from=2024-11-29&to=2024-11-25",
+        "equity?from=2023-01-01&to=2024-11-25",
+        "option?from=2026-11-10&to=2026-11-10&root=SPXW&expiry=soon",
     ] {
-        assert_eq!(get(addr, path).0, 400, "{path}");
+        let path = format!("/read/calendar/{query}");
+        assert_eq!(get(addr, &path).0, 400, "{path}");
     }
-    let (status, body) = get(addr, "/read/calendar/future?from=2024-11-25&to=2024-11-29");
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["calendar"], "cme-equity-index-futures");
-    // A future's extended session is its Globex day: Sun 18:00 to Mon 17:00 EST.
-    assert_eq!(json(&body)["sessions"][0]["ext_open_utc"], 1_732_489_200);
-    assert_eq!(json(&body)["sessions"][0]["ext_close_utc"], 1_732_572_000);
-}
-
-/// A `root` reads that root's own calendar: corn closes 14:20 ET, crude
-/// 16:15 ET.
-#[test]
-fn the_calendar_reads_a_futures_roots_own() {
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(desk_id()));
-    let (status, body) = get(
-        addr,
-        "/read/calendar/future?from=2026-09-15&to=2026-09-15&root=ZC",
-    );
-    assert_eq!(status, 200, "{body}");
-    let body = json(&body);
-    assert_eq!(body["calendar"], "cme-grains");
-    // Tue 2026-09-15 14:20 EDT; its Globex day opens Mon 20:00 EDT.
-    assert_eq!(body["sessions"][0]["close_utc"], 1_789_496_400);
-    assert_eq!(body["sessions"][0]["ext_open_utc"], 1_789_430_400);
-    // Bitcoin's Monday opens the Friday before, 17:02 EDT: it trades the weekend.
-    let (status, body) = get(
-        addr,
-        "/read/calendar/future?from=2026-09-14&to=2026-09-14&root=BTC",
-    );
-    assert_eq!(status, 200, "{body}");
-    let body = json(&body);
-    assert_eq!(body["calendar"], "cme-crypto");
-    assert_eq!(body["sessions"][0]["ext_open_utc"], 1_789_160_520);
-    assert_eq!(body["sessions"][0]["ext_close_utc"], 1_789_419_600);
-    let (status, body) = get(
-        addr,
-        "/read/calendar/future?from=2026-09-15&to=2026-09-15&root=CL",
-    );
-    assert_eq!(status, 200, "{body}");
-    let body = json(&body);
-    assert_eq!(body["calendar"], "cme-globex");
-    // Tue 2026-09-15 09:30 to 16:15 EDT; its Globex day Mon 18:00 to Tue 17:00 EDT.
-    assert_eq!(body["sessions"][0]["open_utc"], 1_789_479_000);
-    assert_eq!(body["sessions"][0]["close_utc"], 1_789_503_300);
-    assert_eq!(body["sessions"][0]["ext_open_utc"], 1_789_423_200);
-    assert_eq!(body["sessions"][0]["ext_close_utc"], 1_789_506_000);
-    // Livestock is one session, Tue 09:30 to 14:05 EDT, and no extended one, as an index.
-    let (status, body) = get(
-        addr,
-        "/read/calendar/future?from=2026-09-15&to=2026-09-15&root=LE",
-    );
-    assert_eq!(status, 200, "{body}");
-    let body = json(&body);
-    assert_eq!(body["calendar"], "cme-livestock");
-    assert_eq!(body["sessions"][0]["open_utc"], 1_789_479_000);
-    assert_eq!(body["sessions"][0]["close_utc"], 1_789_495_500);
-    for key in ["ext_open_utc", "ext_close_utc"] {
-        assert_eq!(body["sessions"][0][key], Value::Null, "{key}");
-    }
-}
-
-/// An option has one session, no extended hours, closing by its root: Tue
-/// 2026-11-10 09:30 EST to 16:15 on SPY, 16:00 on a stock's root, and on an
-/// expiring SPXW series' last day; SPY to 13:15 on the 2026-11-27 half day.
-#[test]
-fn the_calendar_serves_an_options_one_session_by_its_root() {
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(desk_id()));
-    let day = |query: &str| {
-        let (status, body) = get(
-            addr,
-            &format!("/read/calendar/option?from=2026-11-10&to=2026-11-10{query}"),
-        );
-        assert_eq!(status, 200, "{query}: {body}");
-        let body = json(&body);
-        assert_eq!(body["calendar"], "us-equities", "{query}");
-        let s = &body["sessions"][0];
-        assert_eq!(s["open_utc"], 1_794_321_000, "{query}");
-        assert_eq!(
-            (&s["ext_open_utc"], &s["ext_close_utc"]),
-            (&Value::Null, &Value::Null),
-            "{query}"
-        );
-        s["close_utc"].as_i64().expect("a close")
-    };
-    assert_eq!(day("&root=SPY"), 1_794_345_300);
-    assert_eq!(day("&root=spy"), 1_794_345_300);
-    assert_eq!(day("&root=AAPL"), 1_794_344_400);
-    assert_eq!(day(""), 1_794_344_400);
-    assert_eq!(day("&root=SPXW&expiry=2026-11-10"), 1_794_344_400);
-    assert_eq!(day("&root=SPXW&expiry=2026-11-11"), 1_794_345_300);
-    let (status, body) = get(
-        addr,
-        "/read/calendar/option?from=2026-11-27&to=2026-11-27&root=SPY",
-    );
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["sessions"][0]["close_utc"], 1_795_803_300);
-    let bad = "/read/calendar/option?from=2026-11-10&to=2026-11-10&root=SPXW&expiry=soon";
-    assert_eq!(get(addr, bad).0, 400);
-}
-
-/// An instant watch is a `fire` on a calendar: refused when it does not decode,
-/// read back with its next instant and no level.
-#[test]
-fn an_instant_watch_reads_back() {
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(id));
-    let add = format!("/verb/desk/{id}/watches/add");
-    for body in [
-        r#"{"fire":{"kind":"et_wall","hour":24,"minute":0}}"#,
-        r#"{"fire":{"kind":"at_noon"}}"#,
-        r#"{"fire":{"kind":"et_wall","hour":9,"minute":31},"calendar":"lse"}"#,
-    ] {
-        assert_eq!(post(addr, &add, body).0, 400, "{body}");
-    }
-    let (status, body) = post(
-        addr,
-        &add,
-        r#"{"fire":{"kind":"et_wall","hour":9,"minute":31},"calendar":"us-equities"}"#,
-    );
-    assert_eq!(status, 200, "{body}");
-    let (status, body) = get(addr, &format!("/read/desk/{id}/watches"));
-    assert_eq!(status, 200, "{body}");
-    let row = &json(&body)[0];
-    assert_eq!(
-        row["fire"],
-        json!({"kind": "et_wall", "hour": 9, "minute": 31})
-    );
-    assert_eq!(row["calendar"], "us-equities");
-    assert_eq!(
-        (row["symbol"].clone(), row["price"].clone()),
-        (json!(null), json!(null))
-    );
-    assert!(row["next_utc"].is_i64(), "{body}");
 }
 
 /// ⌘W by id: any pane, whoever opened it, focused or not, including the last.
@@ -13069,71 +12610,76 @@ fn keep_and_set_props_reach_the_app_parsed() {
     );
 }
 
+/// A Desk made over the wire is the active one, its tree under `desk`, beside another or on a
+/// fresh boot that holds none, whose root says so in nulls. Its directory exists on return, named
+/// for the Desk, and `DESK.md` holds the instructions it was given. A Desk is named or not made.
 #[test]
-fn a_new_desk_over_the_wire_becomes_the_active_one() {
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(id));
-    let mut events = stream(addr);
+fn a_new_desk_becomes_the_active_one_at_a_path_holding_its_instructions() {
+    for (held, name, instructions, dir) in [
+        (None, "day", None, "day"),
+        (Some(desk_id()), "Open Drive", None, "open-drive"),
+        (
+            Some(desk_id()),
+            "Open Drive",
+            Some("trade the open"),
+            "open-drive",
+        ),
+    ] {
+        let case = format!("{name}, over {held:?}, told {instructions:?}");
+        eprintln!("case: {case}");
+        let changes = Stamper::booted();
+        let (addr, _app) = app_wire(&changes, held);
+        if held.is_none() {
+            let root = json(&get(addr, "/").1);
+            assert_eq!(root["active"], Value::Null, "{root}");
+            assert_eq!(root["desks"], json!([]), "{root}");
+            assert_eq!(root["desk"], Value::Null, "{root}");
+        }
+        let mut events = stream(addr);
 
-    let (status, body) = post(addr, "/verb/desks/new", r#"{"name":"Open Drive"}"#);
-    assert_eq!(status, 200, "{body}");
-    let spawned = json(&body)["desk"]
-        .as_str()
-        .unwrap_or_else(|| panic!("the desk it spawned: {body}"))
-        .to_string();
+        let mut ask = json!({ "name": name });
+        if let Some(text) = instructions {
+            ask["instructions"] = json!(text);
+        }
+        let (status, body) = post(addr, "/verb/desks/new", &ask.to_string());
+        assert_eq!(status, 200, "{case}: {body}");
+        let made = json(&body);
+        let spawned = made["desk"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the desk it spawned: {body}"))
+            .to_string();
+        assert_eq!(event(&mut events).1["path"], "ui/active", "{case}");
+        assert_eq!(
+            event(&mut events).1["path"],
+            format!("desk/{spawned}/meta"),
+            "{case}"
+        );
 
-    assert_eq!(event(&mut events).1["path"], "ui/active");
-    assert_eq!(event(&mut events).1["path"], format!("desk/{spawned}/meta"),);
+        let before = usize::from(held.is_some());
+        let desks = json(&get(addr, "/read/desks").1);
+        assert_eq!(
+            desks.as_array().expect("the list").len(),
+            before + 1,
+            "{case}: {desks}"
+        );
+        let root = json(&get(addr, "/").1);
+        assert_eq!(root["active"], spawned, "{case}: {root}");
+        assert_eq!(root["desks"][before]["id"], spawned, "{case}: {root}");
+        assert_eq!(root["desk"]["desk"], spawned, "{case}: {root}");
 
-    let desks = json(&get(addr, "/read/desks").1);
-    assert_eq!(desks.as_array().expect("the list").len(), 2, "{desks}");
-    assert_eq!(json(&get(addr, "/").1)["active"], spawned);
-}
+        let path = std::path::PathBuf::from(made["path"].as_str().expect("a path"));
+        assert!(path.is_dir(), "{case}: {body}");
+        assert!(path.ends_with(dir), "{case}: {body}");
+        if let Some(text) = instructions {
+            assert_eq!(
+                std::fs::read_to_string(path.join("DESK.md")).expect("DESK.md"),
+                text
+            );
+        }
+    }
 
-/// A fresh boot holds no Desk: the root says so in nulls, and the first Desk
-/// made over the wire is the active one, its tree under `desk`.
-#[test]
-fn with_no_desk_the_root_is_null_until_one_is_made() {
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, None);
-
-    let root = json(&get(addr, "/").1);
-    assert_eq!(root["active"], Value::Null, "{root}");
-    assert_eq!(root["desks"], json!([]), "{root}");
-    assert_eq!(root["desk"], Value::Null, "{root}");
-
-    let (status, body) = post(addr, "/verb/desks/new", r#"{"name":"day"}"#);
-    assert_eq!(status, 200, "{body}");
-    let spawned = json(&body)["desk"].clone();
-
-    let root = json(&get(addr, "/").1);
-    assert_eq!(root["active"], spawned, "{root}");
-    assert_eq!(root["desks"][0]["id"], spawned, "{root}");
-    assert_eq!(root["desk"]["desk"], spawned, "{root}");
-}
-
-/// The directory exists on return, named for the Desk, and `DESK.md` holds the
-/// instructions it was given. A Desk is named or not made.
-#[test]
-fn a_new_desk_answers_a_path_that_exists() {
     let changes = Stamper::booted();
     let (addr, _app) = app_wire(&changes, Some(desk_id()));
-
-    let (status, body) = post(
-        addr,
-        "/verb/desks/new",
-        r#"{"name":"Open Drive","instructions":"trade the open"}"#,
-    );
-    assert_eq!(status, 200, "{body}");
-    let path = std::path::PathBuf::from(json(&body)["path"].as_str().expect("a path"));
-    assert!(path.is_dir(), "{body}");
-    assert!(path.ends_with("open-drive"), "{body}");
-    assert_eq!(
-        std::fs::read_to_string(path.join("DESK.md")).expect("DESK.md"),
-        "trade the open"
-    );
-
     assert_eq!(post(addr, "/verb/desks/new", r#"{"name":"  "}"#).0, 400);
     assert_eq!(post(addr, "/verb/desks/new", "{}").0, 400);
     let long = json!({ "name": "long", "instructions": "a".repeat(64 * 1024 + 1) });
@@ -13411,11 +12957,33 @@ fn version_files(addr: SocketAddr, desk: &str, name: &str) -> Vec<String> {
     files
 }
 
+/// A check answers a source's report or its errors and stores nothing: the write after it is
+/// version 1. A write stores a file per source it has not stored last.
 #[test]
-fn heavy_indicator_write_stores_one_file_per_new_version() {
+fn heavy_an_indicator_check_stores_nothing_and_a_write_one_file_per_new_version() {
     let changes = Stamper::booted();
     let (addr, _app) = app_wire(&changes, Some(desk_id()));
     let desk = desk_with_dir(addr, "Indicators");
+
+    let (status, body) = indicator(addr, &desk, "check", json!({ "source": RSI_RS }));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["errors"], json!([]), "{body}");
+    assert!(
+        body["report"]["invariants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["ok"] == true),
+        "{body}"
+    );
+    let typo = RSI_RS.replace("impl Indicator for", "impl Indicatr for");
+    let (status, body) = indicator(addr, &desk, "check", json!({ "source": typo }));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        (&body["errors"][0]["line"], &body["report"]),
+        (&json!(11), &Value::Null)
+    );
+
     let write = |source: &str| {
         indicator(
             addr,
@@ -13424,7 +12992,6 @@ fn heavy_indicator_write_stores_one_file_per_new_version() {
             json!({ "name": "rsi_ts", "source": source }),
         )
     };
-
     let (status, body) = write(RSI_RS);
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["definition"], "rsi_ts@1", "{body}");
@@ -13442,8 +13009,11 @@ fn heavy_indicator_write_stores_one_file_per_new_version() {
     assert_eq!(version_files(addr, &desk, "rsi_ts"), ["1.rs", "2.rs"]);
 }
 
+/// A write of a source that does not compile, or whose check faults, answers what is wrong with
+/// it and stores nothing: one looping in `next` the check's report, whose fault is the fixture's
+/// fuel. A name or a source out of bounds is 400, a Desk not held 404.
 #[test]
-fn heavy_indicator_write_refuses_what_does_not_compile_or_check() {
+fn heavy_an_indicator_write_refuses_what_does_not_compile_or_check_and_stores_nothing() {
     let changes = Stamper::booted();
     let (addr, _app) = app_wire(&changes, Some(desk_id()));
     let desk = desk_with_dir(addr, "Refusals");
@@ -13472,6 +13042,17 @@ fn heavy_indicator_write_refuses_what_does_not_compile_or_check() {
         "{body}"
     );
 
+    let (status, body) = write("spins", &one_plot("loop {}"));
+    assert_eq!((status, &body["error"]), (422, &json!("check")), "{body}");
+    let fault = body["report"]["fault"].as_str().expect("a fault");
+    assert!(
+        fault.starts_with("ran past its budget (25,000 fuel a bar over 1,024 bars) at ")
+            && fault.ends_with("Z. Heavier per-bar work is a Python plugin with a layer"),
+        "{body}"
+    );
+    assert_eq!(body["reason"], fault, "{body}");
+    assert_eq!(body["fix"], "fix the script as the fault says", "{body}");
+
     for name in ["rsi", "Rsi", "1rsi", "rsi-ts", ""] {
         let (status, body) = write(name, RSI_RS);
         assert_eq!(status, 400, "{name}: {body}");
@@ -13490,6 +13071,7 @@ fn heavy_indicator_write_refuses_what_does_not_compile_or_check() {
         (400, &json!("source is past 256 KiB"))
     );
     assert!(version_files(addr, &desk, "late").is_empty());
+    assert!(version_files(addr, &desk, "spins").is_empty());
     assert!(version_files(addr, &desk, "rsi_ts").is_empty());
 
     let stranger = desk_id().to_string();
@@ -13525,32 +13107,6 @@ impl Indicator for T {{
 taji::export!(T);
 "#
     )
-}
-
-/// A write of a source looping in `next` answers the check's report, whose
-/// fault is the fixture's fuel, and stores nothing.
-#[test]
-fn heavy_indicator_write_refuses_a_looping_source_with_its_report_and_fault() {
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(desk_id()));
-    let desk = desk_with_dir(addr, "Loops");
-    let source = one_plot("loop {}");
-    let (status, body) = indicator(
-        addr,
-        &desk,
-        "write",
-        json!({ "name": "spins", "source": source }),
-    );
-    assert_eq!((status, &body["error"]), (422, &json!("check")), "{body}");
-    let fault = body["report"]["fault"].as_str().expect("a fault");
-    assert!(
-        fault.starts_with("ran past its budget (25,000 fuel a bar over 1,024 bars) at ")
-            && fault.ends_with("Z. Heavier per-bar work is a Python plugin with a layer"),
-        "{body}"
-    );
-    assert_eq!(body["reason"], fault, "{body}");
-    assert_eq!(body["fix"], "fix the script as the fault says", "{body}");
-    assert!(version_files(addr, &desk, "spins").is_empty());
 }
 
 #[test]
@@ -13976,11 +13532,12 @@ fn heavy_a_desks_catalog_lists_its_customs_after_the_built_ins() {
     }
 }
 
-/// A Desk's badge read: a built-in and a custom answer `untested` until a
-/// stored study names them; one subject or 400; an indicator, a table or a
-/// Desk not held is 404.
+/// A Desk's badge read and its catalog rows carry the badge of the studies stored on it: a
+/// built-in and a custom each `untested` until a study names it, a custom at its exact version
+/// alone, one row or all. The read takes one subject or is 400; an indicator, a table or a Desk
+/// not held is 404.
 #[test]
-fn heavy_a_badge_reads_the_desks_stored_studies() {
+fn heavy_a_desks_badge_read_and_catalog_rows_follow_its_stored_studies() {
     let changes = Stamper::booted();
     let (addr, _app) = app_wire(&changes, Some(desk_id()));
     let desk = desk_with_dir(addr, "Badge");
@@ -14010,15 +13567,47 @@ fn heavy_a_badge_reads_the_desks_stored_studies() {
     let summary = json(&get(addr, &format!("/read/desk/{desk}")).1);
     let dir = std::path::Path::new(summary["path"].as_str().expect("a directory"));
     let on = |name: &str| crate::badge::tests::trigger(crate::badge::tests::rsi(name));
-    crate::badge::tests::stored(dir, "s1", 100, "done", on("rsi@1"), &["2 of 3"]);
-    crate::badge::tests::stored(dir, "s2", 90, "done", on("ma_src@1"), &["1 of 3"]);
+    let rows = ["2 of 3"];
+    crate::badge::tests::stored(dir, "s1", 100, "done", on("rsi@1"), &rows);
+    crate::badge::tests::stored(dir, "s2", 90, "done", on("ma_src@2"), &rows);
+    crate::badge::tests::stored(dir, "s3", 80, "failed", on("ema"), &[]);
+
+    let catalog = format!("/read/desk/{desk}/catalog");
+    let all = json(&get(addr, &catalog).1);
+    let row_badge = |name: &str| {
+        let row = (all["rows"].as_array().expect("rows").iter())
+            .find(|row| row["indicator"]["name"] == name)
+            .unwrap_or_else(|| panic!("{name}"));
+        row["badge"].clone()
+    };
+    assert_eq!(row_badge("rsi")["study"], "s1");
+    assert_eq!(row_badge("rsi")["at_utc"], 100);
+    assert_eq!(
+        row_badge("ema")["text"],
+        "untested",
+        "a failed study is no test"
+    );
+    assert_eq!(
+        row_badge("ma_src")["text"],
+        "untested",
+        "ma_src@2 is not ma_src@1"
+    );
+    let one = json(&get(addr, &format!("{catalog}/indicator/rsi")).1);
+    assert_eq!(one["badge"], row_badge("rsi"));
+
+    crate::badge::tests::stored(dir, "s4", 110, "done", on("ma_src@1"), &["1 of 3"]);
+    let one = json(&get(addr, &format!("{catalog}/indicator/ma_src")).1);
+    assert_eq!(
+        (&one["badge"]["study"], &one["id"]),
+        (&json!("s4"), &json!("ma_src"))
+    );
+    assert_eq!(badge("indicator=ma_src").1["study"], "s4");
     let (status, rsi) = badge("indicator=rsi");
     assert_eq!(
         (status, &rsi["study"], &rsi["at_utc"]),
         (200, &json!("s1"), &json!(100)),
-        "{rsi}"
+        "not the newest study, which names another: {rsi}"
     );
-    assert_eq!(badge("indicator=ma_src").1["study"], "s2");
 
     for query in [
         "",
@@ -14039,60 +13628,6 @@ fn heavy_a_badge_reads_the_desks_stored_studies() {
     assert_eq!(
         get(addr, &format!("/read/desk/{stranger}/badge?indicator=rsi")).0,
         404
-    );
-}
-
-/// A Desk's catalog rows carry the badge of the studies stored on it: a
-/// built-in and a plugin-less custom each by its own name, a custom at its
-/// exact version alone, one row or all.
-#[test]
-fn heavy_a_desks_catalog_badges_its_rows_off_its_stored_studies() {
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(desk_id()));
-    let desk = desk_with_dir(addr, "Badged");
-    let (status, body) = indicator(
-        addr,
-        &desk,
-        "write",
-        json!({ "name": "ma_src", "source": MA_SRC_RS }),
-    );
-    assert_eq!(status, 200, "{body}");
-    let summary = json(&get(addr, &format!("/read/desk/{desk}")).1);
-    let dir = std::path::Path::new(summary["path"].as_str().expect("a directory"));
-    let on = |name: &str| crate::badge::tests::trigger(crate::badge::tests::rsi(name));
-    let rows = ["2 of 3"];
-    crate::badge::tests::stored(dir, "s1", 100, "done", on("rsi@1"), &rows);
-    crate::badge::tests::stored(dir, "s2", 90, "done", on("ma_src@2"), &rows);
-    crate::badge::tests::stored(dir, "s3", 80, "failed", on("ema"), &[]);
-
-    let catalog = format!("/read/desk/{desk}/catalog");
-    let all = json(&get(addr, &catalog).1);
-    let badge = |name: &str| {
-        let row = (all["rows"].as_array().expect("rows").iter())
-            .find(|row| row["indicator"]["name"] == name)
-            .unwrap_or_else(|| panic!("{name}"));
-        row["badge"].clone()
-    };
-    assert_eq!(badge("rsi")["study"], "s1");
-    assert_eq!(badge("rsi")["at_utc"], 100);
-    assert_eq!(
-        badge("ema")["text"],
-        "untested",
-        "a failed study is no test"
-    );
-    assert_eq!(
-        badge("ma_src")["text"],
-        "untested",
-        "ma_src@2 is not ma_src@1"
-    );
-    let one = json(&get(addr, &format!("{catalog}/indicator/rsi")).1);
-    assert_eq!(one["badge"], badge("rsi"));
-
-    crate::badge::tests::stored(dir, "s4", 110, "done", on("ma_src@1"), &rows);
-    let one = json(&get(addr, &format!("{catalog}/indicator/ma_src")).1);
-    assert_eq!(
-        (&one["badge"]["study"], &one["id"]),
-        (&json!("s4"), &json!("ma_src"))
     );
 }
 
@@ -14155,40 +13690,6 @@ fn heavy_a_written_custom_serves_its_dialog_and_refuses_a_bad_input_at_write_and
             .contains("input label: active hue is not a bool input"),
         "{body}"
     );
-}
-
-#[test]
-fn heavy_indicator_check_stores_nothing() {
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(desk_id()));
-    let desk = desk_with_dir(addr, "Checks");
-
-    let (status, body) = indicator(addr, &desk, "check", json!({ "source": RSI_RS }));
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(body["errors"], json!([]), "{body}");
-    assert!(
-        body["report"]["invariants"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|i| i["ok"] == true),
-        "{body}"
-    );
-    let typo = RSI_RS.replace("impl Indicator for", "impl Indicatr for");
-    let (status, body) = indicator(addr, &desk, "check", json!({ "source": typo }));
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(
-        (&body["errors"][0]["line"], &body["report"]),
-        (&json!(11), &Value::Null)
-    );
-
-    let (_, body) = indicator(
-        addr,
-        &desk,
-        "write",
-        json!({ "name": "rsi_ts", "source": RSI_RS }),
-    );
-    assert_eq!(body["definition"], "rsi_ts@1", "{body}");
 }
 
 /// A metered provider links only once the device's data budget is set, which
@@ -14516,13 +14017,16 @@ fn entry_on(events: &mut Events, path: &str) -> Value {
     }
 }
 
-/// A verb the loop frames `link` on carries the node whole, equal to what
-/// `GET /read/link` answers after it.
+/// A frame the loop sends on `link`, or on a field of `ui`, carries its node whole, named beside
+/// the path and equal to what a read of it answers next. The cursor is presence, never a `ui`
+/// field: its frame is the path alone, even with the `ui` node held.
 #[test]
-fn a_link_frame_from_the_loop_carries_its_value_and_it_equals_read_link() {
+fn a_link_or_ui_frame_carries_its_node_whole_and_a_cursors_its_path_alone() {
+    let id = desk_id();
     let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(desk_id()));
+    let (addr, _app) = app_wire(&changes, Some(id));
     let mut events = stream(addr);
+
     let body = json!({ "provider": "massive", "key": "FAKE-0000" }).to_string();
     assert_eq!(post(addr, "/verb/link/data/link", &body).0, 200);
     let entry = entry_on(&mut events, "link");
@@ -14534,6 +14038,25 @@ fn a_link_frame_from_the_loop_carries_its_value_and_it_equals_read_link() {
     assert_eq!(
         entry,
         json!({ "path": "link", "node": "link", "value": read })
+    );
+
+    let tz = r#"{"display_tz":"Europe/London"}"#;
+    assert_eq!(post(addr, "/verb/ui/display_tz", tz).0, 200);
+    let entry = entry_on(&mut events, "ui/display_tz");
+    let read = json(&get(addr, "/read/ui").1);
+    assert_eq!(read["display_tz"], "Europe/London");
+    assert_eq!(
+        entry,
+        json!({ "path": "ui/display_tz", "node": "ui", "value": read })
+    );
+
+    assert_eq!(post(addr, "/verb/ui/stage", r#"{"stage":"paper"}"#).0, 200);
+    assert_eq!(entry_on(&mut events, "ui/stage")["node"], "ui");
+    let cursor = format!(r#"{{"desk":"{id}","pane":1,"time":1759258800,"price":231.4}}"#);
+    assert_eq!(post(addr, "/verb/ui/cursor", &cursor).0, 200);
+    assert_eq!(
+        entry_on(&mut events, "ui/cursor"),
+        json!({ "path": "ui/cursor" })
     );
 }
 
@@ -14587,41 +14110,6 @@ fn a_settings_switch_mid_flight_makes_the_link_frame_path_only() {
     assert_eq!(
         entry_on(&mut events, "link"),
         json!({ "path": "link", "node": "link", "value": off })
-    );
-}
-
-/// `ui/display_tz` carries the `ui` node, named beside the path.
-#[test]
-fn a_ui_display_tz_frame_carries_the_ui_node() {
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(desk_id()));
-    let mut events = stream(addr);
-    let tz = r#"{"display_tz":"Europe/London"}"#;
-    assert_eq!(post(addr, "/verb/ui/display_tz", tz).0, 200);
-    let entry = entry_on(&mut events, "ui/display_tz");
-    let read = json(&get(addr, "/read/ui").1);
-    assert_eq!(read["display_tz"], "Europe/London");
-    assert_eq!(
-        entry,
-        json!({ "path": "ui/display_tz", "node": "ui", "value": read })
-    );
-}
-
-/// The cursor is presence, never a `ui` field: its frame is the path alone,
-/// even with the `ui` node held.
-#[test]
-fn ui_cursor_frames_never_carry_a_value() {
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(id));
-    let mut events = stream(addr);
-    assert_eq!(post(addr, "/verb/ui/stage", r#"{"stage":"paper"}"#).0, 200);
-    assert_eq!(entry_on(&mut events, "ui/stage")["node"], "ui");
-    let cursor = format!(r#"{{"desk":"{id}","pane":1,"time":1759258800,"price":231.4}}"#);
-    assert_eq!(post(addr, "/verb/ui/cursor", &cursor).0, 200);
-    assert_eq!(
-        entry_on(&mut events, "ui/cursor"),
-        json!({ "path": "ui/cursor" })
     );
 }
 
@@ -15069,36 +14557,62 @@ fn the_sources_are_posted_and_cleared_over_the_wire() {
     );
 }
 
-/// `set_view` takes the view node's words, at least one; `box: null` is the
-/// ATR box, not an absent field.
+/// `set_view` takes the view node's words, at least one: `box: null` is the ATR box, not an
+/// absent field, `legs` is a bool, and `panes` holds one main pane, positive shares, at most one
+/// maximized, each indicator once and `log` on indicator panes only, `[]` the default stack.
 #[test]
-fn set_view_parses_the_views_words() {
+fn set_view_takes_the_views_words_and_refuses_the_rest() {
     let id = desk_id();
     let changes = Stamper::booted();
     let (addr, app) = app_wire(&changes, Some(id));
     let verb = format!("/verb/desk/{id}/chart/1/set_view");
 
-    for body in [
-        "{}",
-        "[]",
-        r#"{"style": "hollow"}"#,
-        r#"{"scale": 1}"#,
-        r#"{"box": 0}"#,
-        r#"{"compare": "SPY"}"#,
-        r#"{"compare": ["1X"]}"#,
-        r#"{"profile": "on"}"#,
+    for (body, reason) in [
+        ("{}", None),
+        ("[]", None),
+        (r#"{"style": "hollow"}"#, None),
+        (r#"{"scale": 1}"#, None),
+        (r#"{"box": 0}"#, None),
+        (r#"{"compare": "SPY"}"#, None),
+        (r#"{"compare": ["1X"]}"#, None),
+        (r#"{"profile": "on"}"#, None),
+        (r#"{"legs": "on"}"#, None),
+        (
+            r#"{"compare": ["equity:A", "equity:B", "equity:C", "equity:D"]}"#,
+            Some("at most 3 compared"),
+        ),
+        (
+            r#"{"panes": [{"share": 1}]}"#,
+            Some("panes: exactly one main pane"),
+        ),
+        (
+            r#"{"panes": [{"main": true, "share": 2}, {"indicators": ["a"], "share": 0}]}"#,
+            Some("panes: each share is a number > 0"),
+        ),
+        (
+            r#"{"panes": [{"main": true, "share": 2, "maximized": true}, {"indicators": ["a"], "share": 1, "maximized": true}]}"#,
+            Some("panes: at most one maximized pane"),
+        ),
+        (
+            r#"{"panes": [{"main": true, "indicators": ["a"], "share": 2}, {"indicators": ["a"], "share": 1}]}"#,
+            Some("panes: an indicator in two panes"),
+        ),
+        (
+            r#"{"panes": [{"main": true, "share": 2, "log": true}, {"indicators": ["a"], "share": 1}]}"#,
+            Some("panes: log is an indicator pane's; the price's is scale"),
+        ),
     ] {
-        assert_eq!(post(addr, &verb, body).0, 400, "{body}");
+        let (status, reply) = post(addr, &verb, body);
+        let reply = json(&reply);
+        assert_eq!(
+            (status, &reply["error"]),
+            (400, &json!("bad_ask")),
+            "{body}: {reply}"
+        );
+        if let Some(reason) = reason {
+            assert_eq!(reply["reason"], reason, "{body}");
+        }
     }
-    let (status, body) = post(
-        addr,
-        &verb,
-        r#"{"compare": ["equity:A", "equity:B", "equity:C", "equity:D"]}"#,
-    );
-    assert_eq!(
-        (status, json(&body)["reason"].clone()),
-        (400, json!("at most 3 compared"))
-    );
     assert_eq!(
         post(
             addr,
@@ -15116,120 +14630,75 @@ fn set_view_parses_the_views_words() {
     );
     assert_eq!(status, 200, "{body}");
 
-    let (status, body) = post(
-        addr,
-        &verb,
-        r#"{"style": "renko", "box": null, "compare": ["equity:spy"]}"#,
-    );
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(
-        app.lock().expect("the app").heard.last(),
-        Some(&AppVerb::SetView {
-            desk: id,
-            pane: Some(1),
-            scale: None,
-            style: Some(taji_pane_layout::ChartStyle::Renko),
-            box_size: Some(None),
-            compare: Some(vec![crate::it("equity:SPY")]),
-            profile: None,
-            legs: None,
-            panes: None,
-            invert: None,
-            ratio: None,
-            axis: None,
-            settings: None,
-            link: None,
-            adjust_dividends: None,
-            session: None,
-        })
-    );
-}
-
-/// `panes` holds one main pane, positive shares, at most one maximized,
-/// each indicator once and `log` on indicator panes only; `[]` is the default
-/// stack.
-#[test]
-fn set_view_panes_is_one_stack() {
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, app) = app_wire(&changes, Some(id));
-    let verb = format!("/verb/desk/{id}/chart/1/set_view");
-    for (body, error) in [
+    let view = |style, box_size, compare, legs, panes| AppVerb::SetView {
+        desk: id,
+        pane: Some(1),
+        scale: None,
+        style,
+        box_size,
+        compare,
+        profile: None,
+        legs,
+        panes,
+        invert: None,
+        ratio: None,
+        axis: None,
+        settings: None,
+        link: None,
+        adjust_dividends: None,
+        session: None,
+    };
+    let stacked = |main: bool, indicators: Vec<String>, share: f64, collapsed: bool| {
+        taji_pane_layout::ViewPane {
+            main,
+            indicators,
+            share,
+            collapsed,
+            maximized: false,
+            log: false,
+        }
+    };
+    for (body, heard) in [
         (
-            r#"{"panes": [{"share": 1}]}"#,
-            "panes: exactly one main pane",
+            r#"{"style": "renko", "box": null, "compare": ["equity:spy"]}"#,
+            view(
+                Some(taji_pane_layout::ChartStyle::Renko),
+                Some(None),
+                Some(vec![crate::it("equity:SPY")]),
+                None,
+                None,
+            ),
         ),
         (
-            r#"{"panes": [{"main": true, "share": 2}, {"indicators": ["a"], "share": 0}]}"#,
-            "panes: each share is a number > 0",
+            r#"{"legs": true}"#,
+            view(None, None, None, Some(true), None),
         ),
         (
-            r#"{"panes": [{"main": true, "share": 2, "maximized": true}, {"indicators": ["a"], "share": 1, "maximized": true}]}"#,
-            "panes: at most one maximized pane",
+            r#"{"panes": [{"main": true, "share": 2}, {"indicators": ["rsi"], "share": 1, "collapsed": true}]}"#,
+            view(
+                None,
+                None,
+                None,
+                None,
+                Some(vec![
+                    stacked(true, Vec::new(), 2.0, false),
+                    stacked(false, vec!["rsi".into()], 1.0, true),
+                ]),
+            ),
         ),
         (
-            r#"{"panes": [{"main": true, "indicators": ["a"], "share": 2}, {"indicators": ["a"], "share": 1}]}"#,
-            "panes: an indicator in two panes",
-        ),
-        (
-            r#"{"panes": [{"main": true, "share": 2, "log": true}, {"indicators": ["a"], "share": 1}]}"#,
-            "panes: log is an indicator pane's; the price's is scale",
+            r#"{"panes": []}"#,
+            view(None, None, None, None, Some(Vec::new())),
         ),
     ] {
         let (status, reply) = post(addr, &verb, body);
+        assert_eq!(status, 200, "{body}: {reply}");
         assert_eq!(
-            (status, json(&reply)["reason"].clone()),
-            (400, json!(error)),
+            app.lock().expect("the app").heard.last(),
+            Some(&heard),
             "{body}"
         );
     }
-    let body = r#"{"panes": [{"main": true, "share": 2}, {"indicators": ["rsi"], "share": 1, "collapsed": true}]}"#;
-    assert_eq!(post(addr, &verb, body).0, 200);
-    let Some(AppVerb::SetView {
-        panes: Some(panes), ..
-    }) = app.lock().expect("the app").heard.last().cloned()
-    else {
-        panic!("set_view with panes")
-    };
-    assert_eq!(panes.len(), 2);
-    assert!(panes[0].main && panes[1].collapsed && panes[1].indicators == ["rsi"]);
-    assert_eq!(post(addr, &verb, r#"{"panes": []}"#).0, 200);
-}
-
-/// `legs` is a bool.
-#[test]
-fn set_view_legs_is_a_bool() {
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, app) = app_wire(&changes, Some(id));
-    let verb = format!("/verb/desk/{id}/chart/1/set_view");
-    let (status, reply) = post(addr, &verb, r#"{"legs": "on"}"#);
-    assert_eq!(
-        (status, json(&reply)["error"].clone()),
-        (400, json!("bad_ask"))
-    );
-    assert_eq!(post(addr, &verb, r#"{"legs": true}"#).0, 200);
-    assert_eq!(
-        app.lock().expect("the app").heard.last(),
-        Some(&AppVerb::SetView {
-            desk: id,
-            pane: Some(1),
-            scale: None,
-            style: None,
-            box_size: None,
-            compare: None,
-            profile: None,
-            legs: Some(true),
-            panes: None,
-            invert: None,
-            ratio: None,
-            axis: None,
-            settings: None,
-            link: None,
-            adjust_dividends: None,
-            session: None,
-        })
-    );
 }
 
 /// `set_provider` takes a pin or `null`, its pane the path's or `pane_id`;
@@ -15307,126 +14776,6 @@ fn set_width_takes_positive_px() {
     }
     let desk = format!("/verb/desk/{id}/chart/set_width");
     assert_eq!(post(addr, &desk, r#"{"width": 900, "spacing": 6}"#).0, 200);
-}
-
-/// The pane-addressed Desk verbs each refuse a member their type lacks, with or
-/// without a pane in the path.
-#[test]
-fn the_chart_and_layout_desk_verbs_refuse_an_unknown_member() {
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(id));
-    for (verb, valid) in [
-        ("set_view", r#"{"profile": true}"#),
-        ("set_width", r#"{"width": 900, "spacing": 6}"#),
-        ("set_provider", r#"{"provider": null}"#),
-    ] {
-        for path in [
-            format!("/verb/desk/{id}/chart/{verb}"),
-            format!("/verb/desk/{id}/chart/1/{verb}"),
-        ] {
-            assert_eq!(refuses_an_unknown_member(addr, &path, valid), 200, "{path}");
-        }
-    }
-    for verb in ["undo", "redo"] {
-        let path = format!("/verb/desk/{id}/chart/{verb}");
-        assert_eq!(refuses_an_unknown_member(addr, &path, "{}"), 200, "{path}");
-    }
-    let close = format!("/verb/desk/{id}/layout/close_pane");
-    assert_eq!(
-        refuses_an_unknown_member(addr, &close, r#"{"pane_id": 2}"#),
-        200
-    );
-    let sync = format!("/verb/desk/{id}/layout/set_sync");
-    assert_eq!(
-        refuses_an_unknown_member(addr, &sync, r#"{"symbol": true}"#),
-        200
-    );
-}
-
-/// A chart tool's valid body is no bad ask; with a member the tool lacks it is
-/// 400 `bad_ask` after the ingest gate has passed the rest, with or without a
-/// pane in the path, and a body may echo the path's `pane_id`.
-#[test]
-fn a_chart_tool_refuses_an_unknown_member() {
-    use crate::agent_dispatch::{DispatchOutcome, DispatchSeam};
-    let (stack, pane) = stack_with_pane("equity:AAPL");
-    let id = stack.active_id().expect("the fixture stack has a Desk");
-    let stack = Arc::new(Mutex::new(stack));
-    let addr = wire(
-        move |request| {
-            let stack = stack.lock().expect("the stack");
-            let tree = Tree::from_desk(stack.active().expect("a Desk"));
-            answer(
-                &app_root(Some(id)),
-                &Some(&tree),
-                &|_| None,
-                &request,
-                &mut WireCtx {
-                    plugins: &crate::plugin::Registry::default(),
-                    installed: &crate::install::Installed::idle(
-                        tempfile::tempdir().unwrap().path(),
-                    ),
-                    spawn: &unspawned(),
-                    chart: &mut |_| {
-                        Ok(super::Charted::Applied(
-                            DispatchOutcome {
-                                symbol: crate::it("equity:AAPL"),
-                                object_id: None,
-                                seam: DispatchSeam::Nav,
-                            },
-                            7,
-                        ))
-                    },
-                    layout: &mut |_, _| panic!("no layout verb expected"),
-                    app: &mut |_| panic!("no app verb expected"),
-                },
-            )
-        },
-        Stamper::booted(),
-    );
-    let named = taji_chart_objects::ObjectId::new().0.to_string();
-    let style =
-        json!({ "color": "#dbdbdb", "opacity": 0.4, "width": "thin", "line_style": "solid" });
-    let anchors = json!({ "kind": "vertical", "payload": { "anchor": { "kind": "time_only", "time": 1_700_000_300.0 } } });
-    for (tool, body) in [
-        ("add_annotation", add_annotation_json(150.0, "r")),
-        (
-            "update_annotation",
-            json!({ "id": named, "patch": { "style": style } }),
-        ),
-        ("delete_object", json!({ "id": named })),
-        ("set_anchors", json!({ "id": named, "anchors": anchors })),
-        (
-            "add_indicator",
-            json!({ "definition": "macd", "params": {} }),
-        ),
-        (
-            "update_indicator",
-            json!({ "id": named, "params": {}, "preview": true, "client": "c1" }),
-        ),
-        ("remove_indicator", json!({ "id": named })),
-        ("set_symbol", json!({ "symbol": "equity:MSFT" })),
-        ("set_timeframe", json!({ "timeframe": "5m" })),
-        (
-            "set_visible_range",
-            json!({ "from": 1_000_000, "to": 1_003_000, "pan": true }),
-        ),
-    ] {
-        for path in [
-            format!("/verb/desk/{id}/chart/{tool}"),
-            format!("/verb/desk/{id}/chart/{pane}/{tool}"),
-        ] {
-            assert_eq!(
-                refuses_an_unknown_member(addr, &path, &body.to_string()),
-                200,
-                "{path}"
-            );
-            let mut echoed = body.clone();
-            echoed["pane_id"] = json!(pane);
-            assert_eq!(post(addr, &path, &echoed.to_string()).0, 200, "{path}");
-        }
-    }
 }
 
 /// A layout tool's valid body is no bad ask; with a member the tool lacks it is
