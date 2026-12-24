@@ -552,8 +552,9 @@ mod tests {
         r.unwrap();
     }
 
+    /// Each call sent is counted, and ends in the reply of its own id, the error Chrome names, or `Closed` with the peer.
     #[tokio::test]
-    async fn replies_match_by_id_with_two_calls_in_flight() {
+    async fn a_call_ends_in_its_own_reply_its_error_or_the_peers_close() {
         let (cdp, _ev, mut peer) = rig();
         let a = cdp.call(Method::NetworkEnable, json!({}), None);
         let b = cdp.call(Method::PageReload, json!({}), None);
@@ -568,6 +569,50 @@ mod tests {
         let (a, b, _) = tokio::join!(a, b, answer);
         assert_eq!(a.unwrap()["who"], "Network.enable");
         assert_eq!(b.unwrap()["who"], "Page.reload");
+
+        let call = cdp.call(Method::PageReload, json!({}), None);
+        let answer = async {
+            let m = peer.read().await;
+            peer.reply(&m["id"], json!({})).await;
+        };
+        tokio::join!(call, answer).0.unwrap();
+        assert_eq!(
+            cdp.sent(),
+            BTreeMap::from([("Network.enable", 1), ("Page.reload", 2)])
+        );
+
+        let call = cdp.call(Method::PageNavigate, json!({"url": "about:blank"}), None);
+        let answer = async {
+            let m = peer.read().await;
+            peer.tx
+                .send(
+                    json!({"id": m["id"], "error": {"code": -32000, "message": "no"}}).to_string(),
+                )
+                .await
+                .unwrap();
+        };
+        let (r, _) = tokio::join!(call, answer);
+        assert_eq!(
+            r,
+            Err(CdpError::Protocol {
+                method: "Page.navigate",
+                code: -32000,
+                message: "no".into()
+            })
+        );
+
+        let call = cdp.call(Method::NetworkEnable, json!({}), None);
+        let drop_peer = async {
+            peer.read().await;
+            drop(peer);
+        };
+        let (r, _) = tokio::join!(call, drop_peer);
+        assert_eq!(r, Err(CdpError::Closed), "in flight");
+        assert_eq!(
+            cdp.call(Method::NetworkEnable, json!({}), None).await,
+            Err(CdpError::Closed),
+            "after"
+        );
     }
 
     #[tokio::test]
@@ -642,6 +687,23 @@ mod tests {
         );
         assert!(peer.rx.try_recv().is_err());
         assert!(cdp.sent().is_empty());
+
+        with_session(&cdp, &mut peer).await;
+        refused(
+            cdp.call(Method::BrowserGetVersion, json!({}), Some("S1"))
+                .await,
+        );
+        assert!(peer.rx.try_recv().is_err(), "browser-level only");
+        let call = cdp.call(Method::BrowserGetVersion, json!({}), None);
+        let answer = async {
+            let m = peer.read().await;
+            assert!(m.get("sessionId").is_none());
+            peer.reply(&m["id"], json!({"product": "Chrome/131"})).await;
+        };
+        assert_eq!(
+            tokio::join!(call, answer).0.unwrap()["product"],
+            "Chrome/131"
+        );
     }
 
     #[tokio::test]
@@ -727,81 +789,6 @@ mod tests {
             .call(Method::TajiHandOver, json!({"targetId": "T2"}), None)
             .await;
         assert!(matches!(again, Err(CdpError::Refused(_))), "{again:?}");
-    }
-
-    #[tokio::test]
-    async fn browser_get_version_is_browser_level_only() {
-        let (cdp, _ev, mut peer) = rig();
-        with_session(&cdp, &mut peer).await;
-        let refused = cdp
-            .call(Method::BrowserGetVersion, json!({}), Some("S1"))
-            .await;
-        assert!(matches!(refused, Err(CdpError::Refused(_))), "{refused:?}");
-        assert!(peer.rx.try_recv().is_err());
-        let call = cdp.call(Method::BrowserGetVersion, json!({}), None);
-        let answer = async {
-            let m = peer.read().await;
-            assert!(m.get("sessionId").is_none());
-            peer.reply(&m["id"], json!({"product": "Chrome/131"})).await;
-        };
-        assert_eq!(
-            tokio::join!(call, answer).0.unwrap()["product"],
-            "Chrome/131"
-        );
-    }
-
-    #[tokio::test]
-    async fn an_error_reply_is_protocol() {
-        let (cdp, _ev, mut peer) = rig();
-        let call = cdp.call(Method::PageNavigate, json!({"url": "about:blank"}), None);
-        let answer = async {
-            let m = peer.read().await;
-            peer.tx
-                .send(
-                    json!({"id": m["id"], "error": {"code": -32000, "message": "no"}}).to_string(),
-                )
-                .await
-                .unwrap();
-        };
-        let (r, _) = tokio::join!(call, answer);
-        assert_eq!(
-            r,
-            Err(CdpError::Protocol {
-                method: "Page.navigate",
-                code: -32000,
-                message: "no".into()
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn the_peer_dropping_closes_an_in_flight_call() {
-        let (cdp, _ev, mut peer) = rig();
-        let call = cdp.call(Method::NetworkEnable, json!({}), None);
-        let drop_peer = async {
-            peer.read().await;
-            drop(peer);
-        };
-        let (r, _) = tokio::join!(call, drop_peer);
-        assert_eq!(r, Err(CdpError::Closed));
-        assert_eq!(
-            cdp.call(Method::NetworkEnable, json!({}), None).await,
-            Err(CdpError::Closed)
-        );
-    }
-
-    #[tokio::test]
-    async fn sent_counts_each_method() {
-        let (cdp, _ev, mut peer) = rig();
-        for _ in 0..2 {
-            let call = cdp.call(Method::PageReload, json!({}), None);
-            let answer = async {
-                let m = peer.read().await;
-                peer.reply(&m["id"], json!({})).await;
-            };
-            tokio::join!(call, answer).0.unwrap();
-        }
-        assert_eq!(cdp.sent(), BTreeMap::from([("Page.reload", 2)]));
     }
 
     async fn send(peer: &Peer, m: Value) {
@@ -918,8 +905,10 @@ mod tests {
         }
     }
 
+    /// Whole where a body read of it is allowed, by its path where the tap reads that alone or it is a socket's, else
+    /// not at all: a path can name an account.
     #[test]
-    fn only_the_paths_the_tap_reads_leave() {
+    fn plugin_code_sees_a_query_only_on_market_data_urls_and_no_path_but_the_taps() {
         let mut s = State::default();
         let mut url = |method: &str, params: Value| {
             let ev = Event {
@@ -928,42 +917,81 @@ mod tests {
                 session: None,
             };
             let seen = reduce(&mut s, ev).unwrap().params;
-            seen.pointer("/request/url")
-                .or(seen.pointer("/targetInfo/url"))
-                .cloned()
+            ["/request/url", "/targetInfo/url", "/response/url", "/url"]
+                .iter()
+                .find_map(|at| seen.pointer(at).cloned())
         };
-        let sent = |url: &str, kind: &str| json!({"requestId": "r", "type": kind, "request": {"url": url, "method": "GET"}});
+        let sent = |url: &str, kind: &str| {
+            let params =
+                json!({"requestId": "r", "type": kind, "request": {"url": url, "method": "GET"}});
+            ("Network.requestWillBeSent", params)
+        };
+        let answered = |url: &str| json!({"requestId": "r", "type": "Fetch", "response": {"url": url, "status": 200, "headers": {"set-cookie": "SECRET"}}});
         let account = "https://api.robinhood.com/accounts/100000001/positions/";
-        assert_eq!(url("Network.requestWillBeSent", sent(account, "XHR")), None);
-        assert_eq!(
-            url("Network.requestWillBeSent", sent(account, "Script")),
-            None,
-            "not a .js bundle"
-        );
-        assert_eq!(
-            url(
-                "Network.requestWillBeSent",
-                sent("https://robinhood.com/legend/layout/100000001", "Document")
+        for (case, (method, params), seen) in [
+            ("an account path", sent(account, "XHR"), None),
+            ("not a .js bundle", sent(account, "Script"), None),
+            (
+                "a layout",
+                sent("https://robinhood.com/legend/layout/100000001", "Document"),
+                None,
             ),
-            None
-        );
-        assert_eq!(
-            url(
-                "Network.requestWillBeSent",
-                sent("https://api.robinhood.com/hippo/bw/groups/?x=1", "XHR")
+            (
+                "the groups poll",
+                sent("https://api.robinhood.com/hippo/bw/groups/?x=1", "XHR"),
+                Some("https://api.robinhood.com/hippo/bw/groups/"),
             ),
-            Some(json!("https://api.robinhood.com/hippo/bw/groups/"))
-        );
-        assert_eq!(
-            url(
-                "Network.requestWillBeSent",
-                sent("https://cdn.robinhood.com/legend/main.js?v=1", "Script")
+            (
+                "Legend's build",
+                sent("https://cdn.robinhood.com/legend/main.js?v=1", "Script"),
+                Some("https://cdn.robinhood.com/legend/main.js"),
             ),
-            Some(json!("https://cdn.robinhood.com/legend/main.js"))
+            (
+                "market data",
+                sent("https://api.robinhood.com/marketdata/q/?ids=1", "XHR"),
+                Some("https://api.robinhood.com/marketdata/q/?ids=1"),
+            ),
+            (
+                "a target",
+                (
+                    "Target.attachedToTarget",
+                    json!({"sessionId": "S", "targetInfo": {"targetId": "T", "type": "page",
+                        "url": "https://robinhood.com/legend/layout/100000001"}}),
+                ),
+                None,
+            ),
+            (
+                "a socket",
+                (
+                    "Network.webSocketCreated",
+                    json!({"requestId": "w", "url": "wss://x.robinhood.com/s?token=SECRET"}),
+                ),
+                Some("wss://x.robinhood.com/s"),
+            ),
+            (
+                "an answer's account path",
+                (
+                    "Network.responseReceived",
+                    answered(
+                        "https://api.robinhood.com/accounts/100000001/positions/?token=SECRET",
+                    ),
+                ),
+                None,
+            ),
+        ] {
+            assert_eq!(url(method, params), seen.map(Value::from), "{case}");
+        }
+        let market = Event {
+            method: "Network.responseReceived".into(),
+            params: answered("https://api.robinhood.com/marketdata/earnings/?instrument=1"),
+            session: None,
+        };
+        assert_eq!(
+            reduce(&mut s, market).unwrap().params,
+            json!({"requestId": "r", "type": "Fetch", "response": {"status": 200,
+                "url": "https://api.robinhood.com/marketdata/earnings/?instrument=1"}}),
+            "no header"
         );
-        let attached = json!({"sessionId": "S", "targetInfo": {"targetId": "T", "type": "page",
-            "url": "https://robinhood.com/legend/layout/100000001"}});
-        assert_eq!(url("Target.attachedToTarget", attached), None);
         for path in ["/hippo/bw/groups/", "/hippo/bw/widgets/charts/comparisons/"] {
             assert!(
                 !body_allowed(&format!("https://api.robinhood.com{path}")),
@@ -973,7 +1001,7 @@ mod tests {
     }
 
     #[test]
-    fn unallowed_requests_are_not_kept() {
+    fn a_request_or_socket_off_market_data_is_not_kept() {
         let mut s = State::default();
         for i in 0..10_000 {
             reduce(
@@ -986,25 +1014,30 @@ mod tests {
             &mut s,
             will_be_sent("ok", "https://api.robinhood.com/marketdata/x"),
         );
+        assert_eq!(s.requests.len(), 1, "a market-data one is");
         let failed = Event {
             method: "Network.loadingFailed".into(),
             params: json!({"requestId": "ok"}),
             session: None,
         };
         reduce(&mut s, failed);
-        assert!(s.requests.is_empty());
-    }
+        assert!(s.requests.is_empty(), "until it fails");
 
-    #[test]
-    fn non_market_sockets_are_not_kept() {
-        let mut s = State::default();
-        let ws = Event {
+        let socket = |id: &str, url: &str| Event {
             method: "Network.webSocketCreated".into(),
-            params: json!({"requestId": "acct", "url": "wss://api-streaming.robinhood.com/wss/connect"}),
+            params: json!({"requestId": id, "url": url}),
             session: None,
         };
-        reduce(&mut s, ws);
+        reduce(
+            &mut s,
+            socket("acct", "wss://api-streaming.robinhood.com/wss/connect"),
+        );
         assert!(s.sockets.is_empty());
+        reduce(
+            &mut s,
+            socket("md", "wss://api.robinhood.com/marketdata/streaming/v1/"),
+        );
+        assert_eq!(s.sockets.len(), 1, "a market-data one is");
     }
 
     #[tokio::test]
@@ -1036,193 +1069,100 @@ mod tests {
         tokio::join!(call, answer).0.unwrap();
     }
 
-    #[test]
-    fn plugin_code_sees_a_query_only_on_market_data_urls() {
-        let mut s = State::default();
-        let seen = reduce(
-            &mut s,
-            will_be_sent("b", "https://api.robinhood.com/marketdata/q/?ids=1"),
-        )
-        .unwrap();
-        assert_eq!(
-            seen.params["request"]["url"],
-            "https://api.robinhood.com/marketdata/q/?ids=1"
-        );
-        let ws = Event {
-            method: "Network.webSocketCreated".into(),
-            params: json!({"requestId": "w", "url": "wss://x.robinhood.com/s?token=SECRET"}),
-            session: None,
-        };
-        assert_eq!(
-            reduce(&mut s, ws).unwrap().params["url"],
-            "wss://x.robinhood.com/s"
-        );
-        let answered = |url: &str| Event {
-            method: "Network.responseReceived".into(),
-            params: json!({"requestId": "r", "type": "Fetch", "response": {"url": url, "status": 200, "headers": {"set-cookie": "SECRET"}}}),
-            session: None,
-        };
-        let seen = reduce(
-            &mut s,
-            answered("https://api.robinhood.com/marketdata/earnings/?instrument=1"),
-        )
-        .unwrap();
-        assert_eq!(
-            seen.params,
-            json!({"requestId": "r", "type": "Fetch", "response": {"status": 200,
-                "url": "https://api.robinhood.com/marketdata/earnings/?instrument=1"}})
-        );
-        let seen = reduce(
-            &mut s,
-            answered("https://api.robinhood.com/accounts/100000001/positions/?token=SECRET"),
-        )
-        .unwrap();
-        assert_eq!(seen.params["response"].get("url"), None, "an account path");
-    }
-
     #[tokio::test]
     async fn urls_keys_and_text_are_checked() {
         let (cdp, _ev, mut peer) = rig();
-        let refused =
-            |r: Result<Value, CdpError>| assert!(matches!(r, Err(CdpError::Refused(_))), "{r:?}");
+        let key = |k: &str| json!({"type": "keyDown", "key": k});
+        let select_all = if cfg!(target_os = "macos") { 4 } else { 2 };
+        let mut refused = Vec::new();
         for m in [Method::PageNavigate, Method::TargetCreateTarget] {
-            refused(
-                cdp.call(m, json!({"url": "https://robinhood.com/account"}), None)
-                    .await,
-            );
-            refused(
-                cdp.call(
+            refused.extend([
+                (m, json!({"url": "https://robinhood.com/account"})),
+                (
                     m,
                     json!({"url": "https://evil.example/https://robinhood.com/legend"}),
-                    None,
-                )
-                .await,
-            );
-            refused(cdp.call(m, json!({}), None).await);
+                ),
+                (m, json!({})),
+            ]);
         }
-        let key = |k: Value| json!({"type": "keyDown", "key": k});
-        refused(
-            cdp.call(Method::InputDispatchKeyEvent, key(json!("A")), None)
-                .await,
-        );
-        for k in ["Tab", "Backspace"] {
-            refused(
-                cdp.call(Method::InputDispatchKeyEvent, key(json!(k)), None)
-                    .await,
-            );
-        }
-        refused(
-            cdp.call(Method::InputDispatchKeyEvent, key(json!("ab")), None)
-                .await,
-        );
-        refused(
-            cdp.call(
-                Method::InputDispatchKeyEvent,
+        refused.extend(
+            [
+                key("A"),
+                key("Tab"),
+                key("Backspace"),
+                key("ab"),
                 json!({"key": "a", "modifiers": 2}),
-                None,
-            )
-            .await,
-        );
-        // Legend's trading hotkeys all carry Shift (8) or Option (1): Shift+S sells at market.
-        for p in [
-            json!({"key": "s", "modifiers": 8}),
-            json!({"key": "S"}),
-            json!({"key": "b", "modifiers": 9}),
-            json!({"key": "1", "modifiers": 1}),
-        ] {
-            refused(cdp.call(Method::InputDispatchKeyEvent, p, None).await);
-        }
-        refused(
-            cdp.call(
-                Method::InputDispatchKeyEvent,
+                // Legend's trading hotkeys all carry Shift (8) or Option (1): Shift+S sells at market.
+                json!({"key": "s", "modifiers": 8}),
+                json!({"key": "S"}),
+                json!({"key": "b", "modifiers": 9}),
+                json!({"key": "1", "modifiers": 1}),
                 json!({"key": "a", "modifiers": 0, "commands": ["selectAll"]}),
-                None,
-            )
-            .await,
-        );
-        refused(
-            cdp.call(
-                Method::InputDispatchKeyEvent,
                 json!({"key": "a", "modifiers": 4, "commands": ["copy"]}),
-                None,
-            )
-            .await,
+                // Modifiers that are no integer, and fields off the list.
+                json!({"key": "a", "modifiers": 8.0}),
+                json!({"key": "Enter", "modifiers": 1.0}),
+                json!({"key": "a", "modifiers": 0.0}),
+                json!({"key": "a", "modifiers": "8"}),
+                json!({"key": "a", "modifiers": true}),
+                json!({"key": "a", "modifiers": {}}),
+                json!({"key": "a", "isKeypad": true}),
+                json!({"key": "Enter", "location": 3}),
+            ]
+            .map(|p| (Method::InputDispatchKeyEvent, p)),
         );
-        for text in [
-            json!("Taji\n"),
-            json!("a+b"),
-            json!(""),
-            json!("x".repeat(33)),
-            json!(1),
-        ] {
-            refused(
-                cdp.call(Method::InputInsertText, json!({"text": text}), None)
-                    .await,
-            );
+        refused.extend(
+            [
+                json!("Taji\n"),
+                json!("a+b"),
+                json!(""),
+                json!("x".repeat(33)),
+                json!(1),
+            ]
+            .map(|text| (Method::InputInsertText, json!({"text": text}))),
+        );
+        for (m, p) in refused {
+            let r = cdp.call(m, p.clone(), None).await;
+            assert!(matches!(r, Err(CdpError::Refused(_))), "{m:?} {p}: {r:?}");
         }
         assert!(peer.rx.try_recv().is_err());
-        let call = cdp.call(Method::InputInsertText, json!({"text": "Taji 2"}), None);
-        let answer = async {
-            let m = peer.read().await;
-            peer.reply(&m["id"], json!({})).await;
-        };
-        tokio::join!(call, answer).0.unwrap();
-        let select_all = if cfg!(target_os = "macos") { 4 } else { 2 };
-        for p in [
-            json!({"key": "a"}),
-            json!({"key": "7", "modifiers": 0}),
-            json!({"key": "/"}),
-            json!({"key": " "}),
-            json!({"key": "Enter"}),
-            json!({"key": "Escape"}),
-            json!({"key": "a", "commands": ["selectAll"], "modifiers": select_all}),
-        ] {
-            let call = cdp.call(Method::InputDispatchKeyEvent, p, None);
+
+        let mut passed = vec![
+            (Method::InputInsertText, json!({"text": "Taji 2"})),
+            (
+                Method::PageNavigate,
+                json!({"url": "https://robinhood.com/legend/charts"}),
+            ),
+        ];
+        passed.extend(
+            [
+                json!({"key": "a"}),
+                json!({"key": "7", "modifiers": 0}),
+                json!({"key": "/"}),
+                json!({"key": " "}),
+                json!({"key": "Enter"}),
+                json!({"key": "Escape"}),
+                json!({"key": "a", "commands": ["selectAll"], "modifiers": select_all}),
+                json!({"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13,
+                    "modifiers": 0, "text": "\r", "unmodifiedText": "\r"}),
+                json!({"type": "rawKeyDown", "key": "Escape", "code": "Escape", "windowsVirtualKeyCode": 27,
+                    "modifiers": 0, "nativeVirtualKeyCode": 27}),
+                json!({"type": "rawKeyDown", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65,
+                    "modifiers": select_all, "commands": ["selectAll"]}),
+                json!({"type": "keyUp", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65, "modifiers": 0}),
+                json!({"key": "a", "modifiers": null}),
+            ]
+            .map(|p| (Method::InputDispatchKeyEvent, p)),
+        );
+        for (m, p) in passed {
+            // A refusal writes nothing, so the answer below would hang: this names its row.
+            eprintln!("case: {m:?} {p}");
+            let call = cdp.call(m, p, None);
             let answer = async {
                 let m = peer.read().await;
                 peer.reply(&m["id"], json!({})).await;
             };
             tokio::join!(call, answer).0.unwrap();
-        }
-        let call = cdp.call(
-            Method::PageNavigate,
-            json!({"url": "https://robinhood.com/legend/charts"}),
-            None,
-        );
-        let answer = async {
-            let m = peer.read().await;
-            peer.reply(&m["id"], json!({})).await;
-        };
-        tokio::join!(call, answer).0.unwrap();
-    }
-
-    #[test]
-    fn key_ok_refuses_non_integer_modifiers_and_unlisted_fields() {
-        for p in [
-            json!({"key": "a", "modifiers": 8.0}),
-            json!({"key": "Enter", "modifiers": 1.0}),
-            json!({"key": "a", "modifiers": 0.0}),
-            json!({"key": "a", "modifiers": "8"}),
-            json!({"key": "a", "modifiers": true}),
-            json!({"key": "a", "modifiers": {}}),
-            json!({"key": "a", "isKeypad": true}),
-            json!({"key": "Enter", "location": 3}),
-        ] {
-            assert!(!key_ok(&p), "{p}");
-        }
-        let select_all = if cfg!(target_os = "macos") { 4 } else { 2 };
-        for p in [
-            json!({"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13,
-                   "modifiers": 0, "text": "\r", "unmodifiedText": "\r"}),
-            json!({"type": "rawKeyDown", "key": "Escape", "code": "Escape", "windowsVirtualKeyCode": 27,
-                   "modifiers": 0, "nativeVirtualKeyCode": 27}),
-            json!({"type": "rawKeyDown", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65,
-                   "modifiers": select_all, "commands": ["selectAll"]}),
-            json!({"type": "keyUp", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65, "modifiers": 0}),
-            json!({"key": "a", "modifiers": null}),
-            json!({"key": "a"}),
-        ] {
-            assert!(key_ok(&p), "{p}");
         }
     }
 }

@@ -161,26 +161,10 @@ pub async fn account(
 
 #[cfg(test)]
 mod tests {
-    /// A listing that fails on the sign-in says so; it is not an empty one.
+    /// A listing that fails on the sign-in binds never, as only a new sign-in repairs it, no timed retry; it says so,
+    /// and is not an empty one.
     #[tokio::test]
-    async fn a_refused_sign_in_is_not_an_empty_listing() {
-        let server = wiremock::MockServer::start().await;
-        wiremock::Mock::given(wiremock::matchers::any())
-            .respond_with(wiremock::ResponseTemplate::new(401))
-            .mount(&server)
-            .await;
-        let session = crate::mcp::session::tests::session_at(&server);
-        let why = super::account(&session, &|_| true, "0001")
-            .await
-            .expect_err("the sign-in is refused")
-            .to_string();
-        assert!(why.contains("auth failed: "), "{why}");
-        assert!(!why.contains("listed no accounts"), "{why}");
-    }
-
-    /// A sign-in the venue refuses at bind binds never: only a new sign-in repairs it, no timed retry.
-    #[tokio::test]
-    async fn a_refused_sign_in_binds_never() {
+    async fn a_refused_sign_in_binds_never_and_is_not_an_empty_listing() {
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::any())
             .respond_with(wiremock::ResponseTemplate::new(401))
@@ -190,6 +174,7 @@ mod tests {
         let refused = super::account(&session, &|_| true, "0001")
             .await
             .expect_err("the sign-in is refused");
+        let why = refused.to_string();
         assert!(
             matches!(
                 taji_plugin::vendor::BindError::from(refused),
@@ -197,5 +182,7 @@ mod tests {
             ),
             "a refused sign-in is retried"
         );
+        assert!(why.contains("auth failed: "), "{why}");
+        assert!(!why.contains("listed no accounts"), "{why}");
     }
 }

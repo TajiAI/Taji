@@ -2872,35 +2872,24 @@ pub(crate) mod tests {
             .expect("a trade")
     }
 
-    /// A newer extended last is the trade tick (Robinhood's rule).
+    /// A newer extended last is the trade tick (Robinhood's rule); an absent, older or equal-time one leaves the
+    /// regular last.
     #[test]
-    fn a_newer_extended_last_is_the_trade() {
-        let trade = spy_trade(Some(("100.60", "2026-10-29T22:16:49Z")));
-        assert_eq!(
-            (trade.price, trade.ts_event),
+    fn the_trade_is_the_extended_last_only_where_it_is_newer() {
+        let newer = (Decimal::new(10060, 2), Some(1_793_312_209_000_000_000));
+        let regular = (Decimal::new(10000, 2), Some(1_793_303_999_000_000_000));
+        for (case, extended, stated) in [
+            ("newer", Some(("100.60", "2026-10-29T22:16:49Z")), newer),
+            ("none", None, regular),
+            ("older", Some(("99.00", "2026-10-29T19:00:00Z")), regular),
             (
-                rust_decimal::Decimal::new(10060, 2),
-                Some(1_793_312_209_000_000_000)
-            )
-        );
-    }
-
-    /// An absent, older or equal-time extended last leaves the regular one.
-    #[test]
-    fn no_newer_extended_last_leaves_the_regular_trade() {
-        for extended in [
-            None,
-            Some(("99.00", "2026-10-29T19:00:00Z")),
-            Some(("99.00", "2026-10-29T19:59:59Z")),
+                "at the same time",
+                Some(("99.00", "2026-10-29T19:59:59Z")),
+                regular,
+            ),
         ] {
             let trade = spy_trade(extended);
-            assert_eq!(
-                (trade.price, trade.ts_event),
-                (
-                    rust_decimal::Decimal::new(10000, 2),
-                    Some(1_793_303_999_000_000_000)
-                )
-            );
+            assert_eq!((trade.price, trade.ts_event), stated, "{case}");
         }
     }
 
@@ -2989,59 +2978,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// A trades hold is the window's prints; with no window it is no source, and the window's lapse ends it.
-    #[tokio::test]
-    async fn a_trades_hold_is_the_windows_prints_and_lapses_with_it() {
-        let ask = TickAsk {
-            class: InstrumentClass::Index,
-            product: DataProduct::Trades,
-            asked: "index:$SPX".parse().unwrap(),
-            from: None,
-            expiry: None,
-            right: None,
-            strike_min: None,
-            strike_max: None,
-            words: std::collections::BTreeMap::new(),
-            session: EquitySession::Regular,
-        };
-        let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
-        let (tx, _rx) = plugin::tick_channel(16);
-        assert!(matches!(
-            open_ticks(&RobinhoodAgentic::default(), &cx, &ask, tx),
-            Err(VendorError::NoSource(_))
-        ));
-
-        let launch = Arc::new(crate::window::stream::tests::Unanswered::default());
-        let dir = tempfile::tempdir().unwrap();
-        let shared = crate::window::stream::tests::shared(&launch, dir.path());
-        let window = Arc::new(WindowStream::window(shared.end()));
-        shared.seat(&window);
-        let rh = RobinhoodAgentic::with_window(shared);
-        let (tx, mut rx) = plugin::tick_channel(16);
-        let _held = open_ticks(&rh, &cx, &ask, tx).expect("opened");
-        window.deliver_ticks(vec![json!({"dayVolume": "NaN", "price": 6800.5, "time": 1_800_000_000_000_i64, "eventSymbol": "SPX", "eventType": "Trade"})]);
-        let wait = std::time::Duration::from_secs(5);
-        match tokio::time::timeout(wait, rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
-            TickEvent::Trade(t) => assert_eq!(
-                (t.symbol.as_str(), t.price, t.class),
-                ("$SPX", Decimal::new(68005, 1), InstrumentClass::Index)
-            ),
-            other => panic!("{other:?}"),
-        }
-        window.lapse();
-        assert!(matches!(
-            tokio::time::timeout(wait, rx.recv())
-                .await
-                .unwrap()
-                .unwrap(),
-            TickEvent::Lapsed(_)
-        ));
-    }
-
     pub(crate) fn tick_ask(class: InstrumentClass, product: DataProduct, item: &str) -> TickAsk {
         TickAsk {
             class,
@@ -3065,23 +3001,6 @@ pub(crate) mod tests {
         let window = Arc::new(WindowStream::window(shared.end()));
         shared.seat(&window);
         (shared, window, dir)
-    }
-
-    /// A continuous future whose contract the window does not know passes to the next provider.
-    #[tokio::test]
-    async fn a_continuous_no_chart_shows_is_no_source() {
-        let (shared, _window, _dir) = seated_window();
-        let rh = RobinhoodAgentic::with_window(shared);
-        let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
-        for product in [DataProduct::Quotes, DataProduct::Trades] {
-            let ask = tick_ask(InstrumentClass::Future, product, "continuous:@MES");
-            let (tx, _rx) = plugin::tick_channel(16);
-            let held = open_ticks(&rh, &cx, &ask, tx);
-            assert!(
-                matches!(held, Err(VendorError::NoSource(_))),
-                "{product:?}: {held:?}"
-            );
-        }
     }
 
     #[test]
@@ -3218,146 +3137,119 @@ pub(crate) mod tests {
         );
     }
 
-    /// A hub ask for an equity's live statistics routes to the window while it is ready, one underlying at a time, is
-    /// the window's hold of the underlying's rows, and holds the chain widget on it while it lives; an index's is not
-    /// read, as Legend's chain takes equities alone.
+    /// Live statistics are the window's hold, granted while it is ready: an equity's its chain widget's, one underlying
+    /// at a time, which the hold keeps the chain on while it lives (an index's is not read, as Legend's chain takes
+    /// equities alone); a future's and an option's the `Summary` rows of chart 1's one main and of the chain's contracts,
+    /// live alone and with no chain want. A pair's statistics are its quote's open as it stands, so `now_only`; an
+    /// equity's `iv` is the window's history (a day each).
     #[tokio::test]
-    async fn an_equity_statistics_ask_reaches_the_windows_hold_and_holds_the_chain() {
-        let (equity, statistics) = (InstrumentClass::Equity, DataProduct::Statistics);
-        assert!(READS.contains(&(equity, statistics, Span::Live)));
-        assert!(!READS.contains(&(InstrumentClass::Index, statistics, Span::Live)));
-        let granted = |ready| plan(ready)[&equity].as_ref().unwrap().products[&statistics];
-        assert_eq!(
-            (granted(true), granted(false)),
-            (Access::Realtime, Access::Refused)
-        );
-        assert!(FACTS.class_capacity.contains(&(equity, statistics, 1)));
-
-        let (shared, window, _dir) = seated_window();
-        let rh = RobinhoodAgentic::with_window(shared.clone());
-        let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
-        let ask = tick_ask(equity, statistics, "equity:SPY");
-        let (tx, mut rx) = plugin::tick_channel(16);
-        let held = open_ticks(&rh, &cx, &ask, tx).expect("opened");
-        assert_eq!(shared.statistics_wanted(), ["SPY"]);
-        window.deliver_ticks(vec![
-            json!({"volatility": 0.22, "time": 1_800_000_000_000_i64, "eventSymbol": "SPY", "eventType": "Underlying"}),
-        ]);
-        let event = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let TickEvent::Batch(batch) = event else {
-            panic!("{event:?}");
-        };
-        assert_eq!(batch.num_rows(), 1);
-        held.abort();
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
-        assert!(
-            shared.statistics_wanted().is_empty(),
-            "the hold's end lets the chain go"
-        );
-    }
-
-    /// A future's and an option's live statistics are the window's `Summary` rows: granted while it is ready, chart 1's
-    /// one main and the chain's contracts, live alone (so no `now_only` row), and a hub ask opens the window's hold
-    /// with no chain want.
-    #[tokio::test]
-    async fn a_futures_and_an_options_summary_reach_the_windows_hold() {
+    async fn live_statistics_are_the_windows_hold_and_an_equitys_alone_holds_the_chain() {
         let statistics = DataProduct::Statistics;
-        for (class, capacity) in [(InstrumentClass::Future, 1), (InstrumentClass::Option, 70)] {
+        let now_only = |class| FACTS.now_only.contains(&(class, statistics));
+        assert!(now_only(InstrumentClass::Crypto));
+        assert!(!READS.contains(&(InstrumentClass::Index, statistics, Span::Live)));
+        for (class, capacity, history) in [
+            (InstrumentClass::Equity, 1, true),
+            (InstrumentClass::Future, 1, false),
+            (InstrumentClass::Option, 70, false),
+        ] {
             assert!(
                 READS.contains(&(class, statistics, Span::Live)),
                 "{class:?}"
             );
-            assert!(
-                !READS.contains(&(class, statistics, Span::History)),
+            assert_eq!(
+                READS.contains(&(class, statistics, Span::History)),
+                history,
                 "{class:?}"
             );
-            assert!(!FACTS.now_only.contains(&(class, statistics)), "{class:?}");
+            assert!(!now_only(class), "{class:?}");
             let granted = |ready| plan(ready)[&class].as_ref().unwrap().products[&statistics];
             assert_eq!(
                 (granted(true), granted(false)),
-                (Access::Realtime, Access::Refused)
+                (Access::Realtime, Access::Refused),
+                "{class:?}"
             );
             assert!(
                 FACTS
                     .class_capacity
-                    .contains(&(class, statistics, capacity))
+                    .contains(&(class, statistics, capacity)),
+                "{class:?}"
             );
         }
 
-        let (shared, window, _dir) = seated_window();
-        let rh = RobinhoodAgentic::with_window(shared.clone());
-        let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
-        let ask = tick_ask(InstrumentClass::Future, statistics, "future:MESH27");
-        let (tx, mut rx) = plugin::tick_channel(16);
-        let _held = open_ticks(&rh, &cx, &ask, tx).expect("opened");
-        assert!(shared.statistics_wanted().is_empty(), "no chain want");
-        window.deliver_ticks(vec![
-            json!({"dayOpenPrice": 5.0, "openInterest": 3400.0, "eventSymbol": "/MESH27", "eventType": "Summary"}),
-        ]);
-        let event = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let TickEvent::Batch(batch) = event else {
-            panic!("{event:?}");
-        };
-        assert_eq!(batch.num_rows(), 2);
+        for (class, item, chain, row, stated) in [
+            (
+                InstrumentClass::Equity,
+                "equity:SPY",
+                vec!["SPY"],
+                json!({"volatility": 0.22, "time": 1_800_000_000_000_i64, "eventSymbol": "SPY", "eventType": "Underlying"}),
+                1,
+            ),
+            (
+                InstrumentClass::Future,
+                "future:MESH27",
+                vec![],
+                json!({"dayOpenPrice": 5.0, "openInterest": 3400.0, "eventSymbol": "/MESH27", "eventType": "Summary"}),
+                2,
+            ),
+        ] {
+            let (shared, window, _dir) = seated_window();
+            let rh = RobinhoodAgentic::with_window(shared.clone());
+            let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
+            let ask = tick_ask(class, statistics, item);
+            let (tx, mut rx) = plugin::tick_channel(16);
+            let held = open_ticks(&rh, &cx, &ask, tx).expect("opened");
+            assert_eq!(shared.statistics_wanted(), chain, "{item}'s chain want");
+            window.deliver_ticks(vec![row]);
+            let event = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                .await
+                .expect(item)
+                .unwrap();
+            let TickEvent::Batch(batch) = event else {
+                panic!("{item}: {event:?}");
+            };
+            assert_eq!(batch.num_rows(), stated, "{item}");
+            held.abort();
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+            assert!(
+                shared.statistics_wanted().is_empty(),
+                "{item}: the hold's end lets the chain go"
+            );
+        }
     }
 
-    /// An equity statistics ask names `kind` `iv` or `fee_rate`, or none for both; another kind is refused.
+    /// An equity statistics ask names `kind` `iv` or `fee_rate`, or none for both; another kind is refused. A `fee_rate`
+    /// ask with a past end is refused, not answered with no rows the hub would store as covered; an open-ended wire ask
+    /// (`to >= now`, as `open_end(now)` sets when `to` is omitted) reaches `fee_rate`.
     #[tokio::test]
-    async fn an_equity_statistics_kind_is_iv_or_fee_rate() {
+    async fn an_equity_statistics_kind_is_iv_or_a_fee_rate_that_takes_no_past_end() {
         assert!(WORDS.contains(&(DataProduct::Statistics, Span::History, "kind")));
-        let ask = Unit {
-            product: DataProduct::Statistics,
-            class: InstrumentClass::Equity,
-            asked: Some(Subject::of_row(InstrumentClass::Equity, "AAPL").unwrap()),
-            from: None,
-            to: None,
-            limit: None,
-            words: [("kind".to_string(), "hv".to_string())].into(),
-            refresh: false,
+        let refused = async |kind: &str, to: Option<i64>, now: i64| {
+            let ask = Unit {
+                product: DataProduct::Statistics,
+                class: InstrumentClass::Equity,
+                asked: Some(Subject::of_row(InstrumentClass::Equity, "AAPL").unwrap()),
+                from: None,
+                to,
+                limit: None,
+                words: [("kind".to_string(), kind.to_string())].into(),
+                refresh: false,
+            };
+            match equity_statistics(&RobinhoodAgentic::default(), &ask, now).await {
+                Err(VendorError::NoSource(why)) => why,
+                other => panic!("{kind} to {to:?}: {other:?}"),
+            }
         };
-        let refused = equity_statistics(&RobinhoodAgentic::default(), &ask, 0).await;
-        assert!(
-            matches!(&refused, Err(VendorError::NoSource(why)) if why.contains("iv and fee_rate, not hv")),
-            "{refused:?}"
-        );
-    }
-
-    /// A `fee_rate` ask with a past end is refused, not answered with no rows the hub would store as covered; an
-    /// open-ended wire ask (`to >= now`, as `open_end(now)` sets when `to` is omitted) reaches `fee_rate`.
-    #[tokio::test]
-    async fn a_fee_rate_ask_with_an_end_is_refused() {
+        let why = refused("hv", None, 0).await;
+        assert!(why.contains("iv and fee_rate, not hv"), "{why}");
         let now = 1_800_003_600;
-        let past = Unit {
-            product: DataProduct::Statistics,
-            class: InstrumentClass::Equity,
-            asked: Some(Subject::of_row(InstrumentClass::Equity, "AAPL").unwrap()),
-            from: None,
-            to: Some(now - 3600),
-            limit: None,
-            words: [("kind".to_string(), "fee_rate".to_string())].into(),
-            refresh: false,
-        };
-        let refused = equity_statistics(&RobinhoodAgentic::default(), &past, now).await;
-        assert!(
-            matches!(&refused, Err(VendorError::NoSource(why)) if why == FEE_NOW),
-            "{refused:?}"
-        );
-        let open = Unit {
-            to: Some(now + 1),
-            ..past
-        };
-        let reached = equity_statistics(&RobinhoodAgentic::default(), &open, now).await;
-        assert!(
-            matches!(&reached, Err(VendorError::NoSource(why)) if why != FEE_NOW),
-            "open-ended ask must reach fee_rate (window off), not FEE_NOW: {reached:?}"
+        assert_eq!(refused("fee_rate", Some(now - 3600), now).await, FEE_NOW);
+        assert_ne!(
+            refused("fee_rate", Some(now + 1), now).await,
+            FEE_NOW,
+            "open-ended ask must reach fee_rate (window off)"
         );
     }
 
@@ -3771,15 +3663,6 @@ pub(crate) mod tests {
         assert!(raw(&aapl, OneMinute).is_some(), "an equity's is MCP's");
     }
 
-    /// A pair's statistics are its quote's open as it stands; an equity's `iv` is the window's history (a day each).
-    #[test]
-    fn a_pairs_statistics_are_now_only_and_an_equitys_are_not() {
-        use InstrumentClass::{Crypto, Equity};
-        let now_only = |class| FACTS.now_only.contains(&(class, DataProduct::Statistics));
-        assert!(now_only(Crypto));
-        assert!(!now_only(Equity));
-    }
-
     /// The hub's batch read (`Hub::many_on`'s `get_bars_many_raw`) of a pair beside an equity leaves the pair out, so
     /// the hub reads it alone, through the window; so it does at 1s, an interval the tool has no word for.
     #[tokio::test]
@@ -3867,11 +3750,14 @@ pub(crate) mod tests {
         assert!(session().await.is_ok(), "carried");
     }
 
-    /// A future's quotes, trades and book and a pair's book are the window's holds; with no window, no source.
+    /// An index's prints, a future's quotes, trades and book and a pair's book are the window's holds, which its lapse
+    /// ends; with no window, no source, nor with one for the quotes or trades of a continuous future whose contract it
+    /// does not know.
     #[tokio::test]
-    async fn a_futures_ticks_and_a_pairs_book_are_the_windows() {
+    async fn the_windows_ticks_and_books_are_its_holds_and_no_source_without_it() {
         use InstrumentClass::{Crypto, Future};
         let asks = [
+            tick_ask(InstrumentClass::Index, DataProduct::Trades, "index:$SPX"),
             tick_ask(Future, DataProduct::Quotes, "future:MESH27"),
             tick_ask(Future, DataProduct::Trades, "future:MESH27"),
             tick_ask(Future, DataProduct::Depth, "continuous:@MES"),
@@ -3892,12 +3778,22 @@ pub(crate) mod tests {
 
         let (shared, window, _dir) = seated_window();
         let rh = RobinhoodAgentic::with_window(shared);
+        for product in [DataProduct::Quotes, DataProduct::Trades] {
+            let ask = tick_ask(Future, product, "continuous:@MES");
+            let (tx, _rx) = plugin::tick_channel(16);
+            let held = open_ticks(&rh, &cx, &ask, tx);
+            assert!(
+                matches!(held, Err(VendorError::NoSource(_))),
+                "{product:?}: {held:?}"
+            );
+        }
         let mut held = Vec::new();
         for ask in &asks {
             let (tx, rx) = plugin::tick_channel(16);
-            held.push((open_ticks(&rh, &cx, ask, tx).expect("opened"), rx));
+            held.push((ask, open_ticks(&rh, &cx, ask, tx).expect("opened"), rx));
         }
         window.deliver_ticks(vec![
+            json!({"dayVolume": "NaN", "price": 6800.5, "time": 1_800_000_000_000_i64, "eventSymbol": "SPX", "eventType": "Trade"}),
             json!({"askPrice": 6800.5, "askTime": 1_800_000_000_000_i64, "bidPrice": 6800.25, "bidTime": 1_800_000_000_000_i64, "eventSymbol": "/MESH27", "eventType": "Quote"}),
             json!({"dayVolume": "NaN", "price": 6800.5, "time": 1_800_000_000_000_i64, "eventSymbol": "/MESH27", "eventType": "Trade"}),
         ]);
@@ -3913,7 +3809,7 @@ pub(crate) mod tests {
             .deliver_book(&[book("/MESH27", "GLBX"), book("BTC/USD:CXBITS", "AGGREGATE")].concat());
         let wait = std::time::Duration::from_secs(5);
         let mut got = Vec::new();
-        for (_, rx) in &mut held {
+        for (ask, _, rx) in &mut held {
             got.push(
                 match tokio::time::timeout(wait, rx.recv())
                     .await
@@ -3921,22 +3817,39 @@ pub(crate) mod tests {
                     .unwrap()
                 {
                     TickEvent::Quote(q) => format!("quote {}", q.symbol),
-                    TickEvent::Trade(t) => format!("trade {}", t.symbol),
+                    TickEvent::Trade(t) => {
+                        assert_eq!(
+                            (t.price, t.class),
+                            (Decimal::new(68005, 1), ask.class),
+                            "{}",
+                            t.symbol
+                        );
+                        format!("trade {}", t.symbol)
+                    }
                     TickEvent::Batch(b) => format!("book {}", b.num_rows()),
                     other => panic!("{other:?}"),
                 },
             );
         }
-        assert_eq!(got, ["quote MESH27", "trade MESH27", "book 2", "book 2"]);
+        assert_eq!(
+            got,
+            [
+                "trade $SPX",
+                "quote MESH27",
+                "trade MESH27",
+                "book 2",
+                "book 2"
+            ]
+        );
 
         window.lapse();
-        for (_, rx) in &mut held {
-            // A future's quotes carry its last print too.
+        for (ask, _, rx) in &mut held {
             loop {
                 match tokio::time::timeout(wait, rx.recv()).await.unwrap() {
                     Ok(TickEvent::Lapsed(_)) => break,
-                    Ok(TickEvent::Trade(_)) => {}
-                    other => panic!("{other:?}"),
+                    // A future's quotes carry its last print too.
+                    Ok(TickEvent::Trade(_)) if ask.product == DataProduct::Quotes => {}
+                    other => panic!("{} {:?}: {other:?}", ask.asked, ask.product),
                 }
             }
         }
@@ -4004,7 +3917,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn dropped_rows_leave_no_gap_in_rank_or_level() {
+    fn a_row_without_its_key_is_dropped_and_leaves_no_gap_in_rank_or_level() {
         let scan = wrap(json!({"result": {"results": [
             {"ticker": "A"}, {"instrument_id": "x"}, {"ticker": "B"}]}}));
         let rows = screener_rows(&scan, SEEN);
@@ -4031,10 +3944,7 @@ pub(crate) mod tests {
         let rows = depth_rows(&book, SEEN);
         assert_eq!(rows.iter().map(|r| r.level).collect::<Vec<_>>(), [0, 1]);
         holds(InstrumentClass::Equity, DataProduct::Depth, &rows);
-    }
 
-    #[test]
-    fn a_row_without_its_key_is_dropped() {
         let raw = wrap(json!({"results": [{"tradeable": true}, {"symbol": ""}],
             "books": [{"symbol": "A", "bids": [{"price": "1", "quantity": 1}]}]}));
         assert!(instrument_rows(&raw, SEEN).is_empty());

@@ -1327,26 +1327,6 @@ pub(crate) mod tests {
         EquityHours, EquityKind, EquityOrder, EquitySide, EquitySize, EquityTif,
     };
 
-    /// The approvals read gates every place, so a spent market budget must not
-    /// refuse it: it spends the account budget, which waits once.
-    #[test]
-    fn the_trade_approval_reads_spend_the_account_budget() {
-        let account = AccountRef::new("RH1EXAMPLE01").expect("a fake number");
-        assert_eq!(
-            bucket_of(&DataCall::TradeApprovalSetting(account.clone())),
-            Bucket::Account
-        );
-        assert_eq!(
-            bucket_of(&DataCall::TradeApprovals {
-                account,
-                approval_ids: None,
-                asset_class: None,
-                cursor: None,
-            }),
-            Bucket::Account
-        );
-    }
-
     /// Every read that names an account (or the user's own bank or card) spends the
     /// Account budget, not the Data one the poller's bars and quotes share.
     #[test]
@@ -1390,6 +1370,7 @@ pub(crate) mod tests {
             DataCall::RealizedPnl(Box::new(RealizedPnl::new(acct()))),
             DataCall::LimitedMarginUpgradeInfo(acct()),
             DataCall::OptionLevelUpgradeInfo(acct()),
+            // The approvals read gates every place, so a spent market budget must not refuse it.
             DataCall::TradeApprovalSetting(acct()),
             DataCall::TradeApprovals {
                 account: acct(),
@@ -1439,9 +1420,10 @@ pub(crate) mod tests {
     /// match what was measured on 2026-08-21 — `expires_in` 502,819 s,
     /// `scope: "internal"`, and the three extra keys — with every value replaced by a
     /// placeholder. The tokens are sealed into the login, so what is read here is
-    /// whether a grant stood and when its access token dies.
+    /// whether a grant stood, when its access token dies and the refresh token the
+    /// next grant sends: the one the answer carried, else the one held.
     #[tokio::test]
-    async fn parse_grant_body_shapes() {
+    async fn a_grants_answer_states_its_tokens_life_and_the_refresh_token_sent_next() {
         let granted = |body: &'static str| async move {
             let server = wiremock::MockServer::start().await;
             wiremock::Mock::given(wiremock::matchers::any())
@@ -1452,49 +1434,83 @@ pub(crate) mod tests {
             let before = taji_plugin::clock::now().as_second();
             let got = session.access_token().await;
             let expires = *session.token.lock().await;
-            (got, expires.map(|at| at - before))
+            (server, session, got, expires.map(|at| at - before))
         };
-        let full = r#"{"access_token":"synthetic-access","refresh_token":"synthetic-rotated",
-            "expires_in":502819,"token_type":"Bearer","scope":"internal","backup_code":"",
-            "mfa_code":"","user_uuid":""}"#;
-        let (got, lasts) = granted(full).await;
-        assert!(got.is_ok(), "the measured shape grants: {got:?}");
-        assert!(
-            lasts.is_some_and(|s| (502_819..502_821).contains(&s)),
-            "{lasts:?}"
-        );
-
-        // The deferred arm: no rotation offered. We keep the access token and let the
-        // NEXT rotation be the loud failure, rather than refusing a working
-        // credential now.
-        let no_rotation = r#"{"access_token":"synthetic-access","expires_in":502819}"#;
-        assert!(
-            granted(no_rotation).await.0.is_ok(),
-            "a body without a refresh_token is Ok"
-        );
-
-        // No access token is nothing to use: refuse.
-        let no_access = r#"{"refresh_token":"synthetic-rotated","expires_in":502819}"#;
-        assert!(matches!(granted(no_access).await.0, Err(McpError::Auth(_))));
-
         // `expires_in` is not constant across grants, and an absent or non-positive
         // one floors at the assumed 5.0-day minimum rather than at forever.
-        for body in [
-            r#"{"access_token":"synthetic-access"}"#,
-            r#"{"access_token":"synthetic-access","expires_in":0}"#,
-            r#"{"access_token":"synthetic-access","expires_in":-1}"#,
+        let floor: i64 = 5 * 86_400;
+        for (case, body, life, sent_next) in [
+            (
+                "the measured shape",
+                r#"{"access_token":"synthetic-access","refresh_token":"synthetic-rotated",
+            "expires_in":502819,"token_type":"Bearer","scope":"internal","backup_code":"",
+            "mfa_code":"","user_uuid":""}"#,
+                502_819,
+                "synthetic-rotated",
+            ),
+            // We keep the access token and let the NEXT rotation be the loud failure,
+            // rather than refusing a working credential now.
+            (
+                "no rotation offered",
+                r#"{"access_token":"synthetic-access","expires_in":502819}"#,
+                502_819,
+                "refresh-1",
+            ),
+            (
+                "a rotation and no life",
+                r#"{"access_token":"synthetic-access","refresh_token":"synthetic-rotated"}"#,
+                floor,
+                "synthetic-rotated",
+            ),
+            (
+                "an access token alone",
+                r#"{"access_token":"synthetic-access"}"#,
+                floor,
+                "refresh-1",
+            ),
+            (
+                "a life of 0",
+                r#"{"access_token":"synthetic-access","expires_in":0}"#,
+                floor,
+                "refresh-1",
+            ),
+            (
+                "a life below 0",
+                r#"{"access_token":"synthetic-access","expires_in":-1}"#,
+                floor,
+                "refresh-1",
+            ),
         ] {
-            let lasts = granted(body).await.1;
+            let (server, session, got, lasts) = granted(body).await;
+            assert!(got.is_ok(), "{case}: {got:?}");
             assert!(
-                lasts.is_some_and(|s| (5 * 86_400..5 * 86_400 + 2).contains(&s)),
-                "{lasts:?}"
+                lasts.is_some_and(|s| (life..life + 2).contains(&s)),
+                "{case}: {lasts:?}"
             );
+            *session.token.lock().await = None;
+            session.access_token().await.expect("the second grant");
+            let sent = server.received_requests().await.expect("recorded");
+            let form = String::from_utf8(sent.last().expect("the second grant").body.clone())
+                .expect("a form");
+            // The query parser reads the form encoding the grant's body uses.
+            let next = reqwest::Url::parse(&format!("http://form.invalid/?{form}"))
+                .expect("a form")
+                .query_pairs()
+                .find(|(name, _)| name == "refresh_token")
+                .map(|(_, value)| value.into_owned());
+            assert_eq!(next.as_deref(), Some(sent_next), "{case}");
         }
 
-        assert!(matches!(
-            granted("<html>gateway error</html>").await.0,
-            Err(McpError::Auth(_))
-        ));
+        for (case, body) in [
+            (
+                "no access token is nothing to use",
+                r#"{"refresh_token":"synthetic-rotated","expires_in":502819}"#,
+            ),
+            ("no JSON", "<html>gateway error</html>"),
+        ] {
+            let (_server, _session, got, _) = granted(body).await;
+            assert!(matches!(got, Err(McpError::Auth(_))), "{case}: {got:?}");
+        }
     }
 
     /// A derived `Debug` would put whatever the session holds into any log line
@@ -1544,14 +1560,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// A session that has made no wire call has spent nothing: the number counts
-    /// real grants and never starts somewhere else.
-    #[test]
-    fn a_session_that_has_not_reached_the_wire_has_spent_no_grant() {
-        let session = McpSession::new(login());
-        assert_eq!(session.grants_spent(), 0);
-    }
-
     /// `login`'s one listed session is every holder's, and [`spend`] reads it
     /// while one lives.
     #[test]
@@ -1567,61 +1575,13 @@ pub(crate) mod tests {
 
     /// A refusal or a connection that never opened left nothing; every other
     /// send error may have been sent, and is never read as unsent.
-    #[test]
-    fn a_send_error_other_than_a_refusal_or_connect_is_never_unsent() {
-        let closed = || SendError::Socket(tokio_tungstenite::tungstenite::Error::ConnectionClosed);
-        assert!(matches!(
-            unsent(closed(), "x", McpError::Transport),
-            McpError::Transport(_)
-        ));
-        assert!(matches!(
-            unsent(closed(), "x", McpError::Auth),
-            McpError::Auth(_)
-        ));
+    #[tokio::test]
+    async fn a_send_error_is_unsent_only_for_a_refusal_or_a_connection_never_opened() {
         let refused = SendError::Refused("robinhood-agentic: not granted".into());
         assert!(matches!(
             unsent(refused, "x", McpError::Auth),
             McpError::NotSent(_)
         ));
-    }
-
-    /// The refresh token a grant answered with is the one the next grant
-    /// sends; an answer with none keeps the one held.
-    #[tokio::test]
-    async fn a_grant_with_no_refresh_token_keeps_the_held_one() {
-        let next_sent = |body: &'static str| async move {
-            let server = wiremock::MockServer::start().await;
-            wiremock::Mock::given(wiremock::matchers::any())
-                .respond_with(wiremock::ResponseTemplate::new(200).set_body_string(body))
-                .mount(&server)
-                .await;
-            let session = session_at(&server);
-            session.access_token().await.expect("the first grant");
-            *session.token.lock().await = None;
-            session.access_token().await.expect("the second grant");
-            let sent = server.received_requests().await.expect("recorded");
-            let form = String::from_utf8(sent.last().expect("the second grant").body.clone())
-                .expect("a form");
-            // The query parser reads the form encoding the grant's body uses.
-            reqwest::Url::parse(&format!("http://form.invalid/?{form}"))
-                .expect("a form")
-                .query_pairs()
-                .find(|(name, _)| name == "refresh_token")
-                .map(|(_, value)| value.into_owned())
-        };
-        let rotated = r#"{"access_token":"synthetic-access","refresh_token":"synthetic-rotated"}"#;
-        assert_eq!(
-            next_sent(rotated).await.as_deref(),
-            Some("synthetic-rotated")
-        );
-        let kept = r#"{"access_token":"synthetic-access"}"#;
-        assert_eq!(next_sent(kept).await.as_deref(), Some("refresh-1"));
-    }
-
-    /// A connection that never opened left nothing; any other wire failure
-    /// may have been sent.
-    #[tokio::test]
-    async fn a_wire_error_is_unsent_only_when_it_never_connected() {
         // Port 1, which nothing binds: a freed port could be taken again.
         let never_opened = reqwest::Client::new()
             .get("http://127.0.0.1:1/")
@@ -1632,6 +1592,16 @@ pub(crate) mod tests {
         assert!(matches!(
             unsent(SendError::Wire(never_opened), "x", McpError::Transport),
             McpError::NotSent(_)
+        ));
+
+        let closed = || SendError::Socket(tokio_tungstenite::tungstenite::Error::ConnectionClosed);
+        assert!(matches!(
+            unsent(closed(), "x", McpError::Transport),
+            McpError::Transport(_)
+        ));
+        assert!(matches!(
+            unsent(closed(), "x", McpError::Auth),
+            McpError::Auth(_)
         ));
         let unbuilt = reqwest::Client::new()
             .get("http://[::1")
@@ -2085,91 +2055,69 @@ pub(crate) mod tests {
         assert_eq!(session.grants_spent(), 0);
     }
 
-    /// A place whose send died in transport is never re-sent: one attempt,
-    /// then `Ambiguous` naming its `ref_id`, and the caller reconciles.
+    /// A place sent and not answered may or may not be held, a refused login and a throttle included: never
+    /// re-sent, it is `Ambiguous` naming its `ref_id`, and the caller reconciles. A cancel carries no `ref_id`: its
+    /// throttle is the throttle, which the broker answers as a 5 s wait.
     #[tokio::test]
-    async fn a_transport_failed_place_is_sent_once() {
-        let server = wiremock::MockServer::start().await;
-        mount_grant(&server, "refresh-2").await;
-        mount_handshake(&server).await;
-        mount_calls(
-            &server,
-            wiremock::ResponseTemplate::new(503).set_body_string("gateway"),
-        )
-        .await;
-        let ref_id = Uuid::from_u128(0x0199_0000_7000_8000_0000_0000_0000_0007);
-        let err = session_at(&server)
-            .order(a_place(ref_id))
-            .await
-            .expect_err("the venue never answered");
-        assert!(matches!(err, McpError::Ambiguous(_)), "{err:?}");
-        assert!(err.to_string().contains(&ref_id.to_string()), "{err}");
-        let placed = calls_seen(&server).await;
-        assert_eq!(placed.len(), 1);
-        assert_eq!(placed[0]["params"]["name"], "place_equity_order");
-        assert_eq!(
-            placed[0]["params"]["arguments"]["ref_id"],
-            ref_id.to_string()
-        );
-    }
+    async fn an_unanswered_place_is_ambiguous_a_throttled_cancel_the_throttle_and_each_sent_once() {
+        use wiremock::ResponseTemplate;
+        use wiremock::matchers::{body_partial_json, header, method, path};
+        let answering = |answer: ResponseTemplate| async move {
+            let server = wiremock::MockServer::start().await;
+            mount_grant(&server, "refresh-2").await;
+            mount_handshake(&server).await;
+            wiremock::Mock::given(method("POST"))
+                .and(path("/mcp/trading"))
+                .and(body_partial_json(json!({"method": "tools/call"})))
+                .and(header("mcp-session-id", "session-1"))
+                .respond_with(answer)
+                .mount(&server)
+                .await;
+            server
+        };
+        // Each case is what the error says the venue answered.
+        for (case, answer, ref_id) in [
+            (
+                "HTTP 503",
+                ResponseTemplate::new(503).set_body_string("gateway"),
+                Uuid::from_u128(0x0199_0000_7000_8000_0000_0000_0000_0007),
+            ),
+            (
+                "HTTP 403",
+                ResponseTemplate::new(403),
+                Uuid::from_u128(0x0199_0000_7000_8000_0000_0000_0000_0008),
+            ),
+            (
+                "RATE_LIMITED",
+                ResponseTemplate::new(200).set_body_json(throttled()),
+                Uuid::nil(),
+            ),
+        ] {
+            let server = answering(answer).await;
+            let err = session_at(&server)
+                .order(a_place(ref_id))
+                .await
+                .expect_err(case);
+            let placed = calls_seen(&server).await;
+            assert_eq!(placed.len(), 1, "{case}");
+            assert_eq!(placed[0]["params"]["name"], "place_equity_order", "{case}");
+            assert_eq!(
+                placed[0]["params"]["arguments"]["ref_id"],
+                ref_id.to_string(),
+                "{case}"
+            );
+            assert!(matches!(err, McpError::Ambiguous(_)), "{case}: {err:?}");
+            let said = err.to_string();
+            assert!(said.contains(&ref_id.to_string()), "{case}: {said}");
+            assert!(said.contains(case), "{case}: {said}");
+        }
 
-    /// A place answered 403 is `Ambiguous`, never a rejection: a refused login
-    /// is not proof the venue took nothing.
-    #[tokio::test]
-    async fn a_place_answered_403_is_ambiguous() {
-        let server = wiremock::MockServer::start().await;
-        mount_grant(&server, "refresh-2").await;
-        mount_handshake(&server).await;
-        mount_calls(&server, wiremock::ResponseTemplate::new(403)).await;
-        let ref_id = Uuid::from_u128(0x0199_0000_7000_8000_0000_0000_0000_0008);
-        let err = session_at(&server)
-            .order(a_place(ref_id))
-            .await
-            .expect_err("the login is refused");
-        assert!(matches!(err, McpError::Ambiguous(_)), "{err:?}");
-        assert!(err.to_string().contains(&ref_id.to_string()), "{err}");
-        assert_eq!(calls_seen(&server).await.len(), 1);
-    }
-
-    /// A throttled place may or may not be held: `Ambiguous`, sent once.
-    #[tokio::test]
-    async fn a_throttled_place_is_ambiguous_and_sent_once() {
-        let server = wiremock::MockServer::start().await;
-        mount_grant(&server, "refresh-2").await;
-        mount_handshake(&server).await;
-        wiremock::Mock::given(wiremock::matchers::method("POST"))
-            .and(wiremock::matchers::path("/mcp/trading"))
-            .and(wiremock::matchers::body_partial_json(
-                json!({"method": "tools/call"}),
-            ))
-            .and(wiremock::matchers::header("mcp-session-id", "session-1"))
-            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(throttled()))
-            .mount(&server)
-            .await;
-        let err = session_at(&server)
-            .order(a_place(Uuid::nil()))
-            .await
-            .expect_err("throttled");
-        assert!(matches!(err, McpError::Ambiguous(_)), "{err:?}");
-        assert_eq!(calls_seen(&server).await.len(), 1);
-    }
-
-    /// A throttled cancel carries no `ref_id`: it is the throttle, which the
-    /// broker answers as a 5 s wait.
-    #[tokio::test]
-    async fn a_throttled_cancel_is_rate_limited_and_sent_once() {
-        let server = wiremock::MockServer::start().await;
-        mount_grant(&server, "refresh-2").await;
-        mount_handshake(&server).await;
-        mount_calls(
-            &server,
-            wiremock::ResponseTemplate::new(200).set_body_json(throttled()),
-        )
-        .await;
+        let server = answering(ResponseTemplate::new(200).set_body_json(throttled())).await;
         let err = session_at(&server)
             .order_raw(a_cancel())
             .await
             .expect_err("throttled");
+        assert_eq!(calls_seen(&server).await.len(), 1, "the cancel");
         assert!(matches!(err, McpError::RateLimited(_)), "{err:?}");
         assert!(matches!(
             err.rate_limited(),
@@ -2179,7 +2127,6 @@ pub(crate) mod tests {
                 }
             )
         ));
-        assert_eq!(calls_seen(&server).await.len(), 1);
     }
 
     /// An answer every read here decodes: no bars, no orders.
@@ -2274,47 +2221,52 @@ pub(crate) mod tests {
         assert_eq!(calls_seen(&server).await.len(), 7);
     }
 
-    /// One `RATE_LIMITED` on a market-data call holds both budgets 5 s: the
+    /// One throttle on a market-data call, a `RATE_LIMITED` frame or an HTTP 429, holds both budgets 5 s: the
     /// next read and the next write are refused unsent.
     #[tokio::test]
-    async fn a_rate_limited_frame_holds_every_call_five_seconds() {
-        let server = wiremock::MockServer::start().await;
-        mount_grant(&server, "refresh-2").await;
-        mount_handshake(&server).await;
-        mount_calls(
-            &server,
-            wiremock::ResponseTemplate::new(200).set_body_json(throttled()),
-        )
-        .await;
-        let session = session_at(&server);
-        assert!(matches!(
-            session.read(earnings()).await,
-            Err(McpError::RateLimited(_))
-        ));
-        for (err, budget) in [
+    async fn a_throttled_call_holds_every_call_five_seconds() {
+        for (case, answer) in [
             (
-                session.read(earnings()).await.expect_err("held"),
-                "rh-agentic-data",
+                "a RATE_LIMITED frame",
+                wiremock::ResponseTemplate::new(200).set_body_json(throttled()),
             ),
-            (
-                session.order_raw(a_cancel()).await.expect_err("held"),
-                "rh-agentic-account",
-            ),
+            ("an HTTP 429", wiremock::ResponseTemplate::new(429)),
         ] {
-            let McpError::Budget(held) = err else {
-                panic!("{err:?}");
-            };
-            assert_eq!(held.budget, budget);
+            let server = wiremock::MockServer::start().await;
+            mount_grant(&server, "refresh-2").await;
+            mount_handshake(&server).await;
+            mount_calls(&server, answer).await;
+            let session = session_at(&server);
+            let first = session.read(earnings()).await;
             assert!(
-                (4_000..=5_000).contains(&held.retry_after_ms()),
-                "{}",
-                held.retry_after_ms()
+                matches!(first, Err(McpError::RateLimited(_))),
+                "{case}: {first:?}"
             );
+            assert!(session.data.spend().held_until.is_some(), "{case}");
+            for (err, budget) in [
+                (
+                    session.read(earnings()).await.expect_err("held"),
+                    "rh-agentic-data",
+                ),
+                (
+                    session.order_raw(a_cancel()).await.expect_err("held"),
+                    "rh-agentic-account",
+                ),
+            ] {
+                let McpError::Budget(held) = err else {
+                    panic!("{case}: {err:?}");
+                };
+                assert_eq!(held.budget, budget, "{case}");
+                assert!(
+                    (4_000..=5_000).contains(&held.retry_after_ms()),
+                    "{case}: {}",
+                    held.retry_after_ms()
+                );
+            }
+            assert_eq!(calls_seen(&server).await.len(), 1, "{case}");
         }
-        assert_eq!(calls_seen(&server).await.len(), 1);
     }
 
-    /// An HTTP 429 is the throttle too: it holds the budgets.
     #[tokio::test]
     async fn every_scope_answers_with_its_draws() {
         let server = wiremock::MockServer::start().await;
@@ -2330,25 +2282,6 @@ pub(crate) mod tests {
             ]
         );
         assert!(all.iter().all(|s| !s.draws.is_empty()));
-    }
-
-    #[tokio::test]
-    async fn an_http_429_holds_the_budget() {
-        let server = wiremock::MockServer::start().await;
-        mount_grant(&server, "refresh-2").await;
-        mount_handshake(&server).await;
-        mount_calls(&server, wiremock::ResponseTemplate::new(429)).await;
-        let session = session_at(&server);
-        assert!(matches!(
-            session.read(earnings()).await,
-            Err(McpError::RateLimited(_))
-        ));
-        assert!(session.data.spend().held_until.is_some());
-        assert!(matches!(
-            session.read(earnings()).await,
-            Err(McpError::Budget(_))
-        ));
-        assert_eq!(calls_seen(&server).await.len(), 1);
     }
 
     /// `add_to_watchlist` of AAPL on `list-1`.
@@ -2616,6 +2549,7 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>()
         };
         let session = session_at(&server);
+        assert_eq!(session.grants_spent(), 0, "no wire call yet");
         // The caller gives up mid-grant: its future drops once the grant arrives.
         tokio::select! {
             got = session.access_token() => panic!("answered: {got:?}"),
@@ -2642,37 +2576,11 @@ pub(crate) mod tests {
         );
     }
 
-    /// A read whose re-handshake is answered 400 or 404 again is the transport
-    /// error naming the status, never a null answer.
-    #[tokio::test]
-    async fn a_repeated_400_or_404_is_transport_never_null() {
-        for status in [400, 404] {
-            let server = wiremock::MockServer::start().await;
-            mount_grant(&server, "refresh-2").await;
-            mount_handshake(&server).await;
-            mount_calls(&server, wiremock::ResponseTemplate::new(status)).await;
-            let session = session_primed(server.uri(), std::time::Duration::from_secs(5));
-            let err = session.read(earnings()).await.expect_err("no answer");
-            assert!(
-                matches!(&err, McpError::Transport(d) if d.contains(&status.to_string())),
-                "{err:?}"
-            );
-            assert_eq!(calls_seen(&server).await.len(), 2, "one re-handshake");
-            let err = session_at(&server)
-                .background(a_list_add())
-                .await
-                .expect_err("no answer");
-            assert!(
-                matches!(&err, Lane::Mcp(McpError::Transport(d)) if d.contains(&status.to_string())),
-                "{err:?}"
-            );
-        }
-    }
-
     /// A forgotten session (400 or 404) costs a cancel one re-handshake and one more send, which lands; a place and an
-    /// agent write are never posted again. None answers null.
+    /// agent write are never posted again. A read and a lane write whose re-handshake is answered 400 or 404 again are
+    /// the transport error naming the status. None answers null.
     #[tokio::test]
-    async fn a_forgotten_session_resends_a_cancel_but_never_a_place() {
+    async fn a_forgotten_session_resends_a_cancel_or_a_read_once_but_never_a_place() {
         use wiremock::matchers::{body_partial_json, method, path};
         for status in [400, 404] {
             let server = wiremock::MockServer::start().await;
@@ -2714,6 +2622,26 @@ pub(crate) mod tests {
             let err = session.agent(a_list_add()).await.expect_err("no answer");
             assert!(matches!(err, McpError::Transport(_)), "{err:?}");
             assert_eq!(calls_seen(&server).await.len(), 2, "the list write once");
+
+            let server = wiremock::MockServer::start().await;
+            mount_grant(&server, "refresh-2").await;
+            mount_handshake(&server).await;
+            mount_calls(&server, wiremock::ResponseTemplate::new(status)).await;
+            let session = session_primed(server.uri(), std::time::Duration::from_secs(5));
+            let err = session.read(earnings()).await.expect_err("no answer");
+            assert!(
+                matches!(&err, McpError::Transport(d) if d.contains(&status.to_string())),
+                "{err:?}"
+            );
+            assert_eq!(calls_seen(&server).await.len(), 2, "one re-handshake");
+            let err = session_at(&server)
+                .background(a_list_add())
+                .await
+                .expect_err("no answer");
+            assert!(
+                matches!(&err, Lane::Mcp(McpError::Transport(d)) if d.contains(&status.to_string())),
+                "{err:?}"
+            );
         }
     }
 }

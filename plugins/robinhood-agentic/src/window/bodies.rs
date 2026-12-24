@@ -344,14 +344,10 @@ mod tests {
     }
 
     #[test]
-    fn an_equity_row_is_found_by_symbol() {
+    fn an_equitys_instrument_and_ssr_rows_are_found_by_symbol() {
         let body = instruments();
         assert_eq!(instrument_row(&body, "AAPL").unwrap()["id"], AAPL_ID);
         assert_eq!(instrument_row(&body, "TSLA"), None);
-    }
-
-    #[test]
-    fn an_ssr_row_is_found_by_symbol() {
         let body = json!({"status": "SUCCESS", "data": [
             {"status": "SUCCESS", "data": {"symbol": "AAPL", "instrument_id": AAPL_ID, "ssr_code": 1, "ssr_on": true,
                 "updated_at": "2026-12-18T14:30:00Z", "code_status_valid": true}},
@@ -743,9 +739,11 @@ mod tests {
             );
         }
 
+        /// The shorting body is the one its instrument row's id names.
         #[tokio::test(start_paused = true)]
-        async fn fee_rate_is_a_loaded_equitys_borrow_fee() {
+        async fn fee_rate_is_a_loaded_equitys_borrow_fee_found_by_its_instrument_row() {
             let rig = rig().await;
+            assert!(rig.shared.equity_instrument("AAPL").is_err());
             passed_over(
                 rig.read_words(
                     DataProduct::Statistics,
@@ -756,6 +754,16 @@ mod tests {
                 .await,
             );
             equity_bodies(&rig);
+            assert_eq!(
+                rig.shared.equity_instrument("AAPL").unwrap()["list_date"],
+                "1990-01-02"
+            );
+            assert!(
+                rig.shared
+                    .equity_instrument("TSLA")
+                    .unwrap_err()
+                    .contains("not loaded in the window")
+            );
             let body = rig
                 .read_words(
                     DataProduct::Statistics,
@@ -832,23 +840,6 @@ mod tests {
                     &[("kind", "fee_rate")],
                 )
                 .await,
-            );
-        }
-
-        #[tokio::test(start_paused = true)]
-        async fn instrument_bodies_answer_a_loaded_equitys_row_alone() {
-            let rig = rig().await;
-            assert!(rig.shared.equity_instrument("AAPL").is_err());
-            equity_bodies(&rig);
-            assert_eq!(
-                rig.shared.equity_instrument("AAPL").unwrap()["list_date"],
-                "1990-01-02"
-            );
-            assert!(
-                rig.shared
-                    .equity_instrument("TSLA")
-                    .unwrap_err()
-                    .contains("not loaded in the window")
             );
         }
     }

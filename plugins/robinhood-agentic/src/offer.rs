@@ -198,9 +198,11 @@ mod tests {
         assert_eq!(offered.orders.sessions, option.orders.sessions);
     }
 
-    /// Each cell states what `READS` serve of its class: history, live, and realtime its `Now` reads.
+    /// Each cell states what `READS` serve of its class: history, live, and realtime its `Now` reads. `mcp::history`
+    /// serves an option's bars in the regular session and the 24h one (`bounds` `24_5`), never the extended, which the
+    /// tool has no word for.
     #[test]
-    fn each_cell_is_what_reads_serve() {
+    fn each_cell_is_what_reads_serve_and_an_options_adds_24h_bars_alone() {
         use std::collections::BTreeSet;
         use taji_plugin::vendor::Span;
         for class in InstrumentClass::ALL {
@@ -218,12 +220,6 @@ mod tests {
                 "{class:?}"
             );
         }
-    }
-
-    /// `mcp::history` serves an option's bars in the regular session and the 24h
-    /// one (`bounds` `24_5`), never the extended, which the tool has no word for.
-    #[test]
-    fn an_options_bars_are_offered_in_the_24h_session_and_not_the_extended() {
         let option = super::offered(InstrumentClass::Option).expect("options are offered");
         assert_eq!(option.more, ["bars session=24h"]);
     }
