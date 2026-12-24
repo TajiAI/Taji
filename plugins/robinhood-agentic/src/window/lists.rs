@@ -560,35 +560,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_made_list_is_read_back_by_its_name() {
-        let server = MockServer::start().await;
-        answer(&server, "get_watchlists", json!({"watchlists": []}), 1).await;
-        answer(
-            &server,
-            "create_watchlist",
-            json!({"operation": "created", "list": {"display_name": "Taji 2"}}),
-            1,
-        )
-        .await;
-        answer(
-            &server,
-            "get_watchlists",
-            json!({"watchlists": [{"id": "list-2", "display_name": "Taji 2", "owner_type": "custom"}]}),
-            1,
-        )
-        .await;
-        let mut lists = Lists::load(tempfile::tempdir().unwrap().path());
-
-        let made = lists
-            .write(&session(&server), &Write::Create { slot: 1 })
-            .await;
-
-        assert_eq!(made, Ok(Applied::Created("list-2".into())));
-        assert_eq!(lists.kept()[1].id.as_deref(), Some("list-2"));
-        assert!(lists.kept()[1].members.is_empty());
-    }
-
     #[tokio::test(start_paused = true)]
     async fn a_busy_lane_leaves_the_write_unapplied_without_waiting() {
         // Nothing listens: a call sent would be a transport error, not `Busy`.
@@ -617,10 +588,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ids_and_members_survive_a_restart() {
+    async fn a_made_list_is_read_back_by_its_name_and_its_id_and_members_survive_a_restart() {
         let server = MockServer::start().await;
         answer(&server, "get_watchlists", json!({"watchlists": []}), 1).await;
-        answer(&server, "create_watchlist", json!({}), 1).await;
+        answer(
+            &server,
+            "create_watchlist",
+            json!({"operation": "created", "list": {"display_name": "Taji 2"}}),
+            1,
+        )
+        .await;
         answer(
             &server,
             "get_watchlists",
@@ -633,7 +610,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = session(&server);
         let mut lists = Lists::load(dir.path());
-        lists.write(&s, &Write::Create { slot: 1 }).await.unwrap();
+        let made = lists.write(&s, &Write::Create { slot: 1 }).await;
+        assert_eq!(made, Ok(Applied::Created("list-2".into())));
+        assert_eq!(lists.kept()[1].id.as_deref(), Some("list-2"));
+        assert!(lists.kept()[1].members.is_empty());
         for w in [
             Write::Add {
                 list: "list-2".into(),

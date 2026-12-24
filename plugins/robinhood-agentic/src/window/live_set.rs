@@ -659,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    fn a_member_unserved_30s_after_its_add_is_evicted_and_cap_falls_to_the_served_count() {
+    fn a_member_unserved_30s_is_evicted_and_cap_falls_to_the_served_count_until_a_read_back() {
         let mut s = ready(3, 1);
         tick(&mut s, &[], &["a", "b", "c"], 0);
         assert_eq!(
@@ -677,6 +677,16 @@ mod tests {
             tick(&mut s, &[], &["a", "b", "c"], 40 * S).write,
             None,
             "c polls"
+        );
+
+        s.observe(&set(&["a", "b"]), None, true, 40 * S);
+        assert_eq!(s.cap(0), 2, "served alone restores nothing");
+        s.read_back(0, Some(vec![eq("a"), eq("b")]), 300 * S);
+        s.observe(&set(&["a", "b"]), None, true, 305 * S);
+        assert_eq!(s.cap(0), 3);
+        assert_eq!(
+            tick(&mut s, &[], &["a", "b", "c"], 305 * S).write,
+            add("a", &["c"])
         );
     }
 
@@ -791,23 +801,6 @@ mod tests {
     }
 
     #[test]
-    fn a_served_read_back_restores_cap() {
-        let mut s = ready(3, 1);
-        tick(&mut s, &[], &["a", "b", "c"], 0);
-        s.observe(&set(&["a", "b"]), None, true, 30 * S);
-        tick(&mut s, &[], &["a", "b", "c"], 30 * S);
-        s.observe(&set(&["a", "b"]), None, true, 40 * S);
-        assert_eq!(s.cap(0), 2, "served alone restores nothing");
-        s.read_back(0, Some(vec![eq("a"), eq("b")]), 300 * S);
-        s.observe(&set(&["a", "b"]), None, true, 305 * S);
-        assert_eq!(s.cap(0), 3);
-        assert_eq!(
-            tick(&mut s, &[], &["a", "b", "c"], 305 * S).write,
-            add("a", &["c"])
-        );
-    }
-
-    #[test]
     fn a_trades_ask_with_no_room_is_refused_and_lapsed_once() {
         let mut s = ready(1, 1);
         tick(&mut s, &["x"], &[], 0);
@@ -874,7 +867,7 @@ mod tests {
     }
 
     #[test]
-    fn a_trades_hold_unrendered_30s_is_refused_then_lapsed_and_cleared_when_room_returns() {
+    fn a_trades_hold_unrendered_30s_is_refused_and_lapsed_once_whatever_asks_until_room_returns() {
         let mut s = unrendered_y();
         let t = tick(&mut s, &["x", "y"], &[], 30 * S);
         assert_eq!(t.write, remove("a", &["y"]));
@@ -886,13 +879,22 @@ mod tests {
             (1, 0),
             "held after the lapse"
         );
+        for at in [50, 60, 70] {
+            let t = tick(&mut s, &["x", "y"], &[], at * S);
+            assert_eq!(
+                (t.write, t.lapse),
+                (None, BTreeSet::new()),
+                "asked again at {at} s"
+            );
+            assert_eq!(t.refused, BTreeMap::from([(eq("y"), Cause::Unrendered)]));
+        }
 
-        s.read_back(0, Some(vec![eq("x")]), 50 * S);
-        s.observe(&set(&["x"]), None, true, 55 * S);
-        let t = tick(&mut s, &["x"], &[], 55 * S);
+        s.read_back(0, Some(vec![eq("x")]), 80 * S);
+        s.observe(&set(&["x"]), None, true, 85 * S);
+        let t = tick(&mut s, &["x"], &[], 85 * S);
         assert!(t.refused.is_empty(), "room returned");
         assert_eq!(
-            tick(&mut s, &["x", "y"], &[], 65 * S).write,
+            tick(&mut s, &["x", "y"], &[], 95 * S).write,
             add("a", &["y"])
         );
     }
@@ -929,18 +931,6 @@ mod tests {
         assert_eq!(s.cap(0), 1);
         let t = tick(&mut s, &["x"], &[], 40 * S);
         assert_eq!(t.refused, BTreeMap::from([(eq("y"), Cause::Unrendered)]));
-    }
-
-    #[test]
-    fn a_re_ask_after_the_lapse_stays_refused_with_no_write_and_no_second_lapse() {
-        let mut s = unrendered_y();
-        tick(&mut s, &["x", "y"], &[], 30 * S);
-        tick(&mut s, &["x"], &[], 40 * S);
-        for at in [50, 60, 70] {
-            let t = tick(&mut s, &["x", "y"], &[], at * S);
-            assert_eq!((t.write, t.lapse), (None, BTreeSet::new()), "at {at} s");
-            assert_eq!(t.refused, BTreeMap::from([(eq("y"), Cause::Unrendered)]));
-        }
     }
 
     #[test]
