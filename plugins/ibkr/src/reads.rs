@@ -10,6 +10,7 @@ use taji_plugin::vendor::brokerage::BrokerageError;
 use taji_plugin::vendor::brokerage::traits::{Money, VenueClock, VenueReads, VenueRoute};
 
 use crate::Tws;
+use crate::contract::{Magnifier, multiplier_text};
 
 /// The tags [`IbkrReads::money`] reads, and `AccountType`, which the link
 /// ceremony writes as a row's `kind`.
@@ -78,8 +79,8 @@ impl VenueReads for IbkrReads {
         Box::pin(async move { Ok(Some(crate::data::routes(self.tws.as_ref()).await?)) })
     }
 
-    /// The contract details' multiplier: a future's or future option's
-    /// dollars per point.
+    /// The contract details' multiplier per 1.0 of the quoted price: a future's or
+    /// future option's dollars per point.
     fn multiplier(
         &self,
         contract: &str,
@@ -89,14 +90,7 @@ impl VenueReads for IbkrReads {
             let details =
                 crate::contract::listing(self.tws.as_ref(), &crate::contract::untyped(&contract)?)
                     .await?;
-            // A cent-quoted grain (ZC, magnifier 100) is dollars per cent / 100.
-            let magnifier = Decimal::from(details.price_magnifier.max(1));
-            Ok(details
-                .contract
-                .multiplier
-                .and_then(|m| m.to_string().parse::<Decimal>().ok())
-                .filter(|m| *m > Decimal::ZERO)
-                .map(|m| m / magnifier))
+            Ok(Magnifier::of(&details).multiplier(&multiplier_text(&details.contract)))
         })
     }
 }
