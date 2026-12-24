@@ -3676,6 +3676,10 @@ pub enum Refusal {
         "the ticket holds the user's own draft; to place an order, give its terms as draft on draft/place"
     )]
     Occupied,
+    /// An order put in the ticket by hand while it holds a draft: the wire's
+    /// 409 `draft_occupied`.
+    #[error("the ticket holds a draft; send or clear it first")]
+    Full,
     /// A shape the draft's own fields refuse: a pair past the entry, a second
     /// runner, a trailing stop on the wrong TIF.
     #[error("{0}")]
@@ -3893,6 +3897,12 @@ enum Seat {
     /// A tracked re-price ([`TradingModel::retrack`]): the shape is the
     /// draft's own and the rev is kept.
     Tracked,
+    /// An order the ticket does not hold ([`TradingModel::seat_own`]): as
+    /// `Stated`, into an empty slot alone.
+    Handed,
+    /// The draft's hand alone ([`TradingModel::own_draft`]): as `Edited`, over
+    /// it unclaimed.
+    Owned,
 }
 
 #[derive(Default)]
@@ -4868,21 +4878,26 @@ impl TradingModel {
 
     /// Seats `draft` under the seated draft's rev where it equals it in every
     /// other field (a re-seat that changed nothing), else under a new one.
-    /// [`Seat::Edited`] seats only over `draft.rev`; [`Seat::Tracked`] over it
-    /// unclaimed, keeping that rev and leaving the file at the last stated terms.
+    /// [`Seat::Edited`] seats only over `draft.rev`, [`Seat::Owned`] over it
+    /// unclaimed; [`Seat::Tracked`] too, keeping that rev and leaving the file at
+    /// the last stated terms. [`Seat::Handed`] seats over nothing.
     ///
     /// # Errors
-    /// [`Refusal::Stale`] where another seat or a place got there first, and
-    /// [`Draft::yields_to`]'s.
+    /// [`Refusal::Stale`] where another seat or a place got there first,
+    /// [`Refusal::Full`], and [`Draft::yields_to`]'s.
     fn seated(&self, mut draft: Draft, how: Seat) -> Result<Uuid, Refusal> {
         let tracked = how == Seat::Tracked;
         let rev = {
             let mut state = self.write();
-            if (tracked || how == Seat::Edited)
+            let unclaimed = matches!(how, Seat::Tracked | Seat::Owned);
+            if (unclaimed || how == Seat::Edited)
                 && state.draft.as_ref().is_none_or(|d| d.rev != draft.rev)
-                || tracked && state.placing == Some(draft.rev)
+                || unclaimed && state.placing == Some(draft.rev)
             {
                 return Err(Refusal::Stale);
+            }
+            if how == Seat::Handed && state.draft.is_some() {
+                return Err(Refusal::Full);
             }
             if let Some(seated) = &state.draft {
                 seated.yields_to(&draft.actor)?;
@@ -4931,6 +4946,39 @@ impl TradingModel {
         self.changed("draft");
         self.drop_orphaned_plans();
         Ok(rev)
+    }
+
+    /// `order`, which the ticket does not hold, seated as the user's own over an
+    /// empty slot: its terms as they stand, its spot the market's now where a
+    /// price no older than a fill's is had within [`STOP_QUOTE_WAIT`].
+    ///
+    /// # Errors
+    /// [`Refusal::Full`] and the seat's own.
+    pub async fn seat_own(&self, order: Draft) -> Result<Uuid, Refusal> {
+        let key = order.symbol.key();
+        let asked = tokio::time::timeout(STOP_QUOTE_WAIT, self.ref_price(&key, true)).await;
+        let spot = asked.ok().and_then(Result::ok).map(|(spot, _)| spot);
+        let mut draft = Draft {
+            actor: Actor::Human,
+            spot: spot.unwrap_or(order.spot),
+            ..order
+        };
+        // It rests at no price: its price is its spot.
+        if draft.legs.is_empty() && !draft.inferred.exec.priced() {
+            draft.price = draft.spot;
+        }
+        self.seat(draft, Seat::Handed)
+    }
+
+    /// The draft staged under `rev` made the user's own, its terms as they stand.
+    ///
+    /// # Errors
+    /// [`Refusal::Stale`] where the slot holds another, or a place is out on it.
+    pub fn own_draft(&self, rev: Uuid) -> Result<Uuid, Refusal> {
+        let draft = self.draft().filter(|draft| draft.rev == rev);
+        let draft = draft.ok_or(Refusal::Stale)?;
+        let actor = Actor::Human;
+        self.seated(Draft { actor, ..draft }, Seat::Owned)
     }
 
     /// Ask a contract's point value off the seat, which cannot wait for it, and
@@ -28157,27 +28205,87 @@ mod tests {
         }
     }
 
+    /// A plane that never answers.
+    struct Silent;
+
+    #[async_trait::async_trait]
+    impl crate::hub::HistoryPlane for Silent {
+        async fn fetch(
+            &self,
+            _: &taji_brokerage::Get,
+            _: &taji_brokerage::Policy,
+            _: &crate::hub::store::Paid,
+        ) -> Result<taji_brokerage::Answer, taji_brokerage::ReadError> {
+            std::future::pending().await
+        }
+    }
+
+    /// An order the ticket does not hold seats as the trader's own over nothing:
+    /// a draft staged while its price is asked for keeps the slot. Its spot is the
+    /// market's now, or its own once two seconds bring none.
+    #[tokio::test(start_paused = true)]
+    async fn an_order_seats_as_the_traders_own_over_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = crate::hub::tests::open_clock();
+        let mut model = model_at(dir.path(), Clock::Virtual(clock.clone())).await;
+        model.write().spots.clear();
+        model.quotes = Arc::new(Silent);
+        let agents = |exec| {
+            let mut order = Draft {
+                actor: Actor::Agent {
+                    session_id: "s1".into(),
+                    rationale: String::new(),
+                },
+                spot: d(20600, 2),
+                ..draft()
+            };
+            order.inferred.exec = exec;
+            order
+        };
+        let (seated, since) = tokio::join!(model.seat_own(agents(Exec::Lmt)), async {
+            model.stage(draft()).expect("staged meanwhile")
+        });
+        assert_eq!(
+            (seated, model.draft().map(|draft| draft.rev)),
+            (Err(Refusal::Full), Some(since)),
+            "a ticket filled since keeps its draft",
+        );
+        model.clear_draft(&Actor::Human).expect("cleared");
+
+        for (what, exec, marked, spot, price) in [
+            ("no price", Exec::Lmt, None, d(20600, 2), d(20500, 2)),
+            ("a limit", Exec::Lmt, Some(20700), d(20700, 2), d(20500, 2)),
+            ("a market", Exec::Mkt, Some(20800), d(20800, 2), d(20800, 2)),
+        ] {
+            if let Some(cents) = marked {
+                model.mark("AMD", d(cents, 2), clock.now());
+            }
+            let rev = model.seat_own(agents(exec)).await.expect(what);
+            let own = model.draft().expect("the draft");
+            assert_eq!(
+                (own.rev, own.actor, own.spot, own.price),
+                (rev, Actor::Human, spot, price),
+                "{what}",
+            );
+            model.clear_draft(&Actor::Human).expect("cleared");
+        }
+
+        let rev = model.stage(agents(Exec::Lmt)).expect("the agent's draft");
+        assert_eq!(model.own_draft(Uuid::nil()), Err(Refusal::Stale));
+        let placing = model.claim_draft(rev);
+        assert_eq!(
+            (model.own_draft(rev), model.draft()),
+            (Err(Refusal::Stale), placing),
+            "a draft on its way is not taken over",
+        );
+    }
+
     /// A built stop nothing streams, an exit's as well as an entry's, and a
     /// market entry's take are judged by a quote the hub is asked for, waited on
     /// for two seconds; none, a late or an old one leaves them to the venue. A
     /// staged one, which its ticket streams, asks nothing.
     #[tokio::test(start_paused = true)]
     async fn stop_through_asks_the_hub_where_nothing_streams() {
-        /// A plane that never answers.
-        struct Silent;
-
-        #[async_trait::async_trait]
-        impl crate::hub::HistoryPlane for Silent {
-            async fn fetch(
-                &self,
-                _: &taji_brokerage::Get,
-                _: &taji_brokerage::Policy,
-                _: &crate::hub::store::Paid,
-            ) -> Result<taji_brokerage::Answer, taji_brokerage::ReadError> {
-                std::future::pending().await
-            }
-        }
-
         let clock = crate::hub::tests::open_clock();
         let now = clock.now().as_second();
         // 214.00 at 214.10, dated `at` and taken now.

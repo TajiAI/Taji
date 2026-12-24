@@ -29381,17 +29381,18 @@ fn what_a_place_asks_is_its_rev_or_its_terms() {
 }
 
 /// An agent's own order, its terms on `draft/place`, is sent as they say under its `intent_id`,
-/// approved or not, whatever the ticket holds or comes to hold; the ticket is left as it stands.
+/// approved or not, on a live account too, whatever the ticket holds or comes to hold; the ticket
+/// is left as it stands.
 /// Its repeat is told of it, and other terms under its id are 422.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_order_of_its_own_terms_is_sent_as_shown_whatever_the_ticket_does() {
-    for on in [true, false] {
-        let (_dir, _model, addr, _events) = approvals_wire(on).await;
+    for (on, live) in [(true, false), (false, false), (true, true), (false, true)] {
+        let (_dir, _model, addr, _events) = approvals_wire_over(on, live).await;
         let verb = format!("/verb/trading/{ACCOUNT}/draft");
         let place = format!("{verb}/place");
         let slot = || json(&get(addr, &format!("/read/trading/{ACCOUNT}/draft")).1);
         let stage = |price: &str| {
-            let body = json!({ "symbol": "equity:RKLB", "price": price, "spot": "12.60", "side": "buy", "qty": "3" });
+            let body = json!({ "symbol": "equity:RKLB", "price": price, "spot": "12.60", "side": "buy", "qty": "3", "live": live });
             let (status, said) = post(addr, &format!("{verb}/stage"), &body.to_string());
             assert_eq!(status, 200, "{said}");
         };
@@ -29399,7 +29400,7 @@ async fn an_order_of_its_own_terms_is_sent_as_shown_whatever_the_ticket_does() {
         let id = taji_types::ids::mint("intent");
         let own = |qty: &str| {
             let terms = own_terms(json!({ "qty": qty, "rationale": "the shelf held" }));
-            json!({ "draft": terms, "intent_id": id }).to_string()
+            json!({ "draft": terms, "intent_id": id, "live": live }).to_string()
         };
         let mut before = slot();
         let (status, sent) = if on {
@@ -29425,12 +29426,12 @@ async fn an_order_of_its_own_terms_is_sent_as_shown_whatever_the_ticket_does() {
         } else {
             post_as(addr, AGENT, &place, &own("10"))
         };
-        assert_eq!(status, 202, "approvals {on}: {sent}");
+        assert_eq!(status, 202, "approvals {on}, live {live}: {sent}");
         let node = format!("trading/{ACCOUNT}/orders/{id}");
         assert_eq!(
             json(&sent),
             json!({ "node": node, "intent_id": id }),
-            "approvals {on}"
+            "approvals {on}, live {live}"
         );
         let rows = book_orders(addr, 1);
         let kind = &rows[0]["intent"]["kind"]["Order"];
@@ -29442,31 +29443,35 @@ async fn an_order_of_its_own_terms_is_sent_as_shown_whatever_the_ticket_does() {
                 &kind["entry"]
             ),
             (1, &json!(id), &json!("10"), &json!({ "Limit": "12.50" })),
-            "approvals {on}: {rows:?}"
+            "approvals {on}, live {live}: {rows:?}"
         );
         let source = &rows[0]["intent"]["source"];
         assert!(
             source["Agent"].is_string(),
-            "approvals {on}: whoever approves it, the order is the agent's: {source}"
+            "approvals {on}, live {live}: whoever approves it, the order is the agent's: {source}"
         );
-        assert_eq!(slot(), before, "approvals {on}: the ticket stands");
+        assert_eq!(
+            slot(),
+            before,
+            "approvals {on}, live {live}: the ticket stands"
+        );
 
         let respelt = own_terms(json!({ "qty": 10, "price": "12.5", "spot": "12.61" }));
-        let respelt = json!({ "draft": respelt, "intent_id": id }).to_string();
+        let respelt = json!({ "draft": respelt, "intent_id": id, "live": live }).to_string();
         for again in [own("10"), respelt] {
             let (status, said) = post_as(addr, AGENT, &place, &again);
             assert_eq!(
                 (status, &json(&said)["node"]),
                 (200, &json!(node)),
-                "approvals {on}, {again}: {said}"
+                "approvals {on}, live {live}, {again}: {said}"
             );
         }
         assert_eq!(
             refused(addr, AGENT, &place, &own("11")),
             (422, json!("intent_id_reused")),
-            "approvals {on}"
+            "approvals {on}, live {live}"
         );
-        assert_eq!(book_window(addr).len(), 1, "approvals {on}");
+        assert_eq!(book_window(addr).len(), 1, "approvals {on}, live {live}");
     }
 }
 
@@ -29754,6 +29759,17 @@ async fn a_second_sell_counts_the_first_still_working() {
     }
 }
 
+/// A clock that reads the second `now` holds.
+fn clock_of(
+    now: &Arc<std::sync::atomic::AtomicI64>,
+) -> Arc<dyn Fn() -> jiff::Timestamp + Send + Sync> {
+    let now = now.clone();
+    Arc::new(move || {
+        let now = now.load(std::sync::atomic::Ordering::SeqCst);
+        jiff::Timestamp::from_second(now).expect("an instant")
+    })
+}
+
 /// An order for regular hours that waited past their end is expired: approving it sends nothing and
 /// says why, and no notice calls it refused.
 #[tokio::test(flavor = "multi_thread")]
@@ -29762,13 +29778,7 @@ async fn an_approval_clicked_after_its_session_sends_nothing() {
     // 15:40 and 16:00 in New York.
     let (parks, close) = (1_797_453_600, 1_797_454_800);
     let now = Arc::new(AtomicI64::new(parks));
-    let clock = {
-        let now = now.clone();
-        Arc::new(move || {
-            jiff::Timestamp::from_second(now.load(Ordering::SeqCst)).expect("an instant")
-        })
-    };
-    let (_dir, model, addr, _events) = approvals_wire_at(true, clock).await;
+    let (_dir, model, addr, _events) = approvals_wire_at(true, clock_of(&now)).await;
     let id = sale_waits(addr, "10");
     assert_eq!(approval(addr, &id)["expires_at"], close);
     now.store(close, Ordering::SeqCst);
@@ -29791,8 +29801,238 @@ async fn an_approval_clicked_after_its_session_sends_nothing() {
     assert_eq!(refusals_told(&model), Vec::<Value>::new());
 }
 
+/// The order an approval holds is in one place at every moment. Edited in the ticket it is the
+/// trader's own draft there, its terms as asked at the market's price now; one still waiting ends
+/// as a no, and nothing sends or seats it again, once it has left the ticket too. A full ticket
+/// leaves it where it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_order_edited_in_the_ticket_is_in_one_place() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use taji_brokerage::EquitySession::Regular;
+    use taji_brokerage::intent::Side::{Buy, Sell};
+    // 15:40 and 16:00 in New York.
+    let (parks, close) = (1_797_453_600, 1_797_454_800);
+    let verb = format!("/verb/trading/{ACCOUNT}/draft");
+    let place = format!("{verb}/place");
+    for (became, state, ends) in [
+        ("waiting", "pending", "declined"),
+        ("declined", "declined", "declined"),
+        ("expired", "expired", "expired"),
+        ("refused", "done", "done"),
+    ] {
+        let now = Arc::new(AtomicI64::new(parks));
+        let (_dir, model, addr, _events) = approvals_wire_at(true, clock_of(&now)).await;
+        let edits = |id: &str| {
+            let (status, said) = post_as(addr, HAND, &edit(id), "");
+            let typed = super::answers::conforms;
+            typed("POST", &edit(id), "", status, "application/json", &said)
+                .unwrap_or_else(|e| panic!("{e}"));
+            (status, json(&said))
+        };
+        let by_hand = |act: &str, body: &str| post_as(addr, HAND, &format!("{verb}/{act}"), body);
+        trades_rklb(&model, Buy, 100).await;
+        let id = sale_waits(addr, "100");
+        let asked = approval(addr, &id)["body"].to_string();
+        match became {
+            "declined" => withdrawn(addr, &id),
+            "expired" => now.store(close, Ordering::SeqCst),
+            "refused" => {
+                trades_rklb(&model, Sell, 60).await;
+                let moved = refused(addr, HAND, &approve(&id), "");
+                assert_eq!(moved, (409, json!("moved")));
+            }
+            _ => {}
+        }
+        let before = approval(addr, &id);
+        assert_eq!(before["state"], state, "{before}");
+
+        assert_eq!(by_hand("stage", STAGE).0, 200);
+        let holds = model.draft();
+        let full = json!({ "error": "draft_occupied",
+            "reason": "the ticket holds a draft; send or clear it first" });
+        assert_eq!(edits(&id), (409, full), "{became}");
+        assert_eq!(
+            (approval(addr, &id), model.draft()),
+            (before, holds),
+            "{became}: a full ticket changes neither"
+        );
+        assert_eq!(by_hand("clear", "{}").0, 200);
+
+        let sent = book_window(addr).len();
+        model.mark("RKLB", Decimal::new(1270, 2), taji_types::clock::now());
+        let (status, said) = edits(&id);
+        assert_eq!((status, &said["state"]), (200, &json!(ends)), "{became}");
+        assert_eq!(approval(addr, &id), said, "{became}");
+        let seated = model.draft().expect("the order is in the ticket");
+        // An ended session is the clock's, which the ticket then says.
+        let session = (became != "expired").then_some(Regular);
+        assert_eq!(
+            (&seated.actor, seated.spot, seated.price, seated.qty),
+            (
+                &Actor::Human,
+                Decimal::new(1270, 2),
+                Decimal::new(2000, 2),
+                Decimal::new(100, 0)
+            ),
+            "{became}"
+        );
+        assert_eq!(
+            (seated.inferred.side, seated.session),
+            (Sell, session),
+            "{became}"
+        );
+        assert_eq!(
+            refused(addr, HAND, &approve(&id), ""),
+            (409, json!("state")),
+            "{became}: in the ticket, it is not approved"
+        );
+        assert_eq!(
+            refused(addr, AGENT, &place, &asked),
+            (409, json!("state")),
+            "{became}: asked again, it is told the no"
+        );
+        assert_eq!(edits(&id), (200, said), "{became}: the ticket holds it");
+        assert_eq!(model.draft().as_ref(), Some(&seated), "{became}");
+        assert_eq!(book_window(addr).len(), sent, "{became}: nothing was sent");
+
+        let (status, placed) = by_hand("place", &json!({ "rev": seated.rev }).to_string());
+        assert_eq!(status, 202, "{became}: {placed}");
+        assert_eq!(
+            refused(addr, HAND, &edit(&id), ""),
+            (409, json!("stale_draft")),
+            "{became}: sent, it is seated no more"
+        );
+        assert_eq!(model.draft(), None, "{became}");
+        assert_eq!(book_window(addr).len(), sent + 1, "{became}: sent once");
+    }
+}
+
+/// An order goes to the ticket whole or not at all: a market order's exits keep their prices and
+/// its own is the market's now, a stop entry the market is past keeps its price, one the market is
+/// past an exit of or that walks its price is refused and waits on, and an act with no
+/// order, or an order sent, has none to give.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_order_goes_to_the_ticket_whole_or_not_at_all() {
+    let (_dir, model, addr, _events) = approvals_wire(true).await;
+    let verb = format!("/verb/trading/{ACCOUNT}");
+    let parks = |over: Value| {
+        let id = taji_types::ids::mint("intent");
+        let body = json!({ "draft": own_terms(over), "intent_id": id, "held": true });
+        let parked = agent_parks(addr, &format!("{verb}/draft/place"), &body.to_string());
+        (parked, built_of(&model, body).order)
+    };
+    let edits = |id: &str| {
+        let (status, said) = post_as(addr, HAND, &edit(id), "");
+        (status, json(&said))
+    };
+    let mark = |cents| model.mark("RKLB", Decimal::new(cents, 2), taji_types::clock::now());
+    let bracket = json!({ "order_type": "market", "price": "12.60", "stop": "12.00",
+        "takes": ["13.00"], "runner": false });
+    let (id, asked) = parks(bracket);
+    mark(1190);
+    let (status, said) = edits(&id);
+    assert_eq!(
+        (status, &said["error"]),
+        (400, &json!("bad_ask")),
+        "a stop over the market: {said}"
+    );
+    assert_eq!(approval(addr, &id)["state"], "pending");
+    mark(1280);
+    assert_eq!(edits(&id).0, 200);
+    let seated = model.draft().expect("the ticket holds it");
+    let now = Decimal::new(1280, 2);
+    assert_eq!((seated.price, seated.spot), (now, now));
+    assert_eq!((seated.pairs, seated.qty), (asked.pairs, asked.qty));
+    model.clear_draft(&Actor::Human).expect("cleared");
+    mark(1260);
+
+    let (stop, _) = parks(json!({ "order_type": "stop", "price": "13.00" }));
+    mark(1320);
+    assert_eq!(edits(&stop).0, 200);
+    let seated = model.draft().expect("the ticket holds it");
+    assert_eq!(seated.price, Decimal::new(1300, 2));
+    model.clear_draft(&Actor::Human).expect("cleared");
+    mark(1260);
+
+    let chase = json!({ "every_secs": 5, "step": "0.01", "cap": "12.60" });
+    let (walks, _) = parks(json!({ "chase": chase }));
+    let why = "the order walks its price, which the ticket does not show";
+    let refusal = json!({ "error": "bad_ask", "reason": why });
+    assert_eq!(edits(&walks), (400, refusal));
+    assert_eq!(model.draft(), None);
+    let (status, sent) = post_as(addr, HAND, &approve(&walks), "");
+    assert_eq!(status, 202, "it waited on: {sent}");
+    let (status, said) = edits(&walks);
+    assert_eq!(
+        (status, &said["error"], &said["state"]),
+        (409, &json!("state"), &json!("done")),
+        "{said}"
+    );
+
+    trades_rklb(&model, taji_brokerage::intent::Side::Buy, 10).await;
+    let close = agent_parks(addr, &format!("{verb}/positions/RKLB/close"), "{}");
+    let why = format!("approval {close} holds no order for a ticket");
+    let refusal = json!({ "error": "bad_ask", "reason": why });
+    assert_eq!(edits(&close), (400, refusal));
+    assert_eq!(approval(addr, &close)["state"], "pending");
+    assert_eq!(edits("nothing").0, 404);
+}
+
+/// An approval of the draft in the ticket leaves it there and makes it the trader's own, its terms
+/// as they stand, on a live account too; once the ticket holds another, it takes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edited_approval_of_the_tickets_draft_is_the_traders() {
+    let (_dir, model, addr, _events) = approvals_wire(true).await;
+    let staged = |who: &str| {
+        let path = format!("/verb/trading/{ACCOUNT}/draft/stage");
+        refused(addr, who, &path, STAGE)
+    };
+    let id = agent_draft_parks(addr);
+    let agents = model.draft().expect("the agent's draft");
+    model.mark("RKLB", Decimal::new(1270, 2), taji_types::clock::now());
+    let (status, said) = post_as(addr, HAND, &edit(&id), "");
+    assert_eq!(
+        (status, &json(&said)["state"]),
+        (200, &json!("declined")),
+        "{said}"
+    );
+    let own = model.draft().expect("the draft stays");
+    let rev = own.rev;
+    assert_ne!(rev, agents.rev);
+    let actor = Actor::Human;
+    assert_eq!(
+        own,
+        taji_trading::Draft {
+            actor,
+            rev,
+            ..agents
+        }
+    );
+    assert_eq!(staged(AGENT), (409, json!("draft_occupied")));
+
+    model.clear_draft(&Actor::Human).expect("cleared");
+    let id = agent_draft_parks(addr);
+    assert_eq!(staged(HAND).0, 200);
+    let since = model.draft();
+    assert_eq!(
+        refused(addr, HAND, &edit(&id), ""),
+        (409, json!("stale_draft"))
+    );
+    assert_eq!(model.draft(), since);
+    assert_eq!(approval(addr, &id)["state"], "pending");
+
+    let (_dir, model, addr, _events) = approvals_wire_over(true, true).await;
+    let id = taji_types::ids::mint("intent");
+    let body = json!({ "draft": own_terms(json!({})), "intent_id": id, "live": true });
+    let place = format!("/verb/trading/{ACCOUNT}/draft/place");
+    let id = agent_parks(addr, &place, &body.to_string());
+    let (status, said) = post_as(addr, HAND, &edit(&id), "");
+    assert_eq!(status, 200, "live: {said}");
+    assert_eq!(model.draft().map(|draft| draft.live), Some(true));
+}
+
 /// An approved order is judged again as it is sent: 409 `in_flight` while a place under its id is
-/// under way, and by what `live` says and its id stands for by then, one refused as `live` leaving
+/// under way, which the ticket then takes no second of, and by what `live` says and its id stands for by then, one refused as `live` leaving
 /// no order's row.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_approved_order_is_judged_again_as_it_is_sent() {
@@ -29800,13 +30040,15 @@ async fn an_approved_order_is_judged_again_as_it_is_sent() {
     let place = format!("/verb/trading/{ACCOUNT}/draft/place");
     let id = taji_types::ids::mint("intent");
     let body = json!({ "draft": own_terms(json!({})), "intent_id": id });
-    let card = approve(&agent_parks(addr, &place, &body.to_string()));
+    let card = agent_parks(addr, &place, &body.to_string());
     let claim = (model.claim(id, &Actor::Human, None, None).await).expect("the id is free");
-    assert_eq!(
-        refused(addr, HAND, &card, ""),
-        (409, json!("in_flight")),
-        "a place under its id is under way"
-    );
+    for (path, word) in [(approve(&card), "in_flight"), (edit(&card), "state")] {
+        assert_eq!(
+            refused(addr, HAND, &path, ""),
+            (409, json!(word)),
+            "a place under its id is under way: {path}"
+        );
+    }
     drop(claim);
 
     let id = taji_types::ids::mint("intent");
@@ -30533,7 +30775,22 @@ fn counted_approvals_app(
 /// The wire over the sim book [`ACCOUNT`], its `link.accounts` row's
 /// `approvals` `on`, RKLB marked, and the change feed it frames.
 async fn approvals_wire(on: bool) -> (tempfile::TempDir, TradingModel, SocketAddr, Events) {
-    approvals_wire_at(on, Arc::new(taji_types::clock::now)).await
+    approvals_wire_over(on, false).await
+}
+
+/// [`approvals_wire`] over the sim, or over it bound as a `live` account.
+async fn approvals_wire_over(
+    on: bool,
+    live: bool,
+) -> (tempfile::TempDir, TradingModel, SocketAddr, Events) {
+    let book = match live {
+        true => {
+            let (dir, _root, model) = crate::fake::sim_root_live().await;
+            (dir, model)
+        }
+        false => sim_model().await,
+    };
+    approvals_wire_of(on, Arc::new(taji_types::clock::now), book).await
 }
 
 /// [`approvals_wire`] whose `expires_ms` checks read `clock`.
@@ -30541,7 +30798,14 @@ async fn approvals_wire_at(
     on: bool,
     clock: Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,
 ) -> (tempfile::TempDir, TradingModel, SocketAddr, Events) {
-    let (dir, model) = sim_model().await;
+    approvals_wire_of(on, clock, sim_model().await).await
+}
+
+async fn approvals_wire_of(
+    on: bool,
+    clock: Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,
+    (dir, model): (tempfile::TempDir, TradingModel),
+) -> (tempfile::TempDir, TradingModel, SocketAddr, Events) {
     model.mark("RKLB", Decimal::new(1260, 2), taji_types::clock::now());
     let changes = Stamper::booted();
     let state = std::path::PathBuf::from("/nonexistent/taji-wire-tests");
@@ -30621,6 +30885,10 @@ fn approval(addr: SocketAddr, id: &str) -> Value {
 
 fn approve(id: &str) -> String {
     format!("/verb/approvals/{id}/approve")
+}
+
+fn edit(id: &str) -> String {
+    format!("/verb/approvals/{id}/edit")
 }
 
 const RESUME_TRADING: &str = "/verb/trading/resume";
@@ -30988,16 +31256,20 @@ async fn local_trades_directly_where_approvals_are_off() {
 /// and nothing is sent until the by-hand approve, which sends it as the agent's.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_a_by_hand_token_approves() {
-    let (_dir, _model, addr, _events) = approvals_wire(true).await;
+    let (_dir, model, addr, _events) = approvals_wire(true).await;
     let id = agent_draft_parks(addr);
+    let staged = model.draft();
     for (token, refusal) in [
         (TOKEN, (403, json!("hand"))),
         ("test-page", (403, json!("hand"))),
         (AGENT, (403, json!("scope"))),
         ("test-sheet", (403, json!("scope"))),
     ] {
-        assert_eq!(refused(addr, token, &approve(&id), ""), refusal, "{token}");
+        for path in [approve(&id), edit(&id)] {
+            assert_eq!(refused(addr, token, &path, ""), refusal, "{token} {path}");
+        }
     }
+    assert_eq!(model.draft(), staged);
     assert_eq!(approval(addr, &id)["state"], "pending");
     assert!(book_window(addr).is_empty());
     let (status, sent) = post_as(addr, HAND, &approve(&id), "");
@@ -32690,7 +32962,7 @@ async fn a_stale_plan_rev_arms_nothing() {
 
 /// A target no core row and no plugin verb binds is 404 `unknown_route` on every
 /// token, the app hearing none of them: an invented verb, two verbs no plugin
-/// claims, a playbook run's own and the three asks of an order in process.
+/// claims, a playbook run's own and the four asks of an order in process.
 #[test]
 fn an_unlisted_verb_is_404_before_the_app_hears_it() {
     use taji_plugin::Scope;
@@ -32700,6 +32972,7 @@ fn an_unlisted_verb_is_404_before_the_app_hears_it() {
     let build = format!("trading/{ACCOUNT}/draft/build");
     let place_built = format!("trading/{ACCOUNT}/draft/place_built");
     let stands = format!("trading/{ACCOUNT}/draft/stands");
+    let seat_built = format!("trading/{ACCOUNT}/draft/seat_built");
     for target in [
         "nope/nope",
         "nope/held",
@@ -32708,6 +32981,7 @@ fn an_unlisted_verb_is_404_before_the_app_hears_it() {
         &build,
         &place_built,
         &stands,
+        &seat_built,
     ] {
         for scope in [Scope::Local, Scope::Agent, Scope::Page, Scope::Sheet] {
             let (status, body) = post_as(addr, tokens.of(scope), &format!("/verb/{target}"), "{}");
@@ -36363,6 +36637,7 @@ pub(crate) mod remote {
         let paired = pair(&phone, &mut SoftPasskey::new(true));
         let acts = [
             ("/verb/approvals/0/approve", ""),
+            ("/verb/approvals/0/edit", ""),
             (
                 "/verb/link/accounts/sim_paper_0000/approve",
                 r#"{"approved":true}"#,
@@ -37708,17 +37983,19 @@ fn a_pane_header_naming_no_seated_pane_is_403_scope() {
     }
 }
 
-/// A pane never approves: `approvals/<id>/approve` with the header is 403
-/// `hand` even on the by-hand page token, which without it reaches the approvals.
+/// A pane never approves, nor takes an order into the ticket: `approvals/<id>/{approve,edit}` with
+/// the header is 403 `hand` even on the by-hand page token, which without it reaches the approvals.
 #[test]
 fn a_pane_header_on_approve_is_403_hand() {
     let dir = tempfile::tempdir().unwrap();
     let addr = wire_over(Arc::new(pane_seated(dir.path(), true, Default::default())));
-    let approve = "/verb/approvals/nothing/approve";
-    let (status, said) = post_pane(addr, "test-hand", "mine", approve, "");
-    assert_eq!((status, &said["error"]), (403, &json!("hand")), "{said}");
-    let (status, said) = post_as(addr, "test-hand", approve, "");
-    assert_ne!(status, 403, "{said}");
+    for path in [approve("nothing"), edit("nothing")] {
+        let (status, said) = post_pane(addr, "test-hand", "mine", &path, "");
+        let hand = (403, &json!("hand"));
+        assert_eq!((status, &said["error"]), hand, "{path}: {said}");
+        let (status, said) = post_as(addr, "test-hand", &path, "");
+        assert_eq!(status, 404, "{path}: {said}");
+    }
 }
 
 /// Under `[ui] trades` a pane's trading verbs are the draft's four: every

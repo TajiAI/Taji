@@ -528,6 +528,7 @@ pub const CORE: &[Row] = &[
     window("link/accounts/{handle}/approvals", HUMAN),
     gated("link/account/alias", LINK, Gate::Always),
     window("approvals/{id}/approve", WINDOW),
+    window("approvals/{id}/edit", WINDOW),
     row("approvals/{id}/decline", OPEN),
     row("ui/snapshot", OPEN),
     // A page's answer to a capture: the agent's would be pixels it made up.
@@ -2497,10 +2498,10 @@ schema = { type = "object" }
     }
 
     /// The verbs that open or wipe the vault, set the data budget, set
-    /// approvals, approve what the agent asked, start the Agent panel on a
+    /// approvals, approve what the agent asked or take it into the ticket, start the Agent panel on a
     /// flow, stop its chat or take the flow back, opt a plugin in to
     /// trade live or out, and resume halted trading.
-    const HUMAN_VERBS: [&str; 15] = [
+    const HUMAN_VERBS: [&str; 16] = [
         "link/vault/mint",
         "link/vault/forget",
         "link/vault/unlock",
@@ -2511,6 +2512,7 @@ schema = { type = "object" }
         "link/data/budget",
         "link/accounts/{handle}/approvals",
         "approvals/{id}/approve",
+        "approvals/{id}/edit",
         "flow/hand",
         "flow/take",
         "agent/cancel",
@@ -2699,6 +2701,7 @@ schema = { type = "object" }
                 "plugins/budget",
                 "link/accounts/{handle}/approvals",
                 "approvals/{id}/approve",
+                "approvals/{id}/edit",
                 "remote/link"
             ]
         );

@@ -203,6 +203,7 @@ export interface paths {
     "/verb/agent/wakes/read": {};
     "/verb/approvals/{id}/approve": {};
     "/verb/approvals/{id}/decline": {};
+    "/verb/approvals/{id}/edit": {};
     "/verb/channels/link": {};
     "/verb/channels/send": {};
     "/verb/channels/unlink": {};
