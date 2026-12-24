@@ -270,7 +270,7 @@ pub struct PlanNote {
     /// plan, because that is what it is a statement about.
     pub node: String,
     pub symbol: String,
-    /// Where the note sits on the price axis, so the R-tree has a box for it.
+    /// Where the note sits on the price axis.
     pub anchor: f64,
     pub text: String,
 }

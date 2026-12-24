@@ -12,7 +12,6 @@ serde_json = { workspace = true }
 static_assertions = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true, features = ["v4", "v7", "serde"] }
-rstar = { workspace = true }
 # JsonSchema derives on the agent-facing command surface; the
 # compiled schema drives the validate-before-deserialize ingest gate.
 schemars = { workspace = true }

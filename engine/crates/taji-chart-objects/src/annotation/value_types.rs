@@ -40,7 +40,7 @@ pub type UtcSeconds = f64;
 /// fields). The `#[schemars(range(...))]` bounds + `#[schemars(description)]`
 /// text below are the model-facing contract. The `time` band and `price` band
 /// are deliberately GENEROUS finite windows: they exist to prevent an
-/// out-of-range value from overflowing `f64` chart-space / R-tree math, NOT to
+/// out-of-range value from overflowing `f64` chart-space math, NOT to
 /// reject legitimate or projected draws. The exact bounds are documented on
 /// each field; tighter / cross-axis checks (e.g. `price > 0` strictly,
 /// `TimeRange.start < end`) are Layer-B imperative validation in the

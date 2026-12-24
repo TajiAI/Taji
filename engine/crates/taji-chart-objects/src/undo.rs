@@ -200,9 +200,9 @@ impl std::fmt::Debug for UndoStack {
     }
 }
 
-// `UndoStack` follows the same engine-only-minter discipline as `ObjectId` /
-// `SpatialIndex` — `Default` is deliberately not derived. Beyond
-// the general rationale (see `id.rs`), `Default` here would silently mint a
+// `UndoStack` follows the same engine-only-minter discipline as `ObjectId` —
+// `Default` is deliberately not derived. Beyond the general rationale (see
+// `id.rs`), `Default` here would silently mint a
 // fresh `HlcClock` that doesn't coordinate with the engine's primary clock,
 // breaking the global HLC ordering invariant the moment a parent struct
 // `#[derive(Default)]`s.

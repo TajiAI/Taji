@@ -77,8 +77,7 @@ fn mk_rectangle() -> Annotation {
 }
 
 /// Minimal `ChartObject` whose AABB is ANCHOR-DERIVED so a `translate`
-/// provably shifts the spatial-index footprint (point AABB = the single
-/// anchor).
+/// provably shifts it (point AABB = the single anchor).
 #[derive(Debug)]
 struct AnchorObj {
     id: ObjectId,
@@ -304,10 +303,6 @@ fn apply_clone_inserts_second_object_at_anchor_plus_offset() {
         (clone.price_min - 49.0).abs() < f64::EPSILON,
         "clone price = 50-1"
     );
-    assert_eq!(
-        state.spatial_index.objects_near([130.0, 49.0], 0.1),
-        vec![new_id]
-    );
 }
 
 /// The names appear in dump replay payloads.
@@ -405,12 +400,6 @@ fn an_annotation_is_added_once_deleted_locked_or_not_and_added_again() {
         let cmd = ChartCommand::AddAnnotation { annotation: ann };
         cmd.apply(&mut state, None).expect("first add succeeds");
         assert!(state.objects.contains_key(&id), "annotation in objects map");
-        // A horizontal's aabb is infinite in time at price 50.
-        assert_eq!(
-            state.spatial_index.objects_near([0.0, 50.0], 0.1),
-            vec![id],
-            "annotation in spatial index"
-        );
 
         let result = cmd.apply(&mut state, None);
         assert!(
@@ -422,23 +411,12 @@ fn an_annotation_is_added_once_deleted_locked_or_not_and_added_again() {
             .mutate(id, |o| o.set_locked(locked))
             .expect("lock the object");
         assert!(state.objects.contains_key(&id));
-        assert_eq!(
-            state.spatial_index.objects_near([100.0, 50.0], 0.1),
-            vec![id]
-        );
         ChartCommand::Delete { id }
             .apply(&mut state, None)
             .expect("delete frees the id");
         assert!(
             !state.objects.contains_key(&id),
             "locked {locked}: removed from objects"
-        );
-        assert!(
-            state
-                .spatial_index
-                .objects_near([100.0, 50.0], 0.1)
-                .is_empty(),
-            "locked {locked}: removed from spatial index"
         );
 
         cmd.apply(&mut state, None)

@@ -810,14 +810,8 @@ impl ChartEngine {
     // ── end event-scoped apply API ─────────────────────
 
     /// Borrow the chart-objects state — the heterogeneous trait-object map +
-    /// spatial index + undo stack that
-    /// [`ChartCommand`][taji_chart_objects::ChartCommand] mutations target.
-    ///
-    /// Read-only access for hit-test callers (`spatial_index.objects_near`
-    /// for cursor-radius queries that future annotation primitives consume).
-    /// Mutations route through `ChartCommand::apply` against the engine's
-    /// private `&mut` borrow (not exposed yet — mutation API ships alongside
-    /// the picker dispatch path).
+    /// undo stack that [`ChartCommand`][taji_chart_objects::ChartCommand]
+    /// mutations target, through [`chart_objects_mut`](Self::chart_objects_mut).
     #[must_use]
     pub fn chart_objects(&self) -> &ChartObjectState {
         &self.chart_objects

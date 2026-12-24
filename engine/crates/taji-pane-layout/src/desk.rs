@@ -134,7 +134,7 @@ pub struct Desk {
 
     /// Per-(desk, item) annotation storage; each
     /// [`taji_chart_objects::AnnotationSet`] owns its own `ChartObjectState`
-    /// (objects + spatial index + undo log). Empty by default; populated as the
+    /// (objects + undo log). Empty by default; populated as the
     /// user/agent draws annotations on an item's charts. The
     /// `taji-pane-layout → taji-chart-objects` edge (acyclic; the substrate is
     /// a leaf) exists to name `AnnotationSet` here.

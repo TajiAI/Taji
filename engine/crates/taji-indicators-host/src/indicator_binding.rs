@@ -62,8 +62,7 @@ impl ChartObject for IndicatorBinding {
         &self.source
     }
 
-    /// Indicators span the whole chart: the AABB is infinite so the R-tree
-    /// always returns them and culling is the visibility toggle's.
+    /// Indicators span the whole chart: the AABB is infinite.
     fn aabb(&self) -> ChartAabb {
         ChartAabb {
             time_min: f64::NEG_INFINITY,

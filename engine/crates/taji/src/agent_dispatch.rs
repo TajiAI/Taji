@@ -1580,9 +1580,9 @@ fn apply_error_rejection(kind: &str, err: &ChartCommandError) -> IngestRejection
         // An indicator command dispatched without a registry — this engine
         // path cannot apply it (the App always supplies one in production).
         ChartCommandError::RegistryRequired => (ViolationCode::UnsupportedCommand, ""),
-        // DuplicateObject / Locked / SpatialIndexInvariantViolation:
-        // structurally valid commands the engine could not apply to the
-        // current state. `#[non_exhaustive]` requires the wildcard regardless.
+        // DuplicateObject / Locked: structurally valid commands the engine
+        // could not apply to the current state. `#[non_exhaustive]` requires
+        // the wildcard regardless.
         _ => (ViolationCode::CrossFieldInvariant, ""),
     };
     IngestRejection::single(kind, SchemaViolation::new(code, pointer, err.to_string()))

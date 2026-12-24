@@ -753,10 +753,6 @@ criteria = "safe-to-deploy"
 version = "0.4.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.hash32]]
-version = "0.3.1"
-criteria = "safe-to-deploy"
-
 [[exemptions.hashbrown]]
 version = "0.14.5"
 criteria = "safe-to-deploy"
@@ -771,10 +767,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.hashlink]]
 version = "0.12.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.heapless]]
-version = "0.9.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.hermit-abi]]
@@ -1253,10 +1245,6 @@ criteria = "safe-to-deploy"
 version = "0.9.119"
 criteria = "safe-to-deploy"
 
-[[exemptions.ordered-float]]
-version = "5.5.1"
-criteria = "safe-to-deploy"
-
 [[exemptions.outref]]
 version = "0.5.2"
 criteria = "safe-to-deploy"
@@ -1635,10 +1623,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.rsqlite-vfs]]
 version = "0.2.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.rstar]]
-version = "0.14.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.rusqlite]]

@@ -80,11 +80,7 @@ pub enum ChartCommand {
     },
 
     /// Remove an indicator binding. Inverse synthesis restores it from the
-    /// captured pre-state snapshot — symmetric with
-    /// `Delete`, but `RemoveIndicator` exists as a separate variant so the
-    /// apply path can short-circuit on intent (indicator-aware deletes don't
-    /// have to grow the spatial-index walk that future annotation deletes
-    /// will need).
+    /// captured pre-state snapshot — symmetric with `Delete`.
     RemoveIndicator {
         id: ObjectId,
     },
@@ -142,9 +138,6 @@ impl ChartCommand {
     ///   with `registry: None`.
     /// - [`ChartCommandError::Registry`] — registry returned an error
     ///   (`HandleMissing` / `TypeMismatch` / `InvalidParams`).
-    /// - [`ChartCommandError::SpatialIndexInvariantViolation`] — bubbled
-    ///   from `ChartObjectState::add` / `remove` when the structural
-    ///   invariant is broken.
     /// - [`ChartCommandError::AnchorShapeMismatch`] — `SetAnchors` whose
     ///   anchors shape does not match the target annotation's primitive.
     pub fn apply(
@@ -158,11 +151,6 @@ impl ChartCommand {
                 Ok(())
             }
 
-            // SetLocked / SetZOrder are non-geometric — they don't move the
-            // object, so `mutate`'s post-write `spatial_index.update` is a
-            // no-op-cost identical-box reinsert. These are gesture-frequency
-            // (toolbar click), not frame-frequency, so the redundant reinsert
-            // is acceptable; do NOT add a separate non-spatial mutate path.
             ChartCommand::SetLocked { id, locked } => {
                 state.mutate(*id, |o| o.set_locked(*locked))?;
                 Ok(())

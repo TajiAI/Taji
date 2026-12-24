@@ -91,8 +91,6 @@ futures-util = "0.3"
 async-trait = "0.1"
 rand = "0.10"
 polars = { version = "0.55", features = ["parquet", "lazy", "dtype-datetime", "timezones", "dtype-decimal", "dtype-struct"], default-features = false }
-# R*-tree index for chart-object hit-testing (`taji-chart-objects`).
-rstar = "0.14"
 # JSON Schema of the agent-facing chart-mutation commands, checked before
 # deserializing (`taji-chart-objects`) and served per order class (`taji`).
 schemars = "1.2.1"

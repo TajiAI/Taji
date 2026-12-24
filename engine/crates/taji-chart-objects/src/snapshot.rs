@@ -42,9 +42,7 @@ pub struct ChartObjectSnapshot {
     pub visible: bool,
     /// Pre-mutation lock bit (locked objects reject manipulation commands).
     pub locked: bool,
-    /// Pre-mutation axis-aligned bounding box in chart space. Sufficient for
-    /// the R-tree to re-insert a restored object without re-deriving from
-    /// anchors.
+    /// Pre-mutation axis-aligned bounding box in chart space.
     pub aabb: ChartAabb,
     /// Variant-specific payload — indicator-binding or annotation state.
     pub kind_payload: ChartObjectSnapshotPayload,
