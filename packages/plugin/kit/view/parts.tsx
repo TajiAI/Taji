@@ -25,7 +25,7 @@ export type Source = { product: string; words?: Record<string, string> };
 export type Binding = { product?: string; words?: Record<string, string>; row?: Row; column: string };
 
 /** The view's own words: a caption, a read under way, an empty answer. */
-const NOTE: CSSProperties = { margin: 0, fontSize: "var(--fs-dense)", lineHeight: "var(--lh-dense)", color: "var(--ink-2)" };
+export const NOTE: CSSProperties = { margin: 0, fontSize: "var(--fs-dense)", lineHeight: "var(--lh-dense)", color: "var(--ink-2)" };
 
 type Read<T> = { data: T | undefined; error: Error | null; pending: boolean };
 
@@ -505,7 +505,7 @@ export function Each({ of, children }: { of: Source; children: (row: Row) => Rea
 const SERIES = [0x6494f2ff, 0xd667a3ff, 0xb48cffff, 0xaa9200ff, 0xc27ad8ff];
 
 /** `[lo, hi]` over `values`, `room` of itself wider at each end, opened where they are all one. */
-function spanOf(values: number[], room = 0): [number, number] {
+export function spanOf(values: number[], room = 0): [number, number] {
   const [lo, hi] = values.reduce(([lo, hi], v) => [Math.min(lo, v), Math.max(hi, v)], [Infinity, -Infinity]);
   const pad = lo === hi ? Math.abs(lo) * 0.05 || 1 : (hi - lo) * room;
   return [lo - pad, hi + pad];
@@ -610,8 +610,8 @@ function Curves({ label, curves, xText, yText, acrossText = xText, upText = yTex
 
 export type Column = { column: string; label?: string; format?: Format };
 
-/** How a chart of `rows`, in the order served, words when each is from: `over` its caption's first to last, `xText` a row's own and
- *  `acrossText` the axis's, at the rows `across`. */
+/** How a chart of `rows`, in the order served, words when each is from, its `times`: `over` its caption's first to last, `xText` a row's
+ *  own and `acrossText` the axis's, at the rows `across`. */
 export function timesOf(rows: Row[], zone: string) {
   const times = rows.map((row) => decimalNumber(row.ts_utc) ?? decimalNumber(row.start_dt));
   const known = times.filter((at) => at !== null);
@@ -626,6 +626,7 @@ export function timesOf(rows: Row[], zone: string) {
   };
   const end = rows.length - 1;
   return {
+    times,
     over: first === undefined || last === undefined ? null : first === last ? word(first) : `${word(first)} to ${word(last)}`,
     xText: at(word),
     // The dates in full are the caption's: a plot three abreast has room for two short ones.
