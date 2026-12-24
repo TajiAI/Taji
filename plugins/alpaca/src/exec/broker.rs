@@ -1864,7 +1864,7 @@ mod tests {
                         Reply::Drop => drop(stream),
                         Reply::Hang => {
                             tokio::spawn(async move {
-                                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                                std::future::pending::<()>().await;
                                 drop(stream);
                             });
                         }
@@ -3805,23 +3805,47 @@ mod tests {
     /// lookup nor the one resend confirms it, it is `AckedUnconfirmed`.
     #[tokio::test]
     async fn a_place_the_venue_never_answers_is_looked_up_by_its_coid() {
-        for (case, intent, replies) in [
+        // Held, so a write's bound runs out only once the venue has its request.
+        tokio::time::pause();
+        let (_hold, held) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || held.recv_timeout(std::time::Duration::from_secs(60)));
+        for (case, intent, unanswered, replies) in [
             (
                 "nothing is ever answered",
                 human_intent(taji_plugin::ids::mint("intent")),
+                2,
                 vec![Reply::Hang],
             ),
             (
                 "the lookup finds none and the resend is refused",
                 equity_intent("2026-06-30T01:02:24Z"),
+                1,
                 vec![Reply::Hang, json(404, "order not found")],
             ),
         ] {
             eprintln!("case: {case}");
             let server = MockServer::start(replies).await;
             let mut broker = server.broker();
-            broker.http.write_timeout = std::time::Duration::from_millis(100);
-            let err = broker.place_order("tok", &intent).await.unwrap_err();
+            let bound = CALL_BUDGET / 4;
+            broker.http.write_timeout = bound;
+            let began = tokio::time::Instant::now();
+            let stuck = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let run_out = async {
+                for asked in 1..=unanswered {
+                    while server.request_lines().len() < asked {
+                        assert!(std::time::Instant::now() < stuck, "{case}: call {asked}");
+                        tokio::task::yield_now().await;
+                    }
+                    tokio::time::advance(bound + std::time::Duration::from_millis(1)).await;
+                }
+                std::future::pending().await
+            };
+            let placed = tokio::select! {
+                never = run_out => never,
+                placed = broker.place_order("tok", &intent) => placed,
+            };
+            assert!(began.elapsed() < CALL_BUDGET, "{case}: not its write bound");
+            let err = placed.unwrap_err();
             assert!(
                 matches!(err, BrokerageError::AckedUnconfirmed(_)),
                 "{case}: {err:?}"

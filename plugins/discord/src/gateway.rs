@@ -397,6 +397,48 @@ mod tests {
     /// Longer than any test runs, so the client never beats on its own and a late ack cannot zombie it.
     const QUIET: u64 = 60_000;
 
+    /// A wait ends on an event; this only ends a hang.
+    const HANG: Duration = Duration::from_secs(60);
+
+    /// Holds tokio's clock still but for `advance`, so no timer races a socket's I/O: a running blocking task keeps a
+    /// paused clock from jumping to the next timer. It runs until the sender drops, [`HANG`] at most.
+    fn hold_clock() -> std::sync::mpsc::Sender<()> {
+        let (holding, held) = std::sync::mpsc::channel();
+        tokio::time::pause();
+        tokio::task::spawn_blocking(move || held.recv_timeout(HANG));
+        holding
+    }
+
+    /// `rerun` asks `api` nothing until `wait` is out on the held clock: of what it hears a millisecond before, the
+    /// test's own two GETs, one after the other, are the last.
+    async fn waits_out(
+        wait: Duration,
+        rerun: &mut (impl Future<Output = Failed> + Unpin),
+        api: &MockServer,
+        case: &str,
+    ) {
+        const MS: Duration = Duration::from_millis(1);
+        let before = api.received_requests().await.unwrap().len();
+        let marked = async {
+            tokio::time::advance(wait - MS).await;
+            for _ in 0..2 {
+                reqwest::get(format!("{}/marker", api.uri())).await.unwrap();
+            }
+        };
+        tokio::select! {
+            failed = rerun => panic!("{case}: did not wait: {failed:?}"),
+            () = marked => {}
+        }
+        let heard = api.received_requests().await.unwrap();
+        assert_eq!(
+            heard.len(),
+            before + 2,
+            "{case}: asked before {wait:?} were out"
+        );
+        // A timer lands on the millisecond after its deadline.
+        tokio::time::advance(2 * MS).await;
+    }
+
     async fn hello(ws: &mut Server, interval: u64) {
         say(
             ws,
@@ -523,23 +565,26 @@ mod tests {
         let api = MockServer::start().await;
         gateway_bot(&api, &gateway, 1000).await;
 
+        let _still = hold_clock();
         let server = tokio::spawn(async move {
             let (tcp, _) = listener.accept().await.unwrap();
             let mut ws = accept_async(tcp).await.unwrap();
-            // Long enough that READY is read before the second beat, however loaded the host.
-            hello(&mut ws, 250).await;
+            hello(&mut ws, QUIET).await;
             assert_eq!(hear(&mut ws).await["op"], 2);
             say(
                 &mut ws,
                 json!({ "op": 0, "s": 1, "t": "READY", "d": { "session_id": "sess", "resume_gateway_url": gateway } }),
             )
             .await;
-            // No op 11: the client drops the socket without a close frame.
-            let mut beats = 0;
-            while let Some(frame) = try_hear(&mut ws).await {
-                beats += u32::from(frame["op"] == 1);
-            }
-            assert_eq!(beats, 1);
+            // A requested heartbeat, sent only once READY before it is read.
+            say(&mut ws, json!({ "op": 1 })).await;
+            assert_eq!(hear(&mut ws).await, json!({ "op": 1, "d": 1 }));
+            // No op 11: at its next beat the client drops the socket without a close frame.
+            let period = Duration::from_millis(QUIET);
+            tokio::time::advance(period).await;
+            assert_eq!(hear(&mut ws).await["op"], 1);
+            tokio::time::advance(period).await;
+            assert_eq!(try_hear(&mut ws).await, None);
 
             let (tcp, _) = listener.accept().await.unwrap();
             let mut ws = accept_async(tcp).await.unwrap();
@@ -652,7 +697,7 @@ mod tests {
                 ),
             )
             .await;
-            tokio::time::timeout(Duration::from_secs(60), acked.notified())
+            tokio::time::timeout(HANG, acked.notified())
                 .await
                 .expect("callback POST was not sent");
             ws.close(Some(CloseFrame {
@@ -723,20 +768,24 @@ mod tests {
             }
         });
 
+        let _still = hold_clock();
         let discord = Discord::at(&api.uri());
         let inbox = Inbox::new(|_| {});
         let failed = discord.listen("t0k", &inbox).await;
         assert!(matches!(failed, Failed::Unreached(_)), "{failed:?}");
         // The kernel reruns `run` at once here, as it would after its own wait.
-        let rerun =
-            tokio::time::timeout(Duration::from_secs(1), discord.listen("t0k", &inbox)).await;
-        assert!(rerun.is_err(), "identified again at once: {rerun:?}");
+        let mut rerun = std::pin::pin!(discord.listen("t0k", &inbox));
+        waits_out(IDENTIFY_BACKOFF, &mut rerun, &api, "a failed identify").await;
         assert_eq!(*identifies.lock().unwrap(), 1);
+        let failed = rerun.await;
+        assert!(matches!(failed, Failed::Unreached(_)), "{failed:?}");
+        assert_eq!(*identifies.lock().unwrap(), 2, "once its wait was out");
     }
 
     /// A reset Discord names is waited out by the kernel's rerun.
     #[tokio::test]
     async fn no_session_starts_left_says_when_it_connects_again_without_identifying() {
+        let _still = hold_clock();
         for (case, limit, says, waits) in [
             (
                 "a reset in a minute",
@@ -758,21 +807,20 @@ mod tests {
 
             let discord = Discord::at(&api.uri());
             let inbox = Inbox::new(|_| {});
-            let first =
-                tokio::time::timeout(Duration::from_secs(60), discord.listen("t0k", &inbox)).await;
-            match first.expect(case) {
+            match discord.listen("t0k", &inbox).await {
                 Failed::Unreached(why) => assert!(why.contains(says), "{case}: {why}"),
                 other => panic!("{case}: {other:?}"),
             }
-            if waits {
-                let rerun =
-                    tokio::time::timeout(Duration::from_millis(500), discord.listen("t0k", &inbox))
-                        .await;
-                assert!(rerun.is_err(), "{case}: did not wait: {rerun:?}");
-            }
             assert_eq!(api.received_requests().await.unwrap().len(), 1, "{case}");
-            let accepted = tokio::time::timeout(Duration::from_millis(50), listener.accept()).await;
-            assert!(accepted.is_err(), "{case}: connected to the gateway");
+            let mut rerun = std::pin::pin!(discord.listen("t0k", &inbox));
+            if waits {
+                waits_out(Duration::from_secs(60), &mut rerun, &api, case).await;
+            }
+            // The gateway's first connection is the test's own.
+            let marker = TcpStream::connect(listener.local_addr().unwrap());
+            let marker = marker.await.unwrap().local_addr().unwrap();
+            let (_, first) = listener.accept().await.unwrap();
+            assert_eq!(first, marker, "{case}: connected to the gateway");
         }
     }
 

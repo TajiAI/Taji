@@ -597,7 +597,7 @@ mod tests {
             .await;
         let session = crate::mcp::session::tests::session_primed(
             server.uri(),
-            std::time::Duration::from_secs(5),
+            crate::mcp::session::tests::HANG,
         );
         (server, session)
     }

@@ -726,7 +726,7 @@ mod tests {
         for code in [2104, 1100, 1100, 1102, 1100, 1101] {
             fake.push_notice(code);
         }
-        let within = std::time::Duration::from_secs(5);
+        let within = std::time::Duration::from_secs(60);
         let mut seen = Vec::new();
         for _ in 0..3 {
             let next = tokio::time::timeout(within, status.recv());

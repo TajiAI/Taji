@@ -63,7 +63,7 @@ pub(crate) const HANDSHAKE: Duration = Duration::from_secs(10);
 /// `AM` must land first or the fold of seconds is what closes. The vendor
 /// sends `AM` just after the minute; 5 s bounds the stall of the forming view
 /// when it never comes (how late it runs is the walk's to measure).
-const AM_GRACE: Duration = Duration::from_secs(5);
+pub(crate) const AM_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Cluster {
@@ -281,6 +281,8 @@ struct Inner {
     deadline: Duration,
     /// [`HANDSHAKE`], but in tests.
     handshake: Duration,
+    /// [`AM_GRACE`], but in tests.
+    grace: Duration,
 }
 
 impl Inner {
@@ -309,7 +311,7 @@ impl MassiveStream {
     /// it. Nothing connects until the first subscription or probe.
     #[must_use]
     pub fn new(login: Login, hosts: (String, String)) -> Self {
-        Self::with_waits(login, hosts, READ_DEADLINE, HANDSHAKE)
+        Self::with_waits(login, hosts, READ_DEADLINE, HANDSHAKE, AM_GRACE)
     }
 
     pub(crate) fn with_waits(
@@ -317,6 +319,7 @@ impl MassiveStream {
         hosts: (String, String),
         deadline: Duration,
         handshake: Duration,
+        grace: Duration,
     ) -> Self {
         let status = Cluster::ALL
             .into_iter()
@@ -329,6 +332,7 @@ impl MassiveStream {
             status,
             deadline,
             handshake,
+            grace,
         }))
     }
 
@@ -840,7 +844,7 @@ async fn run(
     // Dropped with the connection: a fold missing seconds is not the minute.
     let mut forming: HashMap<String, Forming> = HashMap::new();
     let mut sweep = tokio::time::interval(PRUNE);
-    let mut release = tokio::time::interval(AM_GRACE / 10);
+    let mut release = tokio::time::interval(inner.grace / 10);
     let deadline = inner.deadline;
     let beat = deadline / 3;
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + beat, beat);
@@ -909,16 +913,19 @@ struct Forming {
     closed: i64,
     /// The minute whose `AM` the fold waits for, and since when.
     awaiting: Option<(i64, Instant)>,
+    /// [`Inner::grace`].
+    grace: Duration,
 }
 
 impl Forming {
-    fn new(tx: &broadcast::Sender<BarEvent>, symbol: String, fold: OHLCV) -> Self {
+    fn new(tx: &broadcast::Sender<BarEvent>, symbol: String, fold: OHLCV, grace: Duration) -> Self {
         Self {
             tx: tx.downgrade(),
             symbol,
             fold,
             closed: i64::MIN,
             awaiting: None,
+            grace,
         }
     }
 
@@ -926,7 +933,7 @@ impl Forming {
     /// or the grace ends.
     fn release(&mut self, force: bool) {
         match self.awaiting {
-            Some((_, since)) if !force && since.elapsed() < AM_GRACE => {}
+            Some((_, since)) if !force && since.elapsed() < self.grace => {}
             Some(_) => {
                 self.awaiting = None;
                 self.send(self.fold, false);
@@ -1074,7 +1081,7 @@ fn route(
                     };
                     forming
                         .entry(ticker.to_string())
-                        .or_insert(Forming::new(&tx, symbol, fold))
+                        .or_insert(Forming::new(&tx, symbol, fold, inner.grace))
                         .release(true);
                 }
             }

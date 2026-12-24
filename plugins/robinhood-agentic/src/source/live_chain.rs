@@ -373,7 +373,7 @@ mod tests {
         let rh = RobinhoodAgentic {
             held: Some(Arc::new(session_primed(
                 server.uri(),
-                Duration::from_secs(5),
+                crate::mcp::session::tests::HANG,
             ))),
             polled: Some(poll),
             ..RobinhoodAgentic::default()
@@ -386,7 +386,7 @@ mod tests {
         );
         let (tx, mut rx) = tick_channel(64);
         let _held = rh.open_ticks(&cx, &chain_ask(expiry), tx).expect("opened");
-        let frame = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        let frame = tokio::time::timeout(crate::mcp::session::tests::HANG, rx.recv())
             .await
             .expect("a row within a pass")
             .expect("open");
@@ -404,15 +404,15 @@ mod tests {
         let asked: Vec<String> = option_quote_calls(&fake).concat();
         assert!(asked.contains(&"call-10".to_string()) && asked.contains(&"call-12".to_string()));
         assert!(!asked.iter().any(|id| id == "call-15" || id == "put-10"));
-        assert!(rx.try_recv().is_err(), "the put is not relayed");
 
         regular.store(false, std::sync::atomic::Ordering::Relaxed);
         let shut = "robinhood-agentic: option quotes publish 09:30 to 16:15 ET on trading days";
-        let edge = tokio::time::timeout(Duration::from_secs(10), async {
+        let edge = tokio::time::timeout(crate::mcp::session::tests::HANG, async {
             loop {
                 match rx.recv().await.expect("open") {
                     TickEvent::Shut(why) if why == shut => return,
-                    _ => {}
+                    TickEvent::Shut(row) if row.starts_with(&occ) => {}
+                    other => panic!("the put is not relayed: {other:?}"),
                 }
             }
         })
@@ -597,7 +597,7 @@ mod tests {
         let rh = RobinhoodAgentic {
             held: Some(Arc::new(session_primed(
                 server.uri(),
-                Duration::from_secs(5),
+                crate::mcp::session::tests::HANG,
             ))),
             polled: Some(poll),
             window: Some(shared),
@@ -620,7 +620,7 @@ mod tests {
         .unwrap();
         let spelled =
             crate::window::stream::spell(&format!("option:{occ}").parse().unwrap()).unwrap();
-        let frame = tokio::time::timeout(Duration::from_secs(10), async {
+        let frame = tokio::time::timeout(crate::mcp::session::tests::HANG, async {
             loop {
                 window.deliver_ticks(vec![json!({"eventType": "Quote", "eventSymbol": &spelled,
                     "bidPrice": 1.25, "askPrice": 1.35, "bidTime": 1_800_000_000_000_i64})]);

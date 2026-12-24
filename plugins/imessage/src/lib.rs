@@ -810,12 +810,12 @@ mod tests {
         assert!(mark > stranger, "a dropped row still moves the watermark");
     }
 
-    /// Until `holds`, for at most 10 s: a run opens the database off its task
+    /// Until `holds`, a hang past 60 s: a run opens the database off its task
     /// and polls on a 1 s tick, which the tests' paused clock runs at once.
     async fn until(what: &str, holds: impl Fn() -> bool) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
         while !holds() {
-            assert!(std::time::Instant::now() < deadline, "{what} within 10 s");
+            assert!(std::time::Instant::now() < deadline, "never: {what}");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }

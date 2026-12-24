@@ -454,7 +454,7 @@ mod tests {
             )
             .await
             .expect("write the response headers");
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            std::future::pending::<()>().await;
         });
 
         let client = reqwest::Client::new();
@@ -476,14 +476,14 @@ mod tests {
         let calls = Arc::new(AtomicU64::new(0));
         let calls_in_closure = calls.clone();
         let result = tokio::time::timeout(
-            Duration::from_secs(5),
+            crate::HANG,
             next_batch_with_gate_refresh(&mut session, Duration::from_millis(20), move || {
                 calls_in_closure.fetch_add(1, Ordering::Relaxed) >= 3
             }),
         )
         .await
         .expect(
-            "the gate must re-arm and the read deadline must fire well within 5s; a \
+            "the gate must re-arm and the read deadline must fire; a \
              bar-driven-only refresh would hang here FOREVER with zero bar traffic",
         );
 

@@ -2121,7 +2121,7 @@ mod tests {
 
         drop(client);
 
-        let ended = tokio::time::timeout(Duration::from_secs(1), session).await;
+        let ended = tokio::time::timeout(Duration::from_secs(60), session).await;
         assert!(
             ended.is_ok_and(|joined| joined.is_err_and(|e| e.is_cancelled())),
             "the client's drop ends its session"

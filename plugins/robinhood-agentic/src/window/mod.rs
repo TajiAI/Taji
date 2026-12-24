@@ -6127,7 +6127,10 @@ pub(crate) mod tests {
             ))
             .mount(&server)
             .await;
-        let s = crate::mcp::session::tests::session_primed(server.uri(), Duration::from_secs(5));
+        let s = crate::mcp::session::tests::session_primed(
+            server.uri(),
+            crate::mcp::session::tests::HANG,
+        );
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("lists"), "list-1\nlist-9\n").unwrap();
         let mut rows = Rows::drawing(dir.path(), 2);
@@ -6186,7 +6189,10 @@ pub(crate) mod tests {
     async fn a_missed_re_pick_waits_a_minute_and_a_shown_or_unmade_list_is_never_re_picked() {
         use wiremock::MockServer;
         let server = MockServer::start().await;
-        let s = crate::mcp::session::tests::session_primed(server.uri(), Duration::from_secs(5));
+        let s = crate::mcp::session::tests::session_primed(
+            server.uri(),
+            crate::mcp::session::tests::HANG,
+        );
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("lists"), "list-1\nlist-9\n").unwrap();
         let mut rows = Rows::drawing(dir.path(), 2);
@@ -6305,7 +6311,10 @@ pub(crate) mod tests {
                 .mount(&server)
                 .await;
         }
-        let s = crate::mcp::session::tests::session_primed(server.uri(), Duration::from_secs(5));
+        let s = crate::mcp::session::tests::session_primed(
+            server.uri(),
+            crate::mcp::session::tests::HANG,
+        );
         assert_eq!(
             listed_intervals(&s, LAYOUT_ID, 3).await,
             [Some(Interval::Hour), None, None]
@@ -6650,7 +6659,7 @@ pub(crate) mod tests {
         let (shared, dir) = window(&Arc::default());
         let s = Arc::new(crate::mcp::session::tests::session_primed(
             server.uri(),
-            Duration::from_secs(5),
+            crate::mcp::session::tests::HANG,
         ));
         shared.mcp(&s);
         let id = |class, symbol: &'static str| {
@@ -7246,7 +7255,10 @@ pub(crate) mod tests {
                 .mount(&server)
                 .await;
         }
-        let s = crate::mcp::session::tests::session_primed(server.uri(), Duration::from_secs(5));
+        let s = crate::mcp::session::tests::session_primed(
+            server.uri(),
+            crate::mcp::session::tests::HANG,
+        );
         let dir = tempfile::tempdir().unwrap();
         let mut rows = Rows::drawing(dir.path(), 2);
         let other = Write::Add {

@@ -4073,8 +4073,8 @@ mod tests {
 
     /// IB's pacing and the message budget are a rate limit with their wait,
     /// which the wire answers 429, not the vendor's 502.
-    #[test]
-    fn pacing_and_the_budget_are_rate_limited() {
+    #[tokio::test(start_paused = true)]
+    async fn pacing_and_the_budget_are_rate_limited() {
         let paced = refusal(IbkrError::RateLimited {
             message: "Max rate of messages per second has been exceeded".into(),
             retry_after_ms: 1000,
@@ -4095,7 +4095,12 @@ mod tests {
             },
         ));
         assert!(
-            matches!(held, VendorError::RateLimited { retry_after_ms } if retry_after_ms > 4000),
+            matches!(
+                held,
+                VendorError::RateLimited {
+                    retry_after_ms: 5000
+                }
+            ),
             "{held:?}"
         );
     }

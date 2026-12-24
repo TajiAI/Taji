@@ -2887,6 +2887,13 @@ mod tests {
         mount_open_orders(&server, serde_json::json!([])).await;
         mount_historical_orders(&server, serde_json::json!([])).await;
         let epoch = jiff::Timestamp::from_second(0).unwrap();
+        let floor = || {
+            taji_plugin::clock::now()
+                .saturating_sub(jiff::SignedDuration::from_hours(729 * 24))
+                .unwrap()
+                .as_second()
+        };
+        let before = floor();
         broker_at(&server)
             .orders_since("t", ACCOUNT, epoch)
             .await
@@ -2906,14 +2913,11 @@ mod tests {
             "{sent} must be inside the vendor's measured {VENDOR_MAX_LOOKBACK_DAYS}-day cap \
              ({vendor_edge})"
         );
-        // And clamped to ~729 days, not to something arbitrarily recent that
+        // And clamped to 729 days, not to something arbitrarily recent that
         // would narrow the reconcile window further than the vendor forces.
-        let floor = taji_plugin::clock::now()
-            .saturating_sub(jiff::SignedDuration::from_hours(729 * 24))
-            .unwrap();
         assert!(
-            sent.duration_since(floor).abs() < jiff::SignedDuration::from_secs(60),
-            "expected ~729 days back, got {sent} against {floor}"
+            (before..=floor()).contains(&sent.as_second()),
+            "expected 729 days back, got {sent} against {before}"
         );
     }
 
@@ -3053,19 +3057,14 @@ mod tests {
             ),
         ] {
             let server = MockServer::start().await;
-            answered_late(Duration::from_millis(400))
-                .mount(&server)
-                .await;
+            answered_late(crate::HANG).mount(&server).await;
             mount_open_orders(&server, open).await;
             mount_historical_orders(&server, serde_json::json!([])).await;
 
-            let placed = broker_at(&server)
-                .place_order_with_budgets(
-                    &condor(NetPrice::Credit(Decimal::ONE)),
-                    Duration::from_millis(50),
-                    Duration::from_secs(10),
-                )
-                .await;
+            let broker = broker_at(&server);
+            let intent = condor(NetPrice::Credit(Decimal::ONE));
+            let place = broker.place_order_with_budgets(&intent, PLACE_PHASE_BUDGET, crate::HANG);
+            let placed = crate::budgets_out(&server, &[("POST", PLACE_PHASE_BUDGET)], place).await;
             assert_eq!(
                 post_count(&server).await,
                 1,
@@ -3089,23 +3088,21 @@ mod tests {
         }
 
         let server = MockServer::start().await;
-        answered_late(Duration::from_secs(2)).mount(&server).await;
+        answered_late(crate::HANG).mount(&server).await;
         Mock::given(method("GET"))
             .respond_with(
                 ResponseTemplate::new(200)
-                    .set_delay(Duration::from_secs(2))
+                    .set_delay(crate::HANG)
                     .set_body_json(serde_json::json!({"Errors": [], "Orders": []})),
             )
             .mount(&server)
             .await;
-        let err = broker_at(&server)
-            .place_order_with_budgets(
-                &condor(NetPrice::Credit(Decimal::ONE)),
-                Duration::from_millis(100),
-                Duration::from_millis(200),
-            )
-            .await
-            .unwrap_err();
+        let broker = broker_at(&server);
+        let intent = condor(NetPrice::Credit(Decimal::ONE));
+        let place =
+            broker.place_order_with_budgets(&intent, PLACE_PHASE_BUDGET, PLACE_PHASE_BUDGET);
+        let budgets = ["POST", "GET"].map(|asked| (asked, PLACE_PHASE_BUDGET));
+        let err = (crate::budgets_out(&server, &budgets, place).await).unwrap_err();
         assert!(
             matches!(err, BrokerageError::AckedUnconfirmed(_)),
             "the read-back outlives its budget: {err:?}"

@@ -850,7 +850,7 @@ mod tests {
             .subscribe_bars(&it("equity:BBB"), Timeframe::OneMinute, None)
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(crate::HANG, async {
             while a.recv().await.unwrap() != StreamStatus::Reconnecting {}
         })
         .await
