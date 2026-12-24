@@ -175,7 +175,9 @@ The kernel answers `200 {"channel":"imessage"}`, a `ChannelLinked` with no `pair
 | `message` row | `service` | `is_from_me` | handle | chat (style) | Heard |
 |---|---|---|---|---|---|
 | "a stranger's DM" | iMessage | 0 | stranger | DM (45) | no: not an own address |
+| "the owner's text to a stranger" | iMessage | 1 | stranger | DM (45) | no: `is_from_me` |
 | "a stranger in the self-chat" | iMessage | 0 | stranger | self (45) | no |
+| "a group member" | iMessage | 0 | stranger | group (43) | no: style 43 |
 | "the owner in a group" | iMessage | 0 | `p1` | group (43) | no: style 43 |
 | "an SMS" | SMS | 0 | `p1` | self (45) | no: SMS |
 | "a sent receipt" | iMessage | 1 | `p1` | self (45) | no: `is_from_me` |

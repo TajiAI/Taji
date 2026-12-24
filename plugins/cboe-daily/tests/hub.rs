@@ -440,7 +440,8 @@ fn cboe(from: i64, now: i64) -> Unit {
 
 /// A span asked to now is held to the newest released day, so one GET a
 /// released day answers it: none again that day, over a weekend, or before
-/// Monday's row is released, then one from the overlap day.
+/// Monday's row is released, then one from the overlap day. An ask from past
+/// that day holds no row any vendor may answer yet: none, and nothing asked.
 #[test]
 fn a_lagged_range_asked_to_now_costs_one_fetch_a_released_day() {
     let (_tmp, store) = a_store();
@@ -456,6 +457,17 @@ fn a_lagged_range_asked_to_now_costs_one_fetch_a_released_day() {
         )
         .expect("served")
     };
+    let body = serve_range(
+        &cboe(RELEASED, SATURDAY),
+        cboe_daily::provider(),
+        &store,
+        SATURDAY,
+        &daily_rows(&log),
+    )
+    .expect("served");
+    assert_eq!(stamps(&body), Vec::<i64>::new(), "{body}");
+    assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+
     let body = read(SATURDAY);
     assert_eq!(*log.borrow(), [(from, RELEASED)], "the first read");
     assert_eq!(stamps(&body).last(), Some(&(RELEASED - DAY)), "{body}");
@@ -487,24 +499,6 @@ fn a_lagged_range_asked_to_now_costs_one_fetch_a_released_day() {
     );
     assert_eq!(log.borrow().len(), 2);
     assert_eq!(stamps(&body).last(), Some(&(next - DAY)), "{body}");
-}
-
-/// An ask from past the newest released day holds no row any vendor may
-/// answer yet: none, and nothing asked.
-#[test]
-fn a_lagged_ask_wholly_past_the_release_is_no_rows_and_no_fetch() {
-    let (_tmp, store) = a_store();
-    let log = std::cell::RefCell::new(Vec::new());
-    let body = serve_range(
-        &cboe(RELEASED, SATURDAY),
-        cboe_daily::provider(),
-        &store,
-        SATURDAY,
-        &daily_rows(&log),
-    )
-    .expect("served");
-    assert_eq!(stamps(&body), Vec::<i64>::new(), "{body}");
-    assert!(log.borrow().is_empty(), "{:?}", log.borrow());
 }
 
 /// A pull read on Tuesday evening, its session closed but its row not yet

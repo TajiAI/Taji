@@ -1513,16 +1513,17 @@ mod tests {
     /// [`SampledTape`]'s provider, its facts admitted.
     fn sampled_tape() -> ProviderId {
         let made: taji_plugin::vendor::Make = Arc::new(|| Arc::new(SampledTape));
-        // A second test's add of the same facts is refused: they are held already.
-        let _ = taji_trading::hub::Vendors::default().add(vec![made], Vec::new(), Vec::new());
+        taji_trading::hub::Vendors::default()
+            .add(vec![made], Vec::new(), Vec::new())
+            .unwrap();
         ProviderId::register(SAMPLED_TAPE.id).expect("an id")
     }
 
-    /// A trades frame names its prints' provider, `sampled` where that
-    /// provider samples the item's tape, and a new frame starts where the
-    /// provider changes.
+    /// A provider that samples an item's tape is stated `sampled` wherever a plugin reads
+    /// it. A trades frame names its prints' provider, and a new one starts where the
+    /// provider changes; a process's `get` of a whole tape is untouched.
     #[tokio::test]
-    async fn a_trades_frame_names_its_provider_and_whether_it_is_sampled() {
+    async fn a_sampled_tape_is_stated_in_a_trades_frame_and_in_a_get() {
         let sampled = sampled_tape();
         let symbol = "equity:SPY".parse().unwrap();
         let (tx, feed) = Feed::fed(DataProduct::Trades, &symbol, EquitySession::H24, sampled);
@@ -1556,13 +1557,7 @@ mod tests {
         let whole = (Some("alpaca".to_string()), None);
         let sample = (Some(SAMPLED_TAPE.id.to_string()), Some("true".to_string()));
         assert_eq!(told, [whole.clone(), whole, sample]);
-    }
 
-    /// A process's `get` of trades states `sampled` where its one item's
-    /// provider samples that item's tape, and is untouched where it does not.
-    #[test]
-    fn a_trades_get_off_a_sampled_provider_states_it() {
-        let sampled = sampled_tape();
         let answer = |provider: &str| {
             let rows = taji_brokerage::read::trades_batch(&[print(1)]);
             let mut metadata = std::collections::HashMap::new();
@@ -1603,7 +1598,7 @@ mod tests {
     /// A trades stream sends every print the hub gave, sided, as `trades_batch`
     /// rows. The hub holds 128 ticks a reader: the prints a longer burst
     /// overwrites reach the feed as `Lost(n)` before the rows after them, whose
-    /// tape starts anew.
+    /// tape starts anew. Dropping the stream drops its hub subscription.
     #[tokio::test]
     async fn a_trades_stream_sends_every_print_and_a_hub_lag_as_lost_before_the_next_rows() {
         for (sent, lost) in [(3, 0), (130, 2)] {
@@ -1624,6 +1619,7 @@ mod tests {
                 false,
             )
             .unwrap();
+            assert_eq!(tx.receiver_count(), 1, "{sent} prints");
             let ticks: Vec<_> = (1..=sent).map(print).collect();
             for tick in &ticks {
                 tx.send(TickEvent::Trade(tick.clone())).unwrap();
@@ -1641,100 +1637,73 @@ mod tests {
                 taji_brokerage::read::trades_batch(&sided),
                 "{sent} prints"
             );
-        }
-    }
 
-    /// Dropping the receiver drops the hub subscription.
-    #[tokio::test]
-    async fn dropping_the_receiver_drops_the_hub_subscription() {
-        let symbol = "equity:SPY".parse().unwrap();
-        let (tx, feed) = Feed::fed(
-            DataProduct::Trades,
-            &symbol,
-            EquitySession::H24,
-            taji_alpaca::provider(),
-        );
-        let stream = answered(Fed1(Mutex::new(None), Mutex::new(Some(feed))));
-        let every = Duration::from_secs(60);
-        let fed = stream(
-            "trades".into(),
-            "symbols=equity:SPY&session=24h".into(),
-            Some(every),
-            false,
-        )
-        .unwrap();
-        assert_eq!(tx.receiver_count(), 1);
-        drop(fed);
-        for _ in 0..100 {
-            if tx.receiver_count() == 0 {
-                break;
+            drop(fed);
+            for _ in 0..100 {
+                if tx.receiver_count() == 0 {
+                    break;
+                }
+                tokio::task::yield_now().await;
             }
-            tokio::task::yield_now().await;
+            assert_eq!(tx.receiver_count(), 0, "{sent} prints, the stream dropped");
         }
-        assert_eq!(tx.receiver_count(), 0);
     }
 
-    /// Two books in one slice send one frame.
+    /// What no source streams and no poll can stand in for is refused. In the hub's
+    /// words: a tape, and a `by_order` book, for a polled read cannot carry the word.
+    /// In the poll's: a depth `every` under a second, for a venue is not polled four
+    /// times a second, and `extended`, for a poll keeps no levels between books.
     #[tokio::test(start_paused = true)]
-    async fn two_snapshot_updates_in_one_cell_send_one_frame() {
-        let symbol = "equity:SPY".parse().unwrap();
-        let (tx, feed) = Feed::fed(
-            DataProduct::Depth,
-            &symbol,
-            EquitySession::H24,
-            taji_alpaca::provider(),
-        );
-        let stream = answered(Fed1(Mutex::new(None), Mutex::new(Some(feed))));
-        let every = Duration::from_secs(60);
-        let mut fed = stream(
-            "depth".into(),
-            "symbols=equity:SPY&session=24h".into(),
-            Some(every),
-            false,
-        )
-        .unwrap();
-        tx.send(book("SPY", 1)).unwrap();
-        tx.send(book("SPY", 2)).unwrap();
-        tx.send(TickEvent::Refused {
-            status: 400,
-            why: "narrow it".into(),
-        })
-        .unwrap();
-        assert!(matches!(fed.recv().await, Some(Fed::Arrow { .. })));
-        assert!(matches!(fed.recv().await, Some(Fed::End(_))), "one frame");
-    }
-
-    /// A stream no source serves is refused in the hub's words: a tape, and a
-    /// `by_order` book, not polled, for a polled read cannot carry the word.
-    #[tokio::test]
-    async fn a_not_served_tape_or_by_order_book_is_refused_in_the_hubs_words_not_polled() {
-        for (name, product, query, every) in [
-            (
-                "trades",
-                DataProduct::Trades,
-                "symbols=equity:SPY&session=24h",
-                Duration::from_secs(60),
-            ),
-            (
-                "depth",
-                DataProduct::Depth,
-                "symbols=future:ESZ26&by_order=1",
-                Duration::from_secs(1),
-            ),
-        ] {
-            let refusal =
-                answered(NoChains)(name.into(), query.into(), Some(every), false).expect_err(name);
-            let said = refused(&read_refusal(ReadError::NotServed {
+    async fn a_not_served_stream_no_poll_can_stand_in_for_is_refused() {
+        let hubs = |product| {
+            refused(&read_refusal(ReadError::NotServed {
                 tried: Vec::new(),
                 product,
                 class: None,
                 skipped: Vec::new(),
                 reason: "no live chain source".into(),
-            }));
+            }))
+        };
+        for (name, query, every, said) in [
+            (
+                "trades",
+                "symbols=equity:SPY&session=24h",
+                Duration::from_secs(60),
+                hubs(DataProduct::Trades),
+            ),
+            (
+                "depth",
+                "symbols=future:ESZ26&by_order=1",
+                Duration::from_secs(1),
+                hubs(DataProduct::Depth),
+            ),
+            (
+                "depth",
+                "symbols=equity:SPY&session=24h",
+                QUARTER,
+                Refusal::new(
+                    400,
+                    "bad_ask",
+                    "every under 1 s needs a streamed depth source; this one is polled",
+                ),
+            ),
+            (
+                "depth",
+                "symbols=equity:SPY&session=24h&ticks=1&extended=1",
+                Duration::from_secs(1),
+                Refusal::new(
+                    400,
+                    "bad_ask",
+                    "extended needs a streamed depth source; this one is polled",
+                ),
+            ),
+        ] {
+            let refusal =
+                answered(NoChains)(name.into(), query.into(), Some(every), false).expect_err(query);
             assert_eq!(
                 (refusal.status, refusal.error, refusal.reason),
                 (said.status, said.error, said.reason),
-                "{name}"
+                "{name}?{query}"
             );
         }
     }
@@ -1814,36 +1783,6 @@ mod tests {
             matches!(fed.recv().await, Some(Fed::End(_))),
             "QQQ unchanged, then the third 429"
         );
-    }
-
-    /// A polled depth refuses `every` under a second, for a venue is not polled
-    /// four times a second, and `extended`, for a poll keeps no levels between
-    /// books.
-    #[tokio::test(start_paused = true)]
-    async fn a_polled_depth_refuses_every_under_a_second_and_extended() {
-        for (query, every, reason) in [
-            (
-                "symbols=equity:SPY&session=24h",
-                QUARTER,
-                "every under 1 s needs a streamed depth source; this one is polled",
-            ),
-            (
-                "symbols=equity:SPY&session=24h&ticks=1&extended=1",
-                Duration::from_secs(1),
-                "extended needs a streamed depth source; this one is polled",
-            ),
-        ] {
-            let refusal = polled_depth(query, Vec::new(), every).unwrap_err();
-            assert_eq!(
-                (
-                    refusal.status,
-                    refusal.error.as_str(),
-                    refusal.reason.as_str()
-                ),
-                (400, "bad_ask", reason),
-                "{query}"
-            );
-        }
     }
 
     /// A chain stream folds its frames by contract into one snapshot with
@@ -2004,36 +1943,6 @@ mod tests {
         rows.schema().metadata().get(read_meta::SPOT).cloned()
     }
 
-    /// On a cold open the chain beats the quote: the cell's one frame waits
-    /// for the spot that arrives within it.
-    #[tokio::test(start_paused = true)]
-    async fn a_chain_cell_waits_for_a_spot_arriving_within_it() {
-        let (tx, quoted, mut fed) = spx_chain(from(1_700_000_000_000_000_000));
-        tx.send(frame("SPXW C1", 1)).unwrap();
-        tokio::time::advance(Duration::from_secs(5)).await;
-        quoted.send(quote(6012, 6014)).unwrap();
-        let Some(Fed::Arrow {
-            knowable_utc,
-            arrow,
-            ..
-        }) = fed.recv().await
-        else {
-            panic!("the chain with its spot");
-        };
-        assert_eq!(spot_of(&arrow).as_deref(), Some(r#"{"index:$SPX":"6013"}"#));
-        assert_eq!(knowable_utc, 1_700_000_005, "when the spot came");
-        tx.send(frame("SPXW C1", 2)).unwrap();
-        tx.send(TickEvent::Refused {
-            status: 400,
-            why: "narrow it".into(),
-        })
-        .unwrap();
-        assert!(
-            matches!(fed.recv().await, Some(Fed::End(_))),
-            "one frame a cell"
-        );
-    }
-
     /// A quote's mid never replaces a taken last, as in `latest_spot`.
     #[test]
     fn a_quote_after_a_trade_leaves_the_spot_at_the_trade() {
@@ -2054,10 +1963,11 @@ mod tests {
         assert_eq!(spot.at, Some(6010.into()));
     }
 
-    /// A chain whose underlying's quote hold gives no price (an index
-    /// off-hours: `Shut` alone) is framed at its cell's close, stating none.
+    /// A chain's cell frames once, when its underlying's quote hold gives a price. One it
+    /// gives none in (an index off-hours: `Shut` alone) frames at its close, stating none;
+    /// a chain that beats its quote waits for the spot that arrives within its cell.
     #[tokio::test(start_paused = true)]
-    async fn a_chain_without_a_spot_is_framed_at_its_cells_close() {
+    async fn a_chain_cell_waits_for_its_spot_until_its_close() {
         let base = 1_700_000_000_000_000_000;
         let (tx, quoted, mut fed) = spx_chain(from(base));
         let start = tokio::time::Instant::now();
@@ -2078,6 +1988,32 @@ mod tests {
         );
         assert_eq!(knowable_utc, 1_700_000_000, "when the chain came");
         assert_eq!(spot_of(&arrow).as_deref(), Some(r#"{"index:$SPX":null}"#));
+
+        // The next cell opens 40 s on.
+        tx.send(frame("SPXW C1", 1)).unwrap();
+        tokio::time::advance(Duration::from_secs(5)).await;
+        quoted.send(quote(6012, 6014)).unwrap();
+        let Some(Fed::Arrow {
+            knowable_utc,
+            arrow,
+            ..
+        }) = fed.recv().await
+        else {
+            panic!("the chain with its spot");
+        };
+        assert_eq!(spot_of(&arrow).as_deref(), Some(r#"{"index:$SPX":"6013"}"#));
+        assert_eq!(knowable_utc, 1_700_000_045, "when the spot came");
+
+        tx.send(frame("SPXW C1", 2)).unwrap();
+        tx.send(TickEvent::Refused {
+            status: 400,
+            why: "narrow it".into(),
+        })
+        .unwrap();
+        assert!(
+            matches!(fed.recv().await, Some(Fed::End(_))),
+            "one frame a cell"
+        );
     }
 
     /// A transient refusal skips its cell, the next cell's answer going out,
@@ -2283,35 +2219,16 @@ mod tests {
         assert!(tape.next(0).is_none());
     }
 
-    /// The wall clock jumping while no tokio time passes (the machine slept)
-    /// moves the stamps and the cells with it.
+    /// A chain frame and a trades frame state the wall clock's millisecond they were held
+    /// at, not the whole second before it. That clock jumping while no tokio time passes
+    /// (the machine slept) moves the stamps and the cells with it.
     #[tokio::test(start_paused = true)]
-    async fn stamps_and_cells_follow_a_wall_clock_that_jumps() {
-        let slept = Arc::new(AtomicUsize::new(0));
-        let base = 1_700_000_000_000_000_000u128;
-        let wall = slept.clone();
-        let now: Now = Arc::new(move || base + wall.load(Ordering::SeqCst) as u128 * 1_000_000_000);
-        let (tx, quoted, mut fed) = spx_chain(now);
-        quoted.send(quote(6012, 6014)).unwrap();
-        tx.send(frame("SPXW C1", 1)).unwrap();
-        let Some(Fed::Arrow { knowable_utc, .. }) = fed.recv().await else {
-            panic!("the first chain");
-        };
-        assert_eq!(knowable_utc, 1_700_000_000);
-        slept.store(8 * 3600, Ordering::SeqCst);
-        tx.send(frame("SPXW C1", 2)).unwrap();
-        let Some(Fed::Arrow { knowable_utc, .. }) = fed.recv().await else {
-            panic!("the chain after the sleep, in a later cell");
-        };
-        assert_eq!(knowable_utc, 1_700_028_800);
-    }
-
-    /// A trades frame and a chain frame state the millisecond they were held,
-    /// not the whole second before it.
-    #[tokio::test(start_paused = true)]
-    async fn trades_and_chain_frames_are_knowable_at_the_millisecond() {
+    async fn frames_are_knowable_at_the_wall_clocks_millisecond_though_it_jumps() {
         let at = BASE + 250_000_000;
-        let (tx, quoted, mut fed) = spx_chain(from(at));
+        let slept = Arc::new(AtomicUsize::new(0));
+        let wall = slept.clone();
+        let now: Now = Arc::new(move || at + wall.load(Ordering::SeqCst) as u128 * 1_000_000_000);
+        let (tx, quoted, mut fed) = spx_chain(now);
         quoted.send(quote(6012, 6014)).unwrap();
         tx.send(frame("SPXW C1", 1)).unwrap();
         let Some(Fed::Arrow {
@@ -2320,12 +2237,27 @@ mod tests {
             ..
         }) = fed.recv().await
         else {
-            panic!("the chain");
+            panic!("the first chain");
         };
         assert_eq!(
             (knowable_utc, knowable_ms),
             (BASE_MS / 1000, BASE_MS + 250),
             "chain"
+        );
+        slept.store(8 * 3600, Ordering::SeqCst);
+        tx.send(frame("SPXW C1", 2)).unwrap();
+        let Some(Fed::Arrow {
+            knowable_utc,
+            knowable_ms,
+            ..
+        }) = fed.recv().await
+        else {
+            panic!("the chain after the sleep, in a later cell");
+        };
+        assert_eq!(
+            (knowable_utc, knowable_ms),
+            (1_700_028_800, 1_700_028_800_250),
+            "the chain after the sleep"
         );
 
         let symbol = "equity:SPY".parse().unwrap();
@@ -2525,8 +2457,9 @@ mod tests {
         }
     }
 
-    /// `every=0.25` frames each known book at every close, an unchanged one
-    /// included, its rows stamped at the close; with no `every`, a frame a book.
+    /// `every=0.25` frames each known book once at every close, an unchanged one
+    /// included, its rows stamped at the close, and one that moved twice once; with no
+    /// `every`, a frame a book.
     #[tokio::test(start_paused = true)]
     async fn slices_frame_every_known_book_at_each_close_and_no_every_frames_each_book() {
         let plane = Arc::new(Feeds::default());
@@ -2557,6 +2490,19 @@ mod tests {
             );
             tx[0].send(levels("SPY", &[("bid", "100", "2")])).unwrap();
         }
+        // SPY's second book of the open slice, which the refusal frames.
+        tx[0].send(levels("SPY", &[("bid", "100", "3")])).unwrap();
+        tx[0]
+            .send(TickEvent::Refused {
+                status: 400,
+                why: "narrow it".into(),
+            })
+            .unwrap();
+        for symbol in ["equity:QQQ", "equity:SPY"] {
+            assert_eq!(depth_frame(&mut fed).await.0, symbol, "the open slice");
+        }
+        assert!(matches!(fed.recv().await, Some(Fed::End(_))), "one frame");
+
         let (tx, feed) = holds(&["equity:SPY"], taji_alpaca::provider());
         plane.feeds.lock().unwrap().push_back(feed);
         let query = "symbols=equity:SPY&session=24h&ticks=1";
@@ -2894,9 +2840,11 @@ mod tests {
 
     /// The level a full capped side's move pushed past its window frames on
     /// after the live rows, with the instant of the book that stated it: at its
-    /// last size with `extended=1`, as pulled, size 0, without.
+    /// last size with `extended=1`, as pulled, size 0, without. A `shut` drops the
+    /// slice: the next book frames no level the old one kept.
     #[tokio::test(start_paused = true)]
-    async fn a_level_that_left_a_capped_window_is_kept_extended_and_pulled_by_default() {
+    async fn a_level_that_left_a_capped_window_is_kept_extended_until_a_shut_and_pulled_by_default()
+    {
         let capped = capped_at_ten();
         for (query, size) in [
             (
@@ -2906,29 +2854,26 @@ mod tests {
             ("symbols=equity:SPY&session=24h&ticks=1", Decimal::ZERO),
         ] {
             eprintln!("case: {query}");
-            let (bids, _fed, _tx) = moved_up(capped, query).await;
+            let (bids, mut fed, tx) = moved_up(capped, query).await;
             let mut want = stated(10_001, base_plus(260));
             want.push((Decimal::new(9_991, 2), size, Some(base_plus(10))));
             assert_eq!(bids, want, "{query}");
-        }
-    }
 
-    /// A `shut` drops the slice: the next book frames no level the old one kept.
-    #[tokio::test(start_paused = true)]
-    async fn a_shut_clears_the_kept_levels() {
-        let query = "symbols=equity:SPY&session=24h&ticks=1&extended=1";
-        let (bids, mut fed, tx) = moved_up(capped_at_ten(), query).await;
-        assert_eq!(bids[10].1, Decimal::ONE, "99.91 kept");
-        tx.send(TickEvent::Shut("the session ended".into()))
-            .unwrap();
-        tx.send(ten_bids(10_001, base_plus(270))).unwrap();
-        let rows = loop {
-            match fed.recv().await {
-                Some(Fed::Shut { .. }) => break depth_frame(&mut fed).await.2,
-                Some(Fed::Arrow { .. }) => {}
-                _ => panic!("a shut"),
-            }
-        };
-        assert_eq!(bids_confirmed(&rows), stated(10_001, base_plus(270)));
+            tx.send(TickEvent::Shut("the session ended".into()))
+                .unwrap();
+            tx.send(ten_bids(10_001, base_plus(270))).unwrap();
+            let rows = loop {
+                match fed.recv().await {
+                    Some(Fed::Shut { .. }) => break depth_frame(&mut fed).await.2,
+                    Some(Fed::Arrow { .. }) => {}
+                    _ => panic!("a shut"),
+                }
+            };
+            assert_eq!(
+                bids_confirmed(&rows),
+                stated(10_001, base_plus(270)),
+                "{query}, after the shut"
+            );
+        }
     }
 }

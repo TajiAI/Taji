@@ -2480,31 +2480,25 @@ mod tests {
         }
     }
 
+    /// Dropping a bind's tells keeps every other bind's and the unbound ones, in order. None
+    /// of them comes out while a turn runs, a Tell is unbegun or a reconnect is under way.
     #[test]
-    fn nothing_comes_out_while_a_turn_runs_a_tell_is_unbegun_or_a_reconnect_is_under_way() {
+    fn a_kept_tell_waits_out_a_turn_an_unbegun_tell_and_a_reconnect_and_a_dropped_binds_is_gone() {
         let (mut outbox, now) = (Outbox::default(), Instant::now());
-        outbox.push(line("one"), None);
-        outbox.push(line("two"), None);
-        assert!(outbox.next(true).is_none());
-        assert!(matches!(outbox.next(false), Some(Next::Tell(told)) if told.tell == "one"));
-        assert!(outbox.next(false).is_none(), "one is unbegun");
-        assert_eq!(outbox.began().as_deref(), Some("one"));
-        outbox.reconnecting(now, Vec::new());
-        assert!(outbox.next(false).is_none(), "a reconnect is under way");
-        outbox.reconnected(now);
-        assert_eq!(told_next(&mut outbox).as_deref(), Some("two"));
-    }
-
-    #[test]
-    fn dropping_a_binds_tells_keeps_every_other_binds_and_the_unbound_ones() {
-        let mut outbox = Outbox::default();
         outbox.push(line("a1"), Some(1));
         outbox.push(line("b"), Some(2));
         outbox.push(line("failed"), None);
         outbox.push(line("a2"), Some(1));
         outbox.drop_bind(1);
-        let told: Vec<_> = std::iter::from_fn(|| told_next(&mut outbox)).collect();
-        assert_eq!(told, ["b", "failed"]);
+        assert!(outbox.next(true).is_none(), "a turn runs");
+        assert!(matches!(outbox.next(false), Some(Next::Tell(told)) if told.tell == "b"));
+        assert!(outbox.next(false).is_none(), "b is unbegun");
+        assert_eq!(outbox.began().as_deref(), Some("b"));
+        outbox.reconnecting(now, Vec::new());
+        assert!(outbox.next(false).is_none(), "a reconnect is under way");
+        outbox.reconnected(now);
+        assert_eq!(told_next(&mut outbox).as_deref(), Some("failed"));
+        assert_eq!(told_next(&mut outbox), None, "bind 1's are dropped");
     }
 
     /// An arm that replays a fixed script and records every [`Input`]: each
@@ -3972,9 +3966,12 @@ mod tests {
         only(&mut socket, &rig.voices, &arm, 3);
     }
 
+    /// An interruption frames `cut` and drops what the cut turn still says; the page's
+    /// `played` of the utterance it cut passes once. A turn begun before the cut one's
+    /// `Done` is framed and runs its calls.
     #[cfg(unix)]
     #[test]
-    fn an_interruption_frames_cut_drops_what_the_cut_turn_still_says_and_passes_its_played_once() {
+    fn an_interruption_frames_cut_and_drops_the_cut_turn_alone_and_passes_its_played_once() {
         let (agent, sessions) = chatting(&["d1"]);
         let arm = played(
             "alpha",
@@ -3996,6 +3993,18 @@ mod tests {
                 (
                     "audio",
                     vec![began(true), Output::Audio(b"next".to_vec()), Output::Done],
+                ),
+                ("audio", vec![began(true)]),
+                (
+                    "audio",
+                    vec![
+                        Output::Interrupted,
+                        began(true),
+                        Output::Audio(b"x".to_vec()),
+                        call("c1", Tool::Read, json!({})),
+                        Output::Done,
+                        Output::Done,
+                    ],
                 ),
             ],
         );
@@ -4036,46 +4045,21 @@ mod tests {
             [uttered(), Input::Played { ms: 120 }, uttered()]
         );
         assert!(prompts(&agent, &sessions[0]).is_empty());
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_turn_begun_before_the_cut_turns_done_is_framed_and_runs_its_calls() {
-        let (agent, _) = chatting(&["d1"]);
-        let arm = played(
-            "alpha",
-            "Alpha",
-            vec![
-                ("audio", vec![began(true)]),
-                (
-                    "audio",
-                    vec![
-                        Output::Interrupted,
-                        began(true),
-                        Output::Audio(b"x".to_vec()),
-                        call("c1", Tool::Read, json!({})),
-                        Output::Done,
-                        Output::Done,
-                    ],
-                ),
-            ],
-        );
-        let rig = linked(&arm);
-        let mut socket = started(serve(&rig.voices, &agent));
-        ready(&mut socket);
+        // The third turn, cut by the fourth, is done only after the fourth began.
         utter(&mut socket);
         utter(&mut socket);
-        assert_eq!(next(&mut socket).0, json!({ "type": "cut", "seq": 2 }));
+        assert_eq!(next(&mut socket).0, json!({ "type": "cut", "seq": 6 }));
         assert_eq!(
             next(&mut socket),
             (
-                json!({ "type": "audio", "id": "c1", "seq": 3 }),
+                json!({ "type": "audio", "id": "c3", "seq": 7 }),
                 b"x".to_vec()
             )
         );
-        let heard = inputs(&arm, 3);
+        let heard = inputs(&arm, 6);
         assert!(
-            matches!(heard.get(2), Some(Input::Result { call, .. }) if call == "c1"),
+            matches!(heard.get(5), Some(Input::Result { call, .. }) if call == "c1"),
             "{heard:?}"
         );
     }
@@ -4147,10 +4131,12 @@ mod tests {
         assert_eq!(closed(&mut socket), 4400);
     }
 
+    /// A start on another socket ends the running session `replaced`, with no aside, unless
+    /// that start failed. A session speaks in the voice its start names, the arm's first
+    /// where it names none, and a rebind keeps it.
     #[cfg(unix)]
     #[test]
-    fn a_start_on_another_socket_ends_the_running_session_replaced_with_no_aside_unless_it_failed()
-    {
+    fn a_start_on_another_socket_replaces_the_session_in_its_own_voice_unless_it_failed() {
         let (agent, sessions, log) = logged(&["d1"]);
         let arm = played(
             "alpha",
@@ -4163,7 +4149,7 @@ mod tests {
         let rig = linked(&arm);
         let addr = serve(&rig.voices, &agent);
         let mut first = started(addr);
-        ready(&mut first);
+        assert_eq!(ready(&mut first)["voice"], "stub");
 
         let mut failed = started_with(
             addr,
@@ -4180,16 +4166,21 @@ mod tests {
 
         utter(&mut first);
         next_of(&mut first, "caption");
-        let mut second = started(addr);
-        ready(&mut second);
+        let start = json!({ "type": "start", "desk": "d1", "voice": "bright" });
+        let mut second = started_with(addr, &start);
+        assert_eq!(ready(&mut second)["voice"], "bright");
         let (ended, _) = next(&mut first);
         assert_eq!(
             (&ended["type"], &ended["reason"]),
             (&json!("ended"), &json!("replaced"))
         );
         assert_eq!(closed(&mut first), 1000);
-        says(&mut second, &json!({ "type": "start", "desk": "d1" }));
-        ready(&mut second);
+        says(
+            &mut second,
+            &json!({ "type": "start", "desk": "d1", "voice": "stub" }),
+        );
+        assert_eq!(ready(&mut second)["voice"], "bright");
+        assert_eq!(*arm.spoke_in.lock().unwrap(), ["stub", "bright"]);
         assert_eq!(aside_of(&agent, &sessions[0], &log), None);
     }
 
@@ -4246,26 +4237,6 @@ mod tests {
         }
         assert!(arm.heard.lock().unwrap().is_empty());
         assert!(arm.spoke_in.lock().unwrap().is_empty());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_start_speaks_in_the_voice_it_names_and_a_rebind_keeps_it() {
-        let (agent, _) = chatting(&["d1"]);
-        let arm = played("alpha", "Alpha", Vec::new());
-        let rig = linked(&arm);
-        let addr = serve(&rig.voices, &agent);
-        let mut socket = started(addr);
-        assert_eq!(ready(&mut socket)["voice"], "stub");
-        let start = json!({ "type": "start", "desk": "d1", "voice": "bright" });
-        let mut socket = started_with(addr, &start);
-        assert_eq!(ready(&mut socket)["voice"], "bright");
-        says(
-            &mut socket,
-            &json!({ "type": "start", "desk": "d1", "voice": "stub" }),
-        );
-        assert_eq!(ready(&mut socket)["voice"], "bright");
-        assert_eq!(*arm.spoke_in.lock().unwrap(), ["stub", "bright"]);
     }
 
     #[cfg(unix)]
@@ -4537,6 +4508,9 @@ mod tests {
         }
     }
 
+    /// A cue is its label and words that read aloud: no agent or desk is named, an approval
+    /// says what it read, and an answer is cut at a word, never inside a number, its code
+    /// and tables left to the conversation.
     #[test]
     fn each_cue_starts_with_its_label_names_no_agent_or_desk_and_says_what_an_approval_read() {
         let bound = main_desk();
@@ -4572,6 +4546,17 @@ mod tests {
         ] {
             assert_eq!(cue, words);
         }
+
+        let text = format!("{} 1,234.56 is the price.", "x".repeat(ANSWER_CHARS - 5));
+        assert_eq!(
+            readable(&text),
+            format!("{}…", "x".repeat(ANSWER_CHARS - 5))
+        );
+        let fenced = "Here:\n```\nlet a = 1;\n```\n| a | b |\n|---|---|\nDone.";
+        assert_eq!(
+            readable(fenced),
+            "Here:\n[code in the conversation]\n[table in the conversation]\nDone."
+        );
     }
 
     #[cfg(unix)]
@@ -4887,20 +4872,6 @@ mod tests {
                 "{row}"
             );
         }
-    }
-
-    #[test]
-    fn an_answer_is_cut_at_a_word_never_inside_a_number() {
-        let text = format!("{} 1,234.56 is the price.", "x".repeat(ANSWER_CHARS - 5));
-        assert_eq!(
-            readable(&text),
-            format!("{}…", "x".repeat(ANSWER_CHARS - 5))
-        );
-        let fenced = "Here:\n```\nlet a = 1;\n```\n| a | b |\n|---|---|\nDone.";
-        assert_eq!(
-            readable(fenced),
-            "Here:\n[code in the conversation]\n[table in the conversation]\nDone."
-        );
     }
 
     #[cfg(unix)]
@@ -5388,15 +5359,23 @@ mod tests {
         Input::Tell(format!("[idle] {what}"))
     }
 
+    /// A call quiet for the check time is asked if the user is there. Speech since spares it
+    /// the goodbye, a relayed event restarts its clock, and one quiet still is said goodbye
+    /// and ended.
     #[cfg(unix)]
     #[test]
     fn a_quiet_call_is_asked_at_the_check_time_spared_by_speech_and_else_said_goodbye_and_ended() {
-        let mut s = quiet(vec![
-            told_turn(),
+        let spoken = || {
             (
                 "audio",
                 vec![began(true), Output::Heard("yes".into()), Output::Done],
-            ),
+            )
+        };
+        let mut s = quiet(vec![
+            told_turn(),
+            spoken(),
+            told_turn(),
+            spoken(),
             told_turn(),
             told_turn(),
         ]);
@@ -5418,11 +5397,24 @@ mod tests {
             only(&mut s.socket, &s.rig.voices, &s.arm, 3)[2],
             idle("check")
         );
+        // The chat closes in Taji: its relay tells the session, which binds the successor.
+        utter(&mut s.socket);
+        only(&mut s.socket, &s.rig.voices, &s.arm, 4);
+        s.advance(IDLE_CHECK - Duration::from_secs(10));
+        assert!(s.agent.fresh(None).is_ok());
+        next_of(&mut s.socket, "ready");
+        s.advance(IDLE_CHECK - Duration::from_secs(1));
+        only(&mut s.socket, &s.rig.voices, &s.arm, 4);
+        s.advance(Duration::from_secs(1));
+        assert_eq!(
+            only(&mut s.socket, &s.rig.voices, &s.arm, 5)[4],
+            idle("check")
+        );
         // Nothing after it: the goodbye by the left time, whose done ends the call.
         s.advance(IDLE_LEFT - Duration::from_secs(1));
-        only(&mut s.socket, &s.rig.voices, &s.arm, 3);
+        only(&mut s.socket, &s.rig.voices, &s.arm, 5);
         s.advance(Duration::from_secs(1));
-        assert_eq!(inputs(&s.arm, 4)[3], idle("goodbye"));
+        assert_eq!(inputs(&s.arm, 6)[5], idle("goodbye"));
         let (before, code) = closes(&mut s.socket);
         assert_eq!(code, 1000);
         let ended = before.last().unwrap();
@@ -5498,23 +5490,6 @@ mod tests {
         only(&mut socket, &rig.voices, &arm, 2);
         advance(&clock, Duration::from_secs(1));
         assert_eq!(inputs(&arm, 3)[2], idle("check"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_relayed_event_restarts_the_clock() {
-        let mut s = quiet(vec![("tell", vec![began(false), Output::Done])]);
-        s.advance(IDLE_CHECK - Duration::from_secs(10));
-        // The chat closes in Taji: its relay tells the session, which binds the successor.
-        assert!(s.agent.fresh(None).is_ok());
-        next_of(&mut s.socket, "ready");
-        s.advance(IDLE_CHECK - Duration::from_secs(1));
-        only(&mut s.socket, &s.rig.voices, &s.arm, 0);
-        s.advance(Duration::from_secs(1));
-        assert_eq!(
-            only(&mut s.socket, &s.rig.voices, &s.arm, 1),
-            [idle("check")]
-        );
     }
 
     #[cfg(unix)]

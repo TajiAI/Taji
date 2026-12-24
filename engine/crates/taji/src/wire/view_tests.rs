@@ -21,8 +21,9 @@ fn set(body: serde_json::Value) -> Result<AppVerb, (u16, String)> {
     })
 }
 
+/// A style word sets its style; one that needs ticks says so, and an unknown one names the known.
 #[test]
-fn every_style_word_sets_its_style() {
+fn every_style_word_sets_its_style_or_says_why_it_cannot_draw() {
     for (word, style) in [
         ("candles", ChartStyle::Candles),
         ("bars", ChartStyle::Bars),
@@ -51,22 +52,25 @@ fn every_style_word_sets_its_style() {
         }
         assert_eq!(serde_json::to_value(style).unwrap(), json!(word));
     }
-}
-
-#[test]
-fn a_tick_style_says_why_it_cannot_draw() {
-    for word in ["volume_footprint", "tpo", "session_volume_profile"] {
+    for (word, says) in [
+        ("volume_footprint", "volume_footprint: needs tick data"),
+        ("tpo", "tpo: needs tick data"),
+        (
+            "session_volume_profile",
+            "session_volume_profile: needs tick data",
+        ),
+        ("hollow", "hollow_candles"),
+    ] {
         let (status, body) = set(json!({ "style": word })).unwrap_err();
-        assert_eq!(status, 400);
-        assert!(body.contains(&format!("{word}: needs tick data")), "{body}");
+        assert_eq!(status, 400, "{word}");
+        assert!(body.contains(says), "{word}: {body}");
     }
-    let (status, body) = set(json!({ "style": "hollow" })).unwrap_err();
-    assert_eq!(status, 400);
-    assert!(body.contains("hollow_candles"), "{body}");
 }
 
+/// `scale`, `adjust_dividends` (ADJ) and `session` (a `get/bars` word) are view words the
+/// agent and the window post alike, each alone enough; a value its word does not take is 400.
 #[test]
-fn every_scale_word_sets_its_mode() {
+fn a_scale_an_adjustment_and_a_session_are_view_words() {
     for (word, scale) in [
         ("linear", Scale::Linear),
         ("log", Scale::Log),
@@ -82,81 +86,6 @@ fn every_scale_word_sets_its_mode() {
             other => panic!("{word}: {other:?}"),
         }
     }
-}
-
-#[test]
-fn each_style_setting_patches() {
-    let patch = json!({
-        "bar_up": "#000001", "bar_down": "#000002", "hlc_bars": true,
-        "line_color": "#000003", "area_line": "#000004",
-        "hlc_high": "#000005", "hlc_low": "#000006", "hlc_close": "#000007",
-        "baseline_top": "#000008", "baseline_bottom": "#000009", "baseline_level": 30,
-        "column_up": "#00000a", "column_down": "#00000b", "column_prev_close": false,
-        "high_low_color": "#00000c", "brick_up": "#00000d", "brick_down": "#00000e",
-        "line_break_lines": 2, "pnf_reversal": 1, "pnf_one_step_back": true, "box_percent": 2.5,
-    });
-    let Ok(AppVerb::SetView {
-        settings: Some(fields),
-        ..
-    }) = set(json!({ "settings": patch }))
-    else {
-        panic!("settings refused");
-    };
-    let next = ChartSettings::default().patched(&fields).unwrap();
-    let back = serde_json::to_value(next).unwrap();
-    for (key, value) in patch.as_object().unwrap() {
-        assert_eq!(&back[key], value, "{key}");
-    }
-    for bad in [
-        json!({ "baseline_level": 101 }),
-        json!({ "line_break_lines": 0 }),
-        json!({ "box_percent": 101 }),
-    ] {
-        assert_eq!(set(json!({ "settings": bad })).unwrap_err().0, 400);
-    }
-}
-
-#[test]
-fn every_boolean_setting_is_set_by_the_agent_and_refuses_another_type() {
-    for (field, default) in [
-        ("ext_value", true),
-        ("ext_line", true),
-        ("session_breaks", false),
-        ("symbol_label", false),
-        ("prev_close_value", false),
-        ("prev_close_line", false),
-        ("bid_ask_value", false),
-        ("bid_ask_line", false),
-        ("indicator_labels", false),
-        ("indicator_value_labels", true),
-        ("no_overlap", true),
-    ] {
-        let Ok(AppVerb::SetView {
-            settings: Some(fields),
-            ..
-        }) = set(json!({ "settings": { field: !default } }))
-        else {
-            panic!("{field} refused");
-        };
-        let back =
-            serde_json::to_value(ChartSettings::default().patched(&fields).unwrap()).unwrap();
-        assert_eq!(back[field], json!(!default), "{field}");
-        assert_eq!(
-            serde_json::to_value(ChartSettings::default()).unwrap()[field],
-            json!(default),
-            "{field}"
-        );
-        assert_eq!(
-            set(json!({ "settings": { field: "no" } })).unwrap_err().0,
-            400,
-            "{field}"
-        );
-    }
-}
-
-/// ADJ is a view word the agent and the window post alike: a bool, alone enough.
-#[test]
-fn adjust_dividends_is_a_view_word() {
     for on in [true, false] {
         match set(json!({ "adjust_dividends": on })) {
             Ok(AppVerb::SetView {
@@ -166,12 +95,6 @@ fn adjust_dividends_is_a_view_word() {
             other => panic!("{on}: {other:?}"),
         }
     }
-    assert_eq!(set(json!({ "adjust_dividends": "on" })).unwrap_err().0, 400);
-}
-
-/// `session` is a `get/bars` word, alone enough; another word is 400.
-#[test]
-fn session_is_a_view_word() {
     for (word, session) in [
         ("regular", EquitySession::Regular),
         ("extended", EquitySession::Extended),
@@ -186,7 +109,69 @@ fn session_is_a_view_word() {
             other => panic!("{word}: {other:?}"),
         }
     }
-    for bad in [json!("overnight"), json!(true)] {
-        assert_eq!(set(json!({ "session": bad })).unwrap_err().0, 400);
+    for bad in [
+        json!({ "adjust_dividends": "on" }),
+        json!({ "session": "overnight" }),
+        json!({ "session": true }),
+    ] {
+        assert_eq!(set(bad.clone()).unwrap_err().0, 400, "{bad}");
+    }
+}
+
+/// A setting the agent posts patches the chart's; one of another type, or out of its range, is 400.
+#[test]
+fn every_setting_patches_and_refuses_a_value_it_does_not_take() {
+    let patched = |patch: &serde_json::Value| {
+        let Ok(AppVerb::SetView {
+            settings: Some(fields),
+            ..
+        }) = set(json!({ "settings": patch }))
+        else {
+            panic!("{patch} refused");
+        };
+        serde_json::to_value(ChartSettings::default().patched(&fields).unwrap()).unwrap()
+    };
+    let patch = json!({
+        "bar_up": "#000001", "bar_down": "#000002", "hlc_bars": true,
+        "line_color": "#000003", "area_line": "#000004",
+        "hlc_high": "#000005", "hlc_low": "#000006", "hlc_close": "#000007",
+        "baseline_top": "#000008", "baseline_bottom": "#000009", "baseline_level": 30,
+        "column_up": "#00000a", "column_down": "#00000b", "column_prev_close": false,
+        "high_low_color": "#00000c", "brick_up": "#00000d", "brick_down": "#00000e",
+        "line_break_lines": 2, "pnf_reversal": 1, "pnf_one_step_back": true, "box_percent": 2.5,
+    });
+    let back = patched(&patch);
+    for (key, value) in patch.as_object().unwrap() {
+        assert_eq!(&back[key], value, "{key}");
+    }
+    let defaults = serde_json::to_value(ChartSettings::default()).unwrap();
+    for (field, default) in [
+        ("ext_value", true),
+        ("ext_line", true),
+        ("session_breaks", false),
+        ("symbol_label", false),
+        ("prev_close_value", false),
+        ("prev_close_line", false),
+        ("bid_ask_value", false),
+        ("bid_ask_line", false),
+        ("indicator_labels", false),
+        ("indicator_value_labels", true),
+        ("no_overlap", true),
+    ] {
+        let back = patched(&json!({ field: !default }));
+        assert_eq!(back[field], json!(!default), "{field}");
+        assert_eq!(defaults[field], json!(default), "{field}");
+        assert_eq!(
+            set(json!({ "settings": { field: "no" } })).unwrap_err().0,
+            400,
+            "{field}"
+        );
+    }
+    for bad in [
+        json!({ "baseline_level": 101 }),
+        json!({ "line_break_lines": 0 }),
+        json!({ "box_percent": 101 }),
+    ] {
+        assert_eq!(set(json!({ "settings": bad })).unwrap_err().0, 400, "{bad}");
     }
 }
