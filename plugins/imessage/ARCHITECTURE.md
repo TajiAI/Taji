@@ -188,7 +188,7 @@ Inbound { id: "p2", sender: "iMessage;-;p1", at_utc: APPLE_EPOCH + 800_000_000, 
 
 `APPLE_EPOCH` is `978_307_200`, 2001-01-01 in Unix seconds.
 
-**A text in `attributedBody`.** `attributed_body_is_decoded_when_text_is_null` stores a null `text` and this blob, built by the test's `body`:
+**A text in `attributedBody`.** `a_rows_text_or_its_attributed_bodys_is_heard_but_never_a_marked_or_textless_one` stores a null `text` and this blob, built by the test's `body`:
 
 ```text
 04 0b "streamtyped" 81 e8 03 84 01 "@" 84 84 84 12 "NSAttributedString" 00 … 84 84 84 08 "NSString" 01 94 84 01 "+" 0a "buy 1 AAPL" 86 84 02 "iI" 01
