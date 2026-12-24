@@ -8754,8 +8754,11 @@ cat >> '{log}'"#,
         })
     }
 
+    /// The card of a `draft/place` names the order it builds, a stop limit's both prices with it;
+    /// one that sends nothing says why: the build's refusal in its own words, or that its id's
+    /// order is already placed.
     #[test]
-    fn a_draft_place_names_the_order_it_builds_its_stop_limit_both_prices() {
+    fn a_draft_place_names_the_order_it_builds_or_says_why_it_sends_none() {
         let mut order = draft("AAPL", Side::Sell, 10, 189);
         order.inferred.exec = taji_trading::Exec::StpLmt;
         order.limit = Some(Decimal::from(190));
@@ -8796,12 +8799,7 @@ cat >> '{log}'"#,
                 "{what}"
             );
         }
-    }
 
-    /// The card of a `draft/place` that sends nothing says why: the build's refusal in its own
-    /// words, or that its id's order is already placed.
-    #[test]
-    fn a_draft_place_that_sends_nothing_says_why() {
         let stale = "the draft changed since it was read; nothing placed";
         for (status, answer, said) in [
             (
