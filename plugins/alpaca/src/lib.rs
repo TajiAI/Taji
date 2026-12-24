@@ -1355,7 +1355,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_bar_converts_ms_to_seconds() {
+    fn parse_bar_reads_each_field_exactly_and_drops_an_all_zero_bar() {
         let raw = RawBar {
             t: "2024-12-09T13:30:00Z".to_string(),
             o: d(100.0),
@@ -1377,45 +1377,29 @@ mod tests {
         for class in [InstrumentClass::Equity, InstrumentClass::Option] {
             source::tests::holds(class, DataProduct::Bars, std::slice::from_ref(&bar));
         }
-    }
 
-    #[test]
-    fn parse_bar_keeps_the_trade_count() {
+        // Crypto volume is fractional (`CryptoBars`, measured 2026-09-23).
         let resp: BarsResponse = serde_json::from_str(
             r#"{"bars":{"BTC/USD":[{"c":50000.5,"h":51000.5,"l":49000.5,"n":100,"o":50000,"t":"2026-09-18T00:00:00Z","v":2.75,"vw":50000.25}]},"next_page_token":null}"#,
         )
         .expect("a crypto page parses");
-        let bar = parse_bar(&resp.bars.expect("bars")["BTC/USD"][0], true)
+        let crypto_bars = resp.bars.expect("bars");
+        let bar = parse_bar(&crypto_bars["BTC/USD"][0], true)
             .unwrap()
             .expect("a bar");
         assert_eq!(bar.trade_count, Some(Decimal::from(100)));
         assert_eq!((bar.up_volume, bar.down_volume), (None, None));
-        source::tests::holds(InstrumentClass::Crypto, DataProduct::Bars, &[bar]);
-    }
-
-    /// Crypto volume is fractional (`CryptoBars`, measured 2026-09-23).
-    #[test]
-    fn a_fractional_volume_parses() {
-        let resp: BarsResponse = serde_json::from_str(
-            r#"{"bars":{"BTC/USD":[{"c":50000.5,"h":51000.5,"l":49000.5,"n":100,"o":50000,"t":"2026-09-18T00:00:00Z","v":2.75,"vw":50000.25}]},"next_page_token":null}"#,
-        )
-        .expect("a crypto page parses");
-        let bars = resp.bars.expect("bars");
-        let bar = parse_bar(&bars["BTC/USD"][0], true)
-            .unwrap()
-            .expect("a bar");
         assert_eq!(bar.volume, "2.75".parse::<Decimal>().unwrap());
+        source::tests::holds(InstrumentClass::Crypto, DataProduct::Bars, &[bar]);
         assert_eq!(
-            parse_bar(&bars["BTC/USD"][0], false)
+            parse_bar(&crypto_bars["BTC/USD"][0], false)
                 .unwrap()
                 .map(|b| b.volume),
-            Some(Decimal::from(3))
+            Some(Decimal::from(3)),
+            "a share count rounds to whole"
         );
-    }
 
-    /// A price f64 cannot hold reads as the text Alpaca sent.
-    #[test]
-    fn a_price_reads_exactly() {
+        // A price f64 cannot hold reads as the text Alpaca sent.
         let resp: BarsResponse = serde_json::from_str(
             r#"{"bars":{"AAPL":[{"c":1234.5678901,"h":1234.5678901,"l":0.3,"o":0.1,"t":"2026-09-18T13:30:00Z","v":100,"vw":0.30000000000000004}]},"next_page_token":null}"#,
         )
@@ -1429,11 +1413,8 @@ mod tests {
             bar.vwap.map(|v| v.to_string()).as_deref(),
             Some("0.30000000000000004")
         );
-    }
 
-    #[test]
-    fn parse_bar_vw_zero_maps_to_none() {
-        let raw = RawBar {
+        let zero_vw = RawBar {
             t: "2024-12-09T13:30:00Z".to_string(),
             o: d(100.0),
             h: d(101.0),
@@ -1443,13 +1424,10 @@ mod tests {
             vw: d(0.0), // Alpaca returns 0 for bars with no volume-eligible trades
             n: None,
         };
-        let bar = parse_bar(&raw, false).unwrap().expect("valid bar");
+        let bar = parse_bar(&zero_vw, false).unwrap().expect("valid bar");
         assert_eq!(bar.vwap, None);
-    }
 
-    #[test]
-    fn parse_bar_rejects_all_zero_ohlc() {
-        let raw = RawBar {
+        let all_zero = RawBar {
             t: "2024-12-09T13:30:00Z".to_string(),
             o: d(0.0),
             h: d(0.0),
@@ -1459,7 +1437,7 @@ mod tests {
             vw: d(0.0),
             n: None,
         };
-        assert_eq!(parse_bar(&raw, false).unwrap(), None);
+        assert_eq!(parse_bar(&all_zero, false).unwrap(), None);
     }
 
     #[test]
@@ -1487,20 +1465,14 @@ mod tests {
     fn alpaca_adjustment_maps_bases() {
         // SplitSpinoff MUST stay `split,spin-off`: a change silently re-bases every
         // stored daily bar.
-        assert_eq!(
-            alpaca_adjustment(Adjustment::SplitSpinoff),
-            "split,spin-off"
-        );
-        assert_eq!(alpaca_adjustment(Adjustment::Split), "split");
-        assert_eq!(alpaca_adjustment(Adjustment::Raw), "raw");
-    }
-
-    #[test]
-    fn alpaca_adjustment_maps_split_dividend_spinoff() {
-        assert_eq!(
-            alpaca_adjustment(Adjustment::SplitDividendSpinoff),
-            "split,dividend,spin-off"
-        );
+        for (adj, want) in [
+            (Adjustment::SplitSpinoff, "split,spin-off"),
+            (Adjustment::Split, "split"),
+            (Adjustment::Raw, "raw"),
+            (Adjustment::SplitDividendSpinoff, "split,dividend,spin-off"),
+        ] {
+            assert_eq!(alpaca_adjustment(adj), want, "{adj:?}");
+        }
     }
 
     #[test]
@@ -1794,54 +1766,51 @@ mod tests {
         );
     }
 
-    /// A 429 is the venue's answer, not a pause: one request, `RateLimited`.
+    /// A 429 is the venue's answer, not a pause, and a body that does not decode
+    /// will not decode on a retry: one request, though a second would be answered.
     #[tokio::test(flavor = "current_thread")]
-    async fn a_bars_read_answers_rate_limited_on_the_first_429() {
-        let (base, lines) = stub_replies(vec![
-            (429, r#"{"message":"too many requests"}"#),
-            (200, r#"{"bars":{},"next_page_token":null}"#),
-        ]);
-        let c = AlpacaClient::new(
-            crate::test_login(),
-            PAPER_TRADING_URL,
-            Arc::new(ratelimit::RateLimits::new()),
-        )
-        .with_data_url(&base);
-        let err = c
-            .get_bars(
-                &it("equity:AAPL"),
-                Timeframe::OneMinute,
-                1_790_000_000,
-                1_790_003_600,
+    async fn a_bars_read_never_resends_a_429_or_an_undecodable_body() {
+        for (case, status, body, limited) in [
+            (
+                "429 rate limited",
+                429,
+                r#"{"message":"too many requests"}"#,
+                true,
+            ),
+            ("undecodable body", 200, r#"{"bars":"not a map"}"#, false),
+        ] {
+            let (base, lines) = stub_replies(vec![
+                (status, body),
+                (200, r#"{"bars":{},"next_page_token":null}"#),
+            ]);
+            let c = AlpacaClient::new(
+                crate::test_login(),
+                PAPER_TRADING_URL,
+                Arc::new(ratelimit::RateLimits::new()),
             )
-            .await
-            .unwrap_err();
-        assert!(matches!(err, BrokerageError::RateLimited { .. }), "{err:?}");
-        assert_eq!(lines.try_iter().count(), 1, "never resent");
-    }
-
-    /// A body that does not decode will not decode on a retry: `Provider` at
-    /// once, one request.
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_body_that_does_not_decode_is_provider_without_a_retry() {
-        let (base, lines) = stub(1, r#"{"bars":"not a map"}"#);
-        let c = AlpacaClient::new(
-            crate::test_login(),
-            PAPER_TRADING_URL,
-            Arc::new(ratelimit::RateLimits::new()),
-        )
-        .with_data_url(&base);
-        let err = c
-            .get_bars(
-                &it("equity:AAPL"),
-                Timeframe::OneMinute,
-                1_790_000_000,
-                1_790_003_600,
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(err, BrokerageError::Provider(_)), "{err:?}");
-        assert_eq!(lines.try_iter().count(), 1, "never resent");
+            .with_data_url(&base);
+            let err = c
+                .get_bars(
+                    &it("equity:AAPL"),
+                    Timeframe::OneMinute,
+                    1_790_000_000,
+                    1_790_003_600,
+                )
+                .await
+                .unwrap_err();
+            if limited {
+                assert!(
+                    matches!(err, BrokerageError::RateLimited { .. }),
+                    "{case}: {err:?}"
+                );
+            } else {
+                assert!(
+                    matches!(err, BrokerageError::Provider(_)),
+                    "{case}: {err:?}"
+                );
+            }
+            assert_eq!(lines.try_iter().count(), 1, "{case}: never resent");
+        }
     }
 
     /// A refused connect is retried, and each attempt draws the budget again.
@@ -1895,25 +1864,12 @@ mod tests {
         assert_eq!(sent(&trading).await, ["GET /v2/clock"]);
         assert_eq!(limits.budget(ratelimit::Scope::Data).spend().used, 3);
         assert_eq!(limits.budget(ratelimit::Scope::Clock).spend().used, 1);
-    }
-
-    /// The client asks gzip of every host, bars included: the data host serves it.
-    #[tokio::test]
-    async fn the_client_asks_for_gzip() {
-        use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
-        let server = MockServer::start().await;
-        Mock::given(matchers::any())
-            .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
-            .mount(&server)
-            .await;
-        let limits = Arc::new(ratelimit::RateLimits::new());
-        AlpacaClient::new(crate::test_login(), &server.uri(), limits)
-            .with_data_url(&server.uri())
-            .warm(1)
-            .await;
-        for request in server.received_requests().await.unwrap() {
-            let asked = request.headers.get("accept-encoding").unwrap();
-            assert!(asked.to_str().unwrap().contains("gzip"), "{asked:?}");
+        // The client asks gzip of every host, bars included: the data host serves it.
+        for server in [&data, &trading] {
+            for request in server.received_requests().await.unwrap() {
+                let asked = request.headers.get("accept-encoding").unwrap();
+                assert!(asked.to_str().unwrap().contains("gzip"), "{asked:?}");
+            }
         }
     }
 

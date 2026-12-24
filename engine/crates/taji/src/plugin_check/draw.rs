@@ -660,19 +660,46 @@ mod tests {
     }
 
     #[test]
-    fn plugin_check_draw_wants_each_level_the_newest_row_holds_of_its_columns() {
-        let m = toy(concat!(
-            "[[products]]\nname = \"p\"\ndescription = \"d\"\nshape = \"values\"\n",
-            "columns = [{ name = \"ts_utc\", type = \"int\" }, { name = \"call_wall\", type = \"decimal\", unit = \"price\", nullable = true }, { name = \"flip\", type = \"decimal\", unit = \"price\", nullable = true }, { name = \"max_pain\", type = \"decimal\", unit = \"price\" }, { name = \"net\", type = \"float\" }]\n",
-            "[[ui.layers]]\nid = \"toy.l\"\nlabel = \"L\"\nproduct = \"toy.p\"\nrenderer = \"taji.levels\"\n",
-            "style = [{ name = \"columns\", type = \"string\", default = \"flip,call_wall\" }]\n",
-        ));
-        let layer = &m.ui.as_ref().unwrap().layers[0];
-        let rows = [
+    fn plugin_check_draw_wants_each_price_level_the_newest_row_holds_of_its_columns_and_no_list() {
+        let walls = concat!(
+            "{ name = \"call_wall\", type = \"decimal\", unit = \"price\", nullable = true }, { name = \"flip\", type = \"decimal\", unit = \"price\", nullable = true }, ",
+            "{ name = \"max_pain\", type = \"decimal\", unit = \"price\" }, { name = \"net\", type = \"float\" }",
+        );
+        let walls_rows = [
             json!({ "ts_utc": 1, "call_wall": null, "flip": "1", "max_pain": "2", "net": 1.0 }),
             json!({ "ts_utc": 2, "call_wall": "3", "flip": null, "max_pain": "2", "net": 1.0 }),
         ];
-        assert_eq!(levels_wanted(&m, layer, &rows), ["call_wall"]);
+        let lines = "{ name = \"lines\", type = \"list<float>\", unit = \"price\" }, { name = \"p50\", type = \"float\", unit = \"price\" }";
+        let lines_rows = [json!({ "ts_utc": 1, "lines": [1.0, 2.0], "p50": 1.5 })];
+        for (case, columns, named, rows, wanted) in [
+            (
+                "of the named, the one held",
+                walls,
+                "flip,call_wall",
+                &walls_rows[..],
+                &["call_wall"][..],
+            ),
+            (
+                "none named, a list passed over",
+                lines,
+                "",
+                &lines_rows,
+                &["p50"],
+            ),
+            ("a list named", lines, "lines", &lines_rows, &[]),
+        ] {
+            let m = toy(&format!(
+                concat!(
+                    "[[products]]\nname = \"p\"\ndescription = \"d\"\nshape = \"values\"\n",
+                    "columns = [{{ name = \"ts_utc\", type = \"int\" }}, {}]\n",
+                    "[[ui.layers]]\nid = \"toy.l\"\nlabel = \"L\"\nproduct = \"toy.p\"\nrenderer = \"taji.levels\"\n",
+                    "style = [{{ name = \"columns\", type = \"string\", default = \"{}\" }}]\n",
+                ),
+                columns, named
+            ));
+            let layer = &m.ui.as_ref().unwrap().layers[0];
+            assert_eq!(levels_wanted(&m, layer, rows), wanted, "{case}");
+        }
         assert_eq!(words_of("call_wall"), "Call wall");
         assert_eq!(
             label_names(&[
@@ -681,31 +708,6 @@ mod tests {
             ]),
             BTreeSet::from(["Call wall", "Magnet", "Max pain", "Flip"])
         );
-    }
-
-    #[test]
-    fn plugin_check_draw_wants_no_label_for_a_list_column() {
-        let toml = |columns: &str| {
-            toy(&format!(
-                concat!(
-                    "[[products]]\nname = \"p\"\ndescription = \"d\"\nshape = \"values\"\n",
-                    "columns = [{{ name = \"ts_utc\", type = \"int\" }}, {{ name = \"lines\", type = \"list<float>\", unit = \"price\" }}, {{ name = \"p50\", type = \"float\", unit = \"price\" }}]\n",
-                    "[[ui.layers]]\nid = \"toy.l\"\nlabel = \"L\"\nproduct = \"toy.p\"\nrenderer = \"taji.levels\"\n",
-                    "style = [{{ name = \"columns\", type = \"string\", default = \"{}\" }}]\n",
-                ),
-                columns
-            ))
-        };
-        let rows = [json!({ "ts_utc": 1, "lines": [1.0, 2.0], "p50": 1.5 })];
-        for (columns, wanted) in [("", &["p50"][..]), ("lines", &[][..])] {
-            let m = toml(columns);
-            let layer = &m.ui.as_ref().unwrap().layers[0];
-            assert_eq!(
-                levels_wanted(&m, layer, &rows),
-                wanted,
-                "columns {columns:?}"
-            );
-        }
     }
 
     #[test]
@@ -731,16 +733,43 @@ mod tests {
         format!("LAYER {seen}\n")
     }
 
-    fn wants(shaded: &[&str], levels: &[(&str, &str)]) -> BTreeMap<String, Want> {
-        let mut wants: BTreeMap<String, Want> = BTreeMap::new();
-        for name in shaded {
-            wants.entry(format!("taji-gex.{name}")).or_default().shader = true;
-        }
-        for (name, column) in levels {
-            let want = wants.entry(format!("taji-gex.{name}")).or_default();
-            want.levels.push((*column).into());
-        }
-        wants
+    /// A layer of each kind, by what it is held to; `stock` is none of them.
+    fn wants() -> BTreeMap<String, Want> {
+        let none = Want::default;
+        let levels = vec!["call_wall".into(), "max_pain".into()];
+        [
+            (
+                "profile",
+                Want {
+                    shader: true,
+                    ..none()
+                },
+            ),
+            ("walls", Want { levels, ..none() }),
+            (
+                "heat",
+                Want {
+                    raster: true,
+                    ..none()
+                },
+            ),
+            (
+                "dots",
+                Want {
+                    circles: true,
+                    ..none()
+                },
+            ),
+            (
+                "foot",
+                Want {
+                    footprint: true,
+                    ..none()
+                },
+            ),
+        ]
+        .map(|(name, want)| (format!("taji-gex.{name}"), want))
+        .into()
     }
 
     fn parsed(stdout: &str, wants: &BTreeMap<String, Want>) -> Lines {
@@ -772,7 +801,7 @@ mod tests {
 
     #[test]
     fn plugin_check_draw_parses_harness_skips_and_failures() {
-        let none = wants(&[], &[]);
+        let none = BTreeMap::new();
         assert_eq!(
             parsed("SKIP Chrome did not start: no binary\n", &none),
             ("SKIP draw: Chrome did not start: no binary".into(), None)
@@ -798,164 +827,136 @@ mod tests {
     }
 
     #[test]
-    fn plugin_check_draw_fails_a_shader_layer_on_its_backend_its_timing_or_no_change() {
-        let shaded = wants(&["profile"], &[]);
-        assert_eq!(
-            parsed(&layer("profile", "\"backend\":\"webgl2\""), &shaded).0,
-            "FAIL draw: taji-gex.profile drew on webgl2, where no shader runs, so its capture proves only the fallback — run check where Chrome gives a WebGPU adapter (chrome://gpu)"
-        );
-        assert_eq!(
-            parsed(
-                &layer(
-                    "profile",
-                    "\"shaderMs\":null,\"fault\":\"Shader off: invalid\""
-                ),
-                &shaded
-            )
-            .0,
-            "FAIL draw: taji-gex.profile timed no shader frame (data-shader-ms holds no b1); its legend says Shader off: invalid — fix what stops its shader pass, then run check again"
-        );
-        assert_eq!(
-            parsed(&layer("profile", "\"unshadedSame\":true"), &shaded).0,
-            "FAIL draw: taji-gex.profile draws the same pixels with its shader as without it — make shade change the colour it is given (in.base), or drop the layer's shader"
-        );
-        // The same answers from a layer with no shader pass.
-        let stock = wants(&[], &[]);
-        let answer = layer(
-            "profile",
-            "\"backend\":\"webgl2\",\"shaderMs\":null,\"unshadedSame\":true",
-        );
-        assert_eq!(parsed(&answer, &stock).0, "PASS draw");
-    }
-
-    #[test]
-    fn plugin_check_draw_fails_a_level_with_no_label_in_the_dom() {
-        let levels = wants(&[], &[("walls", "call_wall"), ("walls", "max_pain")]);
-        let labels = "\"labels\":[\"Call wall · Flip $6,000.00\"]";
-        assert_eq!(
-            parsed(&layer("walls", labels), &levels).0,
-            "FAIL draw: taji-gex.walls draws no label for its max_pain level — label each level the newest row holds, at its price"
-        );
-        let labels = "\"labels\":[\"Call wall · Flip $6,000.00\",\"Max pain $5,990.00\"]";
-        assert_eq!(parsed(&layer("walls", labels), &levels).0, "PASS draw");
-    }
-
-    #[test]
-    fn plugin_check_budget_passes_under_fails_over_and_skips_with_no_timestamp_query() {
-        let shaded = wants(&["profile"], &[]);
-        assert_eq!(
-            parsed(&layer("profile", ""), &shaded),
+    fn plugin_check_draw_fails_a_layer_that_misses_what_its_kind_is_held_to() {
+        let wants = wants();
+        for (case, name, fields, line) in [
             (
-                "PASS draw".into(),
-                Some(vec![
-                    "PASS budget: taji-gex.profile 0.4 ms a frame at 960x600 (budget 2 ms)".into()
-                ])
-            )
-        );
-        assert_eq!(
-            parsed(&layer("profile", "\"shaderMs\":\"b1:3.4\""), &shaded).1,
-            Some(vec![
-                "FAIL budget: taji-gex.profile 3.4 ms a frame at 960x600 (budget 2 ms) — make shade cheaper (fewer expressions), or compute the value in the backend and serve it as a column".into()
-            ])
-        );
-        assert_eq!(
-            parsed(
-                &layer("profile", "\"shaderMs\":null,\"timestampQuery\":false"),
-                &shaded
-            )
-            .1,
-            Some(vec!["SKIP budget: no timestamp-query".into()])
-        );
-    }
-
-    #[test]
-    fn plugin_check_draw_wants_a_raster_on_2_percent_of_the_plot_and_a_circle() {
-        let mut want = wants(&[], &[]);
-        want.entry("taji-gex.heat".into()).or_default().raster = true;
-        want.entry("taji-gex.dots".into()).or_default().circles = true;
-        let heat = |fields: &str| layer("heat", fields);
-        assert_eq!(
-            parsed(
-                &heat("\"raster\":{\"w\":120,\"h\":300},\"visible\":0.02,\"panP95\":4.2"),
-                &want
-            )
-            .0,
-            "PASS draw"
-        );
-        assert_eq!(
-            parsed(
-                &heat("\"raster\":{\"w\":120,\"h\":300},\"visible\":0.0042"),
-                &want
-            )
-            .0,
-            "FAIL draw: taji-gex.heat drew a raster on 0.4% of the plot — serve cells rows across the fixture's bars, at prices near its spots and sizes above 0"
-        );
-        assert_eq!(
-            parsed(
-                &heat("\"fault\":\"taji.heatmap needs a `step` column\""),
-                &want
-            )
-            .0,
-            "FAIL draw: taji-gex.heat drew no raster; its legend says taji.heatmap needs a `step` column — serve cells rows inside the fixture's bars, a `price` and a `value` list of one length each"
-        );
-        assert_eq!(
-            parsed(&layer("dots", "\"circles\":12"), &want).0,
-            "PASS draw"
-        );
-        assert_eq!(
-            parsed(&layer("dots", "\"circles\":0"), &want).0,
-            "FAIL draw: taji-gex.dots drew no circle — serve marks rows with a price and a size inside the fixture's bars, or lower its min_size style"
-        );
-    }
-
-    #[test]
-    fn plugin_check_draw_wants_a_footprint_on_2_percent_of_the_plot_and_a_number() {
-        let mut want = wants(&[], &[]);
-        want.entry("taji-gex.foot".into()).or_default().footprint = true;
-        let foot = |fields: &str| layer("foot", fields);
-        assert_eq!(
-            parsed(
-                &foot("\"visible\":0.02,\"texts\":604,\"panP95\":4.2"),
-                &want
+                "a shader layer where no shader runs",
+                "profile",
+                "\"backend\":\"webgl2\"",
+                "FAIL draw: taji-gex.profile drew on webgl2, where no shader runs, so its capture proves only the fallback — run check where Chrome gives a WebGPU adapter (chrome://gpu)",
             ),
             (
-                "PASS draw".into(),
-                Some(vec![
-                    "budget taji-gex.foot: pan p95 4.2 ms over 100 frames (960x600)".into()
-                ])
-            )
-        );
-        assert_eq!(
-            parsed(&foot("\"visible\":0.0042,\"texts\":604"), &want).0,
-            "FAIL draw: taji-gex.foot drew cells on 0.4% of the plot — serve rows across the fixture's bars, at prices inside their range, and sizes above 0"
-        );
-        assert_eq!(
-            parsed(&foot("\"texts\":0"), &want).0,
-            "FAIL draw: taji-gex.foot drew no number — serve sizes in the cells, and prices few enough that a row has room for its text at 960x600"
-        );
-        assert_eq!(
-            parsed(&foot("\"fault\":\"Layer off: boom\""), &want).0,
-            "FAIL draw: taji-gex.foot drew no number; its legend says Layer off: boom — serve sizes in the cells, and prices few enough that a row has room for its text at 960x600"
-        );
+                "a shader pass never timed",
+                "profile",
+                "\"shaderMs\":null,\"fault\":\"Shader off: invalid\"",
+                "FAIL draw: taji-gex.profile timed no shader frame (data-shader-ms holds no b1); its legend says Shader off: invalid — fix what stops its shader pass, then run check again",
+            ),
+            (
+                "a shader that changes nothing",
+                "profile",
+                "\"unshadedSame\":true",
+                "FAIL draw: taji-gex.profile draws the same pixels with its shader as without it — make shade change the colour it is given (in.base), or drop the layer's shader",
+            ),
+            (
+                "the same answers from a layer with no shader pass",
+                "stock",
+                "\"backend\":\"webgl2\",\"shaderMs\":null,\"unshadedSame\":true",
+                "PASS draw",
+            ),
+            (
+                "a level with no label",
+                "walls",
+                "\"labels\":[\"Call wall · Flip $6,000.00\"]",
+                "FAIL draw: taji-gex.walls draws no label for its max_pain level — label each level the newest row holds, at its price",
+            ),
+            (
+                "each level labelled",
+                "walls",
+                "\"labels\":[\"Call wall · Flip $6,000.00\",\"Max pain $5,990.00\"]",
+                "PASS draw",
+            ),
+            (
+                "a raster on 2 percent of the plot",
+                "heat",
+                "\"raster\":{\"w\":120,\"h\":300},\"visible\":0.02,\"panP95\":4.2",
+                "PASS draw",
+            ),
+            (
+                "a raster on less",
+                "heat",
+                "\"raster\":{\"w\":120,\"h\":300},\"visible\":0.0042",
+                "FAIL draw: taji-gex.heat drew a raster on 0.4% of the plot — serve cells rows across the fixture's bars, at prices near its spots and sizes above 0",
+            ),
+            (
+                "no raster",
+                "heat",
+                "\"fault\":\"taji.heatmap needs a `step` column\"",
+                "FAIL draw: taji-gex.heat drew no raster; its legend says taji.heatmap needs a `step` column — serve cells rows inside the fixture's bars, a `price` and a `value` list of one length each",
+            ),
+            ("circles", "dots", "\"circles\":12", "PASS draw"),
+            (
+                "no circle",
+                "dots",
+                "\"circles\":0",
+                "FAIL draw: taji-gex.dots drew no circle — serve marks rows with a price and a size inside the fixture's bars, or lower its min_size style",
+            ),
+            (
+                "a footprint on less than 2 percent of the plot",
+                "foot",
+                "\"visible\":0.0042,\"texts\":604",
+                "FAIL draw: taji-gex.foot drew cells on 0.4% of the plot — serve rows across the fixture's bars, at prices inside their range, and sizes above 0",
+            ),
+            (
+                "a footprint with no number",
+                "foot",
+                "\"texts\":0",
+                "FAIL draw: taji-gex.foot drew no number — serve sizes in the cells, and prices few enough that a row has room for its text at 960x600",
+            ),
+            (
+                "a footprint that says no count, and its fault",
+                "foot",
+                "\"fault\":\"Layer off: boom\"",
+                "FAIL draw: taji-gex.foot drew no number; its legend says Layer off: boom — serve sizes in the cells, and prices few enough that a row has room for its text at 960x600",
+            ),
+        ] {
+            assert_eq!(parsed(&layer(name, fields), &wants).0, line, "{case}");
+        }
     }
 
     #[test]
-    fn plugin_check_budget_prints_a_pan_line_for_every_raster_or_circles_layer() {
-        let mut want = wants(&[], &[]);
-        want.entry("taji-gex.heat".into()).or_default().raster = true;
-        want.entry("taji-gex.dots".into()).or_default().circles = true;
-        let drawn = layer("heat", "\"raster\":{},\"panP95\":4.2")
-            + &layer("dots", "\"circles\":3,\"panP95\":null")
-            + &layer("walls", "");
-        assert_eq!(
-            parsed(&drawn, &want),
+    fn plugin_check_budget_judges_a_shaders_frame_and_prints_the_pan_of_each_other_canvas_layer() {
+        let wants = wants();
+        for (case, drawn, budget) in [
             (
-                "PASS draw".into(),
-                Some(vec![
-                    "budget taji-gex.heat: pan p95 4.2 ms over 100 frames (960x600)".into(),
-                    "SKIP budget: taji-gex.dots timed none of its pan frames".into(),
-                ])
-            )
-        );
+                "a shader under its budget",
+                layer("profile", ""),
+                vec!["PASS budget: taji-gex.profile 0.4 ms a frame at 960x600 (budget 2 ms)"],
+            ),
+            (
+                "a shader over it",
+                layer("profile", "\"shaderMs\":\"b1:3.4\""),
+                vec![
+                    "FAIL budget: taji-gex.profile 3.4 ms a frame at 960x600 (budget 2 ms) — make shade cheaper (fewer expressions), or compute the value in the backend and serve it as a column",
+                ],
+            ),
+            (
+                "no timestamp-query",
+                layer("profile", "\"shaderMs\":null,\"timestampQuery\":false"),
+                vec!["SKIP budget: no timestamp-query"],
+            ),
+            (
+                "a footprint on 2 percent of the plot",
+                layer("foot", "\"visible\":0.02,\"texts\":604,\"panP95\":4.2"),
+                vec!["budget taji-gex.foot: pan p95 4.2 ms over 100 frames (960x600)"],
+            ),
+            (
+                "a raster, circles never timed and a layer held to nothing",
+                layer("heat", "\"raster\":{},\"panP95\":4.2")
+                    + &layer("dots", "\"circles\":3,\"panP95\":null")
+                    + &layer("stock", ""),
+                vec![
+                    "budget taji-gex.heat: pan p95 4.2 ms over 100 frames (960x600)",
+                    "SKIP budget: taji-gex.dots timed none of its pan frames",
+                ],
+            ),
+        ] {
+            let budget: Vec<String> = budget.into_iter().map(String::from).collect();
+            assert_eq!(
+                parsed(&drawn, &wants),
+                ("PASS draw".into(), Some(budget)),
+                "{case}"
+            );
+        }
     }
 }

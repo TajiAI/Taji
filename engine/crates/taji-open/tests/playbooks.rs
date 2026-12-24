@@ -198,6 +198,8 @@ fn answer(kernel: &Kernel, desk: &str, pane: &Value) -> Value {
         .unwrap_or_else(|| panic!("{pane} in {layout}"))
 }
 
+/// Each run stores its table and opens its view as an answer on the desk, which
+/// records the chat it was sent with, if any.
 #[test]
 fn a_table_and_a_rank_store_their_table_and_each_run_opens_its_view() {
     // On the store's last seeded day, so a table as of now reads its bars.
@@ -206,24 +208,29 @@ fn a_table_and_a_rank_store_their_table_and_each_run_opens_its_view() {
         .as_str()
         .unwrap()
         .to_string();
-    let run = |recipe: Value| {
-        let (status, ran) = ask(
-            &kernel,
-            "POST",
-            &format!("/verb/desk/{desk}/playbooks/run"),
-            &json!({"recipe": recipe}).to_string(),
-        );
+    let sent = |headers: &str, recipe: Value| {
+        let (status, body) = kernel
+            .ask_with(
+                headers,
+                "POST",
+                &format!("/verb/desk/{desk}/playbooks/run"),
+                &json!({"recipe": recipe}).to_string(),
+            )
+            .unwrap();
+        let ran: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(status, 200, "{ran}");
         ran
     };
+    let run = |recipe: Value| sent("", recipe);
     let universe: Vec<String> = (0..seed::RANKED)
         .map(|k| format!("equity:{}", seed::ranked(k)))
         .collect();
 
     // A table alone: stored as answered, its view a table pane on it.
-    let ran = run(json!({"steps": [
+    let alone = json!({"steps": [
         {"table": {"universe": {"list": universe}, "columns": ["last"]}},
-    ]}));
+    ]});
+    let ran = run(alone.clone());
     assert_eq!(ran["tables"][0]["state"], "done", "{ran}");
     assert_eq!(
         (&ran["tables"][0]["done"], &ran["tables"][0]["of"]),
@@ -253,6 +260,14 @@ fn a_table_and_a_rank_store_their_table_and_each_run_opens_its_view() {
         "",
     );
     assert_eq!(back, ran);
+
+    // The same table sent with a chat, then with none again.
+    let ran = sent("x-taji-chat: chat-1\r\n", alone.clone());
+    let view = answer(&kernel, &desk, &ran["view"]["pane"]);
+    assert_eq!(view["chat"], "chat-1", "{view}");
+    let ran = run(alone);
+    let view = answer(&kernel, &desk, &ran["view"]["pane"]);
+    assert_eq!(view["chat"], Value::Null, "{view}");
 
     // A sim symbol read from before the store's first day is answered from
     // its first day, as a vendor's history is: every cell filled, no gap.
@@ -398,42 +413,4 @@ fn a_desk_made_by_asking_and_keeping_reads_back_as_its_recipe() {
         "",
     );
     assert_eq!((status, &none["error"]), (404, &json!("desk")), "{none}");
-}
-
-#[test]
-fn a_run_sent_with_a_chat_opens_an_answer_recording_it() {
-    let kernel = boot(Some("2025-03-31T22:00:00Z"));
-    let desk = send(&kernel, "GET", "/read/desks", "")[0]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let universe: Vec<String> = (0..seed::RANKED)
-        .map(|k| format!("equity:{}", seed::ranked(k)))
-        .collect();
-    let recipe = json!({"recipe": {"steps": [
-        {"table": {"universe": {"list": universe}, "columns": ["last"]}},
-    ]}});
-    let run = |headers: &str| {
-        let (status, body) = kernel
-            .ask_with(
-                headers,
-                "POST",
-                &format!("/verb/desk/{desk}/playbooks/run"),
-                &recipe.to_string(),
-            )
-            .unwrap();
-        let ran: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(status, 200, "{ran}");
-        ran
-    };
-    let ran = run("x-taji-chat: chat-1\r\n");
-    assert_eq!(
-        answer(&kernel, &desk, &ran["view"]["pane"])["chat"],
-        "chat-1"
-    );
-    let ran = run("");
-    assert_eq!(
-        answer(&kernel, &desk, &ran["view"]["pane"])["chat"],
-        Value::Null
-    );
 }

@@ -208,6 +208,8 @@ async fn the_book_opens_on_its_snapshot_fills_before_its_maker_and_redials_throu
     for channel in &channels {
         send(&mut ws, acked(channel)).await;
     }
+    // Older than every held event: what came between them is in neither, so it is fetched again.
+    bodies.send(Ok(book(199))).unwrap();
     bodies.send(Ok(book(200))).unwrap();
 
     let zero = Decimal::ZERO;
@@ -289,32 +291,6 @@ async fn a_print_states_its_taker() {
         )
     );
     assert_eq!(print.ts_event, Some(ns(300)));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_snapshot_older_than_every_held_event_is_fetched_again() {
-    let socket = Socket::bind().await;
-    let (rest, bodies) = order_book().await;
-    let bitstamp = Bitstamp::at(socket.url(), rest);
-    let (tx, _ticks) = tick_channel(16);
-    let (tx, mut orders) = tx.with_orders(64);
-    let _task = bitstamp
-        .open_ticks(&cx(), &ask(DataProduct::Depth), tx)
-        .unwrap();
-    let (mut ws, channels) = socket.accept(2).await;
-    send(
-        &mut ws,
-        live_order("order_created", 31, 1, "102.00", "3", 300),
-    )
-    .await;
-    for channel in &channels {
-        send(&mut ws, acked(channel)).await;
-    }
-    // Older than the held event: what came between them is in neither.
-    bodies.send(Ok(book(200))).unwrap();
-    bodies.send(Ok(book(300))).unwrap();
-    let clear = order(&mut orders).await;
-    assert_eq!((clear.action, clear.ts_event), (Clear, ns(300)));
 }
 
 #[tokio::test(flavor = "multi_thread")]

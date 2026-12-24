@@ -693,15 +693,26 @@ fn own(id: &str, key: &ProductKey) -> Option<ProductKey> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-    use taji_plugin::vendor::VendorError;
+    use std::collections::{BTreeSet, HashMap, HashSet};
+    use std::future::Future;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Weak};
+    use std::time::Duration;
 
+    use serde_json::Value;
     use taji_brokerage::ProviderId;
+    use taji_brokerage::chain::ChainRow;
     use taji_brokerage::data_request::CostClass;
+    use taji_brokerage::egress::Login;
+    use taji_plugin::vendor::{Buyer, Gate, VendorError, Warm, WorkerAsk};
+    use taji_python::Worker;
 
     use taji_plugin::vendor::{Candidate, LinkFacts, LinkMethod, LinkVerdict, VenueFacts};
 
-    use super::{Facts, Source, admit};
+    use super::{
+        Access, DataProduct, Env, Facts, InstrumentClass, Plan, ProductKey, Source, Span,
+        TickEvent, TickTx, Unit, admit, vendor_holdings,
+    };
     use crate::hub::Vendors;
 
     /// The window asks a live chain its shown strikes, and the hub skips a
@@ -788,84 +799,194 @@ mod tests {
         assert!(!contract.contains("pub fn host"), "Cx::host is public");
     }
 
-    /// Records each provider id it is asked on.
+    /// Records each door it is asked at, and on which provider id.
     #[derive(Default)]
-    struct Asked(std::sync::Mutex<Vec<String>>);
+    struct Asked(std::sync::Mutex<Vec<(&'static str, String)>>);
 
     impl Asked {
-        fn on(&self, id: &str) {
-            self.0.lock().expect("the ids").push(id.to_string());
+        fn on(&self, door: &'static str, id: &str) {
+            (self.0.lock().expect("the asks")).push((door, id.to_string()));
         }
     }
 
+    /// Each of a [`super::Host`]'s doors, recording its id and answering what
+    /// follows the `=`.
+    macro_rules! doors {
+        ($($door:ident($($arg:ty),*) $(-> $out:ty)? = $answer:expr;)*) => {
+            $(fn $door(&self, id: &str, $(_: $arg),*) $(-> $out)? {
+                self.on(stringify!($door), id);
+                $answer
+            })*
+        };
+    }
+
+    type Answer<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+    type Held = Result<Vec<(i64, String)>, String>;
+    type Named = Result<HashMap<String, String>, String>;
+
     impl super::Host for Asked {
-        fn gate(&self, id: &str) -> Result<std::sync::Arc<super::Gate>, VendorError> {
-            self.on(id);
-            Err(VendorError::NoSource(id.to_string()))
+        doors! {
+            gate() -> Result<Arc<Gate>, VendorError> = Err(VendorError::NoSource("gate".into()));
+            access(InstrumentClass, Option<DataProduct>) -> Option<Access> = None;
+            seat_grants(Plan) = ();
+            forget_grants() = ();
+            why_not(InstrumentClass, DataProduct, Span) -> Option<String> = None;
+            lapse(&str) = ();
+            moved() = ();
+            keep_warm(Duration, Warm) = ();
+            login(Option<Env>) -> Option<Login> = None;
+            stored() -> Result<(), VendorError> = Ok(());
+            wall() -> i64 = 0;
+            worker(WorkerAsk) -> Option<Worker> = None;
+            home() -> Option<PathBuf> = None;
+            range(&ProductKey) -> Option<(i64, i64)> = None;
+            load(&ProductKey, i64, i64) -> Held = Ok(Vec::new());
+            write(&ProductKey, &[(i64, String)], (i64, i64), i64) -> Result<(), String> = Ok(());
+            extend(&ProductKey, &[(i64, String)], (i64, i64), i64) -> Result<(), String> = Ok(());
+            newest(&Unit, i64) -> Option<(i64, Value)> = None;
+            newest_each(&Unit) -> Vec<Value> = Vec::new();
+            reusable(DataProduct, i64, i64) -> bool = false;
+            rows_holding(DataProduct, &[String]) -> Result<Vec<String>, String> = Ok(Vec::new());
+            listed_symbols(HashSet<String>) -> Named = Ok(HashMap::new());
+            listed_sectors(HashSet<String>) -> Named = Ok(HashMap::new());
+            listed_cusip(&str) -> Result<Option<String>, String> = Ok(None);
+            chain_frame(ChainRow, i64) -> Option<TickEvent> = None;
+            sets(Option<&Buyer>) -> Result<Box<dyn vendor_holdings::Sets>, VendorError>
+                = Err(VendorError::NoSource("sets".into()));
+            tier() -> Option<String> = None;
+            roster_read_at() -> Result<Option<i64>, VendorError> = Ok(None);
+            roster_row(Option<&[Value]>, &str) -> Result<Option<Value>, VendorError> = Ok(None);
+            roster_found(Option<&[Value]>, &str, usize) -> Result<Vec<Value>, VendorError>
+                = Ok(Vec::new());
+            roster_tradable(Option<&[Value]>) -> Result<Vec<Value>, VendorError> = Ok(Vec::new());
         }
 
-        fn access(
-            &self,
-            id: &str,
-            _: super::InstrumentClass,
-            _: Option<super::DataProduct>,
-        ) -> Option<super::Access> {
-            self.on(id);
-            None
+        fn serve<'a>(&'a self, id: &'a str, _: &'a Unit) -> Answer<'a, Result<Value, VendorError>> {
+            self.on("serve", id);
+            Box::pin(async { Ok(Value::Null) })
         }
 
-        fn seat_grants(&self, id: &str, _: super::Plan) {
-            self.on(id);
+        fn composed<'a>(
+            &'a self,
+            id: &'a str,
+            _: Vec<taji_brokerage::intent::Leg>,
+            _: TickTx,
+        ) -> Answer<'a, ()> {
+            self.on("composed", id);
+            Box::pin(async {})
         }
 
-        fn forget_grants(&self, id: &str) {
-            self.on(id);
-        }
-
-        fn why_not(
-            &self,
-            id: &str,
-            _: super::InstrumentClass,
-            _: super::DataProduct,
-            _: super::Span,
-        ) -> Option<String> {
-            self.on(id);
-            None
-        }
-
-        fn lapse(&self, id: &str, _: &str) {
-            self.on(id);
-        }
-
-        fn keep_warm(&self, id: &str, _: std::time::Duration, _: super::Warm) {
-            self.on(id);
-        }
-
-        fn login(&self, id: &str, _: Option<super::Env>) -> Option<super::Login> {
-            self.on(id);
-            None
+        fn instrument_facts<'a>(
+            &'a self,
+            id: &'a str,
+            _: &'a taji_brokerage::Instrument,
+        ) -> Answer<'a, taji_brokerage::facts::Facts> {
+            self.on("instrument_facts", id);
+            Box::pin(async { Default::default() })
         }
     }
 
     /// Every door a `Cx` opens asks its host on its own provider's id alone.
     #[tokio::test]
     async fn a_cx_asks_on_its_own_id_alone() {
-        use taji_brokerage::{DataProduct, InstrumentClass};
-        let host = std::sync::Arc::new(Asked::default());
-        let weak: std::sync::Weak<dyn super::Host> = std::sync::Arc::downgrade(&host) as _;
+        let host = Arc::new(Asked::default());
+        let weak: Weak<dyn super::Host> = Arc::downgrade(&host) as _;
         let cx = super::Cx::hub(weak, tokio::runtime::Handle::current(), "alpaca");
+        let spy: taji_brokerage::Subject = "equity:SPY".parse().expect("a symbol");
+        // Another provider's series: the door still asks on its own id.
+        let key =
+            ProductKey::tape(ProviderId::SYNTHETIC, DataProduct::Trades, &spy).expect("a key");
+        let ask = Unit {
+            product: DataProduct::News,
+            class: InstrumentClass::Equity,
+            asked: Some(spy),
+            from: None,
+            to: None,
+            limit: None,
+            words: Default::default(),
+            refresh: false,
+        };
+        let option = "AAPL261016C00190000";
+        let row = ChainRow::listing("AAPL", option).expect("a contract");
+        let contract = taji_brokerage::Instrument::of_symbol(option).expect("a contract");
         let _ = cx.call(async { Ok(()) }).await;
         let _ = cx.access(InstrumentClass::Equity, None);
-        cx.seat_grants(super::Plan::new());
+        cx.seat_grants(Plan::new());
         cx.forget_grants();
-        let _ = cx.why_not(InstrumentClass::Equity, DataProduct::Bars, super::Span::Now);
+        let _ = cx.why_not(InstrumentClass::Equity, DataProduct::Bars, Span::Now);
         cx.lapse("why");
-        cx.keep_warm(&host, std::time::Duration::from_secs(60), |_| async {});
+        cx.moved();
+        cx.keep_warm(&host, Duration::from_secs(60), |_| async {});
         let _ = cx.login(None);
-        let _ = cx.login(Some(super::Env::Paper));
-        let asked = host.0.lock().expect("the ids").clone();
-        assert_eq!(asked.len(), 9, "{asked:?}");
-        assert!(asked.iter().all(|id| id == "alpaca"), "{asked:?}");
+        let _ = cx.login(Some(Env::Paper));
+        cx.stored().expect("stored");
+        let _ = cx.wall();
+        let _ = cx.worker(WorkerAsk {
+            hosts: &[],
+            env: Vec::new(),
+        });
+        let _ = cx.home();
+        let _ = cx.range(&key);
+        cx.load(&key, 0, 1).expect("loaded");
+        cx.write(&key, &[], (0, 1), 1).expect("written");
+        cx.extend(&key, &[], (0, 1), 1).expect("extended");
+        let _ = cx.newest(&ask, 1);
+        let _ = cx.newest_each(&ask);
+        let _ = cx.reusable(DataProduct::News, 0, 1);
+        cx.rows_holding(DataProduct::News, &[]).expect("rows");
+        cx.listed_symbols(HashSet::new()).expect("symbols");
+        cx.listed_sectors(HashSet::new()).expect("sectors");
+        cx.listed_cusip("SPY").expect("a CUSIP");
+        let _ = cx.chain_frame(row, 1);
+        let _ = cx.sets();
+        let _ = cx.tier();
+        cx.roster_read_at().expect("read");
+        cx.roster_row(None, "SPY").expect("a row");
+        cx.roster_found(None, "SPY", 1).expect("rows");
+        cx.roster_tradable(None).expect("rows");
+        cx.serve(&ask).await.expect("served");
+        cx.composed(Vec::new(), super::super::tick_channel(1).0)
+            .await;
+        let _ = cx.instrument_facts(&contract).await;
+        let asked = host.0.lock().expect("the asks").clone();
+        let doors = [
+            "gate",
+            "access",
+            "seat_grants",
+            "forget_grants",
+            "why_not",
+            "lapse",
+            "moved",
+            "keep_warm",
+            "login",
+            "login",
+            "stored",
+            "wall",
+            "worker",
+            "home",
+            "range",
+            "load",
+            "write",
+            "extend",
+            "newest",
+            "newest_each",
+            "reusable",
+            "rows_holding",
+            "listed_symbols",
+            "listed_sectors",
+            "listed_cusip",
+            "chain_frame",
+            "sets",
+            "tier",
+            "roster_read_at",
+            "roster_row",
+            "roster_found",
+            "roster_tradable",
+            "serve",
+            "composed",
+            "instrument_facts",
+        ];
+        assert_eq!(asked, doors.map(|door| (door, "alpaca".to_string())));
     }
 
     /// A source of no provider, as an outside plugin might declare.
@@ -1896,54 +2017,50 @@ mod tests {
         );
     }
 
-    /// A hub over two sources: a gate for each and for the composed series,
-    /// and `NoSource` for any other, through the hub and through a source's
-    /// own door.
+    /// A hub over no source has no gate for a provider, through the hub or
+    /// through a source's own door; one over two has a gate for each and for
+    /// the composed series.
     #[tokio::test]
-    async fn a_hub_over_a_source_list_has_a_gate_for_each() {
+    async fn a_hub_has_a_gate_for_each_of_its_sources_and_no_other() {
+        let hub = |sources: Vec<std::sync::Arc<dyn Source>>| {
+            super::Hub::sourced(
+                Vec::new(),
+                sources,
+                tokio::runtime::Handle::current(),
+                crate::hub::store::Store::temp(),
+            )
+        };
+        let none = hub(Vec::new());
+        let refused = |e: VendorError| matches!(&e, VendorError::NoSource(why) if why == "massive is not registered");
+        assert!(
+            (none
+                .gate(taji_massive::provider())
+                .map_err(VendorError::from))
+            .is_err_and(refused)
+        );
+        let called = none
+            .cx(taji_massive::provider())
+            .call(async { Ok(()) })
+            .await;
+        assert!(called.is_err_and(refused));
+
         let sources: Vec<std::sync::Arc<dyn Source>> = vec![
             std::sync::Arc::new(taji_fred::source::Fred::default()),
             std::sync::Arc::new(taji_massive::source::Massive::default()),
         ];
-        let hub = super::Hub::sourced(
-            Vec::new(),
-            sources,
-            tokio::runtime::Handle::current(),
-            crate::hub::store::Store::temp(),
-        );
+        let two = hub(sources);
         for p in [
             taji_fred::provider(),
             taji_massive::provider(),
             ProviderId::SYNTHETIC,
         ] {
-            assert!(hub.gate(p).is_ok(), "{p:?}");
+            assert!(two.gate(p).is_ok(), "{p:?}");
         }
         assert!(
-            hub.cx(taji_fred::provider())
+            two.cx(taji_fred::provider())
                 .call(async { Ok(()) })
                 .await
                 .is_ok()
         );
-    }
-
-    #[tokio::test]
-    async fn the_gate_of_an_unregistered_provider_is_no_source() {
-        let hub = super::Hub::sourced(
-            Vec::new(),
-            Vec::new(),
-            tokio::runtime::Handle::current(),
-            crate::hub::store::Store::temp(),
-        );
-        let refused = |e: VendorError| matches!(&e, VendorError::NoSource(why) if why == "massive is not registered");
-        assert!(
-            (hub.gate(taji_massive::provider())
-                .map_err(VendorError::from))
-            .is_err_and(refused)
-        );
-        let called = hub
-            .cx(taji_massive::provider())
-            .call(async { Ok(()) })
-            .await;
-        assert!(called.is_err_and(refused));
     }
 }

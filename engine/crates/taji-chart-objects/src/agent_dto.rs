@@ -574,77 +574,77 @@ fn named_color(name: &str) -> Option<u32> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn agent_style_hex_maps_to_packed_argb() {
-        // `#3b82f6` → 0x3B82F6 (blue-500), AA stamped to 0xFF, opacity verbatim.
-        let dto = AgentStyle {
-            color: "#3b82f6".to_string(),
-            opacity: 0.8,
-            width: AgentLineWidth::Medium,
-            line_style: LineStyle::Dashed,
-            text: None,
-        };
-        let style = AnnotationStyle::try_from(dto).expect("valid color parses");
-        assert_eq!(style.color, 0xFF_3B_82_F6, "AA=full, RGB from hex");
-        assert_eq!(style.width, 2.0, "medium → 2px");
-        assert_eq!(style.line_style, LineStyle::Dashed);
-        assert!((style.opacity - 0.8).abs() < 1e-6, "opacity verbatim");
-    }
-
-    #[test]
-    fn agent_style_hex_without_hash_parses() {
-        let dto = AgentStyle {
-            color: "E08A3C".to_string(),
-            opacity: 1.0,
-            width: AgentLineWidth::Thin,
-            line_style: LineStyle::Solid,
-            text: None,
-        };
-        let style = AnnotationStyle::try_from(dto).expect("hex without # parses");
-        assert_eq!(style.color, 0xFF_E0_8A_3C);
-        assert_eq!(style.width, 1.0);
-    }
-
-    #[test]
-    fn agent_style_named_color_parses() {
-        let dto = AgentStyle {
-            color: "Blue".to_string(),
-            opacity: 0.5,
-            width: AgentLineWidth::Thick,
-            line_style: LineStyle::Dotted,
-            text: None,
-        };
-        let style = AnnotationStyle::try_from(dto).expect("named color parses");
-        assert_eq!(style.color, 0xFF_00_00_FF);
-        assert_eq!(style.width, 3.0);
-    }
-
-    #[test]
-    fn agent_style_bad_color_is_structured_error() {
-        let dto = AgentStyle {
-            color: "not-a-color".to_string(),
+    fn style(color: &str) -> AgentStyle {
+        AgentStyle {
+            color: color.to_string(),
             opacity: 1.0,
             width: AgentLineWidth::Medium,
             line_style: LineStyle::Solid,
             text: None,
-        };
-        let err = AnnotationStyle::try_from(dto).expect_err("bad color rejected");
-        assert_eq!(err.0.code, ViolationCode::TypeMismatch);
-        assert_eq!(err.0.pointer, "/style/color");
-        assert!(err.0.suggestion.is_some(), "did-you-mean populated");
+        }
     }
 
     #[test]
-    fn agent_style_short_hex_is_rejected() {
-        let dto = AgentStyle {
-            color: "#abc".to_string(), // 3-digit shorthand unsupported in v1
-            opacity: 1.0,
-            width: AgentLineWidth::Medium,
-            line_style: LineStyle::Solid,
-            text: None,
+    fn an_agent_style_maps_to_packed_argb_px_and_its_own_opacity() {
+        for (color, packed, opacity, width, px, line_style) in [
+            (
+                "#3b82f6",
+                0xFF_3B_82_F6,
+                0.8,
+                AgentLineWidth::Medium,
+                2.0,
+                LineStyle::Dashed,
+            ),
+            (
+                "E08A3C",
+                0xFF_E0_8A_3C,
+                1.0,
+                AgentLineWidth::Thin,
+                1.0,
+                LineStyle::Solid,
+            ),
+            (
+                "Blue",
+                0xFF_00_00_FF,
+                0.5,
+                AgentLineWidth::Thick,
+                3.0,
+                LineStyle::Dotted,
+            ),
+        ] {
+            let style = AnnotationStyle::try_from(AgentStyle {
+                color: color.to_string(),
+                opacity,
+                width,
+                line_style,
+                text: None,
+            })
+            .expect(color);
+            assert_eq!(style.color, packed, "{color}: AA=full, RGB from the string");
+            assert_eq!(style.width, px, "{color}: {width:?}");
+            assert_eq!(style.line_style, line_style, "{color}");
+            assert!(
+                (style.opacity - opacity).abs() < 1e-6,
+                "{color}: opacity verbatim"
+            );
+        }
+    }
+
+    #[test]
+    fn a_color_that_is_no_hex_or_name_is_a_structured_error_in_a_style_and_a_patch() {
+        // "#abc": 3-digit shorthand is unsupported.
+        for color in ["not-a-color", "#abc"] {
+            let err = AnnotationStyle::try_from(style(color)).expect_err(color);
+            assert_eq!(err.0.code, ViolationCode::TypeMismatch, "{color}");
+            assert_eq!(err.0.pointer, "/style/color", "{color}");
+            assert!(err.0.suggestion.is_some(), "{color}: did-you-mean");
+        }
+        let patch = AgentAnnotationPatch {
+            style: Some(style("bogus")),
+            ..Default::default()
         };
-        let err = AnnotationStyle::try_from(dto).expect_err("3-digit hex rejected");
-        assert_eq!(err.0.code, ViolationCode::TypeMismatch);
+        let err = AnnotationPatch::try_from(patch).expect_err("bad nested color rejected");
+        assert_eq!(err.0.code, ViolationCode::TypeMismatch, "in a patch");
     }
 
     #[test]
@@ -698,40 +698,26 @@ mod tests {
     }
 
     #[test]
-    fn agent_patch_maps_only_style_and_label() {
-        let dto = AgentAnnotationPatch {
-            style: Some(AgentStyle {
-                color: "#ff0000".to_string(),
-                opacity: 1.0,
-                width: AgentLineWidth::Medium,
-                line_style: LineStyle::Solid,
-                text: None,
-            }),
+    fn an_agent_patch_sets_only_what_it_carries_and_never_visible_or_locked() {
+        let patch = AnnotationPatch::try_from(AgentAnnotationPatch {
+            style: Some(style("#ff0000")),
             label: Some(ClearableLabel::Set("resistance".to_string())),
             group: None,
             z_index: None,
-        };
-        let patch = AnnotationPatch::try_from(dto).expect("patch converts");
+        })
+        .expect("patch converts");
         assert!(patch.style.is_some());
         assert_eq!(
             patch.label,
             Some(ClearableLabel::Set("resistance".to_string()))
         );
-        // The undo-diff fields are NEVER set via the agent surface.
         assert!(patch.visible.is_none());
         assert!(patch.locked.is_none());
         assert!(patch.z_index.is_none());
-    }
 
-    #[test]
-    fn agent_patch_empty_is_all_none() {
-        let patch = AnnotationPatch::try_from(AgentAnnotationPatch::default())
+        let empty = AnnotationPatch::try_from(AgentAnnotationPatch::default())
             .expect("empty patch converts");
-        assert!(patch.style.is_none());
-        assert!(patch.label.is_none());
-        assert!(patch.visible.is_none());
-        assert!(patch.locked.is_none());
-        assert!(patch.z_index.is_none());
+        assert_eq!(empty, AnnotationPatch::default(), "an empty patch");
     }
 
     // ---- Nav DTOs ----------------------------------------------------
@@ -758,23 +744,5 @@ mod tests {
                 && v.suggestion.is_some()),
             "violation carries pointer + suggestion"
         );
-    }
-
-    #[test]
-    fn agent_patch_bad_style_color_propagates_error() {
-        let dto = AgentAnnotationPatch {
-            style: Some(AgentStyle {
-                color: "bogus".to_string(),
-                opacity: 1.0,
-                width: AgentLineWidth::Medium,
-                line_style: LineStyle::Solid,
-                text: None,
-            }),
-            label: None,
-            group: None,
-            z_index: None,
-        };
-        let err = AnnotationPatch::try_from(dto).expect_err("bad nested color rejected");
-        assert_eq!(err.0.code, ViolationCode::TypeMismatch);
     }
 }

@@ -608,43 +608,42 @@ mod tests {
     }
 
     #[test]
-    fn a_take_touched_between_closes_is_a_take() {
-        let ask = ask(
-            "buy",
-            dec!(100),
-            dec!(99),
-            dec!(102),
-            serde_json::json!([item("equity:SPY", 100, dec!(100))]),
-        );
-        // No close reaches +2%; the first bar's high does.
-        let terms = shares(
-            &ask,
-            [0.0, 0.005, 0.01],
-            [0.0, -0.002, 0.004],
-            [0.0, 0.021, 0.012],
-        );
-        assert_eq!((terms.took.n, terms.took.usd), (1, dec!(200.00)));
-        assert_eq!((terms.stopped.n, terms.between.n), (0, 0));
-    }
-
-    #[test]
-    fn one_bar_touching_both_counts_the_stop() {
-        let ask = ask(
-            "sell",
-            dec!(100),
-            dec!(101),
-            dec!(98),
-            serde_json::json!([item("equity:SPY", 100, dec!(100))]),
-        );
-        // A sell: the bar's high +1.1% passes the stop, its low -2.1% the take.
-        let terms = shares(
-            &ask,
-            [0.0, 0.0, -0.01],
-            [0.0, -0.021, -0.012],
-            [0.0, 0.011, 0.0],
-        );
-        assert_eq!((terms.stopped.n, terms.stopped.usd), (1, dec!(-100.00)));
-        assert_eq!((terms.took.n, terms.between.n), (0, 0));
+    fn a_bars_reach_takes_or_stops_and_one_reaching_both_stops() {
+        let spy = serde_json::json!([item("equity:SPY", 100, dec!(100))]);
+        let buy = ask("buy", dec!(100), dec!(99), dec!(102), spy.clone());
+        let sell = ask("sell", dec!(100), dec!(101), dec!(98), spy);
+        for (case, ask, [closes, lows, highs], counted) in [
+            (
+                // No close reaches +2%; the first bar's high does.
+                "a take touched between closes",
+                &buy,
+                [
+                    [0.0, 0.005, 0.01],
+                    [0.0, -0.002, 0.004],
+                    [0.0, 0.021, 0.012],
+                ],
+                (1, 0, 0),
+            ),
+            (
+                // A sell: the bar's high +1.1% passes the stop, its low -2.1% the take.
+                "one bar touching both",
+                &sell,
+                [[0.0, 0.0, -0.01], [0.0, -0.021, -0.012], [0.0, 0.011, 0.0]],
+                (0, 1, 0),
+            ),
+        ] {
+            let terms = shares(ask, closes, lows, highs);
+            assert_eq!(
+                (terms.took.n, terms.stopped.n, terms.between.n),
+                counted,
+                "{case}"
+            );
+            assert_eq!(
+                (terms.took.usd, terms.stopped.usd),
+                (dec!(200.00), dec!(-100.00)),
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -805,68 +804,72 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_route_prices_no_ev_and_says_why() {
-        let ask = ask(
+    fn a_row_has_an_ev_only_where_its_routes_cost_is_known_and_else_says_why() {
+        let future = ask(
             "sell",
             dec!(21470),
             dec!(21490),
             dec!(21444),
             serde_json::json!([item("future:NQZ26", 1, dec!(21470))]),
         );
-        let priced = [Priced::Item {
+        let stock = ask(
+            "buy",
+            dec!(100),
+            dec!(99),
+            dec!(102),
+            serde_json::json!([item("equity:QQQ", 10, dec!(100))]),
+        );
+        let nq = |cost: Costed| Priced::Item {
             label: "NQZ26 · 1 future".into(),
             units_per_point: Some(dec!(20)),
-            cost: Err("no linked account trades future".into()),
-        }];
-        let row = &compare(&ask, &on_closes(vec![vec![0.0, 0.0002]]), &priced)[0];
-        assert_eq!(
-            (row.ev_per_usd, row.costs, row.account.as_ref()),
-            (None, None, None)
-        );
-        assert_eq!(row.why.as_deref(), Some("no linked account trades future"));
-        assert_eq!(row.at_risk, Some(dec!(400.00)));
-        assert_eq!(row.terms.as_ref().unwrap().net, None);
-    }
-
-    #[test]
-    fn a_sim_row_costs_nothing_and_has_an_ev() {
-        let ask = ask(
-            "buy",
-            dec!(100),
-            dec!(99),
-            dec!(102),
-            serde_json::json!([item("equity:QQQ", 10, dec!(100))]),
-        );
-        let priced = [Priced::Item {
+            cost,
+        };
+        let qqq = |cost: Costed| Priced::Item {
             label: "QQQ · 10 shares".into(),
             units_per_point: Some(Decimal::ONE),
-            cost: Ok(("taji_sim".into(), Some(dec!(0.00)))),
-        }];
-        let row = &compare(&ask, &on_closes(vec![vec![0.0, 0.03]]), &priced)[0];
-        assert_eq!((row.costs, row.why.as_deref()), (Some(dec!(0.00)), None));
-        assert!(row.ev_per_usd.is_some(), "{row:?}");
-    }
-
-    #[test]
-    fn an_unmeasured_fee_names_its_account() {
-        let ask = ask(
-            "buy",
-            dec!(100),
-            dec!(99),
-            dec!(102),
-            serde_json::json!([item("equity:QQQ", 10, dec!(100))]),
-        );
-        let priced = [Priced::Item {
-            label: "QQQ · 10 shares".into(),
-            units_per_point: Some(Decimal::ONE),
-            cost: Ok(("taji_sim".into(), None)),
-        }];
-        let row = &compare(&ask, &on_closes(vec![vec![0.0, 0.03]]), &priced)[0];
-        assert_eq!(row.why.as_deref(), Some("fee not measured on taji_sim"));
-        assert_eq!(
-            (row.ev_per_usd, row.account.as_deref()),
-            (None, Some("taji_sim"))
-        );
+            cost,
+        };
+        let sim = "taji_sim";
+        for (case, ask, end, priced, at_risk, (account, costs, why)) in [
+            (
+                "a refused route",
+                &future,
+                0.0002,
+                nq(Err("no linked account trades future".into())),
+                dec!(400.00),
+                (None, None, Some("no linked account trades future")),
+            ),
+            (
+                "a sim row costs nothing",
+                &stock,
+                0.03,
+                qqq(Ok((sim.into(), Some(dec!(0.00))))),
+                dec!(10.00),
+                (Some(sim), Some(dec!(0.00)), None),
+            ),
+            (
+                "an unmeasured fee",
+                &stock,
+                0.03,
+                qqq(Ok((sim.into(), None))),
+                dec!(10.00),
+                (Some(sim), None, Some("fee not measured on taji_sim")),
+            ),
+        ] {
+            let row = &compare(ask, &on_closes(vec![vec![0.0, end]]), &[priced])[0];
+            assert_eq!(
+                (row.account.as_deref(), row.costs, row.why.as_deref()),
+                (account, costs, why),
+                "{case}"
+            );
+            let net = row.terms.as_ref().unwrap().net;
+            assert_eq!(
+                (row.ev_per_usd.is_some(), net.is_some()),
+                (costs.is_some(), costs.is_some()),
+                "{case}: {row:?}"
+            );
+            assert_eq!(row.at_risk, Some(at_risk), "{case}");
+        }
     }
 
     #[test]

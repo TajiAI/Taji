@@ -40,26 +40,31 @@ fn fixture() -> Vec<Vec<Trade>> {
 const MIN: &str = "1000000";
 
 #[test]
-fn a_print_needs_off_exchange_true_and_a_notional_at_the_word() {
+fn a_print_is_off_exchange_at_the_notional_and_carries_its_size_notional_and_side() {
     let min = d(MIN);
-    assert!(print(&trade(0, "100", "10000", Some(true), None), min).is_some());
-    assert!(print(&trade(0, "100", "9999", Some(true), None), min).is_none());
-    assert!(print(&trade(0, "100", "10000", Some(false), None), min).is_none());
-    assert!(print(&trade(0, "100", "10000", None, None), min).is_none());
-}
-
-#[test]
-fn a_print_carries_its_notional_and_its_aggressor() {
-    let p = print(
-        &trade(7, "100.5", "10000", Some(true), Some("sell")),
-        d(MIN),
-    )
-    .unwrap();
-    assert_eq!((p.ts_utc, p.ts_ms), (7, 7_000));
-    assert_eq!((p.size, p.notional, p.side), (10_000.0, 1_005_000.0, -1));
-    let buy = print(&trade(7, "100", "10000", Some(true), Some("buy")), d(MIN)).unwrap();
-    let none = print(&trade(7, "100", "10000", Some(true), None), d(MIN)).unwrap();
-    assert_eq!((buy.side, none.side), (1, 0));
+    for (case, size, off) in [
+        ("under the notional", "9999", Some(true)),
+        ("on an exchange", "10000", Some(false)),
+        ("off_exchange unstated", "10000", None),
+    ] {
+        assert!(
+            print(&trade(0, "100", size, off, None), min).is_none(),
+            "{case}"
+        );
+    }
+    for (case, price, aggressor, notional, side) in [
+        ("sold", "100.5", Some("sell"), 1_005_000.0, -1),
+        ("bought", "100", Some("buy"), 1_000_000.0, 1),
+        ("aggressor unstated", "100", None, 1_000_000.0, 0),
+    ] {
+        let p = print(&trade(7, price, "10000", Some(true), aggressor), min).expect(case);
+        assert_eq!((p.ts_utc, p.ts_ms), (7, 7_000), "{case}");
+        assert_eq!(
+            (p.size, p.notional, p.side),
+            (10_000.0, notional, side),
+            "{case}"
+        );
+    }
 }
 
 #[test]
@@ -99,35 +104,37 @@ fn the_profile_sums_notional_by_price_and_starts_over_each_new_york_day() {
 }
 
 #[test]
-fn a_minute_is_one_row_stamped_at_its_start_and_pushed_when_it_closes() {
-    let mut m = Minute::default();
+fn a_minute_is_one_row_of_its_stated_prints_stamped_at_its_start_and_pushed_when_it_closes() {
     let t0 = 1796221800;
-    assert!(
-        m.add(&trade(t0 + 1, "100", "300", Some(true), None))
-            .is_none()
-    );
-    assert!(
-        m.add(&trade(t0 + 30, "100", "700", Some(false), None))
-            .is_none()
-    );
-    let row = m
-        .add(&trade(t0 + 61, "100", "5", Some(false), None))
-        .unwrap();
-    assert_eq!((row.ts_utc, row.share, row.volume), (t0, 0.3, 1_000.0));
-}
-
-#[test]
-fn prints_that_state_nothing_count_on_neither_side_and_a_minute_of_them_has_no_row() {
-    let mut m = Minute::default();
-    let t0 = 1796221800;
-    m.add(&trade(t0, "100", "300", Some(true), None));
-    m.add(&trade(t0 + 1, "100", "9000", None, None));
-    let row = m.add(&trade(t0 + 60, "100", "9000", None, None)).unwrap();
-    assert_eq!((row.share, row.volume), (1.0, 300.0));
-    assert!(
-        m.add(&trade(t0 + 120, "100", "1", Some(true), None))
-            .is_none()
-    );
+    for (case, prints) in [
+        (
+            "every print stated",
+            vec![
+                (1, "300", Some(true), None),
+                (30, "700", Some(false), None),
+                (61, "5", Some(false), Some((t0, 0.3, 1_000.0))),
+            ],
+        ),
+        (
+            "an unstated print counts on neither side, and a minute of them has no row",
+            vec![
+                (0, "300", Some(true), None),
+                (1, "9000", None, None),
+                (60, "9000", None, Some((t0, 1.0, 300.0))),
+                (120, "1", Some(true), None),
+            ],
+        ),
+    ] {
+        let mut m = Minute::default();
+        for (at, size, off, closed) in prints {
+            let row = m.add(&trade(t0 + at, "100", size, off, None));
+            assert_eq!(
+                row.map(|r| (r.ts_utc, r.share, r.volume)),
+                closed,
+                "{case}: the print {at} s in"
+            );
+        }
+    }
 }
 
 #[test]

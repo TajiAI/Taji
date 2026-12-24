@@ -783,17 +783,32 @@ mod tests {
         );
     }
 
+    /// With no packed bundle beside it the pane seats and frames, linking no
+    /// sheet until its version holds one.
     #[test]
     fn a_transformed_panes_sheet_is_linked_after_the_runtimes_and_served_as_css() {
         let dir = tempfile::tempdir().unwrap();
         let registry = transformed(dir.path(), "solo", &["ui/levels.svg"]);
+        let rows = crate::plugin::tests::rows_of(&registry);
+        assert_eq!(rows[0]["ui"]["frame"], "/plugin/solo/frame", "{rows}");
+        let framed = || {
+            let (frame, _) = page("solo/frame", O, O, &registry);
+            String::from_utf8(frame.body).unwrap()
+        };
+        let frame = framed();
+        assert!(
+            frame.contains(r#"data-module="/plugin/solo/ui/"#),
+            "{frame}"
+        );
+        assert!(!frame.contains("index.js"), "{frame}");
+        assert!(!frame.contains("pane.css"), "no sheet, no link: {frame}");
+
         let sheet = ".ox { color: red; }\n";
         for name in ["pane.css", "table.css"] {
             std::fs::write(dir.path().join("solo/.pane").join(name), sheet).unwrap();
         }
         let at = format!("/plugin/solo/ui/{}/solo/", nonce());
-        let (frame, _) = page("solo/frame", O, O, &registry);
-        let frame = String::from_utf8(frame.body).unwrap();
+        let frame = framed();
         assert!(
             frame.contains(&format!(
                 r#"<link rel="stylesheet" href="/app/frame/runtime/0/runtime.css" crossorigin><link rel="stylesheet" href="{at}pane.css" crossorigin><script"#
@@ -814,22 +829,6 @@ mod tests {
             let rest = format!("solo/ui/{}/solo/{name}", nonce());
             assert_eq!(page(&rest, O, O, &registry).0.status, 404, "{name}");
         }
-    }
-
-    #[test]
-    fn a_transformed_pane_with_no_packed_bundle_seats_and_its_row_carries_ui() {
-        let dir = tempfile::tempdir().unwrap();
-        let registry = transformed(dir.path(), "solo", &["ui/levels.svg"]);
-        let rows = crate::plugin::tests::rows_of(&registry);
-        assert_eq!(rows[0]["ui"]["frame"], "/plugin/solo/frame", "{rows}");
-        let (frame, _) = page("solo/frame", O, O, &registry);
-        let frame = String::from_utf8(frame.body).unwrap();
-        assert!(
-            frame.contains(r#"data-module="/plugin/solo/ui/"#),
-            "{frame}"
-        );
-        assert!(!frame.contains("index.js"), "{frame}");
-        assert!(!frame.contains("pane.css"), "no sheet, no link: {frame}");
     }
 
     #[test]
@@ -1079,6 +1078,35 @@ mod tests {
         assert_eq!(registry.line(), "0 plugins, 0 enabled, 0 verbs");
         assert_eq!(page("solo/frame", O, O, &registry).0.status, 404);
         assert_eq!(page("solo/ui/index.js", O, O, &registry).0.status, 404);
+
+        let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let manifest = windowed("framed", "\n[process]\nrun = [\"bin\"]\n");
+        package(
+            plugins.path(),
+            "framed",
+            &manifest,
+            &["bin", "ui/index.js", "ui/levels.svg"],
+        );
+        let (wake, _) = crate::data::wake_lanes();
+        let mut registry = Registry::default();
+        registry.host(
+            plugins.path(),
+            state.path(),
+            &Err(String::new()),
+            &wake,
+            |_| Ok(taji_host::Backend::Unsandboxed),
+            crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
+        );
+        assert_eq!(page("framed/frame", O, O, &registry).0.status, 200);
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(registry.stop());
+        assert_eq!(
+            crate::plugin::tests::rows_of(&registry)[0]["reason"],
+            "stopped"
+        );
+        assert_eq!(page("framed/frame", O, O, &registry).0.status, 404);
+        assert_eq!(page("framed/ui/index.js", O, O, &registry).0.status, 404);
     }
 
     const WALLS: &str = "fn shade(in: ShadeIn) -> vec4f {\n  return in.base;\n}\n";
@@ -1277,38 +1305,6 @@ renderer = "taji.levels"
         for path in ["gexy/layer/walls", "gexy/ui/walls.js", "gexy/shader/walls"] {
             assert_eq!(page(path, O, O, &registry).0.status, 404, "{path}");
         }
-    }
-
-    #[test]
-    fn a_plugin_whose_process_is_off_frames_nothing() {
-        let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let manifest = windowed("framed", "\n[process]\nrun = [\"bin\"]\n");
-        package(
-            plugins.path(),
-            "framed",
-            &manifest,
-            &["bin", "ui/index.js", "ui/levels.svg"],
-        );
-        let (wake, _) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
-        registry.host(
-            plugins.path(),
-            state.path(),
-            &Err(String::new()),
-            &wake,
-            |_| Ok(taji_host::Backend::Unsandboxed),
-            crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
-        );
-        assert_eq!(page("framed/frame", O, O, &registry).0.status, 200);
-        tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(registry.stop());
-        assert_eq!(
-            crate::plugin::tests::rows_of(&registry)[0]["reason"],
-            "stopped"
-        );
-        assert_eq!(page("framed/frame", O, O, &registry).0.status, 404);
-        assert_eq!(page("framed/ui/index.js", O, O, &registry).0.status, 404);
     }
 }
 

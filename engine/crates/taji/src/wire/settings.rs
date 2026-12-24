@@ -592,25 +592,26 @@ pub fn intercept(
 
 #[cfg(test)]
 mod tests {
+    /// Each key that is the user's to set parks, and no other of the window's.
+    /// An option key parks before any source declaring it is admitted; the
+    /// provider's own switch does not.
     #[test]
-    fn the_agent_waits_on_each_key_that_is_the_users_to_set_and_no_other() {
-        let set = |key: &str| {
-            super::not_the_agents(json!({"key": key, "value": {}}).to_string().as_bytes())
-        };
-        assert!(set("taji.keys") && set("taji.trading") && set("taji.plugins.registry"));
-        assert!(set("taji.open_at_login") && set("taji.agent.wakes"));
-        assert!(set("update_url") && set("report_url"));
-        assert!(!set("taji.dock.edge"));
-    }
-
-    /// An option key parks before any source declaring it is admitted; the provider's own switch does not.
-    #[test]
-    fn an_agents_set_of_any_provider_option_parks() {
-        let set = |key: &str| {
-            super::not_the_agents(json!({"key": key, "value": true}).to_string().as_bytes())
-        };
-        assert!(set("data.x.window"));
-        assert!(!set("data.x"));
+    fn the_agent_waits_on_each_key_that_is_the_users_and_on_any_provider_option() {
+        for (key, value, waits) in [
+            ("taji.keys", json!({}), true),
+            ("taji.trading", json!({}), true),
+            ("taji.plugins.registry", json!({}), true),
+            ("taji.open_at_login", json!({}), true),
+            ("taji.agent.wakes", json!({}), true),
+            ("update_url", json!({}), true),
+            ("report_url", json!({}), true),
+            ("taji.dock.edge", json!({}), false),
+            ("data.x.window", json!(true), true),
+            ("data.x", json!(true), false),
+        ] {
+            let set = json!({"key": key, "value": value}).to_string();
+            assert_eq!(super::not_the_agents(set.as_bytes()), waits, "{set}");
+        }
     }
 
     use super::*;
@@ -660,57 +661,70 @@ mod tests {
         serde_json::from_slice(&reply.body).unwrap()
     }
 
+    /// Every key set reads back whole after a relaunch: one then set `null` is
+    /// gone, and the tape holds each item as the kernel names it.
     #[test]
     fn settings_outlive_a_relaunch() {
-        let dir = tempfile::tempdir().unwrap();
-        let changes = Stamper::booted();
-        let settings = Settings::load(dir.path());
-        assert_eq!(
-            body(&intercept(&get(), &settings, &changes, &Default::default()).unwrap()),
-            json!({})
-        );
-        for set in [
-            json!({"key": "taji.trading", "value": {"one_click": false, "sound": true}}),
-            json!({"key": "taji.dock.edge", "value": "left"}),
-            json!({"key": "taji.strip", "value": false}),
-            json!({"key": "taji.strip", "value": null}),
+        let picks = json!({
+            "taji.indicators.favorites": ["rsi", "aroon"],
+            "taji.indicators.templates": [{
+                "name": "Mine",
+                "indicators": [{"definition": "rsi@1", "params": {"length": 14}}],
+                "symbol": "SPY",
+                "interval": "5m",
+            }],
+            "taji.indicators.templates.recent": ["Mine"],
+        });
+        for (case, sets, kept) in [
+            (
+                "the window's own keys, one removed",
+                vec![
+                    ("taji.trading", json!({"one_click": false, "sound": true})),
+                    ("taji.dock.edge", json!("left")),
+                    ("taji.strip", json!(false)),
+                    ("taji.strip", json!(null)),
+                ],
+                json!({"taji.trading": {"one_click": false, "sound": true}, "taji.dock.edge": "left"}),
+            ),
+            (
+                "indicator favorites and templates",
+                (picks.as_object().unwrap().iter())
+                    .map(|(key, value)| (key.as_str(), value.clone()))
+                    .collect(),
+                picks.clone(),
+            ),
+            (
+                "the recorder's tape",
+                vec![("recorder_tape", json!(["index:SPX", "equity: spy", "junk"]))],
+                json!({"recorder_tape": ["index:$SPX", "equity:SPY", "junk"]}),
+            ),
         ] {
-            let reply = intercept(&post(set), &settings, &changes, &Default::default()).unwrap();
-            assert_eq!(reply.status, 200, "{}", body(&reply));
+            let dir = tempfile::tempdir().unwrap();
+            let changes = Stamper::booted();
+            let settings = Settings::load(dir.path());
+            assert_eq!(
+                body(&intercept(&get(), &settings, &changes, &Default::default()).unwrap()),
+                json!({}),
+                "{case}: a fresh state dir"
+            );
+            for (key, value) in sets {
+                let set = post(json!({"key": key, "value": value}));
+                let reply = intercept(&set, &settings, &changes, &Default::default()).unwrap();
+                assert_eq!(reply.status, 200, "{case}: {key}: {}", body(&reply));
+            }
+            let again = Settings::load(dir.path());
+            let read = intercept(&get(), &again, &changes, &Default::default()).unwrap();
+            crate::wire::answers::conforms(
+                "GET",
+                "/read/ui/settings",
+                "",
+                read.status,
+                "application/json",
+                &String::from_utf8_lossy(&read.body),
+            )
+            .unwrap_or_else(|fault| panic!("{case}: {fault}"));
+            assert_eq!(body(&read), kept, "{case}");
         }
-        let again = Settings::load(dir.path());
-        let read = intercept(&get(), &again, &changes, &Default::default()).unwrap();
-        crate::wire::answers::conforms(
-            "GET",
-            "/read/ui/settings",
-            "",
-            read.status,
-            "application/json",
-            &String::from_utf8_lossy(&read.body),
-        )
-        .unwrap_or_else(|fault| panic!("{fault}"));
-        assert_eq!(
-            body(&intercept(&get(), &again, &changes, &Default::default()).unwrap()),
-            json!({"taji.trading": {"one_click": false, "sound": true}, "taji.dock.edge": "left"}),
-        );
-    }
-
-    #[test]
-    fn the_tape_is_stored_as_the_kernel_names_each_item() {
-        let dir = tempfile::tempdir().unwrap();
-        let settings = Settings::load(dir.path());
-        let set = json!({"key": "recorder_tape", "value": ["index:SPX", "equity: spy", "junk"]});
-        let reply = intercept(
-            &post(set),
-            &settings,
-            &Stamper::booted(),
-            &Default::default(),
-        );
-        assert_eq!(reply.unwrap().status, 200);
-        assert_eq!(
-            Settings::load(dir.path()).read().0["recorder_tape"],
-            json!(["index:$SPX", "equity:SPY", "junk"])
-        );
     }
 
     #[test]
@@ -838,38 +852,6 @@ mod tests {
             assert_eq!(seqs.len(), frames, "{key}");
             assert_eq!(reply, json!({"key": key, "seq": seqs.last()}), "{key}");
         }
-    }
-
-    #[test]
-    fn indicator_favorites_and_templates_outlive_a_relaunch() {
-        let dir = tempfile::tempdir().unwrap();
-        let changes = Stamper::booted();
-        let settings = Settings::load(dir.path());
-        let picks = json!({
-            "taji.indicators.favorites": ["rsi", "aroon"],
-            "taji.indicators.templates": [{
-                "name": "Mine",
-                "indicators": [{"definition": "rsi@1", "params": {"length": 14}}],
-                "symbol": "SPY",
-                "interval": "5m",
-            }],
-            "taji.indicators.templates.recent": ["Mine"],
-        });
-        for (key, value) in picks.as_object().unwrap() {
-            let reply = intercept(
-                &post(json!({"key": key, "value": value})),
-                &settings,
-                &changes,
-                &Default::default(),
-            )
-            .unwrap();
-            assert_eq!(reply.status, 200, "{}", body(&reply));
-        }
-        let again = Settings::load(dir.path());
-        assert_eq!(
-            body(&intercept(&get(), &again, &changes, &Default::default()).unwrap()),
-            picks
-        );
     }
 
     /// A key the kernel reads takes the type it reads, `null` removing it; one
@@ -1266,13 +1248,6 @@ mod tests {
         assert!(heard.try_recv().is_err(), "a refused key pushes nothing");
     }
 
-    #[test]
-    fn an_unparsable_file_starts_empty() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(FILE), "not json").unwrap();
-        assert!(Settings::load(dir.path()).read().0.is_empty());
-    }
-
     #[cfg(unix)]
     #[test]
     fn an_unreadable_file_is_kept_aside_before_the_first_write() {
@@ -1297,10 +1272,11 @@ mod tests {
     }
 
     #[test]
-    fn an_unparsable_file_is_kept_aside_before_the_first_write() {
+    fn an_unparsable_file_starts_empty_and_is_kept_aside_before_the_first_write() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(FILE), "not json").unwrap();
         let settings = Settings::load(dir.path());
+        assert!(settings.read().0.is_empty());
         assert!(settings.keep("ui.display_tz", json!("UTC"), &Stamper::booted()));
         assert_eq!(
             std::fs::read_to_string(dir.path().join(BAD)).unwrap(),

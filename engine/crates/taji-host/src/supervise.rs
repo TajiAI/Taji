@@ -1204,7 +1204,7 @@ mod heavy_tests {
     }
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn a_slot_owes_one_two_four_then_eight_seconds() {
+    async fn a_slot_owes_1_2_4_then_8_s_and_is_off_at_its_fifth_exit_in_ten_minutes() {
         let dir = tempfile::tempdir().unwrap();
         let slot = slot(dir.path());
         for owed in [1, 2, 4, 8] {
@@ -1219,12 +1219,6 @@ mod heavy_tests {
             assert_eq!(held(slot.start(crash(dir.path()))), Some(Held::Owed(until)));
             tokio::time::advance(Duration::from_millis(1)).await;
         }
-    }
-
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn a_slot_turns_off_at_the_fifth_unasked_exit_in_ten_minutes() {
-        let dir = tempfile::tempdir().unwrap();
-        let slot = slot(dir.path());
         let exit = async || {
             let mut running = slot.start(crash(dir.path())).unwrap();
             let held = ended(&mut running).await.held;
@@ -1233,9 +1227,6 @@ mod heavy_tests {
             }
             held
         };
-        for _ in 0..4 {
-            assert!(matches!(exit().await, Some(Held::Owed(_))));
-        }
         // Four exits older than ten minutes no longer count.
         tokio::time::advance(Duration::from_secs(600)).await;
         let first = exit().await;
@@ -1296,18 +1287,29 @@ mod heavy_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn an_asked_stop_is_not_counted() {
+    async fn an_asked_stop_and_a_second_starts_kill_are_not_counted() {
         let dir = tempfile::tempdir().unwrap();
         let slot = slot(dir.path());
-        let running = slot.start(waits(dir.path())).unwrap();
-        let pid = running.pid;
-        let file = std::fs::read_to_string(dir.path().join("pid")).unwrap();
-        assert!(file.starts_with(&format!("{pid} ")), "{file}");
-        let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
-        assert!(log.contains(&format!("taji: started pid {pid}")), "{log}");
-        let end = tokio::time::timeout(HANG, running.stop(HANG))
-            .await
-            .unwrap();
+        let noted = |running: &Running| {
+            let pid = running.pid;
+            let file = std::fs::read_to_string(dir.path().join("pid")).unwrap();
+            assert!(file.starts_with(&format!("{pid} ")), "{file}");
+            let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
+            assert!(log.contains(&format!("taji: started pid {pid}")), "{log}");
+        };
+        let mut first = slot.start(waits(dir.path())).unwrap();
+        noted(&first);
+        let second = slot.start(waits(dir.path())).unwrap();
+        let end = tokio::time::timeout(HANG, ended(&mut first)).await.unwrap();
+        assert_eq!(end.held, None, "{end:?}");
+        assert_ne!(
+            end.status.code,
+            Some(0),
+            "it was killed, not ended by itself"
+        );
+        assert_eq!(slot.held(), None);
+        noted(&second);
+        let end = tokio::time::timeout(HANG, second.stop(HANG)).await.unwrap();
         assert_eq!(
             end,
             Ended {
@@ -1324,43 +1326,6 @@ mod heavy_tests {
         slot.start(crash(dir.path())).unwrap();
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_second_start_ends_the_first_uncounted() {
-        let dir = tempfile::tempdir().unwrap();
-        let slot = slot(dir.path());
-        let mut first = slot.start(waits(dir.path())).unwrap();
-        let second = slot.start(waits(dir.path())).unwrap();
-        let end = tokio::time::timeout(HANG, ended(&mut first)).await.unwrap();
-        assert_eq!(end.held, None, "{end:?}");
-        assert_ne!(
-            end.status.code,
-            Some(0),
-            "it was killed, not ended by itself"
-        );
-        assert_eq!(slot.held(), None);
-        let file = std::fs::read_to_string(dir.path().join("pid")).unwrap();
-        assert!(file.starts_with(&format!("{} ", second.pid)), "{file}");
-        let end = tokio::time::timeout(HANG, second.stop(HANG)).await.unwrap();
-        assert_eq!(end.held, None);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_stop_or_an_end_after_its_end_answers_that_end() {
-        let dir = tempfile::tempdir().unwrap();
-        let slot = slot(dir.path());
-        let mut running = slot.start(crash(dir.path())).unwrap();
-        let end = tokio::time::timeout(HANG, ended(&mut running))
-            .await
-            .unwrap();
-        assert!(matches!(end.held, Some(Held::Owed(_))), "{end:?}");
-        assert_eq!(running.ended().await, end, "booked once");
-        let stopped = tokio::time::timeout(HANG, running.stop(HANG))
-            .await
-            .unwrap();
-        assert_eq!(stopped, end);
-        assert_eq!(slot.held(), end.held);
-    }
-
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn a_once_slot_books_no_exit() {
         let dir = tempfile::tempdir().unwrap();
@@ -1372,7 +1337,7 @@ mod heavy_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn an_exit_counts_only_once_its_owner_books_it() {
+    async fn an_exit_counts_once_its_owner_books_it_and_is_answered_again_after() {
         let dir = tempfile::tempdir().unwrap();
         let slot = slot(dir.path());
         let mut running = slot.start(crash(dir.path())).unwrap();
@@ -1382,24 +1347,21 @@ mod heavy_tests {
         assert_eq!(slot.book(&asked, true), None, "its owner asked since");
         assert_eq!(slot.held(), None);
         let mut running = slot.start(crash(dir.path())).unwrap();
-        let end = ended(&mut running).await;
+        let end = tokio::time::timeout(HANG, ended(&mut running))
+            .await
+            .unwrap();
         assert!(matches!(end.held, Some(Held::Owed(_))), "{end:?}");
+        assert_eq!(slot.held(), end.held);
+        assert_eq!(running.ended().await, end, "booked once");
+        let stopped = tokio::time::timeout(HANG, running.stop(HANG))
+            .await
+            .unwrap();
+        assert_eq!(stopped, end);
         assert_eq!(slot.held(), end.held);
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn a_once_slot_starts_again_after_a_failed_spawn() {
-        let dir = tempfile::tempdir().unwrap();
-        let slot = Slot::new(dir.path().join("log"), dir.path().join("pid"), Budget::Once);
-        let mut missing = crash(dir.path());
-        missing.argv = vec!["/nonexistent/program".into()];
-        assert!(matches!(slot.start(missing), Err(NotStarted::Spawn(_))));
-        assert_eq!(slot.held(), None, "a failed spawn turns nothing off");
-        slot.start(crash(dir.path())).unwrap();
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_low_start_is_refused_as_a_start_not_low_is() {
+    async fn a_start_that_runs_nothing_is_refused_the_same_low_or_not_and_turns_nothing_off() {
         let dir = tempfile::tempdir().unwrap();
         let own = dir.path().join("run/sidecar-s");
         let slot = Slot::new(dir.path().join("log"), dir.path().join("pid"), Budget::Once);
@@ -1430,6 +1392,8 @@ mod heavy_tests {
             assert!(gone.starts_with("/nonexistent/program: "), "{gone}");
             assert_eq!(refused(missing, true), gone);
         }
+        assert_eq!(slot.held(), None, "a failed spawn turns nothing off");
+        slot.start(crash(dir.path())).unwrap();
     }
 
     /// A low start runs a program whose name reads as an option of `nice`.

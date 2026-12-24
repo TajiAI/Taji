@@ -100,16 +100,6 @@ mod tests {
     use crate::annotation::test_support::{test_scope, test_source, test_style};
 
     #[test]
-    fn annotation_patch_default_is_all_none() {
-        let p = AnnotationPatch::default();
-        assert!(p.style.is_none());
-        assert!(p.label.is_none());
-        assert!(p.visible.is_none());
-        assert!(p.locked.is_none());
-        assert!(p.z_index.is_none());
-    }
-
-    #[test]
     fn clearable_label_serde_roundtrip() {
         for c in [ClearableLabel::Set("hi".to_string()), ClearableLabel::Clear] {
             let j = serde_json::to_string(&c).unwrap();
@@ -138,81 +128,89 @@ mod tests {
     }
 
     #[test]
-    fn inverse_from_restores_each_touched_field() {
-        let mut prior = Annotation::horizontal(100.0, test_style(), test_scope(), test_source());
-        prior.label = Some("orig".to_string());
-        prior.visible = true;
-        prior.locked = false;
-        prior.z_index = 1;
-        let prior_style = prior.style.clone();
-
-        // Forward patch touches every field (label → Set a new value).
-        let new_style = AnnotationStyle {
-            color: 0xFF_00_FF_00,
-            width: 9.0,
-            line_style: LineStyle::Dotted,
-            opacity: 0.3,
-            text: None,
-        };
-        let forward = AnnotationPatch {
-            style: Some(new_style),
-            label: Some(ClearableLabel::Set("new".to_string())),
-            visible: Some(false),
-            locked: Some(true),
-            z_index: Some(42),
-            group: Some(ClearableLabel::Set("levels".to_string())),
-        };
-        let inv = AnnotationPatch::inverse_from(&prior, &forward);
-        assert_eq!(inv.style, Some(prior_style));
-        // prior label was Some("orig") → inverse Set("orig").
-        assert_eq!(inv.label, Some(ClearableLabel::Set("orig".to_string())));
-        assert_eq!(inv.visible, Some(true));
-        assert_eq!(inv.locked, Some(false));
-        assert_eq!(inv.z_index, Some(1));
-        assert_eq!(inv.group, Some(ClearableLabel::Clear), "no prior group");
-    }
-
-    #[test]
-    fn inverse_from_untouched_fields_stay_none() {
-        let prior = Annotation::horizontal(100.0, test_style(), test_scope(), test_source());
-        // Forward patch touches ONLY visible.
-        let forward = AnnotationPatch {
-            visible: Some(false),
-            ..Default::default()
-        };
-        let inv = AnnotationPatch::inverse_from(&prior, &forward);
-        assert_eq!(inv.visible, Some(prior.visible));
-        assert!(inv.style.is_none(), "untouched style stays None");
-        assert!(inv.label.is_none(), "untouched label stays None");
-        assert!(inv.locked.is_none());
-        assert!(inv.z_index.is_none());
-    }
-
-    #[test]
-    fn inverse_from_label_tri_state() {
-        // prior label None + forward Set → inverse Clear (restore the absence).
-        let mut prior = Annotation::horizontal(1.0, test_style(), test_scope(), test_source());
-        prior.label = None;
-        let forward = AnnotationPatch {
-            label: Some(ClearableLabel::Set("added".to_string())),
-            ..Default::default()
-        };
-        let inv = AnnotationPatch::inverse_from(&prior, &forward);
-        assert_eq!(inv.label, Some(ClearableLabel::Clear));
-
-        // prior label Some + forward Clear → inverse Set(prior).
-        prior.label = Some("was".to_string());
-        let forward = AnnotationPatch {
-            label: Some(ClearableLabel::Clear),
-            ..Default::default()
-        };
-        let inv = AnnotationPatch::inverse_from(&prior, &forward);
-        assert_eq!(inv.label, Some(ClearableLabel::Set("was".to_string())));
-
-        // prior label None + forward None → inverse None (untouched).
-        prior.label = None;
-        let forward = AnnotationPatch::default();
-        let inv = AnnotationPatch::inverse_from(&prior, &forward);
-        assert!(inv.label.is_none());
+    fn an_inverse_patch_restores_each_touched_field_and_leaves_the_rest() {
+        let set = |s: &str| Some(ClearableLabel::Set(s.to_string()));
+        for (case, prior_label, forward, inverse) in [
+            (
+                "every field",
+                Some("orig"),
+                AnnotationPatch {
+                    style: Some(AnnotationStyle {
+                        color: 0xFF_00_FF_00,
+                        width: 9.0,
+                        line_style: LineStyle::Dotted,
+                        opacity: 0.3,
+                        text: None,
+                    }),
+                    label: set("new"),
+                    visible: Some(false),
+                    locked: Some(true),
+                    z_index: Some(42),
+                    group: set("levels"),
+                },
+                AnnotationPatch {
+                    style: Some(test_style()),
+                    label: set("orig"),
+                    visible: Some(true),
+                    locked: Some(false),
+                    z_index: Some(1),
+                    group: Some(ClearableLabel::Clear),
+                },
+            ),
+            (
+                "visible alone",
+                None,
+                AnnotationPatch {
+                    visible: Some(false),
+                    ..Default::default()
+                },
+                AnnotationPatch {
+                    visible: Some(true),
+                    ..Default::default()
+                },
+            ),
+            (
+                "a label set where there was none",
+                None,
+                AnnotationPatch {
+                    label: set("added"),
+                    ..Default::default()
+                },
+                AnnotationPatch {
+                    label: Some(ClearableLabel::Clear),
+                    ..Default::default()
+                },
+            ),
+            (
+                "a label cleared",
+                Some("was"),
+                AnnotationPatch {
+                    label: Some(ClearableLabel::Clear),
+                    ..Default::default()
+                },
+                AnnotationPatch {
+                    label: set("was"),
+                    ..Default::default()
+                },
+            ),
+            (
+                "nothing",
+                None,
+                AnnotationPatch::default(),
+                AnnotationPatch::default(),
+            ),
+        ] {
+            let mut prior =
+                Annotation::horizontal(100.0, test_style(), test_scope(), test_source());
+            prior.label = prior_label.map(str::to_string);
+            prior.visible = true;
+            prior.locked = false;
+            prior.z_index = 1;
+            assert_eq!(
+                AnnotationPatch::inverse_from(&prior, &forward),
+                inverse,
+                "{case}"
+            );
+        }
     }
 }

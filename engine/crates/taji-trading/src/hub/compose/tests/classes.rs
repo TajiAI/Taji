@@ -319,55 +319,26 @@ async fn each_instant_comes_from_the_best_ranked_holder() {
             served_by(&rig, &part, staggered_owner),
             "{class:?}"
         );
+        assert_eq!(part.segments, rig.staggered_segments(), "{class:?}");
+        assert_eq!(part.class, Some(class), "the class read");
     }
 }
 
 #[tokio::test]
-async fn segments_name_each_members_span() {
+async fn a_join_passes_within_the_seam_price_and_refuses_past_it() {
     for case in cases() {
-        let rig = Rig::new(case, None, NEAR);
-        rig.staggered();
-        let part = rig
-            .read(0..5)
-            .await
-            .unwrap_or_else(|e| panic!("{:?}: {e:?}", case.class));
-        assert_eq!(part.segments, rig.staggered_segments(), "{:?}", case.class);
-    }
-}
-
-#[tokio::test]
-async fn a_composed_part_states_the_class_read() {
-    for case in cases() {
-        let rig = Rig::new(case, None, NEAR);
-        rig.staggered();
-        let part = rig
-            .read(0..5)
-            .await
-            .unwrap_or_else(|e| panic!("{:?}: {e:?}", case.class));
-        assert_eq!(part.class, Some(case.class));
-    }
-}
-
-#[tokio::test]
-async fn a_join_within_the_seam_price_passes() {
-    // 0.15% apart at each of the two joins, under 0.2%.
-    for case in cases() {
+        let class = case.class;
+        // 0.15% apart at each of the two joins, under 0.2%.
         let rig = Rig::new(case, None, [10_000, 10_015, 10_030]);
         rig.staggered();
         let part = rig
             .read(0..5)
             .await
-            .unwrap_or_else(|e| panic!("{:?}: {e:?}", case.class));
-        assert_eq!(part.segments, rig.staggered_segments(), "{:?}", case.class);
-    }
-}
+            .unwrap_or_else(|e| panic!("{class:?}: {e:?}"));
+        assert_eq!(part.segments, rig.staggered_segments(), "{class:?}");
 
-#[tokio::test]
-async fn a_join_off_in_price_refuses_seam() {
-    // The best ranked 0.3% under the middle at their join; the worst agrees
-    // with the middle.
-    for case in cases() {
-        let class = case.class;
+        // The best ranked 0.3% under the middle at their join; the worst agrees
+        // with the middle.
         let rig = Rig::new(case, None, [10_000, 10_030, 10_030]);
         rig.staggered();
         let refused = rig
@@ -382,6 +353,8 @@ async fn a_join_off_in_price_refuses_seam() {
     }
 }
 
+/// The series held on the basis asked, or each on its provider's own, answer a
+/// read asking a basis as they answer one asking none.
 #[tokio::test]
 async fn a_non_equity_read_ignores_the_adjustment_asked() {
     for case in cases()
@@ -407,32 +380,16 @@ async fn a_non_equity_read_ignores_the_adjustment_asked() {
             assert_eq!(times(&part), times(&expected), "{class:?} {adjustment:?}");
             assert_eq!(closes(&part), closes(&expected), "{class:?} {adjustment:?}");
             assert_eq!(part.segments, expected.segments, "{class:?} {adjustment:?}");
-        }
-    }
-}
 
-/// The same series, held on each provider's own basis, answer a read asking
-/// another as they answer one asking none.
-#[tokio::test]
-async fn a_non_equity_read_asking_a_basis_reads_the_series_held() {
-    for case in cases()
-        .iter()
-        .filter(|c| c.class != InstrumentClass::Equity)
-    {
-        let base = Rig::new(case, None, NEAR);
-        base.staggered();
-        let expected = base.read(0..5).await.expect("unasked");
-        for adjustment in ADJUSTMENTS {
-            let rig = Rig::new(case, Some(adjustment), NEAR).stored_on(None);
-            rig.staggered();
-            let part = rig
+            let own = Rig::new(case, Some(adjustment), NEAR).stored_on(None);
+            own.staggered();
+            let part = own
                 .read(0..5)
                 .await
-                .unwrap_or_else(|e| panic!("{:?} {adjustment:?}: {e:?}", case.class));
+                .unwrap_or_else(|e| panic!("{class:?} {adjustment:?}, held on its own: {e:?}"));
             assert_eq!(
                 part.segments, expected.segments,
-                "{:?} {adjustment:?}",
-                case.class
+                "{class:?} {adjustment:?}, held on its own"
             );
         }
     }
@@ -541,7 +498,8 @@ async fn a_session_answered_empty_passes_on() {
             );
             let asked = || [0, 1, 2].map(|i| rig.tapes[i].asked().len());
             assert_eq!(asked(), [1, 1, 0], "{class:?} day {n}");
-            rig.read(n..n + 1).await.expect("the store's");
+            let again = rig.read(n..n + 1).await.expect("the store's");
+            assert_eq!(times(&again), rig.minutes(n..n + 1), "{class:?} day {n}");
             assert_eq!(asked(), [1, 1, 0], "{class:?} day {n}: again");
         }
     }

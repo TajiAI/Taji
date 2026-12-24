@@ -1122,28 +1122,20 @@ mod tests {
     }
 
     #[test]
-    fn a_desk_customs_row_id_is_its_bare_name() {
-        let version = Version {
-            name: "pulse".into(),
-            n: 2,
+    fn a_desk_customs_row_is_its_bare_name_and_offers_nothing_where_it_did_not_compile() {
+        let version = |name: &str, n, manifest, held| Version {
+            name: name.into(),
+            n,
             source: "".into(),
-            manifest: Some(crate::customs::tests::manifest()),
-            held: None,
+            manifest,
+            held,
         };
-        let row = custom_row(&version, "Mine").expect("a row");
+        let pulse = version("pulse", 2, Some(crate::customs::tests::manifest()), None);
+        let row = custom_row(&pulse, "Mine").expect("a row");
         assert_eq!((row.id.as_str(), row.origin), ("pulse", Origin::Yours));
-    }
 
-    #[test]
-    fn a_desk_custom_that_did_not_compile_keeps_a_row_with_no_indicator() {
-        let version = Version {
-            name: "broken".into(),
-            n: 1,
-            source: "".into(),
-            manifest: None,
-            held: Some("@1 did not compile".into()),
-        };
-        let row = custom_row(&version, "Mine").expect("a row");
+        let broken = version("broken", 1, None, Some("@1 did not compile".into()));
+        let row = custom_row(&broken, "Mine").expect("a row");
         assert_eq!(
             (row.id.as_str(), row.origin, row.about.as_str()),
             ("broken", Origin::Yours, "@1 did not compile")
@@ -1296,8 +1288,9 @@ mod tests {
         assert!(product.columns.is_some_and(|c| c.is_some()));
     }
 
+    /// `forkable`, whether a write can fork it, is a core pane's word; no product has it.
     #[test]
-    fn a_core_panes_row_serves_its_props_schema() {
+    fn a_core_panes_row_serves_its_props_schema_and_says_whether_it_forks() {
         let registry = registry();
         let parts = parts(&registry);
         let schema = parts.one(Kind::Pane, "calendar").unwrap().schema;
@@ -1306,13 +1299,6 @@ mod tests {
         for prop in ["view", "symbols", "regime", "title"] {
             assert!(schema.contains(&format!("\"{prop}\"")), "{prop}: {schema}");
         }
-    }
-
-    /// A core pane's row says whether a write can fork it; a plugin's never.
-    #[test]
-    fn a_core_panes_row_says_whether_it_forks() {
-        let registry = registry();
-        let parts = parts(&registry);
         let forkable = |id: &str| parts.one(Kind::Pane, id).expect(id).forkable;
         assert_eq!(
             [forkable("chain"), forkable("ticket"), forkable("watchlist")],
@@ -1551,124 +1537,73 @@ mod tests {
         assert_eq!(serde_json::to_value(&pinned.readiness).unwrap(), iv);
     }
 
-    /// A pane's `uses` are what it draws without: with only bars served, the chart is ready.
+    /// A pane's `uses` are what it draws without: with only its need served it
+    /// is ready. A ladder draws a quote's best bid and ask sizes where no book
+    /// is served; a chain is judged on the class a chart is, but reads option chains.
     #[test]
-    fn a_chart_with_only_bars_served_is_ready_and_names_news_as_a_use() {
-        use taji_brokerage::{DataProduct::Bars, InstrumentClass::Equity};
+    fn a_pane_with_only_its_need_served_is_ready_and_names_the_rest_as_uses() {
+        use taji_brokerage::DataProduct::{Bars, Chains, Quotes};
+        use taji_brokerage::InstrumentClass::{Equity, Option};
+        use taji_plugin::vendor::Span;
         let registry = registry();
-        let (_, host) = &registry;
-        let world = crate::plugin::readiness::World {
-            shipped: Vec::new(),
-            servers: vec![crate::plugin::readiness::Server {
-                id: "toy",
-                name: "Toy".into(),
-                reads: &[(Equity, Bars, taji_plugin::vendor::Span::History)],
-                fills: &[],
-                unclassed: &[],
-                metered: false,
-                linked: true,
-                on: true,
-            }],
-            plugins: Vec::new(),
-            written: Vec::new(),
-        };
-        let parts = Parts {
-            host,
-            registry: &registry.0,
-            world,
-        };
-        let chart = parts.one(Kind::Pane, "chart").unwrap();
-        assert!(
-            chart.uses.iter().any(|need| need.product == "news"),
-            "{:?}",
-            chart.uses
-        );
-        assert!(
-            (chart.needs.iter()).all(|need| need.product == "bars"),
-            "{:?}",
-            chart.needs
-        );
-        let missing = serde_json::to_value(&chart.readiness).unwrap();
-        assert!(
-            missing[0]["missing"].as_array().is_some_and(Vec::is_empty),
-            "{missing}"
-        );
-        assert_eq!(missing.as_array().unwrap().len(), 1, "{missing}");
-    }
-
-    /// The ladder draws a quote's best bid and ask sizes where no book is served.
-    #[test]
-    fn a_ladder_with_only_quotes_served_is_ready_and_names_the_book_a_use() {
-        use taji_brokerage::{DataProduct::Quotes, InstrumentClass::Equity};
-        let registry = registry();
-        let world = crate::plugin::readiness::World {
-            shipped: Vec::new(),
-            servers: vec![crate::plugin::readiness::Server {
-                id: "toy",
-                name: "Toy".into(),
-                reads: &[(Equity, Quotes, taji_plugin::vendor::Span::Live)],
-                fills: &[],
-                unclassed: &[],
-                metered: false,
-                linked: true,
-                on: true,
-            }],
-            plugins: Vec::new(),
-            written: Vec::new(),
-        };
-        let parts = Parts {
-            host: &registry.1,
-            registry: &registry.0,
-            world,
-        };
-        let ladder = parts.one(Kind::Pane, "ladder").unwrap();
-        for product in ["depth", "trades"] {
-            assert!(
-                (ladder.uses.iter()).any(|need| need.product == product && need.span == "live"),
-                "{product}: {:?}",
-                ladder.uses
-            );
+        for (pane, reads, need, uses, ready) in [
+            (
+                "chart",
+                &[(Equity, Bars, Span::History)],
+                "bars",
+                &[("news", "history")][..],
+                &["equity"][..],
+            ),
+            (
+                "ladder",
+                &[(Equity, Quotes, Span::Live)],
+                "quotes",
+                &[("depth", "live"), ("trades", "live")],
+                &["equity"],
+            ),
+            (
+                "chain",
+                &[(Option, Chains, Span::History)],
+                "chains",
+                &[("statistics", "history")],
+                &["equity", "index", "option"],
+            ),
+        ] {
+            let world = crate::plugin::readiness::World {
+                shipped: Vec::new(),
+                servers: vec![crate::plugin::readiness::Server {
+                    id: "toy",
+                    name: "Toy".into(),
+                    reads,
+                    fills: &[],
+                    unclassed: &[],
+                    metered: false,
+                    linked: true,
+                    on: true,
+                }],
+                plugins: Vec::new(),
+                written: Vec::new(),
+            };
+            let parts = Parts {
+                host: &registry.1,
+                registry: &registry.0,
+                world,
+            };
+            let row = parts.one(Kind::Pane, pane).unwrap();
+            for (product, span) in uses {
+                assert!(
+                    (row.uses.iter()).any(|need| need.product == *product && need.span == *span),
+                    "{pane} {product}: {:?}",
+                    row.uses
+                );
+            }
+            let needs: Vec<&str> = row.needs.iter().map(|need| &*need.product).collect();
+            assert_eq!(needs, [need], "{pane}");
+            let judged: Vec<&str> = row.readiness.iter().map(|r| r.class).collect();
+            assert_eq!(judged, ready, "{pane}");
+            for r in &row.readiness {
+                assert!(r.missing.is_empty(), "{pane}: {}", r.sentence);
+            }
         }
-        let equity = (ladder.readiness.iter())
-            .find(|r| r.class == "equity")
-            .expect("an equity row");
-        assert!(equity.missing.is_empty(), "{}", equity.sentence);
-    }
-
-    /// The chain pane is judged on the class a chart is, but reads option chains.
-    #[test]
-    fn the_chain_pane_on_equity_is_ready_with_only_chains_served_and_names_statistics_a_use() {
-        use taji_brokerage::{DataProduct::Chains, InstrumentClass::Option};
-        let registry = registry();
-        let world = crate::plugin::readiness::World {
-            shipped: Vec::new(),
-            servers: vec![crate::plugin::readiness::Server {
-                id: "toy",
-                name: "Toy".into(),
-                reads: &[(Option, Chains, taji_plugin::vendor::Span::History)],
-                fills: &[],
-                unclassed: &[],
-                metered: false,
-                linked: true,
-                on: true,
-            }],
-            plugins: Vec::new(),
-            written: Vec::new(),
-        };
-        let parts = Parts {
-            host: &registry.1,
-            registry: &registry.0,
-            world,
-        };
-        let chain = parts.one(Kind::Pane, "chain").unwrap();
-        assert!(
-            (chain.uses.iter()).any(|need| need.product == "statistics"),
-            "{:?}",
-            chain.uses
-        );
-        let equity = (chain.readiness.iter())
-            .find(|r| r.class == "equity")
-            .expect("an equity row");
-        assert!(equity.missing.is_empty(), "{}", equity.sentence);
     }
 }

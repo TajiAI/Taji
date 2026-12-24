@@ -74,18 +74,6 @@ mod tests {
         assert_eq!(broker.account_id(), "acct-1");
         assert_eq!(broker.http().base_url(), "https://paper-api.alpaca.markets");
         assert_eq!(BROKER_ID, "alpaca");
-    }
-
-    #[test]
-    fn broker_is_cheap_to_clone() {
-        let http = AlpacaHttpClient::new(
-            "https://paper-api.alpaca.markets".to_string(),
-            crate::test_login(),
-            30,
-            std::sync::Arc::new(crate::ratelimit::RateLimits::new()),
-        )
-        .unwrap();
-        let broker = AlpacaEquityBroker::new(http, "acct-1");
         let cloned = broker.clone();
         assert_eq!(cloned.account_id(), broker.account_id());
     }

@@ -334,16 +334,32 @@ mod tests {
 
     #[test]
     fn the_route_answers_every_login() {
-        let reply = read(None);
+        let cache = tempfile::tempdir().expect("a cache");
+        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+        let mut sources = taji_trading::hub::Vendors::builtin().seat().0;
+        sources.push(std::sync::Arc::new(
+            taji_databento::source::Databento::default(),
+        ));
+        let stream: std::sync::Arc<dyn taji_brokerage::traits::LiveStream> =
+            taji_trading::hub::fake::FakeStream::new();
+        let hub = Hub::sourced(
+            vec![(taji_databento::provider(), stream)],
+            sources,
+            runtime.handle().clone(),
+            taji_trading::hub::store::Store::new(cache.path().to_path_buf()),
+        );
+        let reply = read(Some(&hub));
         assert_eq!(reply.status, 200);
         let body: Value = serde_json::from_slice(&reply.body).unwrap();
-        let logins = body["logins"].as_array().expect("logins");
-        for login in logins {
-            assert!(
-                login["provider"].is_string() && login["login"].is_string(),
-                "{login}"
-            );
-            assert!(login["limits"].is_array(), "{login}");
-        }
+        let logins: Vec<_> = (body["logins"].as_array().expect("logins").iter())
+            .map(|login| {
+                (
+                    login["provider"].as_str().expect("a provider"),
+                    login["login"].as_str().expect("a login"),
+                    login["limits"].as_array().expect("limits").len(),
+                )
+            })
+            .collect();
+        assert_eq!(logins, [("databento", "process", 6)]);
     }
 }

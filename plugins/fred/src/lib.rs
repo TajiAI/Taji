@@ -451,60 +451,59 @@ mod tests {
 
     #[tokio::test]
     async fn release_dates_page_by_offset_while_count_remains() {
-        let server = MockServer::start().await;
-        for (offset, n) in [(0, 1000), (1000, 1000), (2000, 5)] {
-            Mock::given(method("GET"))
-                .and(path("/releases/dates"))
-                .and(query_param("api_key", KEY))
-                .and(query_param("file_type", "json"))
-                .and(query_param("limit", "1000"))
-                .and(query_param("offset", offset.to_string()))
-                .and(query_param("realtime_start", "2026-10-26"))
-                .and(query_param("realtime_end", "2026-11-01"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(
-                    json!({"count": 2005, "offset": offset, "limit": 1000, "release_dates": rows(offset, n)}),
-                ))
-                .expect(1)
-                .mount(&server)
-                .await;
+        for (case, from, to, count, pages) in [
+            (
+                "two full pages and a short one",
+                "2026-10-26",
+                "2026-11-01",
+                2005,
+                &[(0, 1000), (1000, 1000), (2000, 5)][..],
+            ),
+            (
+                "an exact page asks for no more",
+                "2026-01-01",
+                "2026-01-02",
+                1000,
+                &[(0, 1000)][..],
+            ),
+            (
+                "an empty span is empty",
+                "2026-01-01",
+                "2026-01-02",
+                0,
+                &[(0, 0)][..],
+            ),
+        ] {
+            let server = MockServer::start().await;
+            for &(offset, n) in pages {
+                Mock::given(method("GET"))
+                    .and(path("/releases/dates"))
+                    .and(query_param("api_key", KEY))
+                    .and(query_param("file_type", "json"))
+                    .and(query_param("limit", "1000"))
+                    .and(query_param("offset", offset.to_string()))
+                    .and(query_param("realtime_start", from))
+                    .and(query_param("realtime_end", to))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(
+                        json!({"count": count, "offset": offset, "limit": 1000, "release_dates": rows(offset, n)}),
+                    ))
+                    .expect(1)
+                    .named(format!("{case}, offset {offset}"))
+                    .mount(&server)
+                    .await;
+            }
+            let got = client(&server)
+                .release_dates(day(from), day(to))
+                .await
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!(got.len(), count as usize, "{case}");
+            assert!(got.iter().map(|r| r.release_id).eq(0..count), "{case}");
+            assert!(
+                got.iter().all(|r| r.date == day("2026-10-29")),
+                "{case}: {:?}",
+                got.first()
+            );
         }
-        let got = client(&server)
-            .release_dates(day("2026-10-26"), day("2026-11-01"))
-            .await
-            .unwrap();
-        assert_eq!(got.len(), 2005);
-        assert_eq!(got[2004].release_id, 2004);
-        assert_eq!(got[0].date, day("2026-10-29"));
-    }
-
-    #[tokio::test]
-    async fn an_exact_page_asks_for_no_more_and_an_empty_span_is_empty() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/releases/dates"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                json!({"count": 1000, "offset": 0, "limit": 1000, "release_dates": rows(0, 1000)}),
-            ))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let got = client(&server)
-            .release_dates(day("2026-01-01"), day("2026-01-02"))
-            .await
-            .unwrap();
-        assert_eq!(got.len(), 1000);
-
-        let empty = MockServer::start().await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                json!({"count": 0, "offset": 0, "limit": 1000, "release_dates": []}),
-            ))
-            .mount(&empty)
-            .await;
-        let got = client(&empty)
-            .release_dates(day("2026-01-01"), day("2026-01-02"))
-            .await;
-        assert_eq!(got, Ok(vec![]));
     }
 
     #[tokio::test]
@@ -570,7 +569,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn statuses_map_to_errors_and_the_key_never_shows() {
+    async fn every_failure_maps_to_its_error_and_never_shows_the_key() {
         let server = MockServer::start().await;
         let message = format!("Bad Request. api_key {KEY} is not registered.");
         for (p, response) in [
@@ -591,8 +590,16 @@ mod tests {
         }
         let c = client(&server);
         let refused = c.get("a", &[]).await.unwrap_err();
-        assert!(matches!(&refused, FredError::Refused(m) if m.contains("not registered")));
         assert!(!format!("{refused} {refused:?} {c:?}").contains(KEY));
+        assert!(matches!(&refused, FredError::Refused(m) if m.contains("not registered")));
+        let e = Client::new(login(KEY), "http://127.0.0.1:1")
+            .check()
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&e, FredError::Unreachable(m) if !m.contains(KEY)),
+            "no answer: {e}"
+        );
         assert!(matches!(
             c.get("c", &[]).await.unwrap_err(),
             FredError::Unreachable(_)
@@ -608,54 +615,46 @@ mod tests {
         );
     }
 
+    /// `expect(1)` holds on drop: the second request never reached FRED.
     #[tokio::test]
-    async fn a_transport_failure_does_not_carry_the_key() {
-        let c = Client::new(login(KEY), "http://127.0.0.1:1");
-        let e = c.check().await.unwrap_err();
-        assert!(
-            matches!(&e, FredError::Unreachable(m) if !m.contains(KEY)),
-            "{e}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_429_holds_the_budget_and_the_next_request_is_refused_unsent() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(429))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let c = client(&server);
-        assert_eq!(
-            c.check().await,
-            Err(FredError::RateLimited { retry_after_s: 60 })
-        );
-        assert!(c.budget.spend().held_until.is_some(), "the 429 holds it");
-        assert!(matches!(
-            c.check().await,
-            Err(FredError::RateLimited { retry_after_s }) if retry_after_s > 0
-        ));
-        // `expect(1)` holds on drop: the second never reached FRED.
-    }
-
-    #[tokio::test]
-    async fn a_short_budget_refuses_unsent() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let c = Client {
-            budget: Budget::new("fred", 1, Duration::from_secs(60)),
-            ..client(&server)
-        };
-        c.check().await.unwrap();
-        assert_eq!(
-            c.check().await,
-            Err(FredError::RateLimited { retry_after_s: 60 })
-        );
+    async fn a_held_or_spent_budget_refuses_the_next_request_unsent() {
+        for (case, answer, per_minute, first, held, retry) in [
+            (
+                "a 429 holds it",
+                ResponseTemplate::new(429),
+                PER_MINUTE,
+                Err(FredError::RateLimited { retry_after_s: 60 }),
+                true,
+                1..=60_u64,
+            ),
+            (
+                "its one request is spent",
+                ResponseTemplate::new(200).set_body_json(json!({})),
+                1,
+                Ok(()),
+                false,
+                60..=60,
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(answer)
+                .expect(1)
+                .named(case)
+                .mount(&server)
+                .await;
+            let c = Client {
+                budget: Budget::new("fred", per_minute, Duration::from_secs(60)),
+                ..client(&server)
+            };
+            assert_eq!(c.check().await, first, "{case}");
+            assert_eq!(c.budget.spend().held_until.is_some(), held, "{case}");
+            let second = c.check().await;
+            assert!(
+                matches!(&second, Err(FredError::RateLimited { retry_after_s }) if retry.contains(retry_after_s)),
+                "{case}: {second:?}"
+            );
+        }
     }
 
     #[test]

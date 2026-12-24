@@ -1322,6 +1322,17 @@ mod tests {
         serde_json::to_value(kind).expect("an order")
     }
 
+    /// Alpaca's plan streams equity on `state`'s hub, so the sim rests a [`buy`].
+    fn streams(state: &TradingState) {
+        let realtime = taji_plugin::vendor::ClassGrant {
+            access: Some(taji_brokerage::data_request::Access::Realtime),
+            ..Default::default()
+        };
+        let root = &state.bridge.as_ref().expect("a root").root;
+        let equity = [(InstrumentClass::Equity, Some(realtime))].into();
+        root.hub().seat_grants(taji_alpaca::provider(), equity);
+    }
+
     /// `strategy`'s decision `id` naming `intent`, then its place of
     /// `order`, on the plugin lane of `id`.
     fn placed(
@@ -1490,23 +1501,31 @@ mod tests {
         assert_eq!(again, at);
     }
 
-    /// `place` places the order a decision named, through the gate.
+    /// `place` places the order a decision named, through the gate, and
+    /// `facts` answers what the row stands on then, through its account's
+    /// rows.
     #[test]
-    fn place_answers_placed() {
+    fn place_answers_placed_and_facts_the_rows_facts() {
         let desk = Desk::new();
         Arm::of("echo", "buyer", "SPY").on(&desk);
         let ((state, _rx), lanes) = seated(&desk);
         let id = intent();
-        let placed = placed(
+        let order = buy(&state, "SPY");
+        streams(&state);
+        let placed = placed(&desk, &lanes, ("echo", "desk/buyer"), id, order).expect("placed");
+        assert_eq!(placed["intent_id"], json!(id), "{placed}");
+        assert!(placed["outcome"]["Accepted"].is_object(), "{placed}");
+        let facts = ask(
             &desk,
             &lanes,
-            ("echo", "desk/buyer"),
-            id,
-            buy(&state, "SPY"),
+            &plugin_lane("echo"),
+            "facts",
+            on_row("desk/buyer", json!({})),
         )
-        .expect("placed");
-        assert_eq!(placed["intent_id"], json!(id), "{placed}");
-        assert!(placed["outcome"].is_object(), "{placed}");
+        .expect("facts");
+        assert!(facts["through"]["n"].as_u64() > Some(0), "{facts}");
+        assert_eq!(facts["working"], json!([id]), "{facts}");
+
         let undecided =
             json!({"decision": "none", "intent": intent(), "order": buy(&state, "SPY")});
         let undecided = ask(
@@ -1598,35 +1617,6 @@ mod tests {
         assert_eq!(answer.expect("declared"), Value::Null);
     }
 
-    /// `facts` answers what the row stands on, through its account's rows.
-    #[test]
-    fn facts_answers_the_rows_facts() {
-        let desk = Desk::new();
-        Arm::of("echo", "buyer", "SPY").on(&desk);
-        let ((state, _rx), lanes) = seated(&desk);
-        let id = intent();
-        placed(
-            &desk,
-            &lanes,
-            ("echo", "desk/buyer"),
-            id,
-            buy(&state, "SPY"),
-        )
-        .expect("placed");
-        let facts = ask(
-            &desk,
-            &lanes,
-            &plugin_lane("echo"),
-            "facts",
-            on_row("desk/buyer", json!({})),
-        )
-        .expect("facts");
-        assert!(facts["through"]["n"].as_u64() > Some(0), "{facts}");
-        // Working, or already refused by the sim, which may rest no equity order.
-        let working = facts["working"].as_array().expect("its working orders");
-        assert!(working.iter().all(|w| *w == json!(id)), "{facts}");
-    }
-
     /// `sight` answers the venue's positions on the row's underlyings.
     #[test]
     fn sight_answers_the_venues_positions() {
@@ -1697,23 +1687,6 @@ mod tests {
             blind.map(|r| (r.status, r.error)),
             Some((403, "not_granted".into()))
         );
-    }
-
-    /// No row is acted as while no root is seated.
-    #[test]
-    fn a_row_ask_with_no_root_seated_is_parked() {
-        let desk = Desk::new();
-        Arm::of("echo", "buyer", "SPY").on(&desk);
-        let strategies = strategies(&desk);
-        let lanes = strategies.lanes().clone();
-        let facts = ask(
-            &desk,
-            &lanes,
-            &plugin_lane("echo"),
-            "facts",
-            on_row("desk/buyer", json!({})),
-        );
-        assert_eq!(words(&facts), Ok((409, "parked")), "{facts:?}");
     }
 
     /// A live row, a row the kernel holds and a row nobody armed reach no door.
@@ -2034,14 +2007,7 @@ mod tests {
         let ((state, _rx), lanes) = seated(&desk);
         told(&desk, &lanes, &[], as_is);
         let order = buy(&state, "SPY");
-        // Alpaca's plan streams equity on this root's hub, so the sim rests or fills the buy.
-        let realtime = taji_plugin::vendor::ClassGrant {
-            access: Some(taji_brokerage::data_request::Access::Realtime),
-            ..Default::default()
-        };
-        let root = &state.bridge.as_ref().expect("a root").root;
-        let equity = [(InstrumentClass::Equity, Some(realtime))].into();
-        root.hub().seat_grants(taji_alpaca::provider(), equity);
+        streams(&state);
         let placed = placed(&desk, &lanes, ("echo", "desk/buyer"), intent(), order);
         assert!(placed.expect("placed")["outcome"]["Rejected"].is_null());
         let propose = || {
@@ -2275,7 +2241,9 @@ mod tests {
     }
 
     /// Under the open vault a source's hold is signed into the index and its
-    /// release unsigned, so the next load holds it, and then does not.
+    /// release unsigned, so the next load holds it, and then does not. A load
+    /// from before the release or a new hold does not outlast it: the next
+    /// apply from it latches no released hold and forgets no new one.
     #[test]
     fn a_plugins_hold_is_signed_and_its_release_unsigned() {
         let desk = Desk::new();
@@ -2289,10 +2257,23 @@ mod tests {
         let own = index.rows[&key.source()].holds.get(&Holder::Source);
         assert_eq!(own.map(String::as_str), Some("its own"));
         assert_eq!(next(), [signed]);
+        let stale = strategies(&desk).with_lanes(lanes.clone());
+        let source = || -> Vec<String> {
+            (stale.signed_holds().into_iter())
+                .filter(|(seat, holder, _)| *seat == key.seat() && *holder == Holder::Source)
+                .map(|(_, _, reason)| reason)
+                .collect()
+        };
+        assert_eq!(source(), ["its own"]);
+
         holds(&desk, &lanes, "release", json!({})).expect("released");
         let index = Index::read(&desk.vault).expect("an index");
         assert!(index.rows[&key.source()].holds.is_empty());
         assert!(next().is_empty());
+        assert_eq!(source(), Vec::<String>::new());
+
+        holds(&desk, &lanes, "hold", json!({"reason": "again"})).expect("held");
+        assert_eq!(source(), ["again"]);
     }
 
     /// Under a locked vault a release lifts the hold in this run alone: the
@@ -2315,37 +2296,24 @@ mod tests {
         assert_eq!(strategies(&desk).signed_holds(), [signed]);
     }
 
-    /// A load from before a plugin's signed release or hold does not outlast
-    /// it: the next apply from it latches no released hold and forgets no
-    /// new one.
+    /// No row is acted as while no root is seated. A plugin's hold and
+    /// release reach the door, so a park refuses them as it does a row ask.
     #[test]
-    fn a_load_before_a_plugins_release_or_hold_does_not_outlast_it() {
-        let desk = Desk::new();
-        let key = Arm::of("echo", "buyer", "SPY").on(&desk);
-        let (_state, lanes) = seated(&desk);
-        told_under(&desk, &lanes, &[], as_is, Some(opened(&desk)));
-        holds(&desk, &lanes, "hold", json!({"reason": "its own"})).expect("held");
-        let stale = strategies(&desk).with_lanes(lanes.clone());
-        let source = || -> Vec<String> {
-            (stale.signed_holds().into_iter())
-                .filter(|(seat, holder, _)| *seat == key.seat() && *holder == Holder::Source)
-                .map(|(_, _, reason)| reason)
-                .collect()
-        };
-        assert_eq!(source(), ["its own"]);
-        holds(&desk, &lanes, "release", json!({})).expect("released");
-        assert_eq!(source(), Vec::<String>::new());
-        holds(&desk, &lanes, "hold", json!({"reason": "again"})).expect("held");
-        assert_eq!(source(), ["again"]);
-    }
-
-    /// A plugin's hold and release reach the door, so a park refuses them
-    /// as it does a row ask.
-    #[test]
-    fn a_hold_after_a_park_is_parked() {
+    fn an_ask_with_no_root_seated_or_after_a_park_is_parked() {
         let desk = Desk::new();
         Arm::of("echo", "buyer", "SPY").on(&desk);
-        let (_state, lanes) = seated(&desk);
+        let strategies = strategies(&desk);
+        let lanes = strategies.lanes().clone();
+        let facts = ask(
+            &desk,
+            &lanes,
+            &plugin_lane("echo"),
+            "facts",
+            on_row("desk/buyer", json!({})),
+        );
+        assert_eq!(words(&facts), Ok((409, "parked")), "{facts:?}");
+
+        let _state = desk.seated(strategies);
         let parking = lanes.park(desk.tokio(), super::super::park::DEADLINE);
         for (kind, body) in [
             ("hold", json!({"reason": "its own"})),

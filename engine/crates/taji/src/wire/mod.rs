@@ -12737,10 +12737,6 @@ steps = [
         Arc::new(reg)
     }
 
-    fn post_as(addr: std::net::SocketAddr, token: &str, body: &str) -> (u16, Value) {
-        post_to(addr, "/verb/flow/open", token, body)
-    }
-
     fn post_to(addr: std::net::SocketAddr, path: &str, token: &str, body: &str) -> (u16, Value) {
         let (status, raw) = tests::http(
             addr,
@@ -12755,17 +12751,151 @@ steps = [
     }
 
     #[test]
-    fn flow_open_refuses_unknown_flow_or_step_with_no_open_without_spawning() {
+    fn a_flow_verb_refuses_a_bad_ask_and_an_unknown_flow_or_step_and_answers_false_with_no_hand() {
+        const EVERY: &[&str] = &[tests::TOKEN, tests::AGENT, "test-page", "test-sheet"];
+        const WINDOW: &[&str] = &[tests::TOKEN];
         let addr = tests::wire_over(registry());
-        for token in [tests::TOKEN, tests::AGENT, "test-page", "test-sheet"] {
-            let (status, body) = post_as(addr, token, r#"{"flow":"unknown","step":"account"}"#);
-            assert_eq!((status, body["error"].as_str()), (404, Some("step")));
-
-            let (status, body) = post_as(addr, token, r#"{"flow":"plain","step":"keys"}"#);
-            assert_eq!((status, body["error"].as_str()), (404, Some("step")));
+        for (path, tokens, asks, want) in [
+            (
+                "/verb/flow/open",
+                EVERY,
+                &[
+                    r#"{"flow":"unknown","step":"account"}"#,
+                    r#"{"flow":"plain","step":"keys"}"#,
+                ][..],
+                Err((404, "step")),
+            ),
+            ("/verb/flow/open", WINDOW, &[r#"{}"#], Err((400, "bad_ask"))),
+            (
+                "/verb/flow/mark",
+                EVERY,
+                &[
+                    r#"{}"#,
+                    r#"{"flow":"plain"}"#,
+                    r#"{"step":"account"}"#,
+                    r#"{"flow":"plain","step":""}"#,
+                    r#"{"flow":"plain","step":3}"#,
+                ],
+                Err((400, "bad_ask")),
+            ),
+            (
+                "/verb/flow/mark",
+                EVERY,
+                &[
+                    r#"{"flow":"nope","step":"account"}"#,
+                    r#"{"flow":"nope","step":null}"#,
+                    r#"{"flow":"plain","step":"nope"}"#,
+                    // `type` is the kernel's step, not a `do` step the manifest names.
+                    r#"{"flow":"plain","step":"type"}"#,
+                ],
+                Err((404, "step")),
+            ),
+            (
+                "/verb/flow/need",
+                EVERY,
+                &[
+                    "not json",
+                    r#"{}"#,
+                    r#"{"flow":"plain"}"#,
+                    r#"{"need":true}"#,
+                    r#"{"flow":"","need":true}"#,
+                    r#"{"flow":3,"need":true}"#,
+                    r#"{"flow":"plain","need":"yes"}"#,
+                    r#"{"flow":"plain","need":null}"#,
+                    r#"{"flow":"plain","need":1}"#,
+                    r#"{"flow":"plain","need":true,"extra":1}"#,
+                ],
+                Err((400, "bad_ask")),
+            ),
+            (
+                "/verb/flow/need",
+                EVERY,
+                &[
+                    r#"{"flow":"nope","need":true}"#,
+                    r#"{"flow":"nope","need":false}"#,
+                ],
+                Err((404, "flow")),
+            ),
+            (
+                "/verb/flow/need",
+                EVERY,
+                &[
+                    r#"{"flow":"plain","need":true}"#,
+                    r#"{"flow":"plain","need":false}"#,
+                    r#"{"flow":"first","need":true}"#,
+                ],
+                Ok(json!({ "needs": false })),
+            ),
+            (
+                "/verb/flow/pass",
+                &[tests::TOKEN, tests::AGENT],
+                &[
+                    "not json",
+                    r#"{}"#,
+                    r#"{"flow":"first"}"#,
+                    r#"{"to":"plain"}"#,
+                    r#"{"flow":3,"to":"plain"}"#,
+                    r#"{"flow":"first","to":null}"#,
+                    r#"{"flow":"first","to":"plain","extra":1}"#,
+                ],
+                Err((400, "bad_ask")),
+            ),
+            (
+                "/verb/flow/pass",
+                &[tests::TOKEN, tests::AGENT],
+                &[
+                    r#"{"flow":"nope","to":"plain"}"#,
+                    r#"{"flow":"first","to":"nope"}"#,
+                ],
+                Err((404, "flow")),
+            ),
+            (
+                "/verb/flow/pass",
+                &[tests::TOKEN, tests::AGENT],
+                &[r#"{"flow":"first","to":"plain"}"#],
+                Ok(json!({ "passed": false })),
+            ),
+            (
+                "/verb/flow/take",
+                WINDOW,
+                &[
+                    "not json",
+                    r#"{}"#,
+                    r#"{"flow":3}"#,
+                    r#"{"flow":null}"#,
+                    r#"{"flow":"plain","extra":1}"#,
+                ],
+                Err((400, "bad_ask")),
+            ),
+            (
+                "/verb/flow/take",
+                WINDOW,
+                &[r#"{"flow":"nope"}"#],
+                Err((404, "flow")),
+            ),
+            (
+                "/verb/flow/take",
+                &[tests::TOKEN, "test-page", "test-sheet"],
+                &[r#"{"flow":"plain"}"#],
+                Ok(json!({ "taken": false })),
+            ),
+        ] {
+            for token in tokens {
+                for ask in asks {
+                    let (status, body) = post_to(addr, path, token, ask);
+                    match &want {
+                        Err((code, word)) => assert_eq!(
+                            (status, body["error"].as_str()),
+                            (*code, Some(*word)),
+                            "{path} {token} {ask}"
+                        ),
+                        Ok(answer) => {
+                            assert_eq!((status, &body), (200, answer), "{path} {token} {ask}")
+                        }
+                    }
+                }
+            }
         }
-        let (status, body) = post_as(addr, tests::TOKEN, r#"{}"#);
-        assert_eq!((status, body["error"].as_str()), (400, Some("bad_ask")));
     }
 
     #[test]
@@ -12785,206 +12915,72 @@ steps = [
     }
 
     #[test]
-    fn flow_mark_refuses_bad_asks_and_unknown_flows_or_steps_for_every_scope() {
-        let addr = tests::wire_over(registry());
-        for token in [tests::TOKEN, tests::AGENT, "test-page", "test-sheet"] {
-            for bad in [
-                r#"{}"#,
-                r#"{"flow":"plain"}"#,
-                r#"{"step":"account"}"#,
-                r#"{"flow":"plain","step":""}"#,
-                r#"{"flow":"plain","step":3}"#,
-            ] {
-                let (status, body) = post_to(addr, "/verb/flow/mark", token, bad);
-                assert_eq!(
-                    (status, body["error"].as_str()),
-                    (400, Some("bad_ask")),
-                    "{bad}"
-                );
-            }
-            for unknown in [
-                r#"{"flow":"nope","step":"account"}"#,
-                r#"{"flow":"nope","step":null}"#,
-                r#"{"flow":"plain","step":"nope"}"#,
-                // `type` is the kernel's step, not a `do` step the manifest names.
-                r#"{"flow":"plain","step":"type"}"#,
-            ] {
-                let (status, body) = post_to(addr, "/verb/flow/mark", token, unknown);
-                assert_eq!(
-                    (status, body["error"].as_str()),
-                    (404, Some("step")),
-                    "{unknown}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn flow_need_refuses_bad_asks_and_unknown_flows_and_answers_false_with_no_hand() {
-        let addr = tests::wire_over(registry());
-        for token in [tests::TOKEN, tests::AGENT, "test-page", "test-sheet"] {
-            for bad in [
-                "not json",
-                r#"{}"#,
-                r#"{"flow":"plain"}"#,
-                r#"{"need":true}"#,
-                r#"{"flow":"","need":true}"#,
-                r#"{"flow":3,"need":true}"#,
-                r#"{"flow":"plain","need":"yes"}"#,
-                r#"{"flow":"plain","need":null}"#,
-                r#"{"flow":"plain","need":1}"#,
-                r#"{"flow":"plain","need":true,"extra":1}"#,
-            ] {
-                let (status, body) = post_to(addr, "/verb/flow/need", token, bad);
-                assert_eq!(
-                    (status, body["error"].as_str()),
-                    (400, Some("bad_ask")),
-                    "{token} {bad}"
-                );
-            }
-            for unknown in [
-                r#"{"flow":"nope","need":true}"#,
-                r#"{"flow":"nope","need":false}"#,
-            ] {
-                let (status, body) = post_to(addr, "/verb/flow/need", token, unknown);
-                assert_eq!(
-                    (status, body["error"].as_str()),
-                    (404, Some("flow")),
-                    "{token} {unknown}"
-                );
-            }
-            for no_hand in [
-                r#"{"flow":"plain","need":true}"#,
-                r#"{"flow":"plain","need":false}"#,
-                r#"{"flow":"first","need":true}"#,
-            ] {
-                let (status, body) = post_to(addr, "/verb/flow/need", token, no_hand);
-                assert_eq!(
-                    (status, body),
-                    (200, json!({ "needs": false })),
-                    "{token} {no_hand}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn flow_pass_refuses_bad_asks_and_unknown_flows_and_answers_false_with_no_hand() {
-        let addr = tests::wire_over(registry());
-        for token in [tests::TOKEN, tests::AGENT] {
-            for bad in [
-                "not json",
-                r#"{}"#,
-                r#"{"flow":"first"}"#,
-                r#"{"to":"plain"}"#,
-                r#"{"flow":3,"to":"plain"}"#,
-                r#"{"flow":"first","to":null}"#,
-                r#"{"flow":"first","to":"plain","extra":1}"#,
-            ] {
-                let (status, body) = post_to(addr, "/verb/flow/pass", token, bad);
-                assert_eq!(
-                    (status, body["error"].as_str()),
-                    (400, Some("bad_ask")),
-                    "{token} {bad}"
-                );
-            }
-            for unknown in [
-                r#"{"flow":"nope","to":"plain"}"#,
-                r#"{"flow":"first","to":"nope"}"#,
-            ] {
-                let (status, body) = post_to(addr, "/verb/flow/pass", token, unknown);
-                assert_eq!(
-                    (status, body["error"].as_str()),
-                    (404, Some("flow")),
-                    "{token} {unknown}"
-                );
-            }
-            let (status, body) = post_to(
-                addr,
-                "/verb/flow/pass",
-                token,
-                r#"{"flow":"first","to":"plain"}"#,
-            );
-            assert_eq!((status, body), (200, json!({ "passed": false })), "{token}");
-        }
-    }
-
-    #[test]
-    fn flow_open_resolves_target_and_maps_unsupported() {
-        let reg = registry();
-        let facts = crate::entitlements::flows::Facts {
-            link: &json!({}),
-            channels: &json!([]),
-            voice: &json!([]),
-            standing: &|_| None,
-            remote: None,
-            carried: &|_| Vec::new(),
-            mark: &|_| None,
-            can: &|_| None,
-            hand: &|_| None,
-            agent: &Value::Null,
-            moves: false,
-        };
-        let all = to_wire(crate::entitlements::flows::read(&reg, &facts));
-        let mut seen = String::new();
-        let ok = flow_open_with(
-            br#"{"flow":"plain","step":"account"}"#,
-            || all.clone(),
-            |to| {
-                seen = to.to_string();
-                Ok(true)
-            },
-        );
-        answers::held(
-            "POST",
-            "/verb/flow/open",
-            r#"{"flow":"plain","step":"account"}"#,
-            &ok,
-        );
-        assert_eq!(ok.status, 200);
-        assert_eq!(seen, "https://example.com/signup");
-        assert_eq!(
-            serde_json::from_slice::<Value>(&ok.body).unwrap(),
-            json!({ "opened": true })
-        );
-
-        let err = flow_open_with(
-            br#"{"flow":"plain","step":"account"}"#,
-            || all.clone(),
-            |_| Err(crate::opener::Unsupported),
-        );
-        assert_eq!(err.status, 422);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&err.body).unwrap()["error"],
-            "not_macos"
-        );
-    }
-
-    #[test]
-    fn flow_open_after_opens_the_flows_after_open() {
-        let all = json!({
+    fn flow_open_opens_a_steps_page_or_the_flows_after_open_and_maps_unsupported() {
+        let read = plain_flows(false);
+        let after = json!({
             "tailscale": { "steps": [], "after_open": {
                 "to": "https://login.tailscale.com/admin/machines", "label": "Turn off key expiry",
             } },
             "plain": { "steps": [], "after_open": null },
         });
-        let mut seen = String::new();
-        let ok = flow_open_with(
-            br#"{"flow":"tailscale","step":"after"}"#,
-            || all.clone(),
-            |to| {
-                seen = to.to_string();
-                Ok(true)
-            },
-        );
-        assert_eq!(ok.status, 200);
-        assert_eq!(seen, "https://login.tailscale.com/admin/machines");
-        let none = flow_open_with(
-            br#"{"flow":"plain","step":"after"}"#,
-            || all.clone(),
-            |_| unreachable!("nothing to open"),
-        );
-        assert_eq!(none.status, 404);
+        let account = r#"{"flow":"plain","step":"account"}"#;
+        let signup = Some("https://example.com/signup");
+        for (case, flows, ask, opens, asked, status, answer) in [
+            (
+                "a step's page",
+                &read,
+                account,
+                Ok(true),
+                signup,
+                200,
+                json!({ "opened": true }),
+            ),
+            (
+                "an OS that opens none",
+                &read,
+                account,
+                Err(crate::opener::Unsupported),
+                signup,
+                422,
+                json!("not_macos"),
+            ),
+            (
+                "the page after a flow",
+                &after,
+                r#"{"flow":"tailscale","step":"after"}"#,
+                Ok(true),
+                Some("https://login.tailscale.com/admin/machines"),
+                200,
+                json!({ "opened": true }),
+            ),
+            (
+                "no page after a flow",
+                &after,
+                r#"{"flow":"plain","step":"after"}"#,
+                Ok(true),
+                None,
+                404,
+                json!("step"),
+            ),
+        ] {
+            let mut seen = None;
+            let reply = flow_open_with(
+                ask.as_bytes(),
+                || flows.clone(),
+                |to| {
+                    seen = Some(to.to_string());
+                    opens
+                },
+            );
+            assert_eq!((seen.as_deref(), reply.status), (asked, status), "{case}");
+            let body = said(&reply);
+            if status == 200 {
+                answers::held("POST", "/verb/flow/open", ask, &reply);
+                assert_eq!(body, answer, "{case}");
+            } else {
+                assert_eq!(body["error"], answer, "{case}");
+            }
+        }
     }
 
     fn plain_flows(carried: bool) -> Value {
@@ -13042,12 +13038,12 @@ steps = [
     }
 
     #[test]
-    fn flow_hand_asks_the_flows_prompt_and_passes_refusals_through() {
+    fn flow_hand_asks_the_flows_prompt_records_the_chat_and_passes_refusals_through() {
         let prompt = plain_flows(false)["plain"]["prompt"]
             .as_str()
             .unwrap()
             .to_string();
-        let (reply, seen, _) = hand(
+        let (reply, seen, recorded) = hand(
             r#"{"flow":"plain"}"#,
             false,
             Reply::json(200, &json!({ "session": "s1" })),
@@ -13057,6 +13053,7 @@ steps = [
             (200, json!({ "opened": true, "session": "s1" }))
         );
         assert_eq!(seen, Some(prompt.clone()));
+        assert_eq!(recorded, Some(("plain".into(), "s1".into())));
         let (_, seen, _) = hand(
             r#"{"flow":"plain","agent":"codex"}"#,
             false,
@@ -13065,19 +13062,23 @@ steps = [
         assert_eq!(seen, Some(format!("{prompt} @codex")));
 
         for word in [Code::Busy, Code::BadAgent, Code::NoDesk] {
-            let (reply, _, _) = hand(r#"{"flow":"plain"}"#, false, Reply::refusal(word, "why"));
+            let (reply, _, recorded) =
+                hand(r#"{"flow":"plain"}"#, false, Reply::refusal(word, "why"));
             assert_eq!(
                 (reply.status, said(&reply)["error"].clone()),
                 (word.status(), json!(word))
             );
+            assert!(recorded.is_none(), "{recorded:?}");
         }
     }
 
     #[test]
     fn flow_hand_refuses_what_it_cannot_hand() {
         let refused = |body: &str, carried: bool| {
-            let (reply, seen, _) = hand(body, carried, Reply::json(200, &json!({})));
+            let started = Reply::json(200, &json!({ "session": "s1" }));
+            let (reply, seen, recorded) = hand(body, carried, started);
             assert!(seen.is_none(), "{seen:?}");
+            assert!(recorded.is_none(), "{recorded:?}");
             (
                 reply.status,
                 said(&reply)["error"].as_str().map(str::to_string),
@@ -13101,21 +13102,6 @@ steps = [
         assert_eq!(refused(r#"{"flow":"nope"}"#, false), word(404, "flow"));
         // A carried field leaves nothing for an agent: `prompt` is null.
         assert_eq!(refused(r#"{"flow":"plain"}"#, true), word(404, "flow"));
-    }
-
-    #[test]
-    fn flow_hand_is_by_hand_alone() {
-        let addr = tests::wire_over(registry());
-        let body = r#"{"flow":"plain"}"#;
-        let (status, said) = post_to(addr, "/verb/flow/hand", tests::AGENT, body);
-        assert_eq!((status, said["error"].as_str()), (403, Some("scope")));
-    }
-
-    #[test]
-    fn flow_hand_with_no_desk_is_409() {
-        let addr = tests::wire_over(registry());
-        let (status, said) = post_to(addr, "/verb/flow/hand", tests::TOKEN, r#"{"flow":"plain"}"#);
-        assert_eq!((status, said["error"].as_str()), (409, Some("no_desk")));
     }
 
     #[test]
@@ -13178,81 +13164,33 @@ steps = [
         );
     }
 
+    /// Stop, Take over and the hand-off are the window's and the sheet's, never
+    /// the agent's: the window's `flow/hand` reaches the Desks (none here: 409
+    /// `no_desk`), the sheet's `agent/cancel` the panel (no chat runs here: 404
+    /// `session`).
     #[test]
-    fn flow_take_refuses_bad_asks_and_unknown_flows() {
+    fn flow_take_flow_hand_and_agent_cancel_refuse_the_agent_and_admit_the_person() {
         let addr = tests::wire_over(registry());
-        for bad in [
-            "not json",
-            r#"{}"#,
-            r#"{"flow":3}"#,
-            r#"{"flow":null}"#,
-            r#"{"flow":"plain","extra":1}"#,
+        let (plain, session) = (r#"{"flow":"plain"}"#, r#"{"session":"s1"}"#);
+        for (path, token, body, want) in [
+            ("/verb/flow/take", tests::AGENT, plain, (403, "scope")),
+            ("/verb/flow/hand", tests::AGENT, plain, (403, "scope")),
+            ("/verb/agent/cancel", tests::AGENT, session, (403, "scope")),
+            ("/verb/flow/hand", tests::TOKEN, plain, (409, "no_desk")),
+            (
+                "/verb/agent/cancel",
+                "test-sheet",
+                session,
+                (404, "session"),
+            ),
         ] {
-            let (status, body) = post_to(addr, "/verb/flow/take", tests::TOKEN, bad);
-            assert_eq!(
-                (status, body["error"].as_str()),
-                (400, Some("bad_ask")),
-                "{bad}"
-            );
-        }
-        let (status, body) = post_to(addr, "/verb/flow/take", tests::TOKEN, r#"{"flow":"nope"}"#);
-        assert_eq!((status, body["error"].as_str()), (404, Some("flow")));
-        for token in [tests::TOKEN, "test-page", "test-sheet"] {
-            let (status, body) = post_to(addr, "/verb/flow/take", token, r#"{"flow":"plain"}"#);
-            assert_eq!((status, body), (200, json!({ "taken": false })), "{token}");
-        }
-    }
-
-    /// Stop and Take over are the window's and the sheet's, never the agent's;
-    /// the sheet's `agent/cancel` reaches the panel (no chat runs here: 404 `session`).
-    #[test]
-    fn flow_take_agent_cancel_and_flow_hand_refuse_the_agent_and_cancel_admits_the_sheet() {
-        let addr = tests::wire_over(registry());
-        for (path, body) in [
-            ("/verb/flow/take", r#"{"flow":"plain"}"#),
-            ("/verb/flow/hand", r#"{"flow":"plain"}"#),
-            ("/verb/agent/cancel", r#"{"session":"s1"}"#),
-        ] {
-            let (status, said) = post_to(addr, path, tests::AGENT, body);
+            let (status, said) = post_to(addr, path, token, body);
             assert_eq!(
                 (status, said["error"].as_str()),
-                (403, Some("scope")),
-                "{path}"
+                (want.0, Some(want.1)),
+                "{path} {token}"
             );
         }
-        let (status, said) = post_to(
-            addr,
-            "/verb/agent/cancel",
-            "test-sheet",
-            r#"{"session":"s1"}"#,
-        );
-        assert_eq!((status, said["error"].as_str()), (404, Some("session")));
-    }
-
-    #[test]
-    fn flow_hand_records_the_chat_it_started() {
-        let (reply, _, recorded) = hand(
-            r#"{"flow":"plain"}"#,
-            false,
-            Reply::json(200, &json!({ "session": "s1" })),
-        );
-        assert_eq!(reply.status, 200);
-        assert_eq!(recorded, Some(("plain".into(), "s1".into())));
-
-        for word in [Code::Busy, Code::BadAgent, Code::NoDesk] {
-            let (reply, _, recorded) =
-                hand(r#"{"flow":"plain"}"#, false, Reply::refusal(word, "why"));
-            assert_eq!(reply.status, word.status());
-            assert!(recorded.is_none());
-        }
-
-        let (reply, _, recorded) = hand(
-            r#"{"flow":"nope"}"#,
-            false,
-            Reply::json(200, &json!({ "session": "s1" })),
-        );
-        assert_eq!(reply.status, 404);
-        assert!(recorded.is_none());
     }
 }
 

@@ -9,11 +9,23 @@ use super::boot;
 use super::kernel::Kernel;
 
 pub const COVERS: &[(&str, fn())] = &[
-    ("/get/chains", chain),
-    ("/read/options/payoff", payoff),
-    ("/read/options/presets", desk),
-    ("/read/options/finder", desk),
-    ("/read/options/surface", desk),
+    ("/get/chains", every_options_read_is_laid_on_the_fakes_chain),
+    (
+        "/read/options/payoff",
+        every_options_read_is_laid_on_the_fakes_chain,
+    ),
+    (
+        "/read/options/presets",
+        every_options_read_is_laid_on_the_fakes_chain,
+    ),
+    (
+        "/read/options/finder",
+        every_options_read_is_laid_on_the_fakes_chain,
+    ),
+    (
+        "/read/options/surface",
+        every_options_read_is_laid_on_the_fakes_chain,
+    ),
 ];
 
 const FAKE: &str = "symbols=equity:FAKE&provider=fake";
@@ -105,21 +117,6 @@ fn read(kernel: &Kernel, path: &str) -> Value {
     body
 }
 
-/// `get/chains` on the fake's month-out expiry (`dte=30`: the default window
-/// also holds its 15th-of-next-month one, the same date on a few days a
-/// year) centred on spot keeps the three strikes nearest 101.15, each at the
-/// fake's premium: the 101 call is 3.15 (0.15 in the money, 3.00 of time
-/// value) either side of its nickel, the 99 put 2.60.
-#[test]
-fn chain() {
-    let kernel = boot();
-    let chain = chains(&kernel, "&strikes=3&dte=30");
-    assert_eq!(chain.spot, "101.15");
-    assert_eq!(chain.rows.len(), 6, "{:?}", chain.rows);
-    assert_eq!(chain.quote('C', 101), ("3.1", "3.2"));
-    assert_eq!(chain.quote('P', 100), ("2.75", "2.85"));
-}
-
 /// `get/statistics` with `after` today adds `FAKE`'s `implied_move` off the
 /// fake's chain: the 101 straddle's mids, 3.15 and 3.00, over its 101.15
 /// spot, about 6.08%.
@@ -157,12 +154,26 @@ fn implied_move() {
     assert_eq!(text("provider", at), "fake");
 }
 
+/// `get/chains` on the fake's month-out expiry (`dte=30`: the default window
+/// also holds its 15th-of-next-month one, the same date on a few days a
+/// year) centred on spot keeps the three strikes nearest 101.15, each at the
+/// fake's premium: the 101 call is 3.15 (0.15 in the money, 3.00 of time
+/// value) either side of its nickel, the 100 put 2.80.
+///
 /// The put vertical short 101 long 99 nets 3.00 - 2.60 = 0.40 a share: a
 /// credit of $40 that is also its best case, its worst the $2.00 width less
-/// it, and it breaks even at 101 less the credit.
+/// it, and it breaks even at 101 less the credit. The presets lie at the strike
+/// nearest spot, the finder's straddle at the sum of the 101 call and put, the
+/// surface at spot 101.15.
 #[test]
-fn payoff() {
+fn every_options_read_is_laid_on_the_fakes_chain() {
     let kernel = boot();
+    let chain = chains(&kernel, "&strikes=3&dte=30");
+    assert_eq!(chain.spot, "101.15");
+    assert_eq!(chain.rows.len(), 6, "{:?}", chain.rows);
+    assert_eq!(chain.quote('C', 101), ("3.1", "3.2"));
+    assert_eq!(chain.quote('P', 100), ("2.75", "2.85"));
+
     let chain = chains(&kernel, "&strikes=3");
     let legs = format!(
         "{},{}",
@@ -190,14 +201,6 @@ fn payoff() {
     };
     assert_eq!(at("101"), "40", "{body}");
     assert_eq!(at("99"), "-160", "{body}");
-}
-
-/// The Options drawer's three chain reads, each laid on the same chain:
-/// presets at the strike nearest spot, the finder's straddle at the sum of
-/// the 101 call and put, the surface at spot 101.15.
-#[test]
-fn desk() {
-    let kernel = boot();
 
     let presets = read(&kernel, &format!("/read/options/presets?{FAKE}"));
     assert_eq!(presets["spot"], "101.15", "{presets}");

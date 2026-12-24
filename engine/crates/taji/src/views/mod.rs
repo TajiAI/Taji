@@ -574,6 +574,8 @@ pub(crate) mod tests {
         }
     }
 
+    /// A closed row goes whether the snapshot held it or a mark alone sent it,
+    /// its symbol opened and closed between two account fires.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_closed_row_is_sent_gone() {
         let (_dir, model) = held().await;
@@ -600,17 +602,7 @@ pub(crate) mod tests {
             .find(|row| row.id == format!("{ACCOUNT}/RKLB"))
             .unwrap();
         assert_eq!(gone.body, None, "{fired:?}");
-    }
 
-    /// A symbol opened and closed between two account fires still goes.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_row_a_mark_sent_is_sent_gone_when_it_closes() {
-        let (_dir, model) = held().await;
-        let changes = Stamper::booted();
-        let host = host_over(&model, &changes);
-        let (sink, mut rows) = mpsc::unbounded_channel();
-        let _watch = host.watch("positions", ACCOUNT, sink).unwrap();
-        next(&mut rows).await;
         let tsla = format!("{ACCOUNT}/TSLA");
         model.mark("TSLA", Decimal::new(25_000, 2), taji_types::clock::now());
         model
@@ -639,7 +631,7 @@ pub(crate) mod tests {
             path: format!("trading/{ACCOUNT}/account"),
         });
         let fired = next(&mut rows).await;
-        let gone = fired.iter().find(|row| row.id == format!("{ACCOUNT}/TSLA"));
+        let gone = fired.iter().find(|row| row.id == tsla);
         assert_eq!(gone.map(|row| &row.body), Some(&None), "{fired:?}");
     }
 

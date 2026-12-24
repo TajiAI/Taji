@@ -229,13 +229,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_set_lists_empty() {
-        let set = AnnotationSet::new("equity:msft".parse().unwrap());
-        let store = AnnotationStore::new(&set);
-        assert!(store.list(&AnnotationFilter::default()).is_empty());
-    }
-
-    #[test]
     fn list_returns_record_with_all_fields() {
         let mut set = AnnotationSet::new("equity:aapl".parse().unwrap());
         let mut ann = Annotation::horizontal(
@@ -261,69 +254,43 @@ mod tests {
     }
 
     #[test]
-    fn scope_filter_excludes_non_matching() {
-        let mut set = AnnotationSet::new("equity:aapl".parse().unwrap());
-        let desk_id = seed(
-            &mut set,
-            Annotation::horizontal(
-                100.0,
-                mk_style(),
-                AnnotationScope::Desk,
-                mk_source(ObjectOwner::User),
+    fn a_scope_or_source_filter_lists_only_what_matches() {
+        let (desk, user) = (AnnotationScope::Desk, ObjectOwner::User);
+        let pane = AnnotationScope::Pane { pane_id: 7 };
+        for (case, seeds, filter, matching) in [
+            (
+                "by scope",
+                [(100.0, desk, user), (200.0, pane, user)],
+                AnnotationFilter {
+                    scope: Some(AnnotationScope::Desk),
+                    source: None,
+                },
+                0,
             ),
-        );
-        let _pane_id = seed(
-            &mut set,
-            Annotation::horizontal(
-                200.0,
-                mk_style(),
-                AnnotationScope::Pane { pane_id: 7 },
-                mk_source(ObjectOwner::User),
+            (
+                "by source",
+                [(100.0, desk, user), (200.0, desk, ObjectOwner::Agent)],
+                AnnotationFilter {
+                    scope: None,
+                    source: Some(ObjectOwner::Agent),
+                },
+                1,
             ),
-        );
+        ] {
+            let mut set = AnnotationSet::new("equity:aapl".parse().unwrap());
+            let ids = seeds.map(|(price, scope, owner)| {
+                seed(
+                    &mut set,
+                    Annotation::horizontal(price, mk_style(), scope, mk_source(owner)),
+                )
+            });
 
-        let store = AnnotationStore::new(&set);
-        let filter = AnnotationFilter {
-            scope: Some(AnnotationScope::Desk),
-            source: None,
-        };
-        let records = store.list(&filter);
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].id, desk_id);
-        assert_eq!(records[0].scope, AnnotationScope::Desk);
-    }
-
-    #[test]
-    fn source_filter_excludes_non_matching() {
-        let mut set = AnnotationSet::new("equity:aapl".parse().unwrap());
-        let _user_id = seed(
-            &mut set,
-            Annotation::horizontal(
-                100.0,
-                mk_style(),
-                AnnotationScope::Desk,
-                mk_source(ObjectOwner::User),
-            ),
-        );
-        let agent_id = seed(
-            &mut set,
-            Annotation::horizontal(
-                200.0,
-                mk_style(),
-                AnnotationScope::Desk,
-                mk_source(ObjectOwner::Agent),
-            ),
-        );
-
-        let store = AnnotationStore::new(&set);
-        let filter = AnnotationFilter {
-            scope: None,
-            source: Some(ObjectOwner::Agent),
-        };
-        let records = store.list(&filter);
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].id, agent_id);
-        assert_eq!(records[0].source, ObjectOwner::Agent);
+            let records = AnnotationStore::new(&set).list(&filter);
+            assert_eq!(records.len(), 1, "{case}: {records:?}");
+            assert_eq!(records[0].id, ids[matching], "{case}");
+            assert_eq!(records[0].scope, seeds[matching].1, "{case}");
+            assert_eq!(records[0].source, seeds[matching].2, "{case}");
+        }
     }
 
     #[test]

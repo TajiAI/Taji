@@ -965,9 +965,11 @@ mod tests {
     }
 
     /// A refresh the token endpoint refuses (a dead refresh token) binds never:
-    /// only a new sign-in repairs it, no timed retry.
+    /// only a new sign-in repairs it, no timed retry. One that fails otherwise
+    /// is not a missing sign-in: the row's reason names the refresh and the
+    /// vendor's status, never "no credential … stored".
     #[tokio::test]
-    async fn a_refused_sign_in_binds_never() {
+    async fn a_refused_token_refresh_binds_never_and_a_failed_one_says_so() {
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("POST"))
             .and(wiremock::matchers::path("/oauth/token"))
@@ -983,13 +985,7 @@ mod tests {
             matches!(BindError::from(refused), BindError::Never(_)),
             "a refused sign-in is retried"
         );
-    }
 
-    /// A sealed sign-in whose token will not mint is not a missing one: the
-    /// row's reason names the refresh and the vendor's status, never
-    /// "no credential … stored".
-    #[test]
-    fn a_failed_token_refresh_says_so() {
         let why = token_refresh_failed(crate::TsError::Auth(
             "token endpoint returned 429 (17 bytes)".into(),
         ));

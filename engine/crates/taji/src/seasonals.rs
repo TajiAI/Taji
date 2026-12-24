@@ -130,100 +130,130 @@ mod tests {
     }
 
     #[test]
-    fn a_partial_first_year_starts_at_its_first_close_at_zero() {
-        let bars = [
-            day(2024, 6, 3, 100),
-            day(2024, 6, 4, 110),
-            day(2025, 1, 2, 50),
-            day(2025, 1, 3, 55),
-        ];
-        let years = seasonals(&bars, at(2025, 1, 3), 3);
-        let first = years.iter().find(|one| one.year == 2024).unwrap();
-        let x = (bars[0].time - year_start(2024)) as f64 / (366.0 * 86_400.0);
-        assert!((first.points[0].0 - x).abs() < 1e-9);
-        assert_eq!(pcts(first), ["0.000000", "10.000000"]);
-    }
-
-    #[test]
-    fn a_leap_year_spans_its_366_days() {
-        let bars = [day(2024, 1, 2, 1), day(2024, 12, 31, 2)];
-        let [leap] = &seasonals(&bars, at(2024, 12, 31), 3)[..] else {
-            panic!("one year")
-        };
-        assert!((leap.points[1].0 - (365.0 + 14.5 / 24.0) / 366.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn unpriced_closes_are_skipped_never_zero() {
-        let bars = [
-            day(2026, 1, 2, 100),
-            day(2026, 1, 5, 0),
-            day(2026, 3, 2, 120),
-        ];
-        let years = seasonals(&bars, at(2026, 3, 2), 3);
-        assert_eq!(pcts(&years[0]), ["0.000000", "20.000000"]);
-    }
-
-    #[test]
-    fn under_the_cap_gives_the_years_there_are_newest_first() {
-        let bars = [
-            day(2025, 4, 1, 1),
-            day(2025, 4, 2, 2),
-            day(2026, 4, 1, 1),
-            day(2026, 4, 2, 1),
-        ];
-        let years: Vec<i16> = seasonals(&bars, at(2026, 4, 2), 3)
-            .iter()
-            .map(|one| one.year)
-            .collect();
-        assert_eq!(years, [2026, 2025]);
-    }
-
-    #[test]
-    fn only_the_newest_years_are_kept() {
-        let bars = [
-            day(2023, 2, 1, 1),
-            day(2024, 2, 1, 1),
-            day(2025, 2, 1, 1),
-            day(2026, 2, 1, 1),
-        ];
-        let years: Vec<i16> = seasonals(&bars, at(2026, 2, 1), 3)
-            .iter()
-            .map(|one| one.year)
-            .collect();
-        assert_eq!(years, [2026, 2025, 2024]);
-    }
-
-    #[test]
-    fn a_single_close_is_the_years_start_and_the_current_year() {
-        let bars = [day(2025, 7, 1, 1), day(2025, 7, 2, 2), day(2026, 1, 2, 3)];
-        let years = seasonals(&bars, at(2026, 1, 2), 3);
-        assert_eq!(years[0].points.len(), 1);
-        assert!((years[0].points[0].0 - (14.5 / 24.0 + 1.0) / 365.0).abs() < 1e-9);
-        assert_eq!(pcts(&years[0]), ["0.000000"]);
-        assert!(years[0].current);
-        assert!(!years[1].current);
-    }
-
-    #[test]
-    fn the_newest_year_is_current_only_when_it_is_this_utc_year() {
-        let bars = [day(2025, 7, 1, 1), day(2025, 7, 2, 2)];
-        assert!(
-            !seasonals(&bars, at(2026, 1, 2), 3)
+    fn the_newest_years_come_first_and_only_this_utc_year_is_current() {
+        for (case, bars, now, want) in [
+            (
+                "fewer years than the cap",
+                vec![
+                    day(2025, 4, 1, 1),
+                    day(2025, 4, 2, 2),
+                    day(2026, 4, 1, 1),
+                    day(2026, 4, 2, 1),
+                ],
+                at(2026, 4, 2),
+                vec![(2026, true), (2025, false)],
+            ),
+            (
+                "more years than the cap",
+                vec![
+                    day(2023, 2, 1, 1),
+                    day(2024, 2, 1, 1),
+                    day(2025, 2, 1, 1),
+                    day(2026, 2, 1, 1),
+                ],
+                at(2026, 2, 1),
+                vec![(2026, true), (2025, false), (2024, false)],
+            ),
+            (
+                "a leap year alone",
+                vec![day(2024, 1, 2, 1), day(2024, 12, 31, 2)],
+                at(2024, 12, 31),
+                vec![(2024, true)],
+            ),
+            (
+                "one close this year",
+                vec![day(2025, 7, 1, 1), day(2025, 7, 2, 2), day(2026, 1, 2, 3)],
+                at(2026, 1, 2),
+                vec![(2026, true), (2025, false)],
+            ),
+            (
+                "no close this year",
+                vec![day(2025, 7, 1, 1), day(2025, 7, 2, 2)],
+                at(2026, 1, 2),
+                vec![(2025, false)],
+            ),
+        ] {
+            let years: Vec<(i16, bool)> = seasonals(&bars, now, 3)
                 .iter()
-                .any(|one| one.current)
-        );
+                .map(|one| (one.year, one.current))
+                .collect();
+            assert_eq!(years, want, "{case}");
+        }
     }
 
+    /// Each row names one point and the share of its year gone there, then every change.
     #[test]
-    fn a_fall_is_negative_and_a_hair_rounds_to_six_places() {
-        let mut bars = [day(2026, 1, 2, 3), day(2026, 1, 5, 2)];
-        assert_eq!(
-            pcts(&seasonals(&bars, at(2026, 1, 5), 3)[0]),
-            ["0.000000", "-33.333333"]
-        );
-        bars[0].close = Decimal::new(100_000_000, 6);
-        bars[1].close = Decimal::new(1_000_000_001, 7);
-        assert_eq!(pcts(&seasonals(&bars, at(2026, 1, 5), 3)[0])[1], "0.000000");
+    fn a_years_points_are_its_share_gone_and_the_change_since_its_first_close() {
+        let closing = |bar: OHLCV, close: Decimal| OHLCV { close, ..bar };
+        for (case, bars, now, year, (point, x), want) in [
+            (
+                "a year that starts in June, at zero",
+                vec![
+                    day(2024, 6, 3, 100),
+                    day(2024, 6, 4, 110),
+                    day(2025, 1, 2, 50),
+                    day(2025, 1, 3, 55),
+                ],
+                at(2025, 1, 3),
+                2024,
+                (
+                    0,
+                    (day(2024, 6, 3, 100).time - year_start(2024)) as f64 / (366.0 * 86_400.0),
+                ),
+                vec!["0.000000", "10.000000"],
+            ),
+            (
+                "a leap year of 366 days",
+                vec![day(2024, 1, 2, 1), day(2024, 12, 31, 2)],
+                at(2024, 12, 31),
+                2024,
+                (1, (365.0 + 14.5 / 24.0) / 366.0),
+                vec!["0.000000", "100.000000"],
+            ),
+            (
+                "an unpriced close, skipped and never zero",
+                vec![
+                    day(2026, 1, 2, 100),
+                    day(2026, 1, 5, 0),
+                    day(2026, 3, 2, 120),
+                ],
+                at(2026, 3, 2),
+                2026,
+                (1, (60.0 + 14.5 / 24.0) / 365.0),
+                vec!["0.000000", "20.000000"],
+            ),
+            (
+                "a single close",
+                vec![day(2025, 7, 1, 1), day(2025, 7, 2, 2), day(2026, 1, 2, 3)],
+                at(2026, 1, 2),
+                2026,
+                (0, (14.5 / 24.0 + 1.0) / 365.0),
+                vec!["0.000000"],
+            ),
+            (
+                "a fall",
+                vec![day(2026, 1, 2, 3), day(2026, 1, 5, 2)],
+                at(2026, 1, 5),
+                2026,
+                (1, (4.0 + 14.5 / 24.0) / 365.0),
+                vec!["0.000000", "-33.333333"],
+            ),
+            (
+                "a hair, rounded to six places",
+                vec![
+                    closing(day(2026, 1, 2, 3), Decimal::new(100_000_000, 6)),
+                    closing(day(2026, 1, 5, 2), Decimal::new(1_000_000_001, 7)),
+                ],
+                at(2026, 1, 5),
+                2026,
+                (1, (4.0 + 14.5 / 24.0) / 365.0),
+                vec!["0.000000", "0.000000"],
+            ),
+        ] {
+            let years = seasonals(&bars, now, 3);
+            let held = years.iter().find(|one| one.year == year).expect(case);
+            assert_eq!(pcts(held), want, "{case}");
+            assert!((held.points[point].0 - x).abs() < 1e-9, "{case}: {held:?}");
+        }
     }
 }

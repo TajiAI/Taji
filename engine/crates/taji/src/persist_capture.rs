@@ -90,27 +90,28 @@ mod tests {
     // ── cadence ──────────────────────────────────────────────────────────
 
     #[test]
-    fn persist_is_due_once_the_interval_has_passed() {
+    fn a_persist_and_a_poll_are_each_due_once_their_interval_has_passed() {
         let t0 = Instant::now();
-        assert!(!is_persist_due(t0, t0), "boot is never a persist pass");
-        assert!(!is_persist_due(
-            t0,
-            t0 + PERSIST_INTERVAL - Duration::from_millis(1)
-        ));
-        assert!(is_persist_due(t0, t0 + PERSIST_INTERVAL));
-        assert!(!is_persist_due(t0 + PERSIST_INTERVAL, t0));
-    }
-
-    #[test]
-    fn poll_is_due_once_the_interval_has_passed() {
-        let t0 = Instant::now();
-        assert!(!is_poll_due(t0, t0));
-        assert!(!is_poll_due(
-            t0,
-            t0 + POLL_INTERVAL - Duration::from_millis(1)
-        ));
-        assert!(is_poll_due(t0, t0 + POLL_INTERVAL));
-        assert!(!is_poll_due(t0 + POLL_INTERVAL, t0));
+        for (pass, due, interval) in [
+            (
+                "persist",
+                is_persist_due as fn(Instant, Instant) -> bool,
+                PERSIST_INTERVAL,
+            ),
+            (
+                "poll",
+                is_poll_due as fn(Instant, Instant) -> bool,
+                POLL_INTERVAL,
+            ),
+        ] {
+            assert!(!due(t0, t0), "boot is never a {pass} pass");
+            assert!(
+                !due(t0, t0 + interval - Duration::from_millis(1)),
+                "{pass}: 1 ms early"
+            );
+            assert!(due(t0, t0 + interval), "{pass}: at the interval");
+            assert!(!due(t0 + interval, t0), "{pass}: a clock behind the last");
+        }
     }
 
     // ── kv assembly round-trips through the restore_plan parsers ──────────

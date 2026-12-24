@@ -227,14 +227,26 @@ fn violations<'a>(lines: &[&'a str], forbidden: &[&str]) -> Vec<&'a str> {
 }
 
 /// Set equality, not emptiness: a second leak fails, and so does an allow-row
-/// whose line has gone — the exception can never outlive what it excuses.
+/// whose line has gone — the exception can never outlive what it excuses. Also
+/// guards that no source imports `taji_secrets::ProviderId` bare (which would
+/// bypass the path-qualified deny entry) and that the deny-list catches a real
+/// violation.
 #[test]
 fn no_credential_and_no_broker_handle_in_the_public_surface() {
     let mut found: BTreeSet<String> = BTreeSet::new();
+    let mut bare_vault_id: Vec<String> = Vec::new();
     for path in rust_sources(&crate_root().join("src")) {
         let text = std::fs::read_to_string(&path).expect("readable source");
         for line in violations(&public_items(&text), FORBIDDEN_IN_PUBLIC_SURFACE) {
             found.insert(line.to_string());
+        }
+        for line in code_lines(&text) {
+            if line.starts_with("use ")
+                && line.contains("taji_secrets")
+                && (line.contains("ProviderId") || line.contains("::*"))
+            {
+                bare_vault_id.push(format!("{}: {line}", path.display()));
+            }
         }
     }
     let allowed: BTreeSet<String> = ALLOWED_IN_PUBLIC_SURFACE
@@ -246,6 +258,24 @@ fn no_credential_and_no_broker_handle_in_the_public_surface() {
         "a credential or broker handle reached the root's public surface. Make the item \
          pub(crate), or the property is gone -- and an allow-row only stays while the line \
          it excuses does"
+    );
+    assert!(
+        bare_vault_id.is_empty(),
+        "importing `taji_secrets::ProviderId` bare would let a `pub` item bypass \
+         the path-qualified deny entry: {bare_vault_id:#?}"
+    );
+    let leak = "\
+//! Prose naming ExecutionOps must NOT trip this.
+pub fn broker(&self) -> Arc<dyn ExecutionOps> { self.ops.clone() }
+pub fn creds(&self) -> KeyPair { self.creds.clone() }
+pub fn vault_id(&self) -> taji_secrets::ProviderId { todo!() }
+pub(crate) fn hidden(&self) -> Arc<SimBroker> { self.sim.clone() }
+";
+    let public = violations(&public_items(leak), FORBIDDEN_IN_PUBLIC_SURFACE);
+    assert_eq!(
+        public.len(),
+        3,
+        "the public-surface list caught {public:#?}"
     );
 }
 
@@ -260,6 +290,9 @@ fn the_read_model_names_no_broker_handle_and_no_journal_writer() {
         "the read model must be structurally read-only -- no broker handle, no journal \
          writer: {found:#?}"
     );
+    let writer = "let ids = self.journal.append_money(&events).await?;";
+    let lines: Vec<&str> = code_lines(writer).collect();
+    assert_eq!(violations(&lines, FORBIDDEN_IN_READ_MODEL).len(), 1);
 }
 
 #[test]
@@ -548,32 +581,6 @@ fn no_crate_outside_the_hub_names_a_vendor_client() {
         "only `taji_trading::hub` may name a vendor client -- every credential a bar is \
          fetched over is read there: {found:#?}"
     );
-}
-
-/// The guard on the guards. Both deny-lists pass when the crate is clean AND
-/// when they name nothing a crate could plausibly add; those are
-/// indistinguishable from a green. Running the same scanners over synthetic
-/// sources that DO violate them closes that.
-#[test]
-fn the_deny_lists_still_catch_a_real_violation() {
-    let leak = "\
-//! Prose naming ExecutionOps must NOT trip this.
-pub fn broker(&self) -> Arc<dyn ExecutionOps> { self.ops.clone() }
-pub fn creds(&self) -> KeyPair { self.creds.clone() }
-pub fn vault_id(&self) -> taji_secrets::ProviderId { todo!() }
-pub(crate) fn hidden(&self) -> Arc<SimBroker> { self.sim.clone() }
-";
-    let public = violations(&public_items(leak), FORBIDDEN_IN_PUBLIC_SURFACE);
-    assert_eq!(
-        public.len(),
-        3,
-        "the public-surface list caught {public:#?}"
-    );
-
-    let writer = "let ids = self.journal.append_money(&events).await?;";
-    let lines: Vec<&str> = code_lines(writer).collect();
-    assert_eq!(violations(&lines, FORBIDDEN_IN_READ_MODEL).len(), 1);
-
     let vendor = "\
 //! Prose naming DatabentoClient must NOT trip this.
 use taji_alpaca::AlpacaClient;
@@ -586,29 +593,5 @@ let bars = TsBars::new(caller, tokens, limits);
         3,
         "the vendor-client list caught {:#?}",
         violations(&lines, VENDOR_CLIENTS)
-    );
-}
-
-/// `FORBIDDEN_IN_PUBLIC_SURFACE` matches `taji_secrets::ProviderId` by path
-/// because brokerage's `ProviderId` is legitimately public. That path match
-/// only holds while no source in `src/` imports the vault's `ProviderId` bare.
-#[test]
-fn no_source_imports_vault_provider_id_bare() {
-    let mut found: Vec<String> = Vec::new();
-    for path in rust_sources(&crate_root().join("src")) {
-        let text = std::fs::read_to_string(&path).expect("readable source");
-        for line in code_lines(&text) {
-            if line.starts_with("use ")
-                && line.contains("taji_secrets")
-                && (line.contains("ProviderId") || line.contains("::*"))
-            {
-                found.push(format!("{}: {line}", path.display()));
-            }
-        }
-    }
-    assert!(
-        found.is_empty(),
-        "importing `taji_secrets::ProviderId` bare would let a `pub` item bypass \
-         the path-qualified deny entry: {found:#?}"
     );
 }

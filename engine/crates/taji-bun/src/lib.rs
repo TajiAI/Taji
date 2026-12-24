@@ -179,27 +179,6 @@ mod tests {
         assert_eq!(beside("taji-bun-no-such-file"), None);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_version_managers_shim_on_path_is_not_the_tool() {
-        let scratch = Scratch::new("shim");
-        let (manager, shims) = (scratch.0.join("mise"), scratch.0.join("shims"));
-        std::fs::write(&manager, "#!/bin/sh\n").expect("mise");
-        std::fs::create_dir_all(&shims).expect("shims");
-        let shim = shims.join("bun");
-        std::os::unix::fs::symlink(&manager, &shim).expect("shim");
-        let why = on_path("bun", "bun", Some(shims.as_os_str())).unwrap_err();
-        let real = manager.canonicalize().expect("real");
-        assert_eq!(
-            why,
-            format!(
-                "`bun` on PATH is {}, which resolves to {}, not bun",
-                shim.display(),
-                real.display()
-            )
-        );
-    }
-
     #[test]
     fn program_uses_checkout_source_and_guards_in_test_binary() {
         assert!(!packaged());

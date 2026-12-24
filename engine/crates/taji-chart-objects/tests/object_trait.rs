@@ -54,19 +54,14 @@ impl ChartObject for MockObject {
 }
 
 #[test]
-fn box_dyn_chart_object_constructible() {
-    let mock: Box<dyn ChartObject> = Box::new(MockObject::new());
-    let _id = mock.id();
-    let _source = mock.source();
-    let _aabb = mock.aabb();
-}
-
-#[test]
-fn heterogeneous_collection_of_dyn_chart_object() {
-    // Smoke for the future ChartObjectState.objects HashMap usage.
+fn boxed_chart_objects_sit_in_one_collection_and_answer_through_the_trait() {
     let bag: Vec<Box<dyn ChartObject>> =
         vec![Box::new(MockObject::new()), Box::new(MockObject::new())];
     assert_eq!(bag.len(), 2);
+    for object in &bag {
+        let _source = object.source();
+        let _aabb = object.aabb();
+    }
     let ids: Vec<ObjectId> = bag.iter().map(|o| o.id()).collect();
     assert_ne!(
         ids[0], ids[1],

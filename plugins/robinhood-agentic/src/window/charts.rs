@@ -641,39 +641,18 @@ mod tests {
         assert_eq!(due([day, minute, None], |_| true), None);
     }
 
-    /// An equity's implied volatility need is a read at D: it takes a chart no live hold rides, never chart 1's live
-    /// holds, and leaves chart 1 for another once a future's quotes need chart 1.
+    /// A read on chart 1, at D an equity's implied volatility need, refuses no tick or book hold: each moves the read
+    /// off chart 1 to one no live hold rides, so refusing one for the read's main would keep the read there.
     #[test]
-    fn an_equitys_implied_volatility_read_takes_a_chart_no_live_hold_rides() {
-        let mut page = Page::default();
-        let mut holds = ChartHolds {
-            implied: set(&["SPY"]),
-            ..ChartHolds::default()
-        };
-        assert_eq!(page.settle(&holds, 0), [(0, Steer::Main("SPY".into()))]);
-        let day = Some(Interval::Daily);
-        assert_eq!(page.charts.wanted(0, day), day);
-
-        holds.future_quotes = set(&["/MES"]);
-        let steps = page.settle(&holds, 1_000);
-        assert_eq!(
-            steps,
-            [
-                (0, Steer::Main("/MES".into())),
-                (1, Steer::Main("SPY".into()))
-            ]
-        );
-        assert_eq!(page.charts.wanted(1, day), day);
-        assert!(page.charts.free());
-    }
-
-    /// A read on chart 1 refuses no tick or book hold: each moves the read off chart 1, so refusing one for the read's
-    /// main would keep the read there.
-    #[test]
-    fn a_read_on_chart_1_refuses_no_tick_or_book_hold() {
+    fn a_read_on_chart_1_refuses_no_tick_or_book_hold_and_leaves_it_for_one() {
         use crate::window::refusals::Refusals;
 
-        for (read, implied) in [("BTC/USD:CXBITS", false), ("SPY", true)] {
+        let day = Some(Interval::Daily);
+        for (read, implied, tick) in [
+            ("BTC/USD:CXBITS", false, DataProduct::Depth),
+            ("SPY", true, DataProduct::Depth),
+            ("SPY", true, DataProduct::Quotes),
+        ] {
             let mut page = Page::default();
             let mut holds = ChartHolds::default();
             match implied {
@@ -681,6 +660,7 @@ mod tests {
                 false => holds.reads = set(&[read]),
             }
             assert_eq!(page.settle(&holds, 0), [(0, Steer::Main(read.into()))]);
+            assert_eq!(page.charts.wanted(0, day), day, "{read}");
             let r = Refusals::default();
             r.chart(page.charts.refused());
             for (product, symbol) in [
@@ -690,15 +670,20 @@ mod tests {
             ] {
                 assert_eq!(r.why(product, symbol), None, "{read}: {product:?} {symbol}");
             }
-            holds.future_depth = set(&["/MES"]);
+            match tick {
+                DataProduct::Quotes => holds.future_quotes = set(&["/MES"]),
+                _ => holds.future_depth = set(&["/MES"]),
+            }
             assert_eq!(
                 page.settle(&holds, 1_000),
                 [
                     (0, Steer::Main("/MES".into())),
                     (1, Steer::Main(read.into()))
                 ],
-                "{read}"
+                "{read}: {tick:?}"
             );
+            assert_eq!(page.charts.wanted(1, day), day, "{read}: {tick:?}");
+            assert!(page.charts.free(), "{read}: {tick:?}");
         }
     }
 

@@ -5,7 +5,8 @@ use taji_chart_objects::{
     Anchor, AnchorDelta, Annotation, AnnotationAnchors, AnnotationPatch, AnnotationPrimitive,
     AnnotationScope, AnnotationStyle, ChartAabb, ChartCommand, ChartCommandError, ChartObject,
     ChartObjectSource, ChartObjectState, ChartPoint, ClearableLabel, DeskId, FibRetracementV1,
-    LineStyle, ObjectId, ObjectOwner, PositionSide, PositionV1,
+    HorizontalV1, LineStyle, ObjectId, ObjectOwner, PositionSide, PositionV1, RectangleV1,
+    TrendlineV1,
 };
 
 fn mk_source() -> ChartObjectSource {
@@ -174,18 +175,18 @@ fn state_with_anchor(t: f64, p: f64) -> (ChartObjectState, ObjectId) {
 }
 
 #[test]
-fn apply_set_locked_flips_lock_flag() {
+fn set_locked_and_set_z_order_write_their_field_and_a_locked_object_unlocks() {
     let (mut state, id) = state_with_anchor(100.0, 50.0);
     assert!(!state.objects[&id].locked(), "starts unlocked");
     ChartCommand::SetLocked { id, locked: true }
         .apply(&mut state, None)
         .expect("set_locked apply");
     assert!(state.objects[&id].locked(), "SetLocked flips locked()");
-}
+    ChartCommand::SetLocked { id, locked: false }
+        .apply(&mut state, None)
+        .expect("can always unlock");
+    assert!(!state.objects[&id].locked(), "unlocked");
 
-#[test]
-fn apply_set_z_order_sets_z_index() {
-    let (mut state, id) = state_with_anchor(100.0, 50.0);
     assert_eq!(state.objects[&id].z_index(), 0, "starts at z=0");
     ChartCommand::SetZOrder { id, z_index: 7 }
         .apply(&mut state, None)
@@ -193,37 +194,92 @@ fn apply_set_z_order_sets_z_index() {
     assert_eq!(state.objects[&id].z_index(), 7, "SetZOrder sets z_index()");
 }
 
+/// The lock guards a drag or a reshape, never a delete.
 #[test]
-fn apply_delete_removes_from_objects_and_spatial_index() {
-    let (mut state, id) = state_with_anchor(100.0, 50.0);
-    assert!(state.objects.contains_key(&id));
-    assert_eq!(
-        state.spatial_index.objects_near([100.0, 50.0], 0.1),
-        vec![id]
-    );
-
-    ChartCommand::Delete { id }
-        .apply(&mut state, None)
-        .expect("delete apply");
-
-    assert!(!state.objects.contains_key(&id), "removed from objects");
-    assert!(
+fn a_delete_empties_both_maps_locked_or_not() {
+    for locked in [false, true] {
+        let (mut state, id) = state_with_anchor(100.0, 50.0);
         state
-            .spatial_index
-            .objects_near([100.0, 50.0], 0.1)
-            .is_empty(),
-        "removed from spatial index"
-    );
+            .mutate(id, |o| o.set_locked(locked))
+            .expect("lock the object");
+        assert!(state.objects.contains_key(&id));
+        assert_eq!(
+            state.spatial_index.objects_near([100.0, 50.0], 0.1),
+            vec![id]
+        );
+
+        ChartCommand::Delete { id }
+            .apply(&mut state, None)
+            .expect("delete apply");
+
+        assert!(
+            !state.objects.contains_key(&id),
+            "locked {locked}: removed from objects"
+        );
+        assert!(
+            state
+                .spatial_index
+                .objects_near([100.0, 50.0], 0.1)
+                .is_empty(),
+            "locked {locked}: removed from spatial index"
+        );
+    }
 }
 
 #[test]
-fn apply_delete_unknown_id_errors() {
-    let mut state = ChartObjectState::new();
+fn a_command_on_an_unknown_id_is_refused() {
     let phantom = ObjectId::new();
-    assert!(matches!(
-        ChartCommand::Delete { id: phantom }.apply(&mut state, None),
-        Err(ChartCommandError::UnknownObject { id }) if id == phantom
-    ));
+    for (case, cmd) in [
+        (
+            "set_visible",
+            ChartCommand::SetVisible {
+                id: phantom,
+                visible: false,
+            },
+        ),
+        ("delete", ChartCommand::Delete { id: phantom }),
+        (
+            "clone",
+            ChartCommand::Clone {
+                id: phantom,
+                offset: AnchorDelta {
+                    d_time_secs: 0.0,
+                    d_price: 0.0,
+                },
+                new_id: ObjectId::new(),
+            },
+        ),
+        (
+            // The one indicator command that needs no registry.
+            "remove_indicator",
+            ChartCommand::RemoveIndicator { id: phantom },
+        ),
+        (
+            "update_annotation",
+            ChartCommand::UpdateAnnotation {
+                id: phantom,
+                patch: AnnotationPatch {
+                    visible: Some(false),
+                    ..Default::default()
+                },
+            },
+        ),
+        (
+            "set_anchors",
+            ChartCommand::SetAnchors {
+                id: phantom,
+                anchors: AnnotationAnchors::Horizontal {
+                    anchor: Anchor::PriceOnly { price: 1.0 },
+                },
+            },
+        ),
+    ] {
+        let result = cmd.apply(&mut ChartObjectState::new(), None);
+        assert!(
+            matches!(result, Err(ChartCommandError::UnknownObject { id }) if id == phantom),
+            "{case}: {result:?}"
+        );
+    }
 }
 
 #[test]
@@ -266,417 +322,244 @@ fn apply_clone_inserts_second_object_at_anchor_plus_offset() {
 }
 
 #[test]
-fn apply_clone_unknown_source_id_errors() {
-    let mut state = ChartObjectState::new();
-    let phantom = ObjectId::new();
-    assert!(matches!(
-        ChartCommand::Clone {
-            id: phantom,
-            offset: AnchorDelta {
-                d_time_secs: 0.0,
-                d_price: 0.0,
+fn a_command_that_builds_an_indicator_requires_the_registry() {
+    for (case, cmd) in [
+        (
+            "add_indicator",
+            ChartCommand::AddIndicator {
+                id: ObjectId::new(),
+                definition: "macd@1".to_string(),
+                params: serde_json::json!({ "period": 14 }),
+                source: mk_source(),
             },
-            new_id: ObjectId::new(),
-        }
-        .apply(&mut state, None),
-        Err(ChartCommandError::UnknownObject { id }) if id == phantom
-    ));
+        ),
+        (
+            "update_indicator",
+            ChartCommand::UpdateIndicator {
+                id: ObjectId::new(),
+                new_params: Some(serde_json::json!({ "period": 21 })),
+            },
+        ),
+    ] {
+        let result = cmd.apply(&mut ChartObjectState::new(), None);
+        assert!(
+            matches!(result, Err(ChartCommandError::RegistryRequired)),
+            "{case}: {result:?}"
+        );
+    }
 }
 
+/// The names appear in dump replay payloads.
 #[test]
-fn apply_delete_on_locked_object_succeeds() {
-    // Delete is NOT lock-gated — lock guards accidental drag/reshape, not
-    // explicit destructive intent.
-    let (mut state, id) = state_with_anchor(100.0, 50.0);
-    state
-        .mutate(id, |o| o.set_locked(true))
-        .expect("lock the object");
-    ChartCommand::Delete { id }
-        .apply(&mut state, None)
-        .expect("Delete on a locked object must succeed");
-    assert!(!state.objects.contains_key(&id));
-}
-
-#[test]
-fn apply_set_locked_false_on_locked_object_succeeds() {
-    // SetLocked is non-geometric: you can always unlock.
-    let (mut state, id) = state_with_anchor(100.0, 50.0);
-    state
-        .mutate(id, |o| o.set_locked(true))
-        .expect("lock the object");
-    ChartCommand::SetLocked { id, locked: false }
-        .apply(&mut state, None)
-        .expect("can always unlock");
-    assert!(!state.objects[&id].locked());
-}
-
-#[test]
-fn command_apply_unknown_id_errors() {
-    let mut state = ChartObjectState::new();
-    let id = ObjectId::new(); // not inserted into state.objects
-    let cmd = ChartCommand::SetVisible { id, visible: false };
-    let result = cmd.apply(&mut state, None);
-    assert!(matches!(
-        result,
-        Err(ChartCommandError::UnknownObject { .. })
-    ));
-}
-
-#[test]
-fn command_apply_is_idempotent_borrow_not_consume() {
-    // Borrow-not-consume — same command can be re-applied.
-    let mut state = ChartObjectState::new();
-    let id = ObjectId::new();
-    let cmd = ChartCommand::SetVisible { id, visible: false };
-    let _ = cmd.apply(&mut state, None); // first apply (errors on missing id, OK)
-    let _ = cmd.apply(&mut state, None); // second apply (must NOT have consumed cmd)
-    // Re-borrow cmd to prove ownership:
-    let _ = cmd.apply(&mut state, None);
-}
-
-#[test]
-fn command_serde_tag_kind_snake_case() {
-    let id = ObjectId::new();
-    let cmd = ChartCommand::SetVisible { id, visible: false };
-    let json = serde_json::to_string(&cmd).expect("serialize");
-    assert!(
-        json.contains(r#""kind":"set_visible""#),
-        "wire shape uses tag=kind + snake_case (got: {json})"
-    );
-    let back: ChartCommand = serde_json::from_str(&json).expect("deserialize");
-    let back_json = serde_json::to_string(&back).expect("re-serialize");
-    assert_eq!(json, back_json, "roundtrip stability");
-}
-
-#[test]
-fn command_clone_carries_distinct_new_id() {
-    // Clone variant has both source `id` and `new_id` fields — distinct semantics.
-    let src_id = ObjectId::new();
-    let new_id = ObjectId::new();
-    assert_ne!(src_id, new_id);
-    let cmd = ChartCommand::Clone {
-        id: src_id,
-        offset: AnchorDelta {
-            d_time_secs: 60.0,
-            d_price: 1.5,
-        },
-        new_id,
-    };
-    let json = serde_json::to_string(&cmd).expect("serialize");
-    assert!(json.contains(r#""kind":"clone""#));
-}
-
-#[test]
-fn command_add_indicator_requires_registry() {
-    // Apply(AddIndicator) without a registry short-circuits to RegistryRequired
-    let mut state = ChartObjectState::new();
-    let cmd = ChartCommand::AddIndicator {
-        id: ObjectId::new(),
-        definition: "macd@1".to_string(),
-        params: serde_json::json!({ "period": 14 }),
-        source: mk_source(),
-    };
-    assert!(matches!(
-        cmd.apply(&mut state, None),
-        Err(ChartCommandError::RegistryRequired)
-    ));
-}
-
-#[test]
-fn command_update_indicator_requires_registry() {
-    // Apply(UpdateIndicator) without a registry short-circuits to
-    // RegistryRequired — symmetric with AddIndicator.
-    let mut state = ChartObjectState::new();
-    let cmd = ChartCommand::UpdateIndicator {
-        id: ObjectId::new(),
-        new_params: Some(serde_json::json!({ "period": 21 })),
-    };
-    assert!(matches!(
-        cmd.apply(&mut state, None),
-        Err(ChartCommandError::RegistryRequired)
-    ));
-}
-
-#[test]
-fn command_remove_indicator_unknown_id_errors() {
-    // RemoveIndicator is the only indicator variant that doesn't touch the
-    // registry on its forward path (the host is consulted only via the
-    // inverse-synthesis Add* rehydration); unknown-id surfaces UnknownObject.
-    let mut state = ChartObjectState::new();
-    let cmd = ChartCommand::RemoveIndicator {
-        id: ObjectId::new(),
-    };
-    assert!(matches!(
-        cmd.apply(&mut state, None),
-        Err(ChartCommandError::UnknownObject { .. })
-    ));
-}
-
-#[test]
-fn command_indicator_variants_serde_wire_shape() {
-    // The wire shape uses snake_case kind tags. These
-    // names appear in dump replay payloads so they're
-    // contract-locked here.
-    let add = ChartCommand::AddIndicator {
-        id: ObjectId::new(),
-        definition: "macd@1".to_string(),
-        params: serde_json::json!({}),
-        source: mk_source(),
-    };
-    let s = serde_json::to_string(&add).expect("serialize");
-    assert!(s.contains(r#""kind":"add_indicator""#));
-
-    let update = ChartCommand::UpdateIndicator {
-        id: ObjectId::new(),
-        new_params: Some(serde_json::json!({})),
-    };
-    let s = serde_json::to_string(&update).expect("serialize");
-    assert!(s.contains(r#""kind":"update_indicator""#));
-
-    let remove = ChartCommand::RemoveIndicator {
-        id: ObjectId::new(),
-    };
-    let s = serde_json::to_string(&remove).expect("serialize");
-    assert!(s.contains(r#""kind":"remove_indicator""#));
+fn a_command_round_trips_under_its_snake_case_kind() {
+    for (kind, cmd) in [
+        (
+            "set_visible",
+            ChartCommand::SetVisible {
+                id: ObjectId::new(),
+                visible: false,
+            },
+        ),
+        (
+            "clone",
+            ChartCommand::Clone {
+                id: ObjectId::new(),
+                offset: AnchorDelta {
+                    d_time_secs: 60.0,
+                    d_price: 1.5,
+                },
+                new_id: ObjectId::new(),
+            },
+        ),
+        (
+            "add_indicator",
+            ChartCommand::AddIndicator {
+                id: ObjectId::new(),
+                definition: "macd@1".to_string(),
+                params: serde_json::json!({}),
+                source: mk_source(),
+            },
+        ),
+        (
+            "update_indicator",
+            ChartCommand::UpdateIndicator {
+                id: ObjectId::new(),
+                new_params: Some(serde_json::json!({})),
+            },
+        ),
+        (
+            "remove_indicator",
+            ChartCommand::RemoveIndicator {
+                id: ObjectId::new(),
+            },
+        ),
+        (
+            "add_annotation",
+            ChartCommand::AddAnnotation {
+                annotation: mk_annotation(50.0),
+            },
+        ),
+        (
+            "update_annotation",
+            ChartCommand::UpdateAnnotation {
+                id: ObjectId::new(),
+                patch: AnnotationPatch {
+                    visible: Some(true),
+                    ..Default::default()
+                },
+            },
+        ),
+        (
+            "set_anchors",
+            ChartCommand::SetAnchors {
+                id: ObjectId::new(),
+                anchors: AnnotationAnchors::Rectangle {
+                    a: tp(0.0, 10.0),
+                    b: tp(60.0, 20.0),
+                },
+            },
+        ),
+    ] {
+        let json = serde_json::to_string(&cmd).expect("serialize");
+        assert!(
+            json.contains(&format!(r#""kind":"{kind}""#)),
+            "{kind}: {json}"
+        );
+        let back: ChartCommand = serde_json::from_str(&json).expect(kind);
+        let back_json = serde_json::to_string(&back).expect("re-serialize");
+        assert_eq!(json, back_json, "{kind}: roundtrip stability");
+    }
 }
 
 // ====================== annotation command apply =====================
 
+/// The same command value throughout: a redo after an undo applies it again.
 #[test]
-fn apply_add_annotation_inserts_into_state_and_spatial_index() {
-    let mut state = ChartObjectState::new();
-    let ann = mk_annotation(50.0);
-    let id = ann.id;
-    ChartCommand::AddAnnotation { annotation: ann }
-        .apply(&mut state, None)
-        .expect("add_annotation apply");
-    assert!(state.objects.contains_key(&id), "annotation in objects map");
-    // Horizontal annotation aabb is infinite-time at price 50 → query at the
-    // price band finds it.
-    assert_eq!(
-        state.spatial_index.objects_near([0.0, 50.0], 0.1),
-        vec![id],
-        "annotation in spatial index"
-    );
-}
-
-#[test]
-fn apply_add_annotation_duplicate_id_errors() {
-    // Blind double-apply of the SAME AddAnnotation (no intervening Delete) trips
-    // the uniqueness guard → DuplicateObject.
+fn an_annotation_is_added_once_and_again_after_its_delete() {
     let mut state = ChartObjectState::new();
     let ann = mk_annotation(50.0);
     let id = ann.id;
     let cmd = ChartCommand::AddAnnotation { annotation: ann };
     cmd.apply(&mut state, None).expect("first add succeeds");
+    assert!(state.objects.contains_key(&id), "annotation in objects map");
+    // A horizontal's aabb is infinite in time at price 50.
+    assert_eq!(
+        state.spatial_index.objects_near([0.0, 50.0], 0.1),
+        vec![id],
+        "annotation in spatial index"
+    );
+
     let result = cmd.apply(&mut state, None);
     assert!(
         matches!(result, Err(ChartCommandError::DuplicateObject { id: e }) if e == id),
         "second blind apply must error DuplicateObject, got {result:?}"
     );
-}
 
-#[test]
-fn apply_add_annotation_is_re_appliable_after_delete() {
-    // Borrow-not-consume idempotency: re-applying the SAME command
-    // value after a Delete frees the id and succeeds (the redo-after-undo path).
-    let mut state = ChartObjectState::new();
-    let ann = mk_annotation(50.0);
-    let id = ann.id;
-    let cmd = ChartCommand::AddAnnotation { annotation: ann };
-    cmd.apply(&mut state, None).expect("first add");
     ChartCommand::Delete { id }
         .apply(&mut state, None)
         .expect("delete frees the id");
     cmd.apply(&mut state, None)
         .expect("re-apply after delete succeeds (redo path)");
-    assert!(state.objects.contains_key(&id));
+    assert!(state.objects.contains_key(&id), "added again");
 }
 
-#[test]
-fn apply_update_annotation_patches_all_fields() {
-    let mut state = ChartObjectState::new();
-    let ann = mk_annotation(50.0);
-    let id = ann.id;
-    state.add(Box::new(ann)).expect("seed annotation");
-
-    let new_style = AnnotationStyle {
-        color: 0xFF_00_FF_00,
-        width: 7.0,
-        line_style: LineStyle::Dashed,
-        opacity: 0.4,
-        text: None,
-    };
-    ChartCommand::UpdateAnnotation {
-        id,
-        patch: AnnotationPatch {
-            style: Some(new_style.clone()),
-            label: Some(ClearableLabel::Set("level".to_string())),
-            visible: Some(false),
-            locked: Some(true),
-            z_index: Some(9),
-            group: None,
-        },
-    }
-    .apply(&mut state, None)
-    .expect("update apply");
-
-    let obj = state.objects.get_mut(&id).expect("present");
-    let a = obj
-        .as_any_mut()
-        .downcast_mut::<Annotation>()
-        .expect("is annotation");
-    assert_eq!(a.style, new_style);
-    assert_eq!(a.label, Some("level".to_string()));
-    assert!(!a.visible);
-    assert!(a.locked);
-    assert_eq!(a.z_index, 9);
+fn annotation(state: &ChartObjectState, id: ObjectId) -> &Annotation {
+    state.objects[&id]
+        .as_any()
+        .downcast_ref::<Annotation>()
+        .expect("is annotation")
 }
 
+/// Never lock-gated: `locked: Some(false)` is how a locked one is unlocked.
 #[test]
-fn apply_update_annotation_succeeds_on_locked_annotation() {
-    // UpdateAnnotation is intentionally NOT lock-gated (unlike SetAnchors): a
-    // locked annotation's non-geometric properties stay patchable, and a patch
-    // carrying `locked: Some(false)` is the canonical unlock path. This pins the
-    // contract (mirrors SetLocked/SetZOrder/SetVisible being un-gated). Lock only
-    // guards geometry (SetAnchors), never property edits or deletion.
-    let mut state = ChartObjectState::new();
-    let mut ann = mk_annotation(50.0);
-    ann.locked = true;
-    let id = ann.id;
-    state.add(Box::new(ann)).expect("seed locked annotation");
-
-    // Patch a non-geometric field on a LOCKED annotation → succeeds (no Locked error).
-    ChartCommand::UpdateAnnotation {
-        id,
-        patch: AnnotationPatch {
-            visible: Some(false),
-            ..Default::default()
-        },
+fn update_annotation_writes_what_its_patch_sets_and_nothing_else_locked_or_not() {
+    type Edit = fn(&mut Annotation);
+    fn new_style() -> AnnotationStyle {
+        AnnotationStyle {
+            color: 0xFF_00_FF_00,
+            width: 7.0,
+            line_style: LineStyle::Dashed,
+            opacity: 0.4,
+            text: None,
+        }
     }
-    .apply(&mut state, None)
-    .expect("UpdateAnnotation succeeds on a locked annotation (not lock-gated)");
-    {
-        let obj = state.objects.get_mut(&id).expect("present");
-        let a = obj.as_any_mut().downcast_mut::<Annotation>().unwrap();
-        assert!(!a.visible, "visibility patched despite lock");
-        assert!(a.locked, "still locked");
+    let rows: [(&str, Edit, AnnotationPatch, Edit); 5] = [
+        (
+            "every field but the group",
+            |_| {},
+            AnnotationPatch {
+                style: Some(new_style()),
+                label: Some(ClearableLabel::Set("level".to_string())),
+                visible: Some(false),
+                locked: Some(true),
+                z_index: Some(9),
+                group: None,
+            },
+            |a| {
+                a.style = new_style();
+                a.label = Some("level".to_string());
+                a.visible = false;
+                a.locked = true;
+                a.z_index = 9;
+            },
+        ),
+        (
+            "no label leaves the label",
+            |a| a.label = Some("start".to_string()),
+            AnnotationPatch {
+                visible: Some(false),
+                ..Default::default()
+            },
+            |a| a.visible = false,
+        ),
+        (
+            "a cleared label",
+            |a| a.label = Some("start".to_string()),
+            AnnotationPatch {
+                label: Some(ClearableLabel::Clear),
+                ..Default::default()
+            },
+            |a| a.label = None,
+        ),
+        (
+            "a locked one hidden",
+            |a| a.locked = true,
+            AnnotationPatch {
+                visible: Some(false),
+                ..Default::default()
+            },
+            |a| a.visible = false,
+        ),
+        (
+            "a locked one unlocked",
+            |a| a.locked = true,
+            AnnotationPatch {
+                locked: Some(false),
+                ..Default::default()
+            },
+            |a| a.locked = false,
+        ),
+    ];
+    for (case, before, patch, after) in rows {
+        let mut state = ChartObjectState::new();
+        let mut want = mk_annotation(50.0);
+        before(&mut want);
+        let id = want.id;
+        state
+            .add(Box::new(want.clone()))
+            .expect("seed the annotation");
+        after(&mut want);
+        ChartCommand::UpdateAnnotation { id, patch }
+            .apply(&mut state, None)
+            .expect(case);
+        assert_eq!(annotation(&state, id), &want, "{case}");
     }
-
-    // A patch carrying `locked: Some(false)` is the canonical unlock path.
-    ChartCommand::UpdateAnnotation {
-        id,
-        patch: AnnotationPatch {
-            locked: Some(false),
-            ..Default::default()
-        },
-    }
-    .apply(&mut state, None)
-    .expect("unlock via patch");
-    let obj = state.objects.get_mut(&id).expect("present");
-    let a = obj.as_any_mut().downcast_mut::<Annotation>().unwrap();
-    assert!(!a.locked, "unlocked via patch");
-}
-
-#[test]
-fn apply_update_annotation_label_clear_and_none_semantics() {
-    let mut state = ChartObjectState::new();
-    let mut ann = mk_annotation(50.0);
-    ann.label = Some("start".to_string());
-    let id = ann.id;
-    state.add(Box::new(ann)).expect("seed annotation");
-
-    // patch label None → label untouched (stays "start"); only visible changes.
-    ChartCommand::UpdateAnnotation {
-        id,
-        patch: AnnotationPatch {
-            visible: Some(false),
-            ..Default::default()
-        },
-    }
-    .apply(&mut state, None)
-    .expect("update apply");
-    {
-        let obj = state.objects.get_mut(&id).expect("present");
-        let a = obj.as_any_mut().downcast_mut::<Annotation>().unwrap();
-        assert_eq!(a.label, Some("start".to_string()), "None leaves label");
-        assert!(!a.visible);
-    }
-
-    // patch label Clear → label becomes None.
-    ChartCommand::UpdateAnnotation {
-        id,
-        patch: AnnotationPatch {
-            label: Some(ClearableLabel::Clear),
-            ..Default::default()
-        },
-    }
-    .apply(&mut state, None)
-    .expect("update apply");
-    {
-        let obj = state.objects.get_mut(&id).expect("present");
-        let a = obj.as_any_mut().downcast_mut::<Annotation>().unwrap();
-        assert_eq!(a.label, None, "Clear removes label");
-    }
-}
-
-#[test]
-fn apply_update_annotation_unknown_id_errors() {
-    let mut state = ChartObjectState::new();
-    let phantom = ObjectId::new();
-    let result = ChartCommand::UpdateAnnotation {
-        id: phantom,
-        patch: AnnotationPatch {
-            visible: Some(false),
-            ..Default::default()
-        },
-    }
-    .apply(&mut state, None);
-    assert!(
-        matches!(result, Err(ChartCommandError::UnknownObject { id }) if id == phantom),
-        "UpdateAnnotation on a missing id surfaces UnknownObject, got {result:?}"
-    );
 }
 
 // ── SetAnchors (absolute agent geometry) ─────────────────────────────────
 
-#[test]
-fn apply_set_anchors_replaces_trendline_endpoints_keeping_extend_flags() {
-    let mut state = ChartObjectState::new();
-    let ann = mk_trendline();
-    let id = ann.id;
-    state.add(Box::new(ann)).expect("seed trendline");
-
-    ChartCommand::SetAnchors {
-        id,
-        anchors: AnnotationAnchors::Trendline {
-            a: tp(5.0, 50.0),
-            b: tp(99.0, 88.0),
-        },
-    }
-    .apply(&mut state, None)
-    .expect("set_anchors apply");
-
-    let obj = state.objects.get_mut(&id).expect("present");
-    let a = obj
-        .as_any_mut()
-        .downcast_mut::<Annotation>()
-        .expect("is annotation");
-    match &a.primitive {
-        AnnotationPrimitive::Trendline(t) => {
-            assert_eq!(t.a, tp(5.0, 50.0), "endpoint a replaced");
-            assert_eq!(t.b, tp(99.0, 88.0), "endpoint b replaced");
-            assert!(t.extend_left, "extend_left untouched by SetAnchors");
-            assert!(!t.extend_right, "extend_right untouched by SetAnchors");
-        }
-        other => panic!("expected trendline, got {other:?}"),
-    }
-}
-
-#[test]
-fn apply_set_anchors_moves_a_fib_keeping_its_levels_and_extend() {
-    let mut state = ChartObjectState::new();
-    let ann = Annotation::from_primitive(
+fn mk_fib() -> Annotation {
+    Annotation::from_primitive(
         AnnotationPrimitive::FibRetracement(FibRetracementV1 {
             a: tp(0.0, 10.0),
             b: tp(60.0, 20.0),
@@ -687,34 +570,12 @@ fn apply_set_anchors_moves_a_fib_keeping_its_levels_and_extend() {
         mk_trendline().style,
         AnnotationScope::Desk,
         mk_source(),
-    );
-    let id = ann.id;
-    state.add(Box::new(ann)).expect("seed fib");
-    ChartCommand::SetAnchors {
-        id,
-        anchors: AnnotationAnchors::FibRetracement {
-            a: tp(5.0, 50.0),
-            b: tp(99.0, 88.0),
-        },
-    }
-    .apply(&mut state, None)
-    .expect("set fib anchors");
-    let obj = state.objects.get_mut(&id).unwrap();
-    let a = obj.as_any_mut().downcast_mut::<Annotation>().unwrap();
-    assert_eq!(
-        a.primitive,
-        AnnotationPrimitive::FibRetracement(FibRetracementV1 {
-            a: tp(5.0, 50.0),
-            b: tp(99.0, 88.0),
-            levels: vec![0.0, 0.618, 1.0],
-            extend_right: true,
-        })
-    );
+    )
 }
 
-/// A seeded long: stop 99 < entry 100 < target 102, from t=0 to t=60.
-fn seed_long(state: &mut ChartObjectState) -> ObjectId {
-    let ann = Annotation::from_primitive(
+/// A long: stop 99 < entry 100 < target 102, from t=0 to t=60.
+fn mk_long() -> Annotation {
+    Annotation::from_primitive(
         AnnotationPrimitive::Position(PositionV1 {
             side: PositionSide::Long,
             entry: tp(0.0, 100.0),
@@ -726,230 +587,131 @@ fn seed_long(state: &mut ChartObjectState) -> ObjectId {
         mk_trendline().style,
         AnnotationScope::Desk,
         mk_source(),
-    );
-    let id = ann.id;
-    state.add(Box::new(ann)).expect("seed position");
-    id
-}
-
-#[test]
-fn apply_set_anchors_moves_all_four_of_a_position_keeping_its_side() {
-    let mut state = ChartObjectState::new();
-    let id = seed_long(&mut state);
-    ChartCommand::SetAnchors {
-        id,
-        anchors: AnnotationAnchors::Position {
-            entry: tp(30.0, 101.0),
-            end: Anchor::TimeOnly { time: 120.0 },
-            stop: 100.5,
-            target: 104.0,
-        },
-    }
-    .apply(&mut state, None)
-    .expect("set position anchors");
-    let obj = state.objects.get_mut(&id).unwrap();
-    let a = obj.as_any_mut().downcast_mut::<Annotation>().unwrap();
-    assert_eq!(
-        a.primitive,
-        AnnotationPrimitive::Position(PositionV1 {
-            side: PositionSide::Long,
-            entry: tp(30.0, 101.0),
-            end: Anchor::TimeOnly { time: 120.0 },
-            stop: 100.5,
-            target: 104.0,
-        })
-    );
-}
-
-#[test]
-fn apply_set_anchors_refuses_a_long_with_its_stop_above_the_entry() {
-    let mut state = ChartObjectState::new();
-    let id = seed_long(&mut state);
-    let before = serde_json::to_value(
-        state.objects[&id]
-            .as_any()
-            .downcast_ref::<Annotation>()
-            .unwrap(),
     )
-    .unwrap();
-    let result = ChartCommand::SetAnchors {
-        id,
-        anchors: AnnotationAnchors::Position {
-            entry: tp(0.0, 100.0),
-            end: Anchor::TimeOnly { time: 60.0 },
-            stop: 101.0,
-            target: 102.0,
-        },
-    }
-    .apply(&mut state, None);
-    assert!(
-        matches!(result, Err(ChartCommandError::PositionSideOrder { id: e }) if e == id),
-        "{result:?}"
-    );
-    let after = serde_json::to_value(
-        state.objects[&id]
-            .as_any()
-            .downcast_ref::<Annotation>()
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(after, before, "refused before any mutation");
 }
 
 #[test]
-fn apply_set_anchors_replaces_horizontal_and_rectangle() {
-    let mut state = ChartObjectState::new();
-
-    let horiz = mk_annotation(50.0);
-    let h_id = horiz.id;
-    state.add(Box::new(horiz)).expect("seed horizontal");
-    ChartCommand::SetAnchors {
-        id: h_id,
-        anchors: AnnotationAnchors::Horizontal {
-            anchor: Anchor::PriceOnly { price: 123.0 },
-        },
-    }
-    .apply(&mut state, None)
-    .expect("set horizontal anchor");
-    {
-        let obj = state.objects.get_mut(&h_id).unwrap();
-        let a = obj.as_any_mut().downcast_mut::<Annotation>().unwrap();
-        match &a.primitive {
-            AnnotationPrimitive::Horizontal(h) => {
-                assert_eq!(h.anchor, Anchor::PriceOnly { price: 123.0 });
-            }
-            other => panic!("expected horizontal, got {other:?}"),
-        }
-    }
-
-    let rect = mk_rectangle();
-    let r_id = rect.id;
-    state.add(Box::new(rect)).expect("seed rectangle");
-    ChartCommand::SetAnchors {
-        id: r_id,
-        anchors: AnnotationAnchors::Rectangle {
-            a: tp(1.0, 2.0),
-            b: tp(3.0, 4.0),
-        },
-    }
-    .apply(&mut state, None)
-    .expect("set rectangle corners");
-    let obj = state.objects.get_mut(&r_id).unwrap();
-    let a = obj.as_any_mut().downcast_mut::<Annotation>().unwrap();
-    match &a.primitive {
-        AnnotationPrimitive::Rectangle(r) => {
-            assert_eq!(r.a, tp(1.0, 2.0));
-            assert_eq!(r.b, tp(3.0, 4.0));
-        }
-        other => panic!("expected rectangle, got {other:?}"),
-    }
-}
-
-#[test]
-fn apply_set_anchors_shape_mismatch_errors_and_leaves_object_unchanged() {
-    // A Trendline-shaped payload against a Horizontal annotation is a runtime
-    // shape mismatch (the agent resolves the id at runtime) → structured error,
-    // object untouched.
-    let mut state = ChartObjectState::new();
-    let ann = mk_annotation(50.0);
-    let id = ann.id;
-    state.add(Box::new(ann)).expect("seed horizontal");
-
-    let result = ChartCommand::SetAnchors {
-        id,
-        anchors: AnnotationAnchors::Trendline {
-            a: tp(0.0, 0.0),
-            b: tp(1.0, 1.0),
-        },
-    }
-    .apply(&mut state, None);
-    assert!(
-        matches!(result, Err(ChartCommandError::AnchorShapeMismatch { id: e }) if e == id),
-        "shape mismatch must error AnchorShapeMismatch, got {result:?}"
-    );
-
-    // The horizontal's price is unchanged — the guard fired before mutate.
-    let obj = state.objects.get_mut(&id).unwrap();
-    let a = obj.as_any_mut().downcast_mut::<Annotation>().unwrap();
-    match &a.primitive {
-        AnnotationPrimitive::Horizontal(h) => {
-            assert_eq!(h.anchor, Anchor::PriceOnly { price: 50.0 }, "unchanged");
-        }
-        other => panic!("expected horizontal, got {other:?}"),
+fn set_anchors_moves_each_shape_and_keeps_what_is_no_anchor() {
+    for (ann, anchors, moved) in [
+        (
+            mk_annotation(50.0),
+            AnnotationAnchors::Horizontal {
+                anchor: Anchor::PriceOnly { price: 123.0 },
+            },
+            AnnotationPrimitive::Horizontal(HorizontalV1 {
+                anchor: Anchor::PriceOnly { price: 123.0 },
+            }),
+        ),
+        (
+            mk_trendline(),
+            AnnotationAnchors::Trendline {
+                a: tp(5.0, 50.0),
+                b: tp(99.0, 88.0),
+            },
+            AnnotationPrimitive::Trendline(TrendlineV1 {
+                a: tp(5.0, 50.0),
+                b: tp(99.0, 88.0),
+                extend_left: true,
+                extend_right: false,
+            }),
+        ),
+        (
+            mk_rectangle(),
+            AnnotationAnchors::Rectangle {
+                a: tp(1.0, 2.0),
+                b: tp(3.0, 4.0),
+            },
+            AnnotationPrimitive::Rectangle(RectangleV1 {
+                a: tp(1.0, 2.0),
+                b: tp(3.0, 4.0),
+            }),
+        ),
+        (
+            mk_fib(),
+            AnnotationAnchors::FibRetracement {
+                a: tp(5.0, 50.0),
+                b: tp(99.0, 88.0),
+            },
+            AnnotationPrimitive::FibRetracement(FibRetracementV1 {
+                a: tp(5.0, 50.0),
+                b: tp(99.0, 88.0),
+                levels: vec![0.0, 0.618, 1.0],
+                extend_right: true,
+            }),
+        ),
+        (
+            mk_long(),
+            AnnotationAnchors::Position {
+                entry: tp(30.0, 101.0),
+                end: Anchor::TimeOnly { time: 120.0 },
+                stop: 100.5,
+                target: 104.0,
+            },
+            AnnotationPrimitive::Position(PositionV1 {
+                side: PositionSide::Long,
+                entry: tp(30.0, 101.0),
+                end: Anchor::TimeOnly { time: 120.0 },
+                stop: 100.5,
+                target: 104.0,
+            }),
+        ),
+    ] {
+        let (case, id) = (ann.kind(), ann.id);
+        let mut state = ChartObjectState::new();
+        state.add(Box::new(ann)).expect("seed the annotation");
+        ChartCommand::SetAnchors { id, anchors }
+            .apply(&mut state, None)
+            .expect(case);
+        assert_eq!(annotation(&state, id).primitive, moved, "{case}");
     }
 }
 
 #[test]
-fn apply_set_anchors_is_lock_gated() {
-    // SetAnchors is geometry mutation → lock-gated.
-    let mut state = ChartObjectState::new();
-    let mut ann = mk_trendline();
-    ann.locked = true;
-    let id = ann.id;
-    state.add(Box::new(ann)).expect("seed locked trendline");
-
-    let result = ChartCommand::SetAnchors {
-        id,
-        anchors: AnnotationAnchors::Trendline {
-            a: tp(5.0, 50.0),
-            b: tp(99.0, 88.0),
-        },
+fn set_anchors_refuses_a_lock_a_wrong_shape_and_a_stop_past_the_entry_and_moves_nothing() {
+    type Refused = fn(&ChartCommandError, ObjectId) -> bool;
+    let mut locked = mk_trendline();
+    locked.locked = true;
+    let rows: [(&str, Annotation, AnnotationAnchors, Refused); 3] = [
+        (
+            "a locked trendline",
+            locked,
+            AnnotationAnchors::Trendline {
+                a: tp(5.0, 50.0),
+                b: tp(99.0, 88.0),
+            },
+            |e, ann| matches!(e, ChartCommandError::Locked { id } if *id == ann),
+        ),
+        (
+            "a horizontal given a trendline's anchors",
+            mk_annotation(50.0),
+            AnnotationAnchors::Trendline {
+                a: tp(0.0, 0.0),
+                b: tp(1.0, 1.0),
+            },
+            |e, ann| matches!(e, ChartCommandError::AnchorShapeMismatch { id } if *id == ann),
+        ),
+        (
+            "a long given a stop above its entry",
+            mk_long(),
+            AnnotationAnchors::Position {
+                entry: tp(0.0, 100.0),
+                end: Anchor::TimeOnly { time: 60.0 },
+                stop: 101.0,
+                target: 102.0,
+            },
+            |e, ann| matches!(e, ChartCommandError::PositionSideOrder { id } if *id == ann),
+        ),
+    ];
+    for (case, ann, anchors, refused) in rows {
+        let id = ann.id;
+        let mut state = ChartObjectState::new();
+        state
+            .add(Box::new(ann.clone()))
+            .expect("seed the annotation");
+        let err = ChartCommand::SetAnchors { id, anchors }
+            .apply(&mut state, None)
+            .expect_err(case);
+        assert!(refused(&err, id), "{case}: {err:?}");
+        assert_eq!(annotation(&state, id), &ann, "{case}: nothing moved");
     }
-    .apply(&mut state, None);
-    assert!(
-        matches!(result, Err(ChartCommandError::Locked { id: e }) if e == id),
-        "SetAnchors on a locked annotation surfaces Locked, got {result:?}"
-    );
-}
-
-#[test]
-fn apply_set_anchors_unknown_id_errors() {
-    let mut state = ChartObjectState::new();
-    let phantom = ObjectId::new();
-    let result = ChartCommand::SetAnchors {
-        id: phantom,
-        anchors: AnnotationAnchors::Horizontal {
-            anchor: Anchor::PriceOnly { price: 1.0 },
-        },
-    }
-    .apply(&mut state, None);
-    assert!(
-        matches!(result, Err(ChartCommandError::UnknownObject { id }) if id == phantom),
-        "SetAnchors on a missing id surfaces UnknownObject, got {result:?}"
-    );
-}
-
-#[test]
-fn set_anchors_serde_wire_shape() {
-    let cmd = ChartCommand::SetAnchors {
-        id: ObjectId::new(),
-        anchors: AnnotationAnchors::Rectangle {
-            a: tp(0.0, 10.0),
-            b: tp(60.0, 20.0),
-        },
-    };
-    let j = serde_json::to_string(&cmd).unwrap();
-    assert!(j.contains("\"kind\":\"set_anchors\""), "json: {j}");
-    // Round-trips through the #[serde(tag=\"kind\")] ChartCommand envelope.
-    let back: ChartCommand = serde_json::from_str(&j).unwrap();
-    assert!(matches!(back, ChartCommand::SetAnchors { .. }));
-}
-
-#[test]
-fn annotation_commands_serde_wire_shape() {
-    let add = ChartCommand::AddAnnotation {
-        annotation: mk_annotation(50.0),
-    };
-    let s = serde_json::to_string(&add).expect("serialize");
-    assert!(s.contains(r#""kind":"add_annotation""#), "json: {s}");
-
-    let update = ChartCommand::UpdateAnnotation {
-        id: ObjectId::new(),
-        patch: AnnotationPatch {
-            visible: Some(true),
-            ..Default::default()
-        },
-    };
-    let s = serde_json::to_string(&update).expect("serialize");
-    assert!(s.contains(r#""kind":"update_annotation""#), "json: {s}");
 }

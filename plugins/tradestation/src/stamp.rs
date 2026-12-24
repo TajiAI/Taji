@@ -588,424 +588,266 @@ mod tests {
     use chrono::TimeZone;
 
     fn t(h: u32, m: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 7, 29, h, m, 0).unwrap()
+        utc((2026, 7, 29), (h, m, 0))
     }
 
+    fn utc((y, mo, d): (i32, u32, u32), (h, m, s): (u32, u32, u32)) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(y, mo, d, h, m, s).unwrap()
+    }
+
+    fn ymd((y, m, d): (i32, u32, u32)) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    const FIVE_MINUTES: BarUnit = BarUnit {
+        interval: 5,
+        unit: Unit::Minute,
+    };
+
     #[test]
-    fn inbound_subtracts_one_interval() {
-        // The measured example: TS 18:01 is the bar covering (18:00, 18:01],
-        // which the archive keys at 18:00.
-        assert_eq!(
-            to_archive(t(18, 1), BarUnit::one_minute()).unwrap(),
-            t(18, 0)
+    fn a_minute_stamp_moves_by_its_full_bar_width_and_a_unit_without_one_is_refused() {
+        let one = BarUnit::one_minute();
+        for (bu, close, open) in [
+            // The measured example: TS 18:01 is the bar covering (18:00, 18:01],
+            // which the archive keys at 18:00.
+            (one, t(18, 1), t(18, 0)),
+            (one, t(19, 0), t(18, 59)),
+            (FIVE_MINUTES, t(18, 5), t(18, 0)),
+        ] {
+            assert_eq!(to_archive(close, bu).unwrap(), open, "{bu:?} {close}");
+            assert_eq!(from_archive(open, bu).unwrap(), close, "{bu:?} {open}");
+        }
+
+        let zero = BarUnit {
+            interval: 0,
+            unit: Unit::Minute,
+        };
+        assert!(
+            to_archive(t(18, 0), zero).is_err(),
+            "a zero width would make the conversion the identity"
         );
-    }
-
-    #[test]
-    fn inbound_and_outbound_round_trip() {
-        let bu = BarUnit::one_minute();
-        let a = t(18, 0);
-        assert_eq!(to_archive(from_archive(a, bu).unwrap(), bu).unwrap(), a);
-    }
-
-    /// The outbound-bound test.
-    ///
-    /// Pins the asymmetry directly against the captured server behavior: an
-    /// archive window of `[18:00, 18:59]` is 60 bars, and the request that
-    /// retrieves exactly those is `firstdate=18:00 & lastdate=19:00`, whose
-    /// captured response carried 60 bars stamped `18:01..19:00`.
-    #[test]
-    fn p0a_outbound_bounds_match_the_captured_server_request() {
-        let bu = BarUnit::one_minute();
-        let (first, last) = window_bounds(t(18, 0), t(18, 59), bu).unwrap();
-        assert_eq!(fmt_param(first), "2026-07-29T18:00:00Z");
-        assert_eq!(fmt_param(last), "2026-07-29T19:00:00Z");
-
-        // And the bars that request returns, converted inbound, are exactly the
-        // window the caller asked for -- start and end both landing on the nose.
-        let returned_first_ts = t(18, 1); // observed
-        let returned_last_ts = t(19, 0); // observed
-        assert_eq!(to_archive(returned_first_ts, bu).unwrap(), t(18, 0));
-        assert_eq!(to_archive(returned_last_ts, bu).unwrap(), t(18, 59));
-    }
-
-    /// The trap the module docs describe, stated as an executable claim: adding
-    /// the interval to `firstdate` -- the "obviously symmetric" thing -- loses the
-    /// first bar of the window, and loses it silently.
-    #[test]
-    fn p0a_adding_the_interval_to_firstdate_would_silently_drop_the_first_bar() {
-        let bu = BarUnit::one_minute();
-        let (first, _) = window_bounds(t(18, 0), t(18, 59), bu).unwrap();
-        let naive_symmetric = from_archive(t(18, 0), bu).unwrap(); // 18:01
-        assert_ne!(first, naive_symmetric);
-
-        // Concretely: firstdate=18:01 is EXCLUSIVE, so the earliest bar returned
-        // would be stamped 18:02 = archive 18:01. The caller asked for 18:00.
-        let lost = to_archive(naive_symmetric + Duration::minutes(1), bu).unwrap();
-        assert_eq!(lost, t(18, 1));
-        assert_eq!(t(18, 0), first, "the window's true first archive bar");
-    }
-
-    /// A single-bar window is where an off-by-one is least likely to be noticed,
-    /// so it gets its own pin against the captured one-minute control.
-    #[test]
-    fn p0a_single_bar_window_matches_the_captured_one_minute_control() {
-        let bu = BarUnit::one_minute();
-        let (first, last) = window_bounds(t(18, 0), t(18, 0), bu).unwrap();
-        assert_eq!(fmt_param(first), "2026-07-29T18:00:00Z");
-        assert_eq!(fmt_param(last), "2026-07-29T18:01:00Z");
-        // Captured: that exact request returned exactly 1 bar, at 18:01.
-    }
-
-    #[test]
-    fn a_backwards_window_is_refused_rather_than_normalised() {
-        let e = window_bounds(t(19, 0), t(18, 0), BarUnit::one_minute()).unwrap_err();
-        assert!(matches!(e, TsError::InvalidRequest(_)));
-    }
-
-    #[test]
-    fn daily_refuses_loudly_instead_of_guessing_a_constant_offset() {
-        let bu = BarUnit {
+        let daily = BarUnit {
             interval: 1,
             unit: Unit::Daily,
         };
-        let e = to_archive(t(20, 0), bu).unwrap_err();
-        assert!(matches!(e, TsError::Stamp(_)));
         // The message has to point at the reason, not just the fact: a future
         // reader's first instinct will be to add a constant, and $SPX.X at 20:00Z
         // vs $VIX1D.X at 20:02Z is what makes that wrong.
-        assert!(format!("{e}").contains("session date"));
+        let e = to_archive(t(20, 0), daily).unwrap_err();
+        assert!(
+            matches!(&e, TsError::Stamp(why) if why.contains("session date")),
+            "{e}"
+        );
+    }
+
+    /// Pins the asymmetry against the captured server behavior: an archive
+    /// window of `[18:00, 18:59]` is 60 bars, and the request that retrieves
+    /// exactly those is `firstdate=18:00 & lastdate=19:00`, whose captured
+    /// response carried 60 bars stamped `18:01..19:00`. The one-minute control,
+    /// where an off-by-one is least likely to be noticed, returned exactly 1
+    /// bar, at 18:01.
+    #[test]
+    fn window_bounds_keep_the_start_and_move_the_end_by_one_interval() {
+        let one = BarUnit::one_minute();
+        for (bu, end, lastdate) in [
+            (one, t(18, 59), "2026-07-29T19:00:00Z"),
+            (one, t(18, 0), "2026-07-29T18:01:00Z"),
+            (FIVE_MINUTES, t(18, 55), "2026-07-29T19:00:00Z"),
+        ] {
+            let (first, last) = window_bounds(t(18, 0), end, bu).unwrap();
+            assert_eq!(first, t(18, 0), "{bu:?} to {end}");
+            assert_eq!(fmt_param(first), "2026-07-29T18:00:00Z", "{bu:?} to {end}");
+            assert_eq!(fmt_param(last), lastdate, "{bu:?} to {end}");
+        }
+
+        // Adding the interval to `firstdate` -- the "obviously symmetric" thing --
+        // loses the window's first bar silently: firstdate=18:01 is EXCLUSIVE, so
+        // the earliest bar returned would be stamped 18:02 = archive 18:01.
+        let symmetric = from_archive(t(18, 0), one).unwrap();
+        let earliest = to_archive(symmetric + Duration::minutes(1), one).unwrap();
+        assert_eq!(earliest, t(18, 1));
+
+        let e = window_bounds(t(19, 0), t(18, 0), one).unwrap_err();
+        assert!(
+            matches!(e, TsError::InvalidRequest(_)),
+            "a backwards window is refused rather than normalised: {e}"
+        );
     }
 
     // ── Daily: the ET-session-date conversion ──────────────────────────
 
-    fn ymd(y: i32, m: u32, d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, d).unwrap()
-    }
-
-    fn hms(h: u32, m: u32, s: u32) -> NaiveTime {
-        NaiveTime::from_hms_opt(h, m, s).unwrap()
-    }
-
+    /// Every stamp is a literal 16:00 ET close: a fixed offset would read one
+    /// side of each DST change 15:00 or 17:00.
     #[test]
-    fn et_wall_clock_normal_winter_session_is_est() {
-        // 2026-01-15: plain midwinter Thursday, no DST in effect (EST =
-        // UTC-5). RTH close 16:00 EST = 21:00Z.
-        let ts = Utc.with_ymd_and_hms(2026, 1, 15, 21, 0, 0).unwrap();
-        assert_eq!(et_wall_clock(ts), (ymd(2026, 1, 15), hms(16, 0, 0)));
-    }
-
-    #[test]
-    fn et_wall_clock_normal_summer_session_is_edt() {
-        // 2026-07-29: the measured $SPX.X close, EDT =
-        // UTC-4. RTH close 16:00 EDT = 20:00Z.
-        let ts = Utc.with_ymd_and_hms(2026, 7, 29, 20, 0, 0).unwrap();
-        assert_eq!(et_wall_clock(ts), (ymd(2026, 7, 29), hms(16, 0, 0)));
-    }
-
-    #[test]
-    fn et_wall_clock_spans_the_spring_forward_weekend_on_both_sides() {
-        // 2026 DST begins Sun 2026-03-08. Friday 2026-03-06 is still EST
-        // (UTC-5); the following Monday 2026-03-09 is already EDT (UTC-4).
-        // Both instants are the UTC stamp for a literal 16:00 ET close -- if
-        // the conversion used a fixed offset instead of jiff's tzdb, exactly
-        // one of these two would come back 15:00 or 17:00, not 16:00.
-        let friday_est = Utc.with_ymd_and_hms(2026, 3, 6, 21, 0, 0).unwrap();
-        assert_eq!(et_wall_clock(friday_est), (ymd(2026, 3, 6), hms(16, 0, 0)));
-        let monday_edt = Utc.with_ymd_and_hms(2026, 3, 9, 20, 0, 0).unwrap();
-        assert_eq!(et_wall_clock(monday_edt), (ymd(2026, 3, 9), hms(16, 0, 0)));
-    }
-
-    #[test]
-    fn et_wall_clock_spans_the_fall_back_weekend_on_both_sides() {
-        // 2026 DST ends Sun 2026-11-01. Friday 2026-10-30 is still EDT
-        // (UTC-4); the following Monday 2026-11-02 is already EST (UTC-5).
-        // Same shape as the spring-forward test, opposite direction.
-        let friday_edt = Utc.with_ymd_and_hms(2026, 10, 30, 20, 0, 0).unwrap();
-        assert_eq!(
-            et_wall_clock(friday_edt),
-            (ymd(2026, 10, 30), hms(16, 0, 0))
-        );
-        let monday_est = Utc.with_ymd_and_hms(2026, 11, 2, 21, 0, 0).unwrap();
-        assert_eq!(et_wall_clock(monday_est), (ymd(2026, 11, 2), hms(16, 0, 0)));
-    }
-
-    #[test]
-    fn daily_session_date_accepts_a_normal_winter_and_summer_close() {
-        assert_eq!(
-            daily_session_date(Utc.with_ymd_and_hms(2026, 1, 15, 21, 0, 0).unwrap()).unwrap(),
-            ymd(2026, 1, 15)
-        );
-        assert_eq!(
-            daily_session_date(Utc.with_ymd_and_hms(2026, 7, 29, 20, 0, 0).unwrap()).unwrap(),
-            ymd(2026, 7, 29)
-        );
-    }
-
-    /// **The test that matters most.** `$SPX.X` at 20:00Z and `$VIX1D.X` at
-    /// 20:02Z on the same session are two minutes
-    /// apart on the wire, printed by two different index calculations, and
-    /// MUST resolve to the same session date -- that pair is the entire
-    /// reason a constant offset is wrong (it would have to be calibrated per
-    /// symbol AND per session, which is not what "constant" means).
-    #[test]
-    fn spx_and_vix1d_last_prints_on_the_same_session_yield_the_same_date() {
-        let spx = Utc.with_ymd_and_hms(2026, 7, 29, 20, 0, 0).unwrap();
-        let vix1d = Utc.with_ymd_and_hms(2026, 7, 29, 20, 2, 0).unwrap();
-        let spx_date = daily_session_date(spx).unwrap();
-        let vix1d_date = daily_session_date(vix1d).unwrap();
-        assert_eq!(spx_date, vix1d_date);
-        assert_eq!(spx_date, ymd(2026, 7, 29));
-    }
-
-    #[test]
-    fn daily_session_date_accepts_the_day_after_thanksgiving_early_close() {
-        // 2026-11-27: day after Thanksgiving (2026-11-26), a documented
-        // half-day. EST in effect (DST ended 2026-11-01). RTH close 13:00
-        // EST = 18:00Z.
-        let spx = Utc.with_ymd_and_hms(2026, 11, 27, 18, 0, 0).unwrap();
-        let vix1d = Utc.with_ymd_and_hms(2026, 11, 27, 18, 2, 0).unwrap();
-        assert_eq!(daily_session_date(spx).unwrap(), ymd(2026, 11, 27));
-        assert_eq!(daily_session_date(vix1d).unwrap(), ymd(2026, 11, 27));
-    }
-
-    /// The stamps below are the REAL ones, off the wire on 2026-08-01 — an early close is
-    /// stamped at the NOMINAL 16:00 ET close (21:00Z in winter), identical
-    /// to a full session. Binding the upper bound to `rth_bounds`' 13:00
-    /// early-close value would refuse both half-days, and because
-    /// `decode_bars_response` collects into a `Result`, one of them would fail
-    /// the entire response. The full session alone would stay green.
-    #[test]
-    fn daily_session_date_accepts_the_real_early_close_stamps() {
-        // 2025-11-26 Wednesday, a FULL session — the control.
-        assert_eq!(
-            daily_session_date(Utc.with_ymd_and_hms(2025, 11, 26, 21, 0, 0).unwrap()).unwrap(),
-            ymd(2025, 11, 26)
-        );
-        // 2025-11-28 day after Thanksgiving, RTH close 13:00 — stamped 16:00.
-        assert_eq!(
-            daily_session_date(Utc.with_ymd_and_hms(2025, 11, 28, 21, 0, 0).unwrap()).unwrap(),
-            ymd(2025, 11, 28)
-        );
-        // 2025-12-24 Christmas Eve, RTH close 13:00 — stamped 16:00.
-        assert_eq!(
-            daily_session_date(Utc.with_ymd_and_hms(2025, 12, 24, 21, 0, 0).unwrap()).unwrap(),
-            ymd(2025, 12, 24)
-        );
-        // $VIX1D.X keeps its constant +2min skew across the early close, and
-        // must still land on the same date as SPX.
-        assert_eq!(
-            daily_session_date(Utc.with_ymd_and_hms(2025, 11, 28, 21, 2, 0).unwrap()).unwrap(),
-            ymd(2025, 11, 28)
-        );
-    }
-
-    /// The trap `Unit::Daily`'s doc describes, made concrete on the real stamp.
-    ///
-    /// A constant offset calibrated from the summer full session (20:00Z =
-    /// UTC-4) applied to the November stamp — actually UTC-5 — derives 17:00
-    /// local, 45 minutes past the nominal close (16:00) plus this module's
-    /// grace (16:15). What defeats the constant offset is **DST**, not the
-    /// early close. `daily_session_date` resolves the zone from the tzdb and
-    /// accepts the very same stamp.
-    #[test]
-    fn a_naive_constant_offset_would_misplace_the_winter_close() {
-        let nominal_close = Utc.with_ymd_and_hms(2025, 11, 28, 21, 0, 0).unwrap();
-        let naive_local_time = (nominal_close - Duration::hours(4)).time(); // wrong: assumes EDT
-        assert_eq!(naive_local_time, hms(17, 0, 0));
-        assert!(
-            naive_local_time > hms(16, 15, 0),
-            "past close+grace -- a naive offset misses"
-        );
-        assert_eq!(
-            daily_session_date(nominal_close).unwrap(),
-            ymd(2025, 11, 28)
-        );
-    }
-
-    /// A deliberately-constructed stamp outside
-    /// session bounds must be refused, not silently accepted with a
-    /// plausible-looking wrong answer.
-    #[test]
-    fn daily_session_date_refuses_a_stamp_outside_session_bounds() {
-        // 07:00Z on 2026-07-29 is 03:00 EDT -- the middle of the night,
-        // nowhere near a cash-index close.
-        let middle_of_the_night = Utc.with_ymd_and_hms(2026, 7, 29, 7, 0, 0).unwrap();
-        let e = daily_session_date(middle_of_the_night).unwrap_err();
-        assert!(matches!(e, TsError::Stamp(_)));
-        assert!(format!("{e}").contains("cash session"), "{e}");
-    }
-
-    #[test]
-    fn daily_session_date_refuses_a_stamp_on_a_closed_day() {
-        // 2026-07-25 is a Saturday. UsEquitiesCalendar has no RTH bounds for
-        // a weekend at all -- the other refusal branch, exercised
-        // separately from the "wrong time of day" one above.
-        let saturday = Utc.with_ymd_and_hms(2026, 7, 25, 20, 0, 0).unwrap();
-        let e = daily_session_date(saturday).unwrap_err();
-        assert!(matches!(e, TsError::Stamp(_)));
-        assert!(format!("{e}").contains("closed"), "{e}");
-    }
-
-    /// `is_closed_session_stamp` must classify the refusal the PRODUCTION
-    /// function actually raises. Constructing a `TsError::Stamp` here and
-    /// matching against it would test only that `str::contains` works -- the
-    /// drift this classifier exists to prevent is between `daily_session_date`'s
-    /// `format!` and the marker, and only the real call can catch that.
-    ///
-    /// The dates are real closures TradeStation really stamps daily bars on:
-    /// 1991-01-01 (New Year's Day) and 2000-07-04 (Independence Day) are both
-    /// weekday HOLIDAYS -- not weekends -- so this covers the branch that a
-    /// day-of-week test would miss, plus one true Saturday.
-    #[test]
-    fn is_closed_session_stamp_classifies_the_real_refusal() {
-        // 21:00Z = 16:00 EST, 20:00Z = 16:00 EDT: valid in-session times, so
-        // the only branch that can refuse these is the closed-session one.
-        for closed in [
-            Utc.with_ymd_and_hms(1991, 1, 1, 21, 0, 0).unwrap(),
-            Utc.with_ymd_and_hms(2000, 5, 29, 20, 0, 0).unwrap(),
-            Utc.with_ymd_and_hms(2000, 7, 4, 20, 0, 0).unwrap(),
-            Utc.with_ymd_and_hms(2026, 7, 25, 20, 0, 0).unwrap(), // a Saturday
+    fn et_wall_clock_is_new_york_time_on_both_sides_of_each_dst_change() {
+        for (case, date, utc_hour) in [
+            ("a midwinter Thursday, EST", (2026, 1, 15), 21),
+            ("the measured $SPX.X close, EDT", (2026, 7, 29), 20),
+            ("the Friday before Sun 2026-03-08, EST", (2026, 3, 6), 21),
+            ("the Monday after it, EDT", (2026, 3, 9), 20),
+            ("the Friday before Sun 2026-11-01, EDT", (2026, 10, 30), 20),
+            ("the Monday after it, EST", (2026, 11, 2), 21),
         ] {
-            let e = daily_session_date(closed).expect_err("a closed session is refused");
-            assert!(is_closed_session_stamp(&e), "{closed}: {e}");
-        }
-
-        // Discrimination, not a tautology: the OTHER refusal
-        // `daily_session_date` raises must NOT classify, or a consumer would
-        // quarantine single rows where it should fail the whole decode.
-        let middle_of_the_night = Utc.with_ymd_and_hms(2026, 7, 29, 7, 0, 0).unwrap();
-        let e = daily_session_date(middle_of_the_night).unwrap_err();
-        assert!(!is_closed_session_stamp(&e), "{e}");
-
-        // And an open session is not an error at all.
-        assert!(daily_session_date(Utc.with_ymd_and_hms(2026, 7, 29, 20, 0, 0).unwrap()).is_ok());
-    }
-
-    #[test]
-    fn daily_session_date_accepts_the_measured_grace_but_refuses_just_past_it() {
-        // Exactly the measured $VIX1D.X overshoot -- inside the grace.
-        let vix1d_measured = Utc.with_ymd_and_hms(2026, 7, 29, 20, 2, 0).unwrap();
-        assert!(daily_session_date(vix1d_measured).is_ok());
-        // Close (16:00 ET) + grace (15min) = 16:15 ET = 20:15Z. One second
-        // past that is refused.
-        let just_past_grace = Utc.with_ymd_and_hms(2026, 7, 29, 20, 15, 1).unwrap();
-        assert!(daily_session_date(just_past_grace).is_err());
-    }
-
-    // ── daily_archive_ts: the archive stamp a decoded daily Bar carries ──
-
-    #[test]
-    fn daily_archive_ts_is_utc_midnight_of_the_session_date() {
-        let spx = Utc.with_ymd_and_hms(2026, 7, 29, 20, 0, 0).unwrap();
-        assert_eq!(
-            daily_archive_ts(spx).unwrap(),
-            Utc.with_ymd_and_hms(2026, 7, 29, 0, 0, 0).unwrap()
-        );
-    }
-
-    /// The stamp this function returns must be a clean multiple of one civil
-    /// day in microseconds, the invariant the bar store holds daily bars to.
-    #[test]
-    fn daily_archive_ts_is_an_exact_multiple_of_one_civil_day_in_microseconds() {
-        let spx = Utc.with_ymd_and_hms(2026, 7, 29, 20, 0, 0).unwrap();
-        let ts = daily_archive_ts(spx).unwrap();
-        let micros = ts.timestamp_micros();
-        assert_eq!(micros % (86_400 * 1_000_000), 0, "not UTC midnight: {ts}");
-    }
-
-    /// The seam-level companion to `spx_and_vix1d_last_prints_on_the_same_session_yield_the_same_date`
-    /// above, one layer closer to what a decoded `Bar` actually carries.
-    #[test]
-    fn daily_archive_ts_agrees_for_spx_and_vix1d_on_the_same_session() {
-        let spx = Utc.with_ymd_and_hms(2026, 7, 29, 20, 0, 0).unwrap();
-        let vix1d = Utc.with_ymd_and_hms(2026, 7, 29, 20, 2, 0).unwrap();
-        assert_eq!(
-            daily_archive_ts(spx).unwrap(),
-            daily_archive_ts(vix1d).unwrap()
-        );
-    }
-
-    #[test]
-    fn daily_archive_ts_refuses_exactly_when_daily_session_date_does() {
-        let middle_of_the_night = Utc.with_ymd_and_hms(2026, 7, 29, 7, 0, 0).unwrap();
-        let e = daily_archive_ts(middle_of_the_night).unwrap_err();
-        assert!(matches!(e, TsError::Stamp(_)));
-        assert!(format!("{e}").contains("cash session"), "{e}");
-    }
-
-    #[test]
-    fn futures_daily_archive_ts_is_midnight_of_the_globex_close_date_in_either_offset() {
-        // 17:00 EDT and 17:00 EST.
-        assert_eq!(
-            futures_daily_archive_ts(Utc.with_ymd_and_hms(2026, 9, 21, 21, 0, 0).unwrap()).unwrap(),
-            Utc.with_ymd_and_hms(2026, 9, 21, 0, 0, 0).unwrap()
-        );
-        assert_eq!(
-            futures_daily_archive_ts(Utc.with_ymd_and_hms(2026, 12, 7, 22, 0, 0).unwrap()).unwrap(),
-            Utc.with_ymd_and_hms(2026, 12, 7, 0, 0, 0).unwrap()
-        );
-    }
-
-    #[test]
-    fn futures_daily_archive_ts_refuses_a_weekend_or_a_cash_close_stamp() {
-        // Saturday 2026-09-19, 17:00 EDT.
-        assert!(
-            futures_daily_archive_ts(Utc.with_ymd_and_hms(2026, 9, 19, 21, 0, 0).unwrap()).is_err()
-        );
-        // 16:00 EDT, the equity stamp.
-        assert!(
-            futures_daily_archive_ts(Utc.with_ymd_and_hms(2026, 9, 21, 20, 0, 0).unwrap()).is_err()
-        );
-    }
-
-    #[test]
-    fn pair_daily_stamp_is_16_59_et_in_either_offset() {
-        // EURUSD and BTCUSD, probed 2026-10-31: 20:59Z in EDT, 21:59Z in EST.
-        assert_eq!(
-            crypto_daily_archive_ts(Utc.with_ymd_and_hms(2026, 7, 31, 20, 59, 0).unwrap()).unwrap(),
-            Utc.with_ymd_and_hms(2026, 7, 31, 0, 0, 0).unwrap()
-        );
-        assert_eq!(
-            crypto_daily_archive_ts(Utc.with_ymd_and_hms(2026, 1, 2, 21, 59, 0).unwrap()).unwrap(),
-            Utc.with_ymd_and_hms(2026, 1, 2, 0, 0, 0).unwrap()
-        );
-    }
-
-    #[test]
-    fn pair_daily_stamp_refuses_another_wall_clock() {
-        // 17:59 EDT (the EST stamp read in summer) and 16:00 EDT.
-        for (h, m) in [(21, 59), (20, 0)] {
-            let ts = Utc.with_ymd_and_hms(2026, 7, 31, h, m, 0).unwrap();
-            assert!(crypto_daily_archive_ts(ts).is_err(), "{ts}");
+            assert_eq!(
+                et_wall_clock(utc(date, (utc_hour, 0, 0))),
+                (ymd(date), NaiveTime::from_hms_opt(16, 0, 0).unwrap()),
+                "{case}"
+            );
         }
     }
 
-    /// The futures arm widens nothing for an equity or index daily bar.
+    /// `$SPX.X` and `$VIX1D.X` print two minutes apart on the same session, by
+    /// two different index calculations, and MUST resolve to the same date:
+    /// that pair is the entire reason a constant offset is wrong.
+    ///
+    /// The 2025 stamps are REAL, off the wire on 2026-08-01: an early close is
+    /// stamped at the NOMINAL 16:00 ET close (21:00Z in winter), identical to a
+    /// full session. Binding the upper bound to `rth_bounds`' 13:00 early-close
+    /// value would refuse both half days, and because `decode_bars_response`
+    /// collects into a `Result`, one of them would fail the entire response.
     #[test]
-    fn an_equity_daily_stamp_at_the_globex_close_is_still_refused() {
-        let e = daily_archive_ts(Utc.with_ymd_and_hms(2026, 9, 21, 21, 0, 0).unwrap()).unwrap_err();
-        assert!(format!("{e}").contains("cash session"), "{e}");
+    fn daily_session_date_is_the_et_date_of_a_full_or_early_close_in_either_offset() {
+        for (case, date, (h, m)) in [
+            ("a winter close", (2026, 1, 15), (21, 0)),
+            ("SPX, a summer close", (2026, 7, 29), (20, 0)),
+            ("VIX1D, the same session", (2026, 7, 29), (20, 2)),
+            ("SPX, a 13:00 EST close", (2026, 11, 27), (18, 0)),
+            ("VIX1D, the same half day", (2026, 11, 27), (18, 2)),
+            ("a full session, the control", (2025, 11, 26), (21, 0)),
+            // Summer's UTC-4 would read this 17:00, past the close and its grace.
+            ("SPX, a 13:00 close stamped 16:00", (2025, 11, 28), (21, 0)),
+            ("VIX1D, the same early close", (2025, 11, 28), (21, 2)),
+            ("Christmas Eve, stamped 16:00", (2025, 12, 24), (21, 0)),
+        ] {
+            assert_eq!(
+                daily_session_date(utc(date, (h, m, 0))).unwrap(),
+                ymd(date),
+                "{case}"
+            );
+        }
+    }
+
+    /// The two refusals must stay apart, or a consumer would quarantine single
+    /// rows where it should fail the whole decode. `is_closed_session_stamp` is
+    /// asked about the refusal the PRODUCTION function raises: the drift it
+    /// exists to prevent is between that `format!` and the marker.
+    #[test]
+    fn daily_session_date_refuses_an_off_session_time_and_a_closed_day_apart() {
+        for (case, stamp, says, closed) in [
+            (
+                "03:00 EDT, the middle of the night",
+                utc((2026, 7, 29), (7, 0, 0)),
+                "cash session",
+                false,
+            ),
+            (
+                "one second past 16:00 ET and its 15 minutes' grace",
+                utc((2026, 7, 29), (20, 15, 1)),
+                "cash session",
+                false,
+            ),
+            // In-session times from here on, so only the closed day can refuse.
+            ("a Saturday", utc((2026, 7, 25), (20, 0, 0)), "closed", true),
+            // Weekday holidays, which a day-of-week test would miss.
+            (
+                "New Year's Day",
+                utc((1991, 1, 1), (21, 0, 0)),
+                "closed",
+                true,
+            ),
+            (
+                "Memorial Day",
+                utc((2000, 5, 29), (20, 0, 0)),
+                "closed",
+                true,
+            ),
+            (
+                "Independence Day",
+                utc((2000, 7, 4), (20, 0, 0)),
+                "closed",
+                true,
+            ),
+        ] {
+            let e = daily_session_date(stamp).expect_err(case);
+            assert!(
+                matches!(&e, TsError::Stamp(why) if why.contains(says)),
+                "{case}: {e}"
+            );
+            assert_eq!(is_closed_session_stamp(&e), closed, "{case}: {e}");
+        }
+    }
+
+    // ── The archive stamp a decoded daily Bar carries ──────────────────
+
+    #[test]
+    fn daily_archive_ts_is_utc_midnight_of_the_session_date_and_refuses_what_that_refuses() {
+        for (index, m) in [("SPX", 0), ("VIX1D", 2)] {
+            let ts = daily_archive_ts(t(20, m)).unwrap();
+            assert_eq!(ts, t(0, 0), "{index}");
+            // The invariant the bar store holds daily bars to.
+            assert_eq!(
+                ts.timestamp_micros() % (86_400 * 1_000_000),
+                0,
+                "not UTC midnight: {ts}"
+            );
+        }
+        for (case, stamp) in [
+            ("the middle of the night", t(7, 0)),
+            // The futures arm widens nothing for an equity or index daily bar.
+            ("the Globex close", utc((2026, 9, 21), (21, 0, 0))),
+        ] {
+            let e = daily_archive_ts(stamp).unwrap_err();
+            assert!(
+                matches!(&e, TsError::Stamp(why) if why.contains("cash session")),
+                "{case}: {e}"
+            );
+        }
     }
 
     #[test]
-    fn a_zero_interval_is_refused_because_it_would_make_conversion_the_identity() {
-        let bu = BarUnit {
-            interval: 0,
-            unit: Unit::Minute,
-        };
-        assert!(to_archive(t(18, 0), bu).is_err());
+    fn futures_daily_archive_ts_is_midnight_of_a_weekday_globex_close_and_refuses_the_rest() {
+        for (case, date, h) in [
+            ("17:00 EDT", (2026, 9, 21), 21),
+            ("17:00 EST", (2026, 12, 7), 22),
+        ] {
+            assert_eq!(
+                futures_daily_archive_ts(utc(date, (h, 0, 0))).unwrap(),
+                utc(date, (0, 0, 0)),
+                "{case}"
+            );
+        }
+        for (case, date, h) in [
+            ("a Saturday's 17:00 EDT", (2026, 9, 19), 21),
+            ("16:00 EDT, the equity stamp", (2026, 9, 21), 20),
+        ] {
+            assert!(
+                futures_daily_archive_ts(utc(date, (h, 0, 0))).is_err(),
+                "{case}"
+            );
+        }
     }
 
+    /// `EURUSD` and `BTCUSD`, probed 2026-10-31: 20:59Z in EDT, 21:59Z in EST.
     #[test]
-    fn multi_minute_intervals_convert_by_their_full_width() {
-        let bu = BarUnit {
-            interval: 5,
-            unit: Unit::Minute,
-        };
-        assert_eq!(to_archive(t(18, 5), bu).unwrap(), t(18, 0));
-        let (first, last) = window_bounds(t(18, 0), t(18, 55), bu).unwrap();
-        assert_eq!(fmt_param(first), "2026-07-29T18:00:00Z");
-        assert_eq!(fmt_param(last), "2026-07-29T19:00:00Z");
+    fn a_pairs_daily_stamp_is_16_59_et_in_either_offset_and_no_other_wall_clock() {
+        for (case, date, h) in [
+            ("16:59 EDT", (2026, 7, 31), 20),
+            ("16:59 EST", (2026, 1, 2), 21),
+        ] {
+            assert_eq!(
+                crypto_daily_archive_ts(utc(date, (h, 59, 0))).unwrap(),
+                utc(date, (0, 0, 0)),
+                "{case}"
+            );
+        }
+        for (case, h, m) in [
+            ("17:59 EDT, the EST stamp read in summer", 21, 59),
+            ("16:00 EDT", 20, 0),
+        ] {
+            assert!(
+                crypto_daily_archive_ts(utc((2026, 7, 31), (h, m, 0))).is_err(),
+                "{case}"
+            );
+        }
     }
 }

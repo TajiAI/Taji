@@ -2199,14 +2199,22 @@ mod tests {
         .expect("loaded")
     }
 
-    /// A written plugin's pushed row carries the kernel's version, not its manifest's.
+    /// The version a loaded plugin's rows carry is its package's, a written one's the kernel's,
+    /// not its manifest's; the hub rereads a source's rows at the one its facts state, and one
+    /// shipped with this build states none.
     #[test]
-    fn a_written_plugins_pushed_row_reads_its_kernel_version() {
+    fn a_loaded_plugins_version_is_its_packages_and_a_written_ones_the_kernels() {
         use arrow::array::AsArray;
         use taji_plugin::vendor::TickEvent;
         let (code, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let version = |kind| {
+        for (kind, stated, carried) in [
+            (Kind::Dev, Some("2.1.0"), "2.1.0"),
+            (Kind::Installed, Some("2.1.0"), "2.1.0"),
+            (Kind::Written { version: 3 }, Some("3"), "3"),
+            (Kind::Bundled, None, "2.1.0"),
+        ] {
             let hosted = loaded(code.path(), state.path(), kind);
+            assert_eq!(hosted.sources[0].0.version, stated, "{kind:?}'s facts");
             let product = DataProduct::of_wire("host-written.p").unwrap();
             let pushed = source::Pushed::new(
                 hosted.owns.of(product).unwrap(),
@@ -2219,28 +2227,10 @@ mod tests {
                 .events(&json!([{ "ts_utc": 60, "v": 1.0 }]), 0)
                 .unwrap();
             let [TickEvent::Batch(batch)] = &events[..] else {
-                panic!("one frame");
+                panic!("{kind:?}: one frame");
             };
             let column = batch.column_by_name("version").unwrap().as_string::<i32>();
-            column.value(0).to_string()
-        };
-        assert_eq!(version(Kind::Written { version: 3 }), "3");
-        assert_eq!(version(Kind::Installed), "2.1.0");
-    }
-
-    /// The version the hub rereads a source's rows at is its package's, a
-    /// written one's the kernel's; one shipped with this build states none.
-    #[test]
-    fn a_sources_facts_state_its_plugins_version_unless_it_is_bundled() {
-        let (code, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        for (kind, version) in [
-            (Kind::Dev, Some("2.1.0")),
-            (Kind::Installed, Some("2.1.0")),
-            (Kind::Written { version: 3 }, Some("3")),
-            (Kind::Bundled, None),
-        ] {
-            let hosted = loaded(code.path(), state.path(), kind);
-            assert_eq!(hosted.sources[0].0.version, version, "{kind:?}");
+            assert_eq!(column.value(0), carried, "{kind:?}'s pushed row");
         }
     }
 
@@ -2329,12 +2319,13 @@ mod tests {
     }
 
     #[test]
-    fn a_process_pins_only_its_own_source() {
+    fn a_process_pins_only_its_own_source_and_forces_no_vendor_fetch() {
         for query in [
             "symbols=equity:AAPL",
             "symbols=equity:AAPL&provider=p",
             "symbols=equity:AAPL&provider=",
             "provider",
+            "symbols=equity:AAPL&refreshed=1",
         ] {
             assert_eq!(pinned(query, false), Ok(()), "{query}");
         }
@@ -2357,10 +2348,6 @@ mod tests {
             "a plugin with no source has none to pin"
         );
         assert_eq!(pinned("symbols=equity:AAPL", true), Ok(()));
-    }
-
-    #[test]
-    fn a_process_forces_no_vendor_fetch() {
         for key in ["refresh", "wait", "first"] {
             for query in [
                 format!("symbols=equity:AAPL&{key}=1"),
@@ -2374,7 +2361,6 @@ mod tests {
                 );
             }
         }
-        assert_eq!(pinned("symbols=equity:AAPL&refreshed=1", false), Ok(()));
     }
 
     /// Text shown under a plugin's id holds no line or paragraph separator,
@@ -2398,9 +2384,11 @@ mod tests {
     /// as a read of the store alone, `store_only=1`, so it fills no gap
     /// outside an open call (owner call 36); any other `store_only` is `403
     /// not_granted`, never reaching it. Another product's query is the
-    /// plugin's own.
+    /// plugin's own, and so is a stored one's while the kernel is reading one
+    /// of its figures: the hub then fills what a free source holds
+    /// (constraint P4).
     #[test]
-    fn a_process_get_of_a_stored_product_reads_the_store_alone() {
+    fn a_process_get_of_a_stored_product_reads_the_store_alone_outside_a_read_of_its_figure() {
         let manifest = Manifest::parse(
             "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\n\n[grants]\nreads = [\"bars\", \"chains\", \"quotes\"]\n",
         );
@@ -2414,14 +2402,14 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        let ask = |product: &str, query: &str| {
+        let ask = |reading: bool, product: &str, query: &str| {
             let body = json!({ "product": product, "query": query });
             sent.lock().unwrap().clear();
             let answer = runtime.block_on(asked(
                 &manifest,
                 &asks,
                 &Arc::default(),
-                false,
+                reading,
                 "get",
                 &body,
             ));
@@ -2436,7 +2424,7 @@ mod tests {
                     "symbols=equity:SPY&store_only=1",
                 ),
             ] {
-                let (answer, sent) = ask(product, query);
+                let (answer, sent) = ask(false, product, query);
                 assert!(answer.is_ok(), "{product}?{query}: {answer:?}");
                 assert_eq!(sent, [read], "{product}?{query}");
             }
@@ -2446,7 +2434,7 @@ mod tests {
                 "store_only=true",
                 "store_only=1&store_only=0",
             ] {
-                let (answer, sent) = ask(product, query);
+                let (answer, sent) = ask(false, product, query);
                 let refused = answer.expect_err(query);
                 assert_eq!(
                     (
@@ -2463,37 +2451,13 @@ mod tests {
                 );
                 assert!(sent.is_empty(), "{product}?{query} reached the kernel");
             }
+            let (answer, sent) = ask(true, product, "symbols=equity:SPY");
+            assert!(answer.is_ok(), "{product} inside a read: {answer:?}");
+            assert_eq!(sent, ["symbols=equity:SPY"], "{product} inside a read");
         }
-        let (answer, sent) = ask("quotes", "symbols=equity:SPY");
+        let (answer, sent) = ask(false, "quotes", "symbols=equity:SPY");
         assert!(answer.is_ok(), "{answer:?}");
         assert_eq!(sent, ["symbols=equity:SPY"]);
-    }
-
-    /// While the kernel is reading one of the plugin's figures, its `get` of
-    /// a stored product reaches the kernel as asked, so the hub fills what a
-    /// free source holds (constraint P4).
-    #[test]
-    fn a_process_get_inside_a_read_of_its_figure_is_the_plugins_own() {
-        let manifest = Manifest::parse(
-            "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\n\n[grants]\nreads = [\"bars\", \"chains\"]\n",
-        );
-        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let seen = sent.clone();
-        let get: Get = Arc::new(move |_, query| {
-            seen.lock().unwrap().push(query);
-            Box::pin(async { (200, "text/plain".into(), Vec::new()) })
-        });
-        let asks = Asks { get, ..idle() };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        for product in ["bars", "chains"] {
-            let body = json!({ "product": product, "query": "symbols=equity:SPY" });
-            let answer =
-                runtime.block_on(asked(&manifest, &asks, &Arc::default(), true, "get", &body));
-            assert!(answer.is_ok(), "{product}: {answer:?}");
-        }
-        assert_eq!(*sent.lock().unwrap(), ["symbols=equity:SPY"; 2]);
     }
 
     #[test]

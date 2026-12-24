@@ -671,19 +671,23 @@ mod tests {
         );
     }
 
-    /// The leg-count, distinctness and multi-leg rules the tool's description
-    /// states.
+    /// The leg-count, distinctness, ratio and multi-leg rules the tool's
+    /// description states.
     #[test]
-    fn an_option_order_is_one_to_four_distinct_legs_and_multi_leg_means_limit() {
-        let one = OptionOrder::new(
-            account(),
-            Uuid::nil(),
-            vec![leg("opt-1", EquitySide::Buy)],
-            2,
-            OptionKind::Limit(Decimal::new(150, 2)),
-            None,
-        )
-        .expect("a single-leg limit");
+    fn an_option_order_is_one_to_four_distinct_legs_in_lowest_terms_and_multi_leg_means_limit() {
+        let order = |legs, quantity, kind, direction| {
+            OptionOrder::new(account(), Uuid::nil(), legs, quantity, kind, direction)
+        };
+        let single = || vec![leg("opt-1", EquitySide::Buy)];
+        let spread = |a: u32, b: u32| {
+            let mut first = leg("opt-1", EquitySide::Buy);
+            first.ratio_quantity = a;
+            let mut second = leg("opt-2", EquitySide::Sell);
+            second.ratio_quantity = b;
+            vec![first, second]
+        };
+        let one = order(single(), 2, OptionKind::Limit(Decimal::new(150, 2)), None)
+            .expect("a single-leg limit");
         let args = one.arguments();
         assert_eq!(args["quantity"], "2");
         assert_eq!(args["price"], "1.5");
@@ -695,129 +699,108 @@ mod tests {
             assert!(one.review_arguments().get(ignored).is_none(), "{ignored}");
         }
 
-        let spread = vec![
-            leg("opt-1", EquitySide::Buy),
-            leg("opt-2", EquitySide::Sell),
-        ];
-        assert!(
-            OptionOrder::new(
-                account(),
-                Uuid::nil(),
-                spread.clone(),
-                1,
-                OptionKind::Limit(Decimal::ONE),
-                Some(OptionDirection::Credit),
-            )
-            .is_ok()
-        );
+        let limit = OptionKind::Limit(Decimal::ONE);
+        let (debit, credit) = (Some(OptionDirection::Debit), Some(OptionDirection::Credit));
+        for (case, legs, direction) in [
+            ("a credit spread", spread(1, 1), credit),
+            ("1:2", spread(1, 2), debit),
+            ("2:3", spread(2, 3), debit),
+        ] {
+            let got = order(legs, 1, limit, direction);
+            assert!(got.is_ok(), "{case}: {got:?}");
+        }
 
-        // Five legs, a repeated contract, a market spread, a spread with no
-        // direction, and a direction on a single leg.
         let five: Vec<ComboLeg> = (0..5)
             .map(|i| leg(&format!("opt-{i}"), EquitySide::Buy))
             .collect();
-        let e = OptionOrder::new(
-            account(),
-            Uuid::nil(),
-            five,
-            1,
-            OptionKind::Limit(Decimal::ONE),
-            Some(OptionDirection::Debit),
-        )
-        .expect_err("five legs");
-        assert!(e.contains("1..=4"), "{e}");
-
-        let e = OptionOrder::new(
-            account(),
-            Uuid::nil(),
-            vec![
-                leg("opt-1", EquitySide::Buy),
-                leg("opt-1", EquitySide::Sell),
-            ],
-            1,
-            OptionKind::Limit(Decimal::ONE),
-            Some(OptionDirection::Debit),
-        )
-        .expect_err("the same contract twice");
-        assert!(e.contains("different"), "{e}");
-
-        let e = OptionOrder::new(
-            account(),
-            Uuid::nil(),
-            spread.clone(),
-            1,
-            OptionKind::Market,
-            Some(OptionDirection::Debit),
-        )
-        .expect_err("a market spread");
-        assert!(e.contains("only a limit"), "{e}");
-
-        assert!(
-            OptionOrder::new(
-                account(),
-                Uuid::nil(),
-                spread,
+        let twice = vec![
+            leg("opt-1", EquitySide::Buy),
+            leg("opt-1", EquitySide::Sell),
+        ];
+        for (case, legs, quantity, kind, direction, words) in [
+            ("five legs", five, 1, limit, debit, "1..=4"),
+            (
+                "the same contract twice",
+                twice,
                 1,
-                OptionKind::Limit(Decimal::ONE),
+                limit,
+                debit,
+                "different",
+            ),
+            (
+                "a market spread",
+                spread(1, 1),
+                1,
+                OptionKind::Market,
+                debit,
+                "only a limit",
+            ),
+            (
+                "a spread with no direction",
+                spread(1, 1),
+                1,
+                limit,
                 None,
-            )
-            .is_err()
-        );
-        assert!(
-            OptionOrder::new(
-                account(),
-                Uuid::nil(),
-                vec![leg("opt-1", EquitySide::Buy)],
+                "need a net direction",
+            ),
+            (
+                "a direction on a single leg",
+                single(),
                 1,
-                OptionKind::Limit(Decimal::ONE),
-                Some(OptionDirection::Debit),
-            )
-            .is_err()
-        );
-        assert!(
-            OptionOrder::new(
-                account(),
-                Uuid::nil(),
-                vec![leg("opt-1", EquitySide::Buy)],
+                limit,
+                debit,
+                "derived from its side",
+            ),
+            (
+                "no contracts",
+                single(),
                 0,
                 OptionKind::Market,
                 None,
-            )
-            .is_err()
-        );
+                "at least one contract",
+            ),
+            ("2:4", spread(2, 4), 1, limit, debit, "lowest terms"),
+            ("2:2", spread(2, 2), 1, limit, debit, "lowest terms"),
+        ] {
+            let refused = order(legs, quantity, kind, direction).expect_err(case);
+            assert!(refused.contains(words), "{case}: {refused}");
+        }
     }
 
     #[test]
-    fn a_market_option_order_stays_gfd_and_in_the_regular_session() {
-        let market = || {
-            OptionOrder::new(
-                account(),
-                Uuid::nil(),
-                vec![leg("opt-1", EquitySide::Sell)],
-                1,
-                OptionKind::Market,
-                None,
-            )
-            .expect("a single-leg market")
+    fn a_market_or_stop_market_option_order_is_gfd_and_regular_and_the_stop_sells_to_close() {
+        let order = |kind, side, effect| {
+            let leg = ComboLeg::new("opt-1", side, effect);
+            OptionOrder::new(account(), Uuid::nil(), vec![leg], 1, kind, None)
         };
-        assert!(market().with_tif(EquityTif::Gtc).is_err());
-        assert!(market().with_tif(EquityTif::Gfd).is_ok());
-        assert!(
-            market()
-                .with_hours(OptionHours::RegularCurbOvernight)
-                .is_err()
-        );
-        let curb = OptionOrder::new(
-            account(),
-            Uuid::nil(),
-            vec![leg("opt-1", EquitySide::Sell)],
-            1,
-            OptionKind::Limit(Decimal::ONE),
-            None,
-        )
-        .expect("a limit")
-        .with_hours(OptionHours::RegularCurbOvernight)
-        .expect("a limit reaches CURB");
+        let (open, close) = (PositionIntentEffect::Open, PositionIntentEffect::Close);
+        let stop = OptionKind::StopMarket(Decimal::ONE);
+        for (case, built) in [
+            (
+                "a market",
+                order(OptionKind::Market, EquitySide::Sell, open),
+            ),
+            ("a sell-to-close stop", order(stop, EquitySide::Sell, close)),
+        ] {
+            let built = built.expect(case);
+            assert!(built.clone().with_tif(EquityTif::Gtc).is_err(), "{case}");
+            assert!(built.clone().with_tif(EquityTif::Gfd).is_ok(), "{case}");
+            assert!(
+                built.with_hours(OptionHours::RegularCurbOvernight).is_err(),
+                "{case}"
+            );
+        }
+        for (case, side, effect) in [
+            ("a buy stop", EquitySide::Buy, close),
+            ("a sell-to-open stop", EquitySide::Sell, open),
+        ] {
+            let refused = order(stop, side, effect).expect_err(case);
+            assert!(refused.contains("sell-to-close"), "{case}: {refused}");
+        }
+        let curb = order(OptionKind::Limit(Decimal::ONE), EquitySide::Sell, open)
+            .expect("a limit")
+            .with_hours(OptionHours::RegularCurbOvernight)
+            .expect("a limit reaches CURB");
         assert_eq!(
             curb.arguments()["market_hours"],
             "regular_curb_overnight_hours"
@@ -836,51 +819,6 @@ mod tests {
             .with_bounds(Bounds::Hours24x7)
             .expect("24_7");
         assert_eq!(bars.arguments()["bounds"], "24_7");
-    }
-
-    #[test]
-    fn a_stop_market_is_gfd_and_sell_to_close() {
-        let stop = |side, effect| {
-            OptionOrder::new(
-                account(),
-                Uuid::nil(),
-                vec![ComboLeg::new("opt-1", side, effect)],
-                1,
-                OptionKind::StopMarket(Decimal::ONE),
-                None,
-            )
-        };
-        let close = PositionIntentEffect::Close;
-        let open = PositionIntentEffect::Open;
-        let e = stop(EquitySide::Buy, close).expect_err("a buy stop");
-        assert!(e.contains("sell-to-close"), "{e}");
-        assert!(stop(EquitySide::Sell, open).is_err());
-        let ok = stop(EquitySide::Sell, close).expect("a sell-to-close stop");
-        assert!(ok.clone().with_tif(EquityTif::Gtc).is_err());
-        assert!(ok.with_tif(EquityTif::Gfd).is_ok());
-    }
-
-    #[test]
-    fn leg_ratios_must_be_in_lowest_terms() {
-        let spread = |a: u32, b: u32| {
-            let mut first = leg("opt-1", EquitySide::Buy);
-            first.ratio_quantity = a;
-            let mut second = leg("opt-2", EquitySide::Sell);
-            second.ratio_quantity = b;
-            OptionOrder::new(
-                account(),
-                Uuid::nil(),
-                vec![first, second],
-                1,
-                OptionKind::Limit(Decimal::ONE),
-                Some(OptionDirection::Debit),
-            )
-        };
-        let e = spread(2, 4).expect_err("2:4");
-        assert!(e.contains("lowest terms"), "{e}");
-        assert!(spread(2, 2).is_err());
-        assert!(spread(1, 2).is_ok());
-        assert!(spread(2, 3).is_ok());
     }
 
     #[test]

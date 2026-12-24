@@ -889,35 +889,52 @@ fn the_totals_sum_the_accounts_and_never_buying_power() {
     assert_eq!(book["since_utc"], SINCE);
 }
 
-/// A venue that sends no equity (TradeStation's `Equity` can be `null`) has
-/// no share and is named, not summed; with none stated the total is `null`.
+/// A figure a row does not state (TradeStation's `Equity` can be `null`) is
+/// named, not summed, in every total; a leg with none nulls the merged row's,
+/// as a partial sum would understate; with none stated the total is `null`.
 #[test]
-fn a_venue_with_no_equity_is_named_and_left_out() {
-    let mut nodes = nodes();
-    nodes
-        .get_mut(&format!("trading/{IBKR}/account"))
-        .expect("ibkr")["money"]["equity"] = Value::Null;
-    let book = book_over("", &link(), &nodes);
-    assert_eq!(book["totals"]["equity"], "160000");
-    assert_eq!(book["totals"]["unstated"]["equity"], json!([IBKR]));
-    assert_eq!(book["accounts"][1]["share_pct"], Value::Null);
-    assert_eq!(book["accounts"][1]["equity"], Value::Null);
-    assert_eq!(book["totals"]["day_pct"], "0.4", "{}", book["totals"]);
-
-    for id in [SCHWAB, TRADOVATE, ROBINHOOD] {
-        nodes
-            .get_mut(&format!("trading/{id}/account"))
-            .expect("row")["money"]["equity"] = Value::Null;
+fn a_figure_a_row_does_not_state_is_named_and_left_out_of_its_total() {
+    let without = |ids: &[&str], unstate: fn(&mut Value)| {
+        let mut nodes = nodes();
+        for id in ids {
+            unstate(
+                nodes
+                    .get_mut(&format!("trading/{id}/account"))
+                    .expect("row"),
+            );
+        }
+        book_over("", &link(), &nodes)
+    };
+    let equity = without(&[IBKR], |node| node["money"]["equity"] = Value::Null);
+    let unrealized = without(&[IBKR], |node| {
+        node["positions"][0]["unrealized"] = Value::Null;
+    });
+    let realized = without(&[IBKR], |node| node["day"]["realized"] = Value::Null);
+    let stated = book("");
+    for (figure, book, total) in [
+        ("equity", &equity, "160000"),
+        ("unrealized", &unrealized, "767"),
+        ("realized_today", &realized, "30.5"),
+    ] {
+        let totals = &book["totals"];
+        assert_eq!(totals["unstated"][figure], json!([IBKR]), "{figure}");
+        assert_eq!(totals[figure], total, "{figure}: {totals}");
+        assert_eq!(
+            stated["totals"]["unstated"][figure],
+            json!([]),
+            "{figure} stated by every row"
+        );
     }
-    let book = book_over("", &link(), &nodes);
-    assert_eq!(book["totals"]["equity"], Value::Null);
-    assert_eq!(book["totals"]["day_pct"], Value::Null);
-    assert_eq!(
-        book["totals"]["unstated"]["equity"]
-            .as_array()
-            .map(Vec::len),
-        Some(4)
-    );
+    assert_eq!(equity["accounts"][1]["share_pct"], Value::Null);
+    assert_eq!(equity["accounts"][1]["equity"], Value::Null);
+    assert_eq!(equity["totals"]["day_pct"], "0.4", "{}", equity["totals"]);
+    assert_eq!(amd(&unrealized)["unrealized"], Value::Null);
+
+    let every = [SCHWAB, IBKR, TRADOVATE, ROBINHOOD];
+    let none = without(&every, |node| node["money"]["equity"] = Value::Null);
+    assert_eq!(none["totals"]["equity"], Value::Null);
+    assert_eq!(none["totals"]["day_pct"], Value::Null);
+    assert_eq!(none["totals"]["unstated"]["equity"], json!(every));
 }
 
 /// AMD held in two accounts is one row: the signed net, the blended
@@ -966,47 +983,26 @@ fn a_symbol_held_in_two_accounts_merges_into_one_row() {
     assert_eq!(symbols, ["AAPL", "AMD", "MNQZ26", "NVDA"]);
 }
 
-/// A merged row reads as stale as its stalest leg, as its figures sum every leg.
+/// A merged row reads as stale as its stalest leg, as its figures sum every
+/// leg: a disconnected leg outranks every other, and legs that do not rank as
+/// stale keep their state.
 #[test]
 fn a_merged_row_reads_its_stalest_leg() {
-    let mut nodes = nodes();
-    nodes
-        .get_mut(&format!("trading/{IBKR}/account"))
-        .expect("ibkr")["positions"][0]["liveness"] = json!("stale");
-    let book = book_over("", &link(), &nodes);
-    assert_eq!(amd(&book)["liveness"], "stale");
-}
-
-/// A row whose legs do not rank as stale keeps their state, and a disconnected
-/// leg outranks a live one.
-#[test]
-fn a_merged_row_keeps_a_leg_state_that_does_not_rank() {
-    let set = |schwab: &str, ibkr: &str| {
+    for (schwab, ibkr, merged) in [
+        ("live", "stale", "stale"),
+        ("live", "disconnected", "disconnected"),
+        ("disconnected", "disconnected", "disconnected"),
+        ("historical", "historical", "historical"),
+    ] {
         let mut nodes = nodes();
         for (id, at, state) in [(SCHWAB, 1, schwab), (IBKR, 0, ibkr)] {
             nodes
                 .get_mut(&format!("trading/{id}/account"))
                 .expect("node")["positions"][at]["liveness"] = json!(state);
         }
-        amd(&book_over("", &link(), &nodes))["liveness"].clone()
-    };
-    assert_eq!(set("historical", "historical"), "historical");
-    assert_eq!(set("disconnected", "disconnected"), "disconnected");
-    assert_eq!(set("live", "disconnected"), "disconnected");
-}
-
-/// One leg with no unrealized nulls the merged figure: a partial sum would
-/// understate.
-#[test]
-fn a_leg_with_no_unrealized_nulls_the_merged_figure() {
-    let mut nodes = nodes();
-    nodes
-        .get_mut(&format!("trading/{IBKR}/account"))
-        .expect("ibkr")["positions"][0]["unrealized"] = Value::Null;
-    let book = book_over("", &link(), &nodes);
-    assert_eq!(amd(&book)["unrealized"], Value::Null);
-    assert_eq!(book["totals"]["unstated"]["unrealized"], json!([IBKR]));
-    assert_eq!(book["totals"]["unrealized"], "767");
+        let book = book_over("", &link(), &nodes);
+        assert_eq!(amd(&book)["liveness"], merged, "{schwab} and {ibkr}");
+    }
 }
 
 /// Long in one account and short in another: the net is the signed sum and
@@ -1024,22 +1020,6 @@ fn opposite_legs_net_and_state_no_basis() {
     assert_eq!(amd["basis"], Value::Null, "{amd}");
     // What a stop holds is read against every share held, not the net.
     assert_eq!(amd["gross"], "550", "{amd}");
-}
-
-/// A row that states no realized day is named under `realized_today`, as
-/// every partial total names the rows it leaves out.
-#[test]
-fn a_row_with_no_realized_day_is_named() {
-    let mut nodes = nodes();
-    nodes
-        .get_mut(&format!("trading/{IBKR}/account"))
-        .expect("ibkr")["day"]["realized"] = Value::Null;
-    let book = book_over("", &link(), &nodes);
-    assert_eq!(book["totals"]["unstated"]["realized_today"], json!([IBKR]));
-    assert_eq!(
-        book_over("", &link(), &self::nodes())["totals"]["unstated"]["realized_today"],
-        json!([])
-    );
 }
 
 /// `live` is the four live rows, `paper` every other (the sim's included);
@@ -1113,42 +1093,39 @@ fn a_row_with_no_book_is_listed_with_null_figures() {
     assert_eq!(none["totals"]["equity"], Value::Null);
 }
 
-/// A row whose node holds no money yet is listed with null figures; the
-/// bound row beside it keeps its own.
+/// A row whose node holds no money yet, or is not the shape its row serves,
+/// is listed with null figures; the bound row beside it keeps its own.
 #[test]
-fn a_connecting_row_with_no_money_does_not_cost_the_book_its_other_rows() {
+fn a_row_with_no_figures_does_not_cost_the_book_its_other_rows() {
     let live = live_rows();
-    let link = json!({"accounts": [
+    let connecting = json!({"accounts": [
         link_row(&live[0], "bound", &["equity", "option"], "50000"),
         link_row(&live[1], "connecting", &[], "0"),
     ]});
-    let mut nodes = nodes();
-    nodes
-        .get_mut(&format!("trading/{IBKR}/account"))
-        .expect("ibkr")["money"] = Value::Null;
-    let book = book_over("?stage=live", &link, &nodes);
-    let (schwab, ibkr) = (&book["accounts"][0], &book["accounts"][1]);
-    assert_eq!(schwab["equity"], "100000", "{schwab}");
-    assert_eq!(ibkr["state"], "connecting", "{ibkr}");
-    for key in ["equity", "cash", "buying_power", "share_pct"] {
-        assert_eq!(ibkr[key], Value::Null, "{key}: {ibkr}");
+    let ibkr_node = format!("trading/{IBKR}/account");
+    let mut no_money = nodes()[&ibkr_node].clone();
+    no_money["money"] = Value::Null;
+    let unreadable = json!({"positions": "none"});
+    for (state, link, node, equity) in [
+        ("connecting", connecting, no_money, "100000"),
+        ("bound", link(), unreadable, "160000"),
+    ] {
+        let mut nodes = nodes();
+        nodes.insert(ibkr_node.clone(), node);
+        let book = book_over("?stage=live", &link, &nodes);
+        let (schwab, ibkr) = (&book["accounts"][0], &book["accounts"][1]);
+        assert_eq!(schwab["equity"], "100000", "{schwab}");
+        assert_eq!(ibkr["state"], state, "{ibkr}");
+        for key in ["equity", "cash", "buying_power", "share_pct"] {
+            assert_eq!(ibkr[key], Value::Null, "{state}, {key}: {ibkr}");
+        }
+        assert_eq!(book["totals"]["equity"], equity, "{state}");
+        assert_eq!(
+            book["totals"]["unstated"]["equity"],
+            json!([IBKR]),
+            "{state}"
+        );
     }
-    assert_eq!(book["totals"]["equity"], "100000");
-    assert_eq!(book["totals"]["unstated"]["equity"], json!([IBKR]));
-}
-
-/// A node that is not the shape its row serves leaves that account's figures
-/// null and the rest of the book standing.
-#[test]
-fn a_node_that_does_not_parse_leaves_its_account_null() {
-    let mut nodes = nodes();
-    nodes.insert(
-        format!("trading/{IBKR}/account"),
-        json!({"positions": "none"}),
-    );
-    let book = book_over("?stage=live", &link(), &nodes);
-    assert_eq!(book["accounts"][1]["equity"], Value::Null);
-    assert_eq!(book["accounts"][0]["equity"], "100000");
 }
 
 /// "Who placed it": each seat, then the user and their agent, then what

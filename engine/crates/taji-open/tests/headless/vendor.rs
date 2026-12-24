@@ -1,5 +1,5 @@
 //! The stand-in vendor the generative gate's written sources reach (M7's
-//! `source_*`, `ts_source`, `sheet_hosts` and `stated_times` rows): a
+//! `source_*`, `ts_source` and `stated_times` rows): a
 //! loopback HTTP and websocket server that records each connection's one
 //! request before it answers: its head, and a body of the `content-length` it
 //! states (a chunked body is not read, so it is recorded empty); one whose

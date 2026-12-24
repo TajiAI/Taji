@@ -830,50 +830,7 @@ mod tests {
     use crate::sandbox::Backend;
 
     #[tokio::test(flavor = "current_thread")]
-    async fn the_sender_task_ends_when_its_process_turns_off() {
-        let dir = tempfile::tempdir().unwrap();
-        let spec = Spec {
-            id: "test".into(),
-            argv: vec!["false".into()],
-            code: PathBuf::from(dir.path()),
-            home: dir.path().join("home"),
-            state: dir.path().to_path_buf(),
-            call_timeout: Duration::from_secs(5),
-            hosts: Vec::new(),
-            installed: false,
-            relay: None,
-            read: Vec::new(),
-            env: Vec::new(),
-            python: None,
-            bun: None,
-            ceiling: None,
-            resolve: crate::proxy::system,
-        };
-        let process = Process::new(spec, &Ok(Backend::Unsandboxed));
-        let streams = Streams::new(process.clone(), "test", Arc::default());
-        let weak = Arc::downgrade(&streams);
-        let provider = ProviderId::register("test").unwrap();
-        let item = Subject::of_row(InstrumentClass::Equity, "AAPL").unwrap();
-
-        let _rx = streams.open_bars(provider, &item, Timeframe::OneMinute);
-        streams.close_bars(provider, &item, Timeframe::OneMinute);
-        tokio::task::yield_now().await;
-        assert_eq!(Arc::strong_count(&streams), 2);
-        drop(streams);
-        assert!(weak.upgrade().is_some());
-
-        process.stop().await;
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-        }
-        assert!(
-            weak.upgrade().is_none(),
-            "sender task still holds Streams after Life::Off"
-        );
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn opens_after_off_lapse_immediately_without_spawning_sender() {
+    async fn the_sender_ends_when_its_process_turns_off_and_a_later_open_lapses_spawning_none() {
         use taji_plugin::Post;
 
         let dir = tempfile::tempdir().unwrap();
@@ -904,11 +861,21 @@ mod tests {
         let _rx = streams.open_bars(provider, &aapl, Timeframe::OneMinute);
         streams.close_bars(provider, &aapl, Timeframe::OneMinute);
         tokio::task::yield_now().await;
+        assert_eq!(
+            Arc::strong_count(&streams),
+            2,
+            "this test's and the sender's"
+        );
 
         process.stop().await;
         for _ in 0..8 {
             tokio::task::yield_now().await;
         }
+        assert_eq!(
+            Arc::strong_count(&streams),
+            1,
+            "sender task still holds Streams after Life::Off"
+        );
 
         // Bars open after Off: receiver closes immediately and ended() carries the reason.
         let mut bars_rx = streams.open_bars(provider, &msft, Timeframe::OneMinute);

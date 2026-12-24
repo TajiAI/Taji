@@ -1267,72 +1267,182 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn rank_orders_capable_linked_providers() {
-        assert_eq!(
-            bars_rank(&req(JAN_2_2024, Adjustment::SplitSpinoff), &all(), &BUILD),
-            [
-                taji_robinhood::provider(),
-                taji_tradestation::provider(),
-                taji_alpaca::provider()
-            ]
-        );
-        let daily = DataRequest::new(
-            &it("equity:aapl"),
-            Interval::Daily,
+    /// `item`'s bars of 2024-01-02.
+    fn bars_of(item: &str, interval: Interval, adjustment: Adjustment) -> DataRequest {
+        DataRequest::new(
+            &it(item),
+            interval,
             JAN_2_2024,
             JAN_2_2024 + DAY,
-            Adjustment::SplitSpinoff,
+            adjustment,
         )
-        .unwrap();
-        assert_eq!(
-            bars_rank(&daily, &all(), &BUILD),
-            [
-                // 960/min measured, ahead of TradeStation's 100; Alpaca by place.
-                taji_robinhood::provider(),
-                taji_tradestation::provider(),
-                taji_alpaca::provider()
-            ]
-        );
-        assert_eq!(
-            bars_rank(&req(JAN_2_2024, Adjustment::Raw), &all(), &BUILD),
-            [taji_alpaca::provider(), taji_databento::provider()]
-        );
-        assert!(bars_rank(&req(JAN_2_2024, Adjustment::Raw), &[], &BUILD).is_empty());
-        assert!(
-            !bars_rank(&req(JAN_2_2020, Adjustment::SplitSpinoff), &all(), &BUILD)
-                .contains(&taji_databento::provider())
-        );
-        assert!(
-            capable(
-                &req(JAN_2_2024, Adjustment::Raw),
-                taji_databento::provider()
-            )
-            .is_some()
-        );
+        .unwrap()
     }
 
-    /// Massive states split and not split-spinoff: a split-spinoff ask never
-    /// reaches it, named or not.
+    /// The linked providers whose row serves the ask, free before metered,
+    /// then by place, then the higher measured rate: a provider stating split
+    /// and not split-spinoff (Massive, Yahoo) or no such interval is out,
+    /// linked alone or not. A basis is an equity's alone.
     #[test]
-    fn a_split_only_provider_never_answers_a_split_spinoff_ask() {
-        let daily = DataRequest::new(
-            &it("equity:aapl"),
-            Interval::Daily,
-            JAN_2_2024,
-            JAN_2_2024 + DAY,
-            Adjustment::SplitSpinoff,
-        )
-        .unwrap();
-        let (alpaca, massive) = (taji_alpaca::provider(), taji_massive::provider());
-        assert_eq!(bars_rank(&daily, &[massive, alpaca], &BUILD), [alpaca]);
-        assert!(bars_rank(&daily, &[massive], &BUILD).is_empty());
-        assert!(capable(&daily, massive).is_none());
-        let dividends = DataRequest {
-            adjustment: Adjustment::SplitDividendSpinoff,
-            ..daily
-        };
-        assert!(capable(&dividends, massive).is_none());
+    fn bars_rank_orders_the_linked_providers_that_serve_an_ask() {
+        use Adjustment::{Raw, Split, SplitSpinoff};
+        let _table = crate::hub::plugin::TABLE.blocking_read();
+        let (alpaca, ts) = (taji_alpaca::provider(), taji_tradestation::provider());
+        let (databento, rh) = (taji_databento::provider(), taji_robinhood::provider());
+        let (massive, yahoo) = (taji_massive::provider(), taji_yahoo::provider());
+        let schwab = taji_schwab::provider();
+        let option = "option:SPY260925C00660000";
+        let daily = |item| bars_of(item, Interval::Daily, SplitSpinoff);
+        let all = &all()[..];
+        for (case, ask, linked, want) in [
+            (
+                "an equity's minutes",
+                req(JAN_2_2024, SplitSpinoff),
+                all,
+                &[rh, ts, alpaca][..],
+            ),
+            (
+                "an equity's minutes of 2020",
+                req(JAN_2_2020, SplitSpinoff),
+                all,
+                &[rh, ts, alpaca],
+            ),
+            (
+                // Robinhood's 960/min measured, ahead of TradeStation's 100; Alpaca by place.
+                "an equity's days",
+                daily("equity:aapl"),
+                all,
+                &[rh, ts, alpaca],
+            ),
+            ("raw", req(JAN_2_2024, Raw), all, &[alpaca, databento]),
+            ("raw, none linked", req(JAN_2_2024, Raw), &[], &[]),
+            (
+                "split-spinoff past Massive's split",
+                daily("equity:aapl"),
+                &[massive, alpaca],
+                &[alpaca],
+            ),
+            (
+                "split-spinoff off Massive alone",
+                daily("equity:aapl"),
+                &[massive],
+                &[],
+            ),
+            (
+                "split, Yahoo after every free provider",
+                req(JAN_2_2024, Split),
+                &[yahoo, massive, alpaca],
+                &[massive, alpaca, yahoo],
+            ),
+            (
+                "Schwab ahead of TradeStation by its rate, Alpaca after both",
+                req(JAN_2_2024, SplitSpinoff),
+                &[ts, schwab, alpaca],
+                &[schwab, ts, alpaca],
+            ),
+            (
+                // Robinhood's minute bars have no volume; Databento is metered.
+                "an option's minutes",
+                bars_of(option, Interval::OneMinute, SplitSpinoff),
+                all,
+                &[ts, alpaca, rh, databento],
+            ),
+            (
+                // Yahoo's 5m and 30m option charts answer empty, which the store would hold.
+                "an option's 5m off Yahoo",
+                bars_of(option, Interval::FiveMinute, Split),
+                &[yahoo],
+                &[],
+            ),
+            (
+                "an option's 30m off Yahoo",
+                bars_of(option, Interval::HalfHour, Split),
+                &[yahoo],
+                &[],
+            ),
+            (
+                "a pair's days",
+                daily("crypto:BTC/USD"),
+                all,
+                &[rh, ts, alpaca],
+            ),
+            (
+                // Databento's `DBIX.CORE` is metered.
+                "an index's days",
+                daily("index:$SPX.X"),
+                all,
+                &[rh, ts, databento],
+            ),
+            (
+                // Databento's raw futures bars answer too, metered.
+                "a future's days",
+                daily("continuous:ES1!"),
+                all,
+                &[rh, ts, databento],
+            ),
+        ] {
+            assert_eq!(bars_rank(&ask, linked, &BUILD), want, "{case}");
+        }
+    }
+
+    /// A provider serves the classes, intervals and equity bases its row
+    /// states. Yahoo's option charts run 1m, 2m and 1d and its pairs are
+    /// `EURUSD=X` (probed 2026-10-31); Schwab's `pricehistory` has equity,
+    /// index, future and option bars, no forex or crypto.
+    #[test]
+    fn a_provider_is_capable_of_what_its_row_states() {
+        use Adjustment::{Raw, Split, SplitDividendSpinoff, SplitSpinoff};
+        let (databento, massive) = (taji_databento::provider(), taji_massive::provider());
+        let (yahoo, schwab) = (taji_yahoo::provider(), taji_schwab::provider());
+        let (alpaca, rh) = (taji_alpaca::provider(), taji_robinhood::provider());
+        let option = "option:SPY260925C00660000";
+        let daily = |item, basis| bars_of(item, Interval::Daily, basis);
+        let mut rows = vec![
+            (req(JAN_2_2024, Raw), databento, true),
+            (daily("equity:aapl", SplitSpinoff), massive, false),
+            (daily("equity:aapl", SplitDividendSpinoff), massive, false),
+            (daily("crypto:BTC/USD", SplitSpinoff), databento, false),
+            (daily("index:$SPX.X", SplitSpinoff), alpaca, false),
+            (req(JAN_2_2024, SplitSpinoff), yahoo, false),
+            (req(JAN_2_2024, Raw), yahoo, false),
+            (bars_of(option, Interval::OneMinute, Split), yahoo, true),
+            (bars_of(option, Interval::FiveMinute, Split), yahoo, false),
+            (bars_of(option, Interval::HalfHour, Split), yahoo, false),
+            (daily(option, Split), yahoo, true),
+            (
+                bars_of("equity:AAPL", Interval::FiveMinute, Split),
+                yahoo,
+                true,
+            ),
+            (daily("forex:EUR/USD", Split), yahoo, true),
+            (daily("crypto:BTC/USD", SplitSpinoff), schwab, false),
+            (daily("forex:EUR/USD", SplitSpinoff), schwab, false),
+            (
+                daily("future_option:NQZ26 C30750", SplitSpinoff),
+                schwab,
+                false,
+            ),
+            (req(JAN_2_2024, Raw), schwab, false),
+            (
+                bars_of("index:$SPX", Interval::OneMinute, SplitSpinoff),
+                rh,
+                true,
+            ),
+        ];
+        for item in [
+            "index:$SPX",
+            "future:ESZ26",
+            "continuous:@ES",
+            "option:AAPL261218C00250000",
+        ] {
+            for interval in Interval::FROM_MINUTE {
+                rows.push((bars_of(item, interval, SplitSpinoff), schwab, true));
+            }
+        }
+        for (ask, provider, serves) in rows {
+            let case = format!("{} off {}", spoken(&ask), provider.wire());
+            assert_eq!(capable(&ask, provider).is_some(), serves, "{case}");
+        }
     }
 
     /// Alpaca's 1h first paint is two extended sessions' bars (`plugins/alpaca/README.md`).
@@ -1466,265 +1576,33 @@ mod tests {
         }
     }
 
-    /// A class a provider does not serve stops at the table: the ask never
-    /// reaches that venue, and `serving` names who does. Crypto is Alpaca's
-    /// (`CryptoBars`, `plugins/alpaca/README.md`), TradeStation's (`BTCUSD`),
-    /// Robinhood's (the Legend window's chart, first on its rate), Massive's, IBKR's and Yahoo's, and an index
-    /// TradeStation's (`$SPX.X`, `plugins/tradestation/README.md`).
+    /// `serving` names who serves a class's bars, linked or not. Crypto is
+    /// Alpaca's (`CryptoBars`, `plugins/alpaca/README.md`), TradeStation's
+    /// (`BTCUSD`), Robinhood's (the Legend window's chart), Massive's, IBKR's
+    /// and Yahoo's, and an index TradeStation's (`$SPX.X`,
+    /// `plugins/tradestation/README.md`).
     #[test]
-    fn a_class_a_provider_does_not_serve_is_refused() {
+    fn serving_names_each_provider_of_a_classs_bars() {
         let _table = crate::hub::plugin::TABLE.blocking_read();
-        let crypto = DataRequest::new(
-            &it("crypto:BTC/USD"),
-            Interval::Daily,
-            JAN_2_2024,
-            JAN_2_2024 + DAY,
-            Adjustment::SplitSpinoff,
-        )
-        .unwrap();
-        // The free three, the higher measured rate leading among equal places; Alpaca's place is after both.
+        let (alpaca, ts) = (taji_alpaca::provider(), taji_tradestation::provider());
+        let (databento, rh) = (taji_databento::provider(), taji_robinhood::provider());
+        let (massive, ibkr) = (taji_massive::provider(), taji_ibkr::provider());
+        let (schwab, yahoo) = (taji_schwab::provider(), taji_yahoo::provider());
         assert_eq!(
-            bars_rank(&crypto, &all(), &BUILD),
-            [
-                taji_robinhood::provider(),
-                taji_tradestation::provider(),
-                taji_alpaca::provider()
-            ]
+            serving(InstrumentClass::Crypto),
+            [alpaca, ts, rh, massive, ibkr, yahoo]
         );
-        assert!(capable(&crypto, taji_databento::provider()).is_none());
-        let listed = [
-            taji_alpaca::provider(),
-            taji_tradestation::provider(),
-            taji_robinhood::provider(),
-            taji_massive::provider(),
-            taji_ibkr::provider(),
-            taji_yahoo::provider(),
-        ];
-        assert_eq!(serving(InstrumentClass::Crypto), listed);
-
-        let index = DataRequest::new(
-            &it("index:$SPX.X"),
-            Interval::Daily,
-            JAN_2_2024,
-            JAN_2_2024 + DAY,
-            Adjustment::SplitSpinoff,
-        )
-        .unwrap();
-        // The free two, the higher measured rate leading; Databento's `DBIX.CORE` is metered, so last.
         assert_eq!(
-            bars_rank(&index, &all(), &BUILD),
-            [
-                taji_robinhood::provider(),
-                taji_tradestation::provider(),
-                taji_databento::provider()
-            ]
+            serving(InstrumentClass::Index),
+            [ts, databento, rh, massive, ibkr, schwab, yahoo]
         );
-        assert!(capable(&index, taji_alpaca::provider()).is_none());
-        let listed = [
-            taji_tradestation::provider(),
-            taji_databento::provider(),
-            taji_robinhood::provider(),
-            taji_massive::provider(),
-            taji_ibkr::provider(),
-            taji_schwab::provider(),
-            taji_yahoo::provider(),
-        ];
-        assert_eq!(serving(InstrumentClass::Index), listed);
-
-        let future = DataRequest::new(
-            &it("continuous:ES1!"),
-            Interval::Daily,
-            JAN_2_2024,
-            JAN_2_2024 + DAY,
-            Adjustment::SplitSpinoff,
-        )
-        .unwrap();
-        // The free two, the higher measured rate leading; Databento's raw futures bars answer too, metered, so last.
         assert_eq!(
-            bars_rank(&future, &all(), &BUILD),
-            [
-                taji_robinhood::provider(),
-                taji_tradestation::provider(),
-                taji_databento::provider()
-            ]
+            serving(InstrumentClass::Equity),
+            [alpaca, ts, databento, rh, massive, ibkr, schwab, yahoo]
         );
-        let listed = [
-            taji_alpaca::provider(),
-            taji_tradestation::provider(),
-            taji_databento::provider(),
-            taji_robinhood::provider(),
-            taji_massive::provider(),
-            taji_ibkr::provider(),
-            taji_schwab::provider(),
-            taji_yahoo::provider(),
-        ];
-        assert_eq!(serving(InstrumentClass::Equity), listed);
-    }
-
-    /// Yahoo answers split-adjusted bars alone, free, after every free
-    /// provider by its place and before a metered one.
-    #[test]
-    fn yahoo_ranks_after_every_free_provider_on_split() {
-        let linked = [
-            taji_yahoo::provider(),
-            taji_massive::provider(),
-            taji_alpaca::provider(),
-        ];
-        assert_eq!(
-            bars_rank(&req(JAN_2_2024, Adjustment::Split), &linked, &BUILD),
-            [
-                taji_massive::provider(),
-                taji_alpaca::provider(),
-                taji_yahoo::provider()
-            ]
-        );
-        assert!(
-            capable(
-                &req(JAN_2_2024, Adjustment::SplitSpinoff),
-                taji_yahoo::provider()
-            )
-            .is_none()
-        );
-        assert!(capable(&req(JAN_2_2024, Adjustment::Raw), taji_yahoo::provider()).is_none());
-    }
-
-    /// Yahoo's option charts run 1m, 2m and 1d: a native 5m or 30m ask answers
-    /// empty, which the store would hold as the span's answer. Yahoo ranks out.
-    #[test]
-    fn yahoo_serves_option_bars_at_one_minute_and_daily_alone() {
-        let ask = |text: &str, interval| {
-            DataRequest::new(
-                &it(text),
-                interval,
-                JAN_2_2024,
-                JAN_2_2024 + DAY,
-                Adjustment::Split,
-            )
-            .unwrap()
-        };
-        let option = "option:SPY260925C00660000";
-        for interval in [Interval::FiveMinute, Interval::HalfHour] {
-            let asked = ask(option, interval);
-            assert!(
-                capable(&asked, taji_yahoo::provider()).is_none(),
-                "{interval:?}"
-            );
-            assert!(
-                bars_rank(&asked, &[taji_yahoo::provider()], &BUILD).is_empty(),
-                "{interval:?}"
-            );
-        }
-        for interval in [Interval::OneMinute, Interval::Daily] {
-            let served = ask(option, interval);
-            assert!(
-                capable(&served, taji_yahoo::provider()).is_some(),
-                "{interval:?}"
-            );
-        }
-        let equity = ask("equity:AAPL", Interval::FiveMinute);
-        assert!(capable(&equity, taji_yahoo::provider()).is_some());
-    }
-
-    /// Yahoo serves a pair's bars (`EURUSD=X`, probed 2026-10-31).
-    #[test]
-    fn yahoo_serves_forex_bars() {
-        let pair = DataRequest::new(
-            &it("forex:EUR/USD"),
-            Interval::Daily,
-            JAN_2_2024,
-            JAN_2_2024 + DAY,
-            Adjustment::Split,
-        )
-        .unwrap();
-        assert!(capable(&pair, taji_yahoo::provider()).is_some());
-        assert!(serving(InstrumentClass::Forex).contains(&taji_yahoo::provider()));
-    }
-
-    /// Schwab's `pricehistory` serves equity, index, future and option bars,
-    /// at split-spinoff for an equity, free, ranked by its rate ahead of
-    /// TradeStation's, Alpaca after both by place; no forex or crypto.
-    #[test]
-    fn schwab_serves_its_bars_ahead_of_tradestation() {
-        let schwab = taji_schwab::provider();
+        assert!(serving(InstrumentClass::Forex).contains(&yahoo));
         assert_eq!(ProviderId::from_wire("schwab"), Some(schwab));
         assert_eq!(crate::venues::provider(taji_schwab::venue()), Some(schwab));
-        let linked = [
-            taji_tradestation::provider(),
-            schwab,
-            taji_alpaca::provider(),
-        ];
-        assert_eq!(
-            bars_rank(&req(JAN_2_2024, Adjustment::SplitSpinoff), &linked, &BUILD),
-            [
-                schwab,
-                taji_tradestation::provider(),
-                taji_alpaca::provider()
-            ]
-        );
-        let ask = |item, interval| {
-            DataRequest::new(
-                &it(item),
-                interval,
-                JAN_2_2024,
-                JAN_2_2024 + DAY,
-                Adjustment::SplitSpinoff,
-            )
-            .unwrap()
-        };
-        for item in [
-            "index:$SPX",
-            "future:ESZ26",
-            "continuous:@ES",
-            "option:AAPL261218C00250000",
-        ] {
-            for interval in Interval::FROM_MINUTE {
-                assert!(capable(&ask(item, interval), schwab).is_some(), "{item}");
-            }
-        }
-        for item in [
-            "crypto:BTC/USD",
-            "forex:EUR/USD",
-            "future_option:NQZ26 C30750",
-        ] {
-            assert!(
-                capable(&ask(item, Interval::Daily), schwab).is_none(),
-                "{item}"
-            );
-        }
-        assert!(capable(&req(JAN_2_2024, Adjustment::Raw), schwab).is_none());
-    }
-
-    /// An option ask reaches Alpaca, TradeStation, Robinhood (whose volumeless
-    /// minute bars answer last), IBKR and Databento (metered, last): a basis
-    /// is an equity's. Robinhood's `minute` reaches an index too.
-    #[test]
-    fn an_option_ask_reaches_the_option_bar_providers_alone() {
-        let option = DataRequest::new(
-            &it("option:SPY260925C00660000"),
-            Interval::OneMinute,
-            JAN_2_2024,
-            JAN_2_2024 + DAY,
-            Adjustment::SplitSpinoff,
-        )
-        .unwrap();
-        assert_eq!(
-            bars_rank(&option, &all(), &BUILD),
-            [
-                taji_tradestation::provider(),
-                taji_alpaca::provider(),
-                taji_robinhood::provider(),
-                taji_databento::provider()
-            ]
-        );
-        let index = DataRequest::new(
-            &it("index:$SPX"),
-            Interval::OneMinute,
-            JAN_2_2024,
-            JAN_2_2024 + DAY,
-            Adjustment::SplitSpinoff,
-        )
-        .unwrap();
-        assert!(capable(&index, taji_robinhood::provider()).is_some());
     }
 
     /// A provider with no bars row stands after every one with a row.
@@ -1962,73 +1840,49 @@ mod tests {
     }
 
     /// The user's list leads in its order, an unnamed source first; the rest
-    /// follow by the hub's rule, in a history read and a live open.
+    /// follow by the hub's rule, in a history read and a live open. A listed
+    /// source switched off is passed over, never a refusal; its word stays on
+    /// disk, and on again it leads again.
     #[test]
-    fn the_users_list_orders_a_read() {
+    fn the_users_list_orders_a_read_past_a_source_that_is_off() {
         let _table = crate::hub::plugin::TABLE.blocking_write();
         let _retract = Retract(&["list-a", "list-b", "list-c"]);
         let none = Policy::default();
+        let asked = |set: &Held| {
+            (
+                order(&pair_bars(), Span::History, Forex, &none, set),
+                streamed(&pair_quotes(), Forex, &none, set),
+            )
+        };
+        let both = |want: Vec<ProviderId>| (Ok(want.clone()), Ok(want));
         let (_dir, [a, b, c], unlisted) = listed(&[]);
-        assert_eq!(
-            order(&pair_bars(), Span::History, Forex, &none, &unlisted),
-            Ok(vec![a, b, c])
-        );
-        assert_eq!(
-            streamed(&pair_quotes(), Forex, &none, &unlisted),
-            Ok(vec![a, b, c])
-        );
+        assert_eq!(asked(&unlisted), both(vec![a, b, c]), "no list");
         let (_dir, _, set) = listed(&["list-c", "list-b"]);
-        assert_eq!(
-            order(&pair_bars(), Span::History, Forex, &none, &set),
-            Ok(vec![c, b, a])
-        );
-        assert_eq!(
-            streamed(&pair_quotes(), Forex, &none, &set),
-            Ok(vec![c, b, a])
-        );
-    }
-
-    /// A listed source switched off is passed over, never a refusal; its word
-    /// stays on disk, and on again it leads again.
-    #[test]
-    fn a_listed_source_that_is_off_is_skipped_and_kept() {
-        let _table = crate::hub::plugin::TABLE.blocking_write();
-        let _retract = Retract(&["list-a", "list-b", "list-c"]);
-        let none = Policy::default();
-        let (dir, [a, b, c], on) = listed(&["list-a", "list-b"]);
+        assert_eq!(asked(&set), both(vec![c, b, a]), "c, b listed");
+        let (dir, _, on) = listed(&["list-a", "list-b"]);
         let off = Held {
             linked: vec![c, b],
             off: vec![a],
             ..on.clone()
         };
-        assert_eq!(
-            order(&pair_bars(), Span::History, Forex, &none, &off),
-            Ok(vec![b, c])
-        );
-        assert_eq!(streamed(&pair_quotes(), Forex, &none, &off), Ok(vec![b, c]));
+        assert_eq!(asked(&off), both(vec![b, c]), "a, b listed, a off");
         assert_eq!(crate::hub::preferred(dir.path(), Forex), vec![a, b]);
-        assert_eq!(
-            order(&pair_bars(), Span::History, Forex, &none, &on),
-            Ok(vec![a, b, c])
-        );
+        assert_eq!(asked(&on), both(vec![a, b, c]), "a on again");
     }
 
-    /// A read no linked provider serves names each switched-off provider that
-    /// would serve it as tried, off; one that would not stays unnamed.
+    /// A read names each switched-off provider that would serve it, off: as
+    /// tried where no linked provider serves it, else among the skipped, for
+    /// a later failure's `tried`. One that would not serve it stays unnamed.
     #[test]
-    fn a_switched_off_keyless_provider_is_tried_off() {
+    fn a_switched_off_keyless_provider_that_would_serve_a_read_is_named_off() {
         let (yahoo, edgar) = (taji_yahoo::provider(), taji_edgar::provider());
+        let bars = ask(DataProduct::Bars, Some(AT), AT + 3_600);
+        let none = Policy::default();
         let off = Held {
             off: vec![yahoo, edgar],
             ..held(&[])
         };
-        match order(
-            &ask(DataProduct::Bars, Some(AT), AT + 3_600),
-            Span::History,
-            Equity,
-            &Policy::default(),
-            &off,
-        ) {
+        match order(&bars, Span::History, Equity, &none, &off) {
             Err(ReadError::NotServed { tried, reason, .. }) => {
                 assert_eq!(
                     tried,
@@ -2042,6 +1896,14 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+        let alpaca = taji_alpaca::provider();
+        let beside = Held {
+            off: vec![yahoo],
+            ..held(&[alpaca])
+        };
+        let (served, skipped) = judge(&bars, Span::History, Equity, &none, &beside).unwrap();
+        assert_eq!(served, vec![alpaca]);
+        assert_eq!(skipped, vec![(yahoo, off_words(yahoo))]);
     }
 
     /// A product only an option serves, refused by the plan, is passed over with the option's down reason while the
@@ -2087,27 +1949,6 @@ mod tests {
         assert_eq!(why(&down), [(rh, "Robinhood's window closed".to_string())]);
     }
 
-    /// A read one provider serves lists a switched-off provider that would
-    /// serve it among the skipped, for a later failure's `tried`.
-    #[test]
-    fn a_switched_off_keyless_provider_is_skipped_beside_a_served_one() {
-        let (alpaca, yahoo) = (taji_alpaca::provider(), taji_yahoo::provider());
-        let off = Held {
-            off: vec![yahoo],
-            ..held(&[alpaca])
-        };
-        let (served, skipped) = judge(
-            &ask(DataProduct::Bars, Some(AT), AT + 3_600),
-            Span::History,
-            Equity,
-            &Policy::default(),
-            &off,
-        )
-        .unwrap();
-        assert_eq!(served, vec![alpaca]);
-        assert_eq!(skipped, vec![(yahoo, off_words(yahoo))]);
-    }
-
     /// Noon UTC on `y-m-d`.
     fn noon(y: i32, m: u32, d: u32) -> i64 {
         NaiveDate::from_ymd_opt(y, m, d)
@@ -2121,86 +1962,126 @@ mod tests {
         (Some(caev), NaiveDate::from_ymd_opt(y, m, d))
     }
 
-    /// AAPL's 4:1 split ex 2020-08-31: a Raw-only provider serves a
-    /// split-spinoff read from 2021 on raw and refuses one from 2019; a split
-    /// never tells Split from SplitSpinoff, so a Split-only one serves both.
+    /// A provider answers a read off its own basis on its nearest one that no
+    /// held action, ex after the read's start through now, tells from the
+    /// asked; else it is refused. Unknown is not equal: no held answer, or an
+    /// action stating no type or no ex-date, tells every pair apart.
     #[test]
-    fn a_split_in_the_window_keeps_a_raw_provider_out() {
-        let now = noon(2026, 10, 31);
-        let split = [on(Caev::Splf, 2020, 8, 31)];
-        let basis = |p, from| equity_basis(p, Adjustment::SplitSpinoff, (from, now), Some(&split));
-        assert_eq!(
-            basis(taji_databento::provider(), noon(2021, 1, 4)),
-            Ok(Adjustment::Raw)
-        );
-        assert!(basis(taji_databento::provider(), noon(2019, 1, 2)).is_err());
-        assert_eq!(
-            basis(taji_yahoo::provider(), noon(2019, 1, 2)),
-            Ok(Adjustment::Split)
-        );
-        // On its own ex-date the read's bars are all after it.
-        assert_eq!(
-            basis(taji_databento::provider(), noon(2020, 8, 31)),
-            Ok(Adjustment::Raw)
-        );
-    }
-
-    /// A dividend ex inside the window keeps a split-spinoff provider out of
-    /// a split-dividend-spinoff read; one ex past now, declared, does not.
-    #[test]
-    fn a_dividend_in_the_window_keeps_a_split_spinoff_provider_out() {
-        let now = noon(2024, 3, 1);
-        let basis = |actions: &[Action], from| {
-            equity_basis(
-                taji_tradestation::provider(),
-                Adjustment::SplitDividendSpinoff,
-                (from, now),
-                Some(actions),
-            )
-        };
-        let paid = [on(Caev::Dvca, 2024, 2, 9)];
-        assert!(basis(&paid, noon(2024, 1, 2)).is_err());
-        assert_eq!(
-            basis(&paid, noon(2024, 2, 12)),
-            Ok(Adjustment::SplitSpinoff)
-        );
-        let declared = [on(Caev::Dvca, 2024, 5, 10)];
-        assert_eq!(
-            basis(&declared, noon(2024, 1, 2)),
-            Ok(Adjustment::SplitSpinoff)
-        );
-    }
-
-    /// Unknown is not equal: no held answer, or a row stating no type or no
-    /// ex-date, keeps a provider off its own basis out; one stating the
-    /// read's basis needs none.
-    #[test]
-    fn unknown_actions_keep_a_provider_out() {
+    fn an_action_in_the_window_keeps_a_provider_off_its_basis_out() {
+        use Adjustment::{Raw, Split, SplitDividendSpinoff, SplitSpinoff};
+        let (databento, yahoo) = (taji_databento::provider(), taji_yahoo::provider());
+        let (ts, alpaca) = (taji_tradestation::provider(), taji_alpaca::provider());
+        // AAPL's 4:1 split.
+        let split = &[on(Caev::Splf, 2020, 8, 31)][..];
+        let since = |from| (from, noon(2026, 10, 31));
+        let paid = &[on(Caev::Dvca, 2024, 2, 9)][..];
+        let declared = &[on(Caev::Dvca, 2024, 5, 10)][..];
+        let to_march = |from| (from, noon(2024, 3, 1));
         let window = (noon(2026, 1, 2), noon(2026, 10, 31));
-        let split_spinoff = Adjustment::SplitSpinoff;
-        assert!(equity_basis(taji_yahoo::provider(), split_spinoff, window, None).is_err());
-        for unstated in [
-            (None, NaiveDate::from_ymd_opt(2026, 3, 2)),
-            (Some(Caev::Soff), None),
+        let no_type = &[(None, NaiveDate::from_ymd_opt(2026, 3, 2))][..];
+        let no_date = &[(Some(Caev::Soff), None)][..];
+        for (case, provider, asked, window, actions, want) in [
+            (
+                "raw after the split",
+                databento,
+                SplitSpinoff,
+                since(noon(2021, 1, 4)),
+                Some(split),
+                Some(Raw),
+            ),
+            (
+                "raw across the split",
+                databento,
+                SplitSpinoff,
+                since(noon(2019, 1, 2)),
+                Some(split),
+                None,
+            ),
+            (
+                "split across the split",
+                yahoo,
+                SplitSpinoff,
+                since(noon(2019, 1, 2)),
+                Some(split),
+                Some(Split),
+            ),
+            (
+                // The read's bars are all after it.
+                "raw from the split's own ex-date",
+                databento,
+                SplitSpinoff,
+                since(noon(2020, 8, 31)),
+                Some(split),
+                Some(Raw),
+            ),
+            (
+                "split-spinoff across a dividend",
+                ts,
+                SplitDividendSpinoff,
+                to_march(noon(2024, 1, 2)),
+                Some(paid),
+                None,
+            ),
+            (
+                "split-spinoff after a dividend",
+                ts,
+                SplitDividendSpinoff,
+                to_march(noon(2024, 2, 12)),
+                Some(paid),
+                Some(SplitSpinoff),
+            ),
+            (
+                "split-spinoff before a dividend ex past now",
+                ts,
+                SplitDividendSpinoff,
+                to_march(noon(2024, 1, 2)),
+                Some(declared),
+                Some(SplitSpinoff),
+            ),
+            (
+                "split, no answer held",
+                yahoo,
+                SplitSpinoff,
+                window,
+                None,
+                None,
+            ),
+            (
+                "split, an action of no type",
+                yahoo,
+                SplitSpinoff,
+                window,
+                Some(no_type),
+                None,
+            ),
+            (
+                "split, an action of no ex-date",
+                yahoo,
+                SplitSpinoff,
+                window,
+                Some(no_date),
+                None,
+            ),
+            (
+                "split, no action",
+                yahoo,
+                SplitSpinoff,
+                window,
+                Some(&[]),
+                Some(Split),
+            ),
+            (
+                "the asked basis, no answer held",
+                alpaca,
+                SplitSpinoff,
+                window,
+                None,
+                Some(SplitSpinoff),
+            ),
         ] {
-            assert!(
-                equity_basis(
-                    taji_yahoo::provider(),
-                    split_spinoff,
-                    window,
-                    Some(&[unstated])
-                )
-                .is_err()
-            );
+            let got = equity_basis(provider, asked, window, actions);
+            assert_eq!(got.clone().ok(), want, "{case}: {got:?}");
         }
-        assert_eq!(
-            equity_basis(taji_yahoo::provider(), split_spinoff, window, Some(&[])),
-            Ok(Adjustment::Split)
-        );
-        assert_eq!(
-            equity_basis(taji_alpaca::provider(), split_spinoff, window, None),
-            Ok(split_spinoff)
-        );
     }
 
     /// `p`'s plan granting each class its grant, beside a real-time Alpaca.
@@ -2331,198 +2212,140 @@ mod tests {
         }
     }
 
-    /// An unpinned quote now asks a real-time plan first and a delayed one
-    /// last: TradeStation's, Robinhood's (ungated) and Schwab's, in linked
-    /// order, before Alpaca's Basic, 15 minutes late.
+    /// A real-time plan ranks before one 15 minutes late, whoever holds it, in
+    /// a now read and a stream, `lagged` or not; among equals in linked order,
+    /// Alpaca last.
     #[test]
-    fn a_quote_now_asks_a_delayed_plan_last() {
-        let mut set = held(&[
-            taji_alpaca::provider(),
-            taji_tradestation::provider(),
-            taji_robinhood::provider(),
-            taji_schwab::provider(),
-        ]);
-        set.grants = seated(
-            alpaca(false),
-            taji_schwab::provider(),
-            &[(Equity, access(Access::Realtime))],
-        );
-        let quotes = ask(DataProduct::Quotes, None, AT);
-        let order = ordered(&quotes, Equity, &Policy::default(), &set).expect("served");
-        assert_eq!(
-            order,
-            [
-                taji_tradestation::provider(),
-                taji_robinhood::provider(),
-                taji_schwab::provider(),
-                taji_alpaca::provider()
-            ]
-        );
-    }
-
-    /// A quote history ask never names a provider of the now quote alone:
-    /// Massive's crypto snapshot answers no span.
-    #[test]
-    fn a_quote_history_names_no_now_only_provider() {
-        let set = held(&[taji_massive::provider(), taji_databento::provider()]);
-        let pair = Get {
-            from: Some(AT),
-            ..Get::new(DataProduct::Quotes, vec![it("crypto:BTC/USD")], AT + 60)
-        };
-        assert!(
-            !ordered(&pair, Crypto, &Policy::default(), &set)
-                .unwrap_or_default()
-                .contains(&taji_massive::provider())
-        );
-    }
-
-    /// A quote now ask never names a provider of the history alone:
-    /// Databento's has no snapshot.
-    #[test]
-    fn a_quote_now_names_no_history_only_provider() {
-        let set = held(&[taji_massive::provider(), taji_databento::provider()]);
-        let now = ask(DataProduct::Quotes, None, AT);
-        assert_eq!(span(&now), Span::Now);
-        assert_eq!(
-            ordered(&now, Equity, &Policy::default(), &set),
-            Ok(vec![taji_massive::provider()])
-        );
-    }
-
-    /// A quote tail is read off history, not the now quote.
-    #[test]
-    fn a_quote_tail_is_history() {
-        let tail = Get {
-            limit: Some(1),
-            ..ask(DataProduct::Quotes, None, AT)
-        };
-        assert_eq!(span(&tail), Span::History);
-    }
-
-    /// Alpaca stands after its equals: with TradeStation
-    /// as real-time, every span of a pair asks TradeStation first.
-    #[test]
-    fn alpaca_stands_after_tradestation_among_equals() {
-        let none = Policy::default();
-        let set = held(&[taji_alpaca::provider(), taji_tradestation::provider()]);
-        let pair = |product| Get::new(product, vec!["crypto:BTC/USD".parse().unwrap()], AT);
-        assert_eq!(
-            streamed(&pair(DataProduct::Bars), Crypto, &none, &set),
-            Ok(vec![taji_tradestation::provider(), taji_alpaca::provider()])
-        );
-        assert_eq!(
-            ordered(&span_bars("BTC/USD"), Crypto, &none, &set),
-            Ok(vec![taji_tradestation::provider(), taji_alpaca::provider()])
-        );
-        assert_eq!(
-            ordered(&pair(DataProduct::Quotes), Crypto, &none, &set),
-            Ok(vec![taji_tradestation::provider(), taji_alpaca::provider()])
-        );
-    }
-
-    /// TradeStation cannot trade crypto: its `instrument` facts come after
-    /// every venue's, though it stands before Alpaca elsewhere.
-    #[test]
-    fn a_crypto_instrument_asks_tradestation_after_the_venues() {
-        let pair = Get::new(
-            DataProduct::Instrument,
-            vec!["crypto:BTC/USD".parse().unwrap()],
-            AT,
-        );
-        for linked in [
-            [taji_alpaca::provider(), taji_tradestation::provider()],
-            [taji_tradestation::provider(), taji_alpaca::provider()],
-        ] {
-            assert_eq!(
-                ordered(&pair, Crypto, &Policy::default(), &held(&linked)),
-                Ok(vec![taji_alpaca::provider(), taji_tradestation::provider()])
-            );
-        }
-    }
-
-    /// A market-data plan says nothing of contract facts: IBKR's unlearned, its
-    /// `instrument` still comes before TradeStation's known one.
-    #[test]
-    fn an_unlearned_plan_keeps_the_reference_order() {
-        let contract = Get::new(
-            DataProduct::Instrument,
-            vec!["future_option:ESZ26 C7600".parse().unwrap()],
-            AT,
-        );
-        let mut set = held(&[taji_tradestation::provider(), taji_ibkr::provider()]);
-        set.grants = seated(
-            alpaca(true),
-            taji_tradestation::provider(),
-            &[(InstrumentClass::FutureOption, access(Access::Realtime))],
-        );
-        assert_eq!(
-            ordered(
-                &contract,
-                InstrumentClass::FutureOption,
-                &Policy::default(),
-                &set
-            ),
-            Ok(vec![taji_ibkr::provider(), taji_tradestation::provider()]),
-        );
-    }
-
-    /// TradeStation states a future option's multiplier and tick but no expiry
-    /// or strike: IBKR's `instrument` comes first.
-    #[test]
-    fn a_future_option_instrument_asks_tradestation_after_ibkr() {
-        let contract = Get::new(
-            DataProduct::Instrument,
-            vec!["future_option:ESZ26 C7600".parse().unwrap()],
-            AT,
-        );
-        for linked in [
-            [taji_ibkr::provider(), taji_tradestation::provider()],
-            [taji_tradestation::provider(), taji_ibkr::provider()],
-        ] {
-            let mut set = held(&linked);
-            set.grants = seated(
-                alpaca(true),
-                taji_ibkr::provider(),
-                &[(InstrumentClass::FutureOption, access(Access::Realtime))],
-            );
-            assert_eq!(
-                ordered(
-                    &contract,
-                    InstrumentClass::FutureOption,
-                    &Policy::default(),
-                    &set
-                ),
-                Ok(vec![taji_ibkr::provider(), taji_tradestation::provider()]),
-                "{linked:?}"
-            );
-        }
-    }
-
-    /// The plan still wins: a delayed TradeStation stands after a real-time
-    /// Alpaca.
-    #[test]
-    fn a_real_time_alpaca_leads_a_delayed_tradestation() {
+    fn a_delayed_plan_ranks_after_a_real_time_one_and_alpaca_after_its_equals() {
+        let (alpaca_, ts) = (taji_alpaca::provider(), taji_tradestation::provider());
+        let (rh, schwab) = (taji_robinhood::provider(), taji_schwab::provider());
         let none = Policy::default();
         let lagged = Policy {
             lagged: true,
             ..Policy::default()
         };
-        let mut set = held(&[taji_tradestation::provider(), taji_alpaca::provider()]);
-        let late = access(Access::Delayed { late_s: 900 });
-        set.grants = seated(
-            alpaca(true),
-            taji_tradestation::provider(),
-            &[(Crypto, late)],
-        );
         let pair = |product| Get::new(product, vec!["crypto:BTC/USD".parse().unwrap()], AT);
-        assert_eq!(
-            streamed(&pair(DataProduct::Bars), Crypto, &lagged, &set),
-            Ok(vec![taji_alpaca::provider(), taji_tradestation::provider()])
-        );
-        assert_eq!(
-            ordered(&pair(DataProduct::Quotes), Crypto, &none, &set),
-            Ok(vec![taji_alpaca::provider(), taji_tradestation::provider()])
-        );
+        let aapl = live(DataProduct::Quotes, "AAPL");
+        // On `atp`, TradeStation's equal; on Basic, late in an equity.
+        let equal = held(&[alpaca_, ts]);
+        let basic = Held {
+            grants: alpaca(false),
+            ..equal.clone()
+        };
+        let late = access(Access::Delayed { late_s: 900 });
+        let late_ts = Held {
+            grants: seated(alpaca(true), ts, &[(Crypto, late)]),
+            ..held(&[ts, alpaca_])
+        };
+        // Robinhood ungated.
+        let four = Held {
+            grants: seated(alpaca(false), schwab, &[(Equity, access(Access::Realtime))]),
+            ..held(&[alpaca_, ts, rh, schwab])
+        };
+        for (case, got, want) in [
+            (
+                "a quote now, Alpaca late",
+                ordered(&ask(DataProduct::Quotes, None, AT), Equity, &none, &four),
+                vec![ts, rh, schwab, alpaca_],
+            ),
+            (
+                "a quote stream, Alpaca late",
+                streamed(&aapl, Equity, &none, &basic),
+                vec![ts, alpaca_],
+            ),
+            (
+                "a lagged quote stream, Alpaca late",
+                streamed(&aapl, Equity, &lagged, &basic),
+                vec![ts, alpaca_],
+            ),
+            (
+                "a quote stream, equals",
+                streamed(&aapl, Equity, &none, &equal),
+                vec![ts, alpaca_],
+            ),
+            (
+                "a pair's bar stream, equals",
+                streamed(&pair(DataProduct::Bars), Crypto, &none, &equal),
+                vec![ts, alpaca_],
+            ),
+            (
+                "a pair's bar history, equals",
+                ordered(&span_bars("BTC/USD"), Crypto, &none, &equal),
+                vec![ts, alpaca_],
+            ),
+            (
+                "a pair's quote now, equals",
+                ordered(&pair(DataProduct::Quotes), Crypto, &none, &equal),
+                vec![ts, alpaca_],
+            ),
+            (
+                "a pair's lagged bar stream, TradeStation late",
+                streamed(&pair(DataProduct::Bars), Crypto, &lagged, &late_ts),
+                vec![alpaca_, ts],
+            ),
+            (
+                "a pair's quote now, TradeStation late",
+                ordered(&pair(DataProduct::Quotes), Crypto, &none, &late_ts),
+                vec![alpaca_, ts],
+            ),
+        ] {
+            assert_eq!(got, Ok(want), "{case}");
+        }
+    }
+
+    /// A quote read never names a provider of its other span alone: Massive's
+    /// crypto snapshot answers no history, Databento has no snapshot. A tail
+    /// is history.
+    #[test]
+    fn a_quote_read_names_only_the_providers_of_its_span() {
+        let (massive, databento) = (taji_massive::provider(), taji_databento::provider());
+        let set = held(&[massive, databento]);
+        let none = Policy::default();
+        let pair = Get {
+            from: Some(AT),
+            ..Get::new(DataProduct::Quotes, vec![it("crypto:BTC/USD")], AT + 60)
+        };
+        let history = ordered(&pair, Crypto, &none, &set).unwrap_or_default();
+        assert!(!history.contains(&massive), "{history:?}");
+        let now = ask(DataProduct::Quotes, None, AT);
+        assert_eq!(span(&now), Span::Now);
+        assert_eq!(ordered(&now, Equity, &none, &set), Ok(vec![massive]));
+        let tail = Get {
+            limit: Some(1),
+            ..now
+        };
+        assert_eq!(span(&tail), Span::History);
+    }
+
+    /// TradeStation cannot trade crypto, and states a future option's
+    /// multiplier and tick but no expiry or strike: its `instrument` facts
+    /// come after Alpaca's and IBKR's, though it stands before Alpaca
+    /// elsewhere, whichever is linked first. A market-data plan says nothing
+    /// of contract facts: a plan learned for either moves neither.
+    #[test]
+    fn an_instrument_asks_tradestation_last() {
+        let (alpaca_, ts) = (taji_alpaca::provider(), taji_tradestation::provider());
+        let ibkr = taji_ibkr::provider();
+        let (pair, contract) = ("crypto:BTC/USD", "future_option:ESZ26 C7600");
+        let option = InstrumentClass::FutureOption;
+        for (item, class, linked, learned, want) in [
+            (pair, Crypto, [alpaca_, ts], None, [alpaca_, ts]),
+            (pair, Crypto, [ts, alpaca_], None, [alpaca_, ts]),
+            (contract, option, [ts, ibkr], Some(ts), [ibkr, ts]),
+            (contract, option, [ibkr, ts], Some(ibkr), [ibkr, ts]),
+            (contract, option, [ts, ibkr], Some(ibkr), [ibkr, ts]),
+        ] {
+            let facts = Get::new(DataProduct::Instrument, vec![item.parse().unwrap()], AT);
+            let mut set = held(&linked);
+            if let Some(p) = learned {
+                set.grants = seated(alpaca(true), p, &[(class, access(Access::Realtime))]);
+            }
+            assert_eq!(
+                ordered(&facts, class, &Policy::default(), &set),
+                Ok(want.to_vec()),
+                "{item}: {linked:?}, {learned:?} learned"
+            );
+        }
     }
 
     #[test]
@@ -2581,76 +2404,94 @@ mod tests {
         );
     }
 
-    /// IBKR's plan decides where it streams: delayed it ranks after every
-    /// real-time streamer, streams quotes and no bars; unknown it still dials.
+    /// A plan decides what a provider streams. IBKR's delayed streams quotes,
+    /// after every real-time streamer, and no bars; unknown it still dials.
+    /// Alpaca's Basic streams an equity's bars only `lagged`, a pair's without.
     #[test]
-    fn ibkr_streams_as_its_plan_grants() {
+    fn ibkr_and_alpaca_stream_as_their_plans_grant() {
+        let (ibkr, ts) = (taji_ibkr::provider(), taji_tradestation::provider());
+        let alpaca_ = taji_alpaca::provider();
         let none = Policy::default();
-        let mut set = held(&[taji_ibkr::provider(), taji_tradestation::provider()]);
+        let lagged = Policy {
+            lagged: true,
+            ..Policy::default()
+        };
         let probed = BTreeMap::from([(Equity, Some(Access::Delayed { late_s: 900 }))]);
         let delayed = taji_ibkr::source::grants_of(&probed)[&Equity]
             .clone()
             .unwrap();
-        set.grants = seated(alpaca(true), taji_ibkr::provider(), &[(Equity, delayed)]);
-        assert_eq!(
-            streamed(&live(DataProduct::Quotes, "AAPL"), Equity, &none, &set),
-            Ok(vec![taji_tradestation::provider(), taji_ibkr::provider()])
-        );
-        assert_eq!(
-            streamed(&live(DataProduct::Bars, "AAPL"), Equity, &none, &set),
-            Ok(vec![taji_tradestation::provider()])
-        );
-        set.linked = vec![taji_ibkr::provider()];
-        let refused = streamed(&live(DataProduct::Bars, "AAPL"), Equity, &none, &set).unwrap_err();
-        assert_eq!(
-            reasons(&refused),
-            [(
-                taji_ibkr::provider(),
-                "your plan streams equity 15 min late, and no bars".to_string()
-            )]
-        );
-        set.grants = alpaca(true);
-        assert_eq!(
-            streamed(&live(DataProduct::Bars, "AAPL"), Equity, &none, &set),
-            Ok(vec![taji_ibkr::provider()]),
-            "an unknown plan dials"
-        );
-    }
-
-    /// IBKR serves no earnings: pinned it is `not_served`, unpinned it is
-    /// passed over for the providers that do.
-    #[test]
-    fn ibkr_serves_no_earnings() {
-        let set = held(&[taji_ibkr::provider(), taji_robinhood::provider()]);
-        let g = ask(DataProduct::Earnings, Some(AT), AT + 86_400);
-        let pinned = Policy {
-            provider: Some(taji_ibkr::provider()),
-            ..Policy::default()
+        let late = |linked: &[ProviderId]| Held {
+            grants: seated(alpaca(true), ibkr, &[(Equity, delayed.clone())]),
+            ..held(linked)
         };
-        let refused = ordered(&g, Equity, &pinned, &set).expect_err("ibkr serves no earnings");
-        assert_eq!(reasons(&refused).len(), 1, "{refused:?}");
-        assert!(matches!(refused, ReadError::NotServed { .. }));
-        assert_eq!(
-            ordered(&g, Equity, &Policy::default(), &set),
-            Ok(vec![taji_robinhood::provider()])
+        let basic = Held {
+            grants: alpaca(false),
+            ..held(&[alpaca_])
+        };
+        let (quotes, bars) = (
+            live(DataProduct::Quotes, "AAPL"),
+            live(DataProduct::Bars, "AAPL"),
         );
+        for (case, got, want) in [
+            (
+                "IBKR late, quotes",
+                streamed(&quotes, Equity, &none, &late(&[ibkr, ts])),
+                Ok(vec![ts, ibkr]),
+            ),
+            (
+                "IBKR late, bars",
+                streamed(&bars, Equity, &none, &late(&[ibkr, ts])),
+                Ok(vec![ts]),
+            ),
+            (
+                "IBKR late and alone, bars",
+                streamed(&bars, Equity, &none, &late(&[ibkr])),
+                Err((ibkr, "your plan streams equity 15 min late, and no bars")),
+            ),
+            (
+                "IBKR unknown, bars",
+                streamed(&bars, Equity, &none, &held(&[ibkr])),
+                Ok(vec![ibkr]),
+            ),
+            (
+                "Alpaca Basic, an equity's bars",
+                streamed(&bars, Equity, &none, &basic),
+                Err((
+                    alpaca_,
+                    "your plan streams equity bars 15 min late; pass lagged",
+                )),
+            ),
+            (
+                "Alpaca Basic, an equity's bars lagged",
+                streamed(&bars, Equity, &lagged, &basic),
+                Ok(vec![alpaca_]),
+            ),
+            (
+                "Alpaca Basic, a pair's bars",
+                streamed(&live(DataProduct::Bars, "BTC/USD"), Crypto, &none, &basic),
+                Ok(vec![alpaca_]),
+            ),
+        ] {
+            let want = want.map_err(|(p, why)| vec![(p, why.to_string())]);
+            assert_eq!(got.map_err(|e| reasons(&e)), want, "{case}");
+        }
     }
 
+    /// A pin is answered by its provider alone, `not_linked` where it is not
+    /// linked, and `not_served` for a class or a product it does not serve,
+    /// which unpinned is passed over for the providers that do: IBKR has no
+    /// earnings.
     #[test]
     fn a_pin_is_served_not_linked_or_not_served() {
-        let set = held(&[taji_alpaca::provider(), taji_tradestation::provider()]);
+        let (alpaca_, ts) = (taji_alpaca::provider(), taji_tradestation::provider());
+        let set = held(&[alpaca_, ts]);
         let pin = |p| Policy {
             provider: Some(p),
             ..Policy::default()
         };
         assert_eq!(
-            ordered(
-                &span_bars("AAPL"),
-                Equity,
-                &pin(taji_tradestation::provider()),
-                &set
-            ),
-            Ok(vec![taji_tradestation::provider()])
+            ordered(&span_bars("AAPL"), Equity, &pin(ts), &set),
+            Ok(vec![ts])
         );
         assert!(matches!(
             ordered(&span_bars("AAPL"), Equity, &pin(taji_schwab::provider()), &set),
@@ -2659,19 +2500,23 @@ mod tests {
                 ..
             }) if p == taji_schwab::provider()
         ));
-        let refused = ordered(
-            &span_bars("ESZ5"),
-            Future,
-            &pin(taji_alpaca::provider()),
-            &set,
-        )
-        .unwrap_err();
+        let refused = ordered(&span_bars("ESZ5"), Future, &pin(alpaca_), &set).unwrap_err();
         assert_eq!(
             reasons(&refused),
             [(
-                taji_alpaca::provider(),
+                alpaca_,
                 "alpaca serves equity and option and crypto, not future".into()
             )]
+        );
+        let (ibkr, rh) = (taji_ibkr::provider(), taji_robinhood::provider());
+        let set = held(&[ibkr, rh]);
+        let earnings = ask(DataProduct::Earnings, Some(AT), AT + 86_400);
+        let refused =
+            ordered(&earnings, Equity, &pin(ibkr), &set).expect_err("ibkr serves no earnings");
+        assert_eq!(reasons(&refused).len(), 1, "{refused:?}");
+        assert_eq!(
+            ordered(&earnings, Equity, &Policy::default(), &set),
+            Ok(vec![rh])
         );
     }
 
@@ -2771,351 +2616,227 @@ mod tests {
         );
     }
 
-    /// A provider stating no bar classes says it serves no bars.
+    /// `prefer` lifts a provider above `link prefer data`'s; a Databento plan
+    /// stands above it on a stream alone.
     #[test]
-    fn a_provider_with_no_bars_says_so() {
-        let refused = ordered(
-            &span_bars("AAPL"),
-            Equity,
-            &Policy::default(),
-            &held(&[taji_tradovate::provider()]),
-        )
-        .unwrap_err();
-        assert_eq!(
-            reasons(&refused),
-            [(
-                taji_tradovate::provider(),
-                "tradovate serves no bars".into()
-            )]
-        );
-    }
-
-    #[test]
-    fn prefer_lifts_above_link_prefer_data() {
-        let mut set = held(&[
-            taji_alpaca::provider(),
-            taji_tradestation::provider(),
-            taji_robinhood::provider(),
-        ]);
-        set.preferred = vec![taji_alpaca::provider()];
-        let lift = Policy {
-            prefer: Some(taji_tradestation::provider()),
-            ..Policy::default()
-        };
-        assert_eq!(
-            ordered(&span_bars("AAPL"), Equity, &lift, &set),
-            Ok(vec![
-                taji_tradestation::provider(),
-                taji_alpaca::provider(),
-                taji_robinhood::provider()
-            ])
-        );
-        assert_eq!(
-            ordered(&span_bars("AAPL"), Equity, &Policy::default(), &set),
-            Ok(vec![
-                taji_alpaca::provider(),
-                taji_robinhood::provider(),
-                taji_tradestation::provider()
-            ])
-        );
-    }
-
-    #[test]
-    fn a_databento_plan_outranks_link_prefer_data_on_live_alone() {
-        let mut set = held(&[taji_tradestation::provider(), taji_databento::provider()]);
-        set.preferred = vec![taji_tradestation::provider()];
-        set.grants = databento_plan();
+    fn a_prefer_and_on_live_a_databento_plan_outrank_link_prefer_data() {
+        let (alpaca_, ts) = (taji_alpaca::provider(), taji_tradestation::provider());
+        let (rh, databento) = (taji_robinhood::provider(), taji_databento::provider());
         let none = Policy::default();
-        assert_eq!(
-            streamed(&live(DataProduct::Bars, "AAPL"), Equity, &none, &set),
-            Ok(vec![
-                taji_databento::provider(),
-                taji_tradestation::provider()
-            ])
-        );
-        assert_eq!(
-            ordered(&span_bars("AAPL"), Equity, &none, &set),
-            Ok(vec![
-                taji_tradestation::provider(),
-                taji_databento::provider()
-            ])
-        );
-    }
-
-    #[test]
-    fn basic_alpaca_quotes_rank_after_a_realtime_streamer() {
-        let mut set = held(&[taji_alpaca::provider(), taji_tradestation::provider()]);
-        set.grants = alpaca(false);
-        for policy in [
-            Policy::default(),
-            Policy {
-                lagged: true,
-                ..Policy::default()
-            },
-        ] {
-            assert_eq!(
-                streamed(&live(DataProduct::Quotes, "AAPL"), Equity, &policy, &set),
-                Ok(vec![taji_tradestation::provider(), taji_alpaca::provider()])
-            );
-        }
-        // On `atp` it is TradeStation's equal and stands after it.
-        set.grants = alpaca(true);
-        assert_eq!(
-            streamed(
-                &live(DataProduct::Quotes, "AAPL"),
-                Equity,
-                &Policy::default(),
-                &set
-            ),
-            Ok(vec![taji_tradestation::provider(), taji_alpaca::provider()])
-        );
-    }
-
-    #[test]
-    fn basic_alpaca_crypto_bars_stream_without_lagged() {
-        let mut set = held(&[taji_alpaca::provider()]);
-        set.grants = alpaca(false);
-        assert_eq!(
-            streamed(
-                &live(DataProduct::Bars, "BTC/USD"),
-                InstrumentClass::Crypto,
-                &Policy::default(),
-                &set
-            ),
-            Ok(vec![taji_alpaca::provider()])
-        );
-    }
-
-    #[test]
-    fn alpaca_off_atp_streams_bars_only_lagged() {
-        let mut set = held(&[taji_alpaca::provider()]);
-        set.grants = alpaca(false);
-        let refused = streamed(
-            &live(DataProduct::Bars, "AAPL"),
-            Equity,
-            &Policy::default(),
-            &set,
-        )
-        .unwrap_err();
-        assert_eq!(
-            reasons(&refused),
-            [(
-                taji_alpaca::provider(),
-                "your plan streams equity bars 15 min late; pass lagged".to_string()
-            )]
-        );
-        let lagged = Policy {
-            lagged: true,
+        let lift = Policy {
+            prefer: Some(ts),
             ..Policy::default()
         };
-        assert_eq!(
-            streamed(&live(DataProduct::Bars, "AAPL"), Equity, &lagged, &set),
-            Ok(vec![taji_alpaca::provider()])
-        );
+        let set = Held {
+            preferred: vec![alpaca_],
+            ..held(&[alpaca_, ts, rh])
+        };
+        let planned = Held {
+            preferred: vec![ts],
+            grants: databento_plan(),
+            ..held(&[ts, databento])
+        };
+        let history = span_bars("AAPL");
+        for (case, got, want) in [
+            (
+                "prefer over link prefer data",
+                ordered(&history, Equity, &lift, &set),
+                vec![ts, alpaca_, rh],
+            ),
+            (
+                "link prefer data alone",
+                ordered(&history, Equity, &none, &set),
+                vec![alpaca_, rh, ts],
+            ),
+            (
+                "a Databento plan, live",
+                streamed(&live(DataProduct::Bars, "AAPL"), Equity, &none, &planned),
+                vec![databento, ts],
+            ),
+            (
+                "a Databento plan, history",
+                ordered(&history, Equity, &none, &planned),
+                vec![ts, databento],
+            ),
+        ] {
+            assert_eq!(got, Ok(want), "{case}");
+        }
     }
 
     /// Before its plan probe lands, Massive's history is asked last, not
-    /// refused; a refused class is skipped in the plan's words.
+    /// refused; a refused class is skipped in the plan's words. Basic's two
+    /// years narrow its 2003 row: a daily span in 2023 read in 2026 skips it.
     #[test]
-    fn an_unprobed_massive_routes_history_last() {
-        let none = Policy::default();
-        assert_eq!(
-            ordered(
-                &span_bars("AAPL"),
-                Equity,
-                &none,
-                &held(&[taji_massive::provider(), taji_alpaca::provider()])
-            ),
-            Ok(vec![taji_alpaca::provider(), taji_massive::provider()])
-        );
-        let mut set = held(&[taji_massive::provider()]);
-        assert_eq!(
-            ordered(&span_bars("AAPL"), Equity, &none, &set),
-            Ok(vec![taji_massive::provider()])
-        );
-        set.grants = granted(&[(Equity, access(Access::Refused))]);
-        assert_eq!(
-            reasons(&ordered(&span_bars("AAPL"), Equity, &none, &set).unwrap_err()),
-            [(
-                taji_massive::provider(),
-                "your plan refuses equity bars".to_string()
-            )]
-        );
-    }
-
-    /// Behaviour change: Basic's two years narrow Massive's 2003 row, so an
-    /// equity daily span in 2023 read in 2026 skips it in the plan's words.
-    #[test]
-    fn a_basic_plan_skips_massive_before_its_two_years() {
+    fn massives_history_is_routed_as_its_plan_grants() {
         const JUN_1_2023: i64 = 1_685_577_600;
-        let mut set = held(&[taji_massive::provider(), taji_alpaca::provider()]);
-        set.now = 1_793_000_000;
-        set.grants = granted(&[(
-            Equity,
-            ClassGrant {
-                depth: Some(Depth::Rolling(730)),
-                ..access(Access::History)
-            },
-        )]);
-        let g = bars_from("AAPL", Timeframe::Daily, JUN_1_2023);
-        let (order, skipped) = judge(&g, Span::History, Equity, &Policy::default(), &set).unwrap();
-        assert_eq!(order, [taji_alpaca::provider()]);
-        assert_eq!(
-            skipped,
-            [(
-                taji_massive::provider(),
-                "massive serves daily bars for the last 730 days on your plan".to_string()
-            )]
-        );
-        let inside = bars_from("AAPL", Timeframe::Daily, set.now - 365 * 86_400);
-        assert_eq!(
-            ordered(&inside, Equity, &Policy::default(), &set),
-            Ok(vec![taji_massive::provider(), taji_alpaca::provider()])
-        );
-    }
-
-    #[test]
-    fn a_not_served_never_carries_an_empty_reason() {
-        let refused = not_served(
-            DataProduct::News,
-            Some(Equity),
-            vec![(taji_alpaca::provider(), " ".into())],
-        );
-        assert_eq!(
-            reasons(&refused),
-            [(taji_alpaca::provider(), "serves no equity news".to_string())]
-        );
-        assert!(
-            matches!(&refused, ReadError::NotServed { reason, .. } if reason == "alpaca: serves no equity news")
-        );
-    }
-
-    #[test]
-    fn not_served_joins_each_reason() {
-        let refused = ordered(
-            &ask(DataProduct::Quotes, None, AT),
-            Forex,
-            &Policy::default(),
-            &held(&[taji_alpaca::provider(), taji_tradestation::provider()]),
-        )
-        .unwrap_err();
-        assert!(
-            matches!(
-                &refused,
-                ReadError::NotServed { reason, .. }
-                    if reason == "alpaca: reads no forex quotes; tradestation: reads no forex quotes"
+        let (massive, alpaca_) = (taji_massive::provider(), taji_alpaca::provider());
+        let refused = Held {
+            grants: granted(&[(Equity, access(Access::Refused))]),
+            ..held(&[massive])
+        };
+        let basic = Held {
+            now: 1_793_000_000,
+            grants: granted(&[(
+                Equity,
+                ClassGrant {
+                    depth: Some(Depth::Rolling(730)),
+                    ..access(Access::History)
+                },
+            )]),
+            ..held(&[massive, alpaca_])
+        };
+        let hour = span_bars("AAPL");
+        let old = bars_from("AAPL", Timeframe::Daily, JUN_1_2023);
+        let inside = bars_from("AAPL", Timeframe::Daily, basic.now - 365 * 86_400);
+        for (case, g, set, want) in [
+            (
+                "unprobed, beside Alpaca",
+                &hour,
+                &held(&[massive, alpaca_]),
+                Ok((vec![alpaca_, massive], None)),
             ),
-            "{refused:?}"
-        );
-    }
-
-    /// A kind neither serves, asked with Schwab and Robinhood linked, is
-    /// `not_served` naming both; a pin names its own; Robinhood walks `float`.
-    #[test]
-    fn a_fundamentals_kind_walks_past_the_providers_that_serve_none() {
-        let kind = |word: &str| Get {
-            words: [("kind".to_string(), word.to_string())].into(),
-            ..ask(DataProduct::Fundamentals, None, AT)
-        };
-        let linked = held(&[taji_schwab::provider(), taji_robinhood::provider()]);
-        let refused = ordered(&kind("balance"), Equity, &Policy::default(), &linked).unwrap_err();
-        assert_eq!(
-            reasons(&refused),
-            [
-                (
-                    taji_schwab::provider(),
-                    "reads no equity fundamentals".to_string()
-                ),
-                (
-                    taji_robinhood::provider(),
-                    "serves no balance fundamentals".to_string()
-                ),
-            ]
-        );
-        let pinned = Policy {
-            provider: Some(taji_schwab::provider()),
-            ..Policy::default()
-        };
-        assert!(matches!(
-            ordered(&kind("balance"), Equity, &pinned, &linked).unwrap_err(),
-            ReadError::NotServed { .. }
-        ));
-        assert_eq!(
-            ordered(&kind("float"), Equity, &Policy::default(), &linked),
-            Ok(vec![taji_robinhood::provider()])
-        );
-    }
-
-    /// EDGAR is first for the three statements, Massive second, and a kind
-    /// EDGAR serves none of walks on to Massive; a pin to EDGAR refuses it.
-    #[test]
-    fn edgar_ranks_first_for_statements_and_serves_no_other_kind() {
-        let kind = |word: &str| Get {
-            words: [("kind".to_string(), word.to_string())].into(),
-            ..ask(DataProduct::Fundamentals, None, AT)
-        };
-        let linked = held(&[
-            taji_massive::provider(),
-            taji_edgar::provider(),
-            taji_robinhood::provider(),
-        ]);
-        assert_eq!(
-            ordered(&kind("income"), Equity, &Policy::default(), &linked),
-            Ok(vec![
-                taji_edgar::provider(),
-                taji_massive::provider(),
-                taji_robinhood::provider()
-            ])
-        );
-        for word in ["balance", "cash_flow"] {
-            assert_eq!(
-                ordered(&kind(word), Equity, &Policy::default(), &linked),
-                Ok(vec![taji_edgar::provider(), taji_massive::provider()]),
-                "{word}"
-            );
+            (
+                "unprobed and alone",
+                &hour,
+                &held(&[massive]),
+                Ok((vec![massive], None)),
+            ),
+            (
+                "an equity refused",
+                &hour,
+                &refused,
+                Err("your plan refuses equity bars"),
+            ),
+            (
+                "Basic, before its two years",
+                &old,
+                &basic,
+                Ok((
+                    vec![alpaca_],
+                    Some("massive serves daily bars for the last 730 days on your plan"),
+                )),
+            ),
+            (
+                "Basic, inside its two years",
+                &inside,
+                &basic,
+                Ok((vec![massive, alpaca_], None)),
+            ),
+        ] {
+            let said = |why: &str| (massive, why.to_string());
+            let want = want
+                .map(|(served, why)| (served, why.map(said).into_iter().collect::<Vec<_>>()))
+                .map_err(|why| vec![said(why)]);
+            let got = judge(g, Span::History, Equity, &Policy::default(), set);
+            assert_eq!(got.map_err(|e| reasons(&e)), want, "{case}");
         }
-        assert_eq!(
-            ordered(&kind("short_interest"), Equity, &Policy::default(), &linked),
-            Ok(vec![taji_massive::provider()])
-        );
-        let pinned = Policy {
-            provider: Some(taji_edgar::provider()),
-            ..Policy::default()
-        };
-        assert!(matches!(
-            ordered(&kind("short_interest"), Equity, &pinned, &linked).unwrap_err(),
-            ReadError::NotServed { .. }
-        ));
-        assert!(!products::now_only(
-            taji_edgar::provider(),
-            Some(Equity),
-            DataProduct::Fundamentals
-        ));
     }
 
-    /// A session refusal's why does not name the provider its reason already
-    /// prefixes.
+    /// A refusal gives each provider's reason, a blank one as what it does not
+    /// serve, and joins them, each provider named once.
     #[test]
-    fn a_session_refusal_names_its_provider_once() {
-        let g = Get {
+    fn a_not_served_joins_each_providers_reason_naming_it_once() {
+        let (alpaca_, ts) = (taji_alpaca::provider(), taji_tradestation::provider());
+        let (schwab, tradovate) = (taji_schwab::provider(), taji_tradovate::provider());
+        let none = Policy::default();
+        let night = Get {
             session: Some(EquitySession::H24),
             ..span_bars("AAPL")
         };
-        let refused = ordered(
-            &g,
-            Equity,
-            &Policy::default(),
-            &held(&[taji_schwab::provider()]),
-        )
-        .unwrap_err();
-        assert!(
-            matches!(
-                &refused,
-                ReadError::NotServed { reason, .. }
-                    if reason == "schwab: does not serve 24h session bars"
+        for (refused, each, joined) in [
+            (
+                not_served(DataProduct::News, Some(Equity), vec![(alpaca_, " ".into())]),
+                vec![(alpaca_, "serves no equity news")],
+                "alpaca: serves no equity news",
             ),
-            "{refused:?}"
-        );
+            (
+                ordered(&span_bars("AAPL"), Equity, &none, &held(&[tradovate])).unwrap_err(),
+                vec![(tradovate, "tradovate serves no bars")],
+                "tradovate: serves no bars",
+            ),
+            (
+                ordered(
+                    &ask(DataProduct::Quotes, None, AT),
+                    Forex,
+                    &none,
+                    &held(&[alpaca_, ts]),
+                )
+                .unwrap_err(),
+                vec![
+                    (alpaca_, "reads no forex quotes"),
+                    (ts, "reads no forex quotes"),
+                ],
+                "alpaca: reads no forex quotes; tradestation: reads no forex quotes",
+            ),
+            (
+                ordered(&night, Equity, &none, &held(&[schwab])).unwrap_err(),
+                vec![(schwab, "schwab does not serve 24h session bars")],
+                "schwab: does not serve 24h session bars",
+            ),
+        ] {
+            let each: Vec<_> = (each.into_iter())
+                .map(|(p, why)| (p, why.to_string()))
+                .collect();
+            assert_eq!(reasons(&refused), each, "{joined}");
+            assert!(
+                matches!(&refused, ReadError::NotServed { reason, .. } if reason == joined),
+                "{refused:?}"
+            );
+        }
+    }
+
+    /// A fundamentals read walks the linked providers of its kind, EDGAR first
+    /// for the three statements and Massive second, past those that serve none
+    /// of it (a kind EDGAR has not is Massive's); a kind none serves is
+    /// `not_served` naming each, a pin its own.
+    #[test]
+    fn a_fundamentals_kind_walks_past_the_providers_that_serve_none() {
+        let (schwab, rh) = (taji_schwab::provider(), taji_robinhood::provider());
+        let (massive, edgar) = (taji_massive::provider(), taji_edgar::provider());
+        let keyed = held(&[schwab, rh]);
+        let filed = held(&[massive, edgar, rh]);
+        let no_schwab = (schwab, "reads no equity fundamentals");
+        for (kind, linked, provider, want) in [
+            (
+                "balance",
+                &keyed,
+                None,
+                Err(vec![no_schwab, (rh, "serves no balance fundamentals")]),
+            ),
+            ("balance", &keyed, Some(schwab), Err(vec![no_schwab])),
+            ("float", &keyed, None, Ok(vec![rh])),
+            ("income", &filed, None, Ok(vec![edgar, massive, rh])),
+            ("balance", &filed, None, Ok(vec![edgar, massive])),
+            ("cash_flow", &filed, None, Ok(vec![edgar, massive])),
+            ("short_interest", &filed, None, Ok(vec![massive])),
+            (
+                "short_interest",
+                &filed,
+                Some(edgar),
+                Err(vec![(edgar, "serves no short_interest fundamentals")]),
+            ),
+        ] {
+            let g = Get {
+                words: [("kind".to_string(), kind.to_string())].into(),
+                ..ask(DataProduct::Fundamentals, None, AT)
+            };
+            let policy = Policy {
+                provider,
+                ..Policy::default()
+            };
+            let got = ordered(&g, Equity, &policy, linked).map_err(|e| reasons(&e));
+            let want = want.map_err(|each| {
+                (each.into_iter())
+                    .map(|(p, why)| (p, why.to_string()))
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(got, want, "{kind} off {:?}, {provider:?}", linked.linked);
+        }
+        assert!(!products::now_only(
+            edgar,
+            Some(Equity),
+            DataProduct::Fundamentals
+        ));
     }
 
     /// A live ask of several symbols takes a slot per new one: one more than
@@ -3204,196 +2925,137 @@ mod tests {
         assert!(order("future:ESZ26", Future, &holding("future:ESZ26")).contains(&capped));
     }
 
-    /// A tick stream ranks as bars do, not in linked order.
+    /// A stream ranks by stream rank, not in linked order: Robinhood's polled
+    /// book after every streamed one, Yahoo after every other provider, a
+    /// delayed Alpaca too.
     #[test]
-    fn a_tick_stream_ranks_by_stream_rank() {
+    fn a_stream_ranks_by_stream_rank_a_polled_book_and_yahoo_last() {
+        let (robinhood, tradestation) = (taji_robinhood::provider(), taji_tradestation::provider());
+        let (ibkr, yahoo) = (taji_ibkr::provider(), taji_yahoo::provider());
+        let basic = taji_alpaca::provider();
+        let none = Policy::default();
         let lagged = Policy {
             lagged: true,
             ..Policy::default()
         };
-        assert_eq!(
-            streamed(
-                &live(DataProduct::Quotes, "AAPL"),
-                Equity,
+        let behind = Held {
+            grants: alpaca(false),
+            ..held(&[yahoo, tradestation, basic])
+        };
+        for (case, product, policy, set, want) in [
+            (
+                "ticks",
+                DataProduct::Quotes,
                 &lagged,
-                &held(&[taji_alpaca::provider(), taji_tradestation::provider()])
+                held(&[basic, tradestation]),
+                vec![tradestation, basic],
             ),
-            Ok(vec![taji_tradestation::provider(), taji_alpaca::provider()])
-        );
-    }
-
-    /// Robinhood's polled book streams only where no streamed book serves.
-    #[test]
-    fn a_polled_book_streams_after_every_streamed_one() {
-        assert_eq!(
-            streamed(
-                &live(DataProduct::Depth, "AAPL"),
-                Equity,
-                &Policy::default(),
-                &held(&[taji_robinhood::provider(), taji_ibkr::provider()])
+            (
+                "a polled book",
+                DataProduct::Depth,
+                &none,
+                held(&[robinhood, ibkr]),
+                vec![ibkr, robinhood],
             ),
-            Ok(vec![taji_ibkr::provider(), taji_robinhood::provider()])
-        );
+            (
+                "Yahoo behind a delayed Alpaca",
+                DataProduct::Quotes,
+                &lagged,
+                behind,
+                vec![tradestation, basic, yahoo],
+            ),
+            (
+                "Yahoo alone",
+                DataProduct::Quotes,
+                &lagged,
+                held(&[yahoo]),
+                vec![yahoo],
+            ),
+        ] {
+            assert_eq!(
+                streamed(&live(product, "AAPL"), Equity, policy, &set),
+                Ok(want),
+                "{case}"
+            );
+        }
     }
 
-    /// Yahoo streams last, behind a delayed Alpaca too.
+    /// A delayed Massive socket streams quotes and trades without `lagged`,
+    /// after every known streamer, and no bars: a lagged bars stream opens on
+    /// the other provider, Alpaca's delayed feed too.
     #[test]
-    fn yahoo_streams_after_every_linked_provider() {
+    fn a_delayed_massive_streams_ticks_last_and_no_bars() {
+        let massive = taji_massive::provider();
+        let (alpaca_p, tradestation) = (taji_alpaca::provider(), taji_tradestation::provider());
         let lagged = Policy {
             lagged: true,
             ..Policy::default()
         };
-        let quotes = live(DataProduct::Quotes, "AAPL");
-        let mut set = held(&[
-            taji_yahoo::provider(),
-            taji_tradestation::provider(),
-            taji_alpaca::provider(),
-        ]);
-        set.grants = alpaca(false);
-        assert_eq!(
-            streamed(&quotes, Equity, &lagged, &set),
-            Ok(vec![
-                taji_tradestation::provider(),
-                taji_alpaca::provider(),
-                taji_yahoo::provider()
-            ])
-        );
-        assert_eq!(
-            streamed(&quotes, Equity, &lagged, &held(&[taji_yahoo::provider()])),
-            Ok(vec![taji_yahoo::provider()])
-        );
-    }
-
-    /// A delayed Massive socket takes no bars, so a lagged bars stream opens
-    /// on Alpaca's delayed feed instead.
-    #[test]
-    fn a_lagged_bars_stream_passes_over_delayed_massive() {
-        let mut set = held(&[taji_massive::provider(), taji_alpaca::provider()]);
-        set.grants = seated(
-            alpaca(false),
-            taji_massive::provider(),
-            &[(Equity, delayed())],
-        );
-        let lagged = Policy {
-            lagged: true,
-            ..Policy::default()
-        };
-        let (order, skipped) = judge(
-            &live(DataProduct::Bars, "AAPL"),
-            Span::Live,
-            Equity,
-            &lagged,
-            &set,
-        )
-        .expect("an order");
-        assert_eq!(order, [taji_alpaca::provider()]);
-        assert_eq!(
-            skipped,
-            [(
-                taji_massive::provider(),
-                "your plan streams equity 15 min late, and no bars".to_string()
-            )]
-        );
-    }
-
-    /// Behaviour change: delayed Massive quotes and trades stream without
-    /// `lagged`, ranked after every known streamer; its bars still refuse.
-    #[test]
-    fn a_delayed_massive_tick_stream_is_admitted_last() {
-        let mut set = held(&[taji_massive::provider(), taji_tradestation::provider()]);
-        set.grants = granted(&[(Equity, delayed())]);
-        let lagged = Policy {
-            lagged: true,
-            ..Policy::default()
-        };
+        let mut known = held(&[massive, tradestation]);
+        known.grants = granted(&[(Equity, delayed())]);
         for product in [DataProduct::Trades, DataProduct::Quotes] {
-            let ticks = live(product, "AAPL");
             for policy in [&lagged, &Policy::default()] {
                 assert_eq!(
-                    streamed(&ticks, Equity, policy, &set),
-                    Ok(vec![
-                        taji_tradestation::provider(),
-                        taji_massive::provider()
-                    ]),
+                    streamed(&live(product, "AAPL"), Equity, policy, &known),
+                    Ok(vec![tradestation, massive]),
                     "{product:?}"
                 );
             }
         }
-        let bars = judge(
-            &live(DataProduct::Bars, "AAPL"),
-            Span::Live,
-            Equity,
-            &lagged,
-            &set,
-        );
-        assert_eq!(
-            bars.map(|(_, skipped)| skipped),
-            Ok(vec![(
-                taji_massive::provider(),
-                "your plan streams equity 15 min late, and no bars".to_string()
-            )]),
-        );
+        let mut late = held(&[massive, alpaca_p]);
+        late.grants = seated(alpaca(false), massive, &[(Equity, delayed())]);
+        for (set, other) in [(late, alpaca_p), (known, tradestation)] {
+            assert_eq!(
+                judge(
+                    &live(DataProduct::Bars, "AAPL"),
+                    Span::Live,
+                    Equity,
+                    &lagged,
+                    &set
+                ),
+                Ok((
+                    vec![other],
+                    vec![(
+                        massive,
+                        "your plan streams equity 15 min late, and no bars".to_string()
+                    )]
+                ))
+            );
+        }
     }
 
-    /// Behaviour change 3: a future's span bars rank among the providers
-    /// that offer them; no TradeStation-then-Databento overrule.
+    /// A future's bars, a span's and a stream's, rank among every provider
+    /// that reads them, the preferred one first, never TradeStation alone.
     #[test]
-    fn a_futures_span_ranks_among_its_providers() {
-        let mut set = held(&[
-            taji_alpaca::provider(),
-            taji_databento::provider(),
-            taji_tradestation::provider(),
-        ]);
+    fn a_futures_bars_rank_among_every_provider_that_reads_them() {
+        let (databento, tradestation) = (taji_databento::provider(), taji_tradestation::provider());
         let none = Policy::default();
+        let mut set = held(&[taji_alpaca::provider(), databento, tradestation]);
         assert_eq!(
             ordered(&span_bars("NQH25"), Future, &none, &set),
-            Ok(vec![
-                taji_tradestation::provider(),
-                taji_databento::provider()
-            ])
+            Ok(vec![tradestation, databento])
         );
-        set.preferred = vec![taji_databento::provider()];
+        set.preferred = vec![databento];
         assert_eq!(
             ordered(&span_bars("NQH25"), Future, &none, &set),
-            Ok(vec![
-                taji_databento::provider(),
-                taji_tradestation::provider()
-            ])
+            Ok(vec![databento, tradestation]),
+            "Databento preferred"
         );
-    }
 
-    /// A future's bars stream from every provider that reads them, in stream
-    /// rank, never TradeStation alone.
-    #[test]
-    fn a_futures_bars_stream_from_every_provider_that_reads_them() {
-        let mut set = held(&[
+        let (ibkr, massive, schwab) = (
             taji_ibkr::provider(),
             taji_massive::provider(),
             taji_schwab::provider(),
-            taji_tradestation::provider(),
-        ]);
-        let realtime = [(Future, access(Access::Realtime))];
-        for p in [
-            taji_ibkr::provider(),
-            taji_massive::provider(),
-            taji_schwab::provider(),
-            taji_tradestation::provider(),
-        ] {
-            set.grants = seated(set.grants, p, &realtime);
+        );
+        let linked = [ibkr, massive, schwab, tradestation];
+        let mut set = held(&linked);
+        for p in linked {
+            set.grants = seated(set.grants, p, &[(Future, access(Access::Realtime))]);
         }
         assert_eq!(
-            streamed(
-                &live(DataProduct::Bars, "NQH25"),
-                Future,
-                &Policy::default(),
-                &set
-            ),
-            Ok(vec![
-                taji_massive::provider(),
-                taji_tradestation::provider(),
-                taji_ibkr::provider(),
-                taji_schwab::provider()
-            ])
+            streamed(&live(DataProduct::Bars, "NQH25"), Future, &none, &set),
+            Ok(vec![massive, tradestation, ibkr, schwab]),
+            "a stream"
         );
     }
 
@@ -3574,123 +3236,90 @@ mod tests {
         );
     }
 
-    /// News without symbols is the market's feed: Alpaca then Massive, IBKR
-    /// passed over; corporate actions ask Massive, Alpaca, then IBKR.
+    /// Without symbols `news` is Alpaca's then Massive's, `earnings`
+    /// Robinhood's then Yahoo's and `corporate_actions` Yahoo's, any other
+    /// provider passed over with the product named; the class-less `ipos` are
+    /// Massive's then Yahoo's. A symbol's corporate actions ask Massive,
+    /// Alpaca, then IBKR. Whatever the linked order.
     #[test]
-    fn reference_reads_ask_in_the_designs_order() {
-        let mut feed = ask(DataProduct::News, Some(AT - 86_400), AT);
-        feed.symbols.clear();
-        let (served, skipped) = judge(
-            &feed,
-            Span::History,
-            Equity,
-            &Policy::default(),
-            &entitled_all(&[
-                taji_ibkr::provider(),
-                taji_massive::provider(),
-                taji_alpaca::provider(),
-            ]),
-        )
-        .unwrap();
-        assert_eq!(served, [taji_alpaca::provider(), taji_massive::provider()]);
-        assert_eq!(
-            skipped,
-            [(
-                taji_ibkr::provider(),
-                "reads no market-wide news".to_string()
-            )]
-        );
+    fn reference_and_market_wide_reads_ask_in_the_designs_order() {
+        let alpaca = taji_alpaca::provider();
+        let ibkr = taji_ibkr::provider();
+        let massive = taji_massive::provider();
+        let robinhood = taji_robinhood::provider();
+        let yahoo = taji_yahoo::provider();
+        let read = |g: &Get, linked: &[ProviderId]| {
+            judge(
+                g,
+                Span::History,
+                Equity,
+                &Policy::default(),
+                &entitled_all(linked),
+            )
+            .unwrap()
+        };
+        let market = |product| {
+            let mut g = ask(product, Some(AT - 86_400), AT);
+            g.symbols.clear();
+            g
+        };
+        for (product, linked, served, passed, why) in [
+            (
+                DataProduct::News,
+                &[ibkr, massive, alpaca][..],
+                &[alpaca, massive][..],
+                &[ibkr][..],
+                "reads no market-wide news",
+            ),
+            (
+                DataProduct::News,
+                &[alpaca, massive, robinhood],
+                &[alpaca, massive],
+                &[robinhood],
+                "reads no market-wide news",
+            ),
+            (
+                DataProduct::Earnings,
+                &[alpaca, massive, robinhood],
+                &[robinhood],
+                &[alpaca, massive],
+                "reads no market-wide earnings",
+            ),
+            // EDGAR and Yahoo link last (`entitlements/link.rs` `KEYLESS`).
+            (
+                DataProduct::Earnings,
+                &[massive, robinhood, yahoo],
+                &[robinhood, yahoo],
+                &[massive],
+                "reads no market-wide earnings",
+            ),
+            (
+                DataProduct::CorporateActions,
+                &[massive, robinhood, yahoo],
+                &[yahoo],
+                &[massive, robinhood],
+                "reads no market-wide corporate_actions",
+            ),
+        ] {
+            let passed: Vec<_> = passed.iter().map(|&p| (p, why.to_string())).collect();
+            assert_eq!(
+                read(&market(product), linked),
+                (served.to_vec(), passed),
+                "{product:?} of {linked:?}"
+            );
+        }
+        let ipos = market(DataProduct::Ipos);
+        assert_eq!(read(&ipos, &[yahoo, massive, alpaca]).0, [massive, yahoo]);
         let actions = ask(
             DataProduct::CorporateActions,
             Some(AT - 86_400),
             AT + 86_400,
         );
-        let set = entitled_all(&[
-            taji_ibkr::provider(),
-            taji_alpaca::provider(),
-            taji_massive::provider(),
-        ]);
-        let (served, _) = judge(&actions, Span::History, Equity, &Policy::default(), &set).unwrap();
         assert_eq!(
-            served,
-            [
-                taji_massive::provider(),
-                taji_alpaca::provider(),
-                taji_ibkr::provider()
-            ]
+            read(&actions, &[ibkr, alpaca, massive]).0,
+            [massive, alpaca, ibkr],
+            "a symbol's corporate actions"
         );
-    }
-
-    /// Without symbols, `news` is Alpaca's and Massive's and `earnings` is
-    /// Robinhood's: any other provider is passed over with the product named.
-    #[test]
-    fn market_wide_reads_route_by_source() {
-        let set = entitled_all(&[
-            taji_alpaca::provider(),
-            taji_massive::provider(),
-            taji_robinhood::provider(),
-        ]);
-        let market = |product| {
-            let mut g = ask(product, Some(AT - 86_400), AT);
-            g.symbols.clear();
-            judge(&g, Span::History, Equity, &Policy::default(), &set).unwrap()
-        };
-        let (served, skipped) = market(DataProduct::Earnings);
-        assert_eq!(served, [taji_robinhood::provider()]);
-        assert!(
-            skipped.contains(&(
-                taji_alpaca::provider(),
-                "reads no market-wide earnings".to_string()
-            )),
-            "{skipped:?}"
-        );
-        let (served, skipped) = market(DataProduct::News);
-        assert_eq!(served, [taji_alpaca::provider(), taji_massive::provider()]);
-        assert_eq!(
-            skipped,
-            [(
-                taji_robinhood::provider(),
-                "reads no market-wide news".to_string()
-            )]
-        );
-        // EDGAR and Yahoo link last (`entitlements/link.rs` `KEYLESS`).
-        let set = entitled_all(&[
-            taji_massive::provider(),
-            taji_robinhood::provider(),
-            taji_yahoo::provider(),
-        ]);
-        let market = |product| {
-            let mut g = ask(product, Some(AT - 86_400), AT);
-            g.symbols.clear();
-            judge(&g, Span::History, Equity, &Policy::default(), &set).unwrap()
-        };
-        assert_eq!(
-            market(DataProduct::Earnings).0,
-            [taji_robinhood::provider(), taji_yahoo::provider()]
-        );
-        let (served, skipped) = market(DataProduct::CorporateActions);
-        assert_eq!(served, [taji_yahoo::provider()]);
-        assert!(
-            skipped.contains(&(
-                taji_massive::provider(),
-                "reads no market-wide corporate_actions".to_string()
-            )),
-            "{skipped:?}"
-        );
-    }
-
-    /// `ipos` is class-less: Massive's then Yahoo's, whatever the linked order.
-    #[test]
-    fn ipos_route_massive_then_yahoo() {
-        let set = entitled_all(&[
-            taji_yahoo::provider(),
-            taji_massive::provider(),
-            taji_alpaca::provider(),
-        ]);
-        let mut g = ask(DataProduct::Ipos, Some(AT - 86_400), AT);
-        g.symbols.clear();
-        let (served, _) = judge(&g, Span::History, Equity, &Policy::default(), &set).unwrap();
-        assert_eq!(served, [taji_massive::provider(), taji_yahoo::provider()]);
     }
 
     /// Yahoo, linked first, answers after Massive on every product both
@@ -3755,58 +3384,64 @@ mod tests {
         }
     }
 
-    /// Robinhood's minute bars are real for 41 days: an older span skips it
-    /// whole, in the window's words, and the walk moves on.
+    /// A span from before a provider's bars begin skips it whole, in the
+    /// window's words, and the walk moves on: Robinhood's minutes are real for
+    /// 41 days, Alpaca's option dailies start 2024-01-01, and Databento's
+    /// `GLBX.MDP3` starts 2010-06-06, so an ES minute span in 2015 is its.
     #[test]
-    fn a_span_before_a_rolling_window_skips_the_provider() {
-        let set = held(&[taji_robinhood::provider(), taji_alpaca::provider()]);
-        let g = bars_from("AAPL", Timeframe::OneMinute, set.now - 60 * 86_400);
-        let none = Policy::default();
-        assert_eq!(
-            ordered(&g, Equity, &none, &set),
-            Ok(vec![taji_alpaca::provider()])
-        );
-        let alone = held(&[taji_robinhood::provider()]);
-        assert_eq!(
-            reasons(&ordered(&g, Equity, &none, &alone).unwrap_err()),
-            [(
-                taji_robinhood::provider(),
-                "robinhood-agentic serves 1-minute bars for the last 41 days".into()
-            )]
-        );
-        let inside = bars_from("AAPL", Timeframe::OneMinute, set.now - 30 * 86_400);
-        assert_eq!(
-            ordered(&inside, Equity, &none, &alone),
-            Ok(vec![taji_robinhood::provider()])
-        );
-    }
-
-    /// `GLBX.MDP3` starts 2010-06-06: an ES minute span in 2015 is Databento's.
-    #[test]
-    fn databento_serves_future_minutes_from_its_dataset_start() {
+    fn a_span_before_a_providers_first_bar_skips_the_provider() {
         const JUN_1_2015: i64 = 1_433_116_800;
-        let set = held(&[taji_databento::provider()]);
-        let g = bars_from("ESZ5", Timeframe::OneMinute, JUN_1_2015);
-        assert_eq!(
-            ordered(&g, Future, &Policy::default(), &set),
-            Ok(vec![taji_databento::provider()])
-        );
-    }
-
-    /// Alpaca's option daily bars start 2024-01-01.
-    #[test]
-    fn alpaca_option_daily_before_2024_skips_alpaca() {
         const JUN_1_2023: i64 = 1_685_577_600;
-        let set = held(&[taji_alpaca::provider()]);
-        let g = bars_from("SPY240119C00470000", Timeframe::Daily, JUN_1_2023);
-        let refused = ordered(&g, InstrumentClass::Option, &Policy::default(), &set).unwrap_err();
-        assert_eq!(
-            reasons(&refused),
-            [(
-                taji_alpaca::provider(),
-                "alpaca has no daily bars before 2024-01-01".into()
-            )]
-        );
+        let (alpaca, robinhood) = (taji_alpaca::provider(), taji_robinhood::provider());
+        let databento = taji_databento::provider();
+        let now = held(&[]).now;
+        let minutes = |days: i64| bars_from("AAPL", Timeframe::OneMinute, now - days * 86_400);
+        for (case, linked, class, g, want) in [
+            (
+                "past Robinhood's window",
+                &[robinhood, alpaca][..],
+                Equity,
+                minutes(60),
+                Ok(vec![alpaca]),
+            ),
+            (
+                "past it with Robinhood alone",
+                &[robinhood],
+                Equity,
+                minutes(60),
+                Err((
+                    robinhood,
+                    "robinhood-agentic serves 1-minute bars for the last 41 days",
+                )),
+            ),
+            (
+                "inside Robinhood's window",
+                &[robinhood],
+                Equity,
+                minutes(30),
+                Ok(vec![robinhood]),
+            ),
+            (
+                "past Databento's first day",
+                &[databento],
+                Future,
+                bars_from("ESZ5", Timeframe::OneMinute, JUN_1_2015),
+                Ok(vec![databento]),
+            ),
+            (
+                "before Alpaca's first option daily",
+                &[alpaca],
+                InstrumentClass::Option,
+                bars_from("SPY240119C00470000", Timeframe::Daily, JUN_1_2023),
+                Err((alpaca, "alpaca has no daily bars before 2024-01-01")),
+            ),
+        ] {
+            assert_eq!(
+                ordered(&g, class, &Policy::default(), &held(linked)).map_err(|e| reasons(&e)),
+                want.map_err(|(p, why)| vec![(p, why.to_string())]),
+                "{case}"
+            );
+        }
     }
 
     /// `linked`, Massive's plan serving equity history.

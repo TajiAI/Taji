@@ -118,28 +118,20 @@ pub(crate) fn news() -> Unit {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn quote_on_reaches_a_registered_source() {
+async fn each_delegated_call_reaches_a_registered_source() {
     let (hub, p) = reached_hub();
     let quoted = hub.quote_on(p, &it("equity:AAPL"), &BTreeMap::new()).await;
-    assert!(matches!(quoted, Ok((None, None))), "{quoted:?}");
-}
+    assert!(matches!(quoted, Ok((None, None))), "a quote: {quoted:?}");
 
-#[tokio::test(flavor = "multi_thread")]
-async fn priced_legs_reach_a_registered_source() {
-    let (hub, p) = reached_hub();
     let Subject::Spread(legs) = it("spread:buy:1:AAPL270115C00190000,sell:1:AAPL270115C00195000")
     else {
         panic!("a spread");
     };
     let now = taji_types::clock::now();
     let net = hub.priced_legs(&legs, now).await.expect("priced");
-    assert_eq!(net.provider, p);
-    assert_eq!(net.feed.as_deref(), Some(REACHED.id));
-}
+    assert_eq!(net.provider, p, "priced legs");
+    assert_eq!(net.feed.as_deref(), Some(REACHED.id), "priced legs");
 
-#[tokio::test(flavor = "multi_thread")]
-async fn raw_read_reaches_a_registered_source() {
-    let (hub, p) = reached_hub();
     let raw = super::super::raw::read(&hub, p, &news()).await;
     assert!(
         matches!(
@@ -149,7 +141,7 @@ async fn raw_read_reaches_a_registered_source() {
                 ..
             }))
         ),
-        "{raw:?}"
+        "a raw read: {raw:?}"
     );
 }
 
@@ -306,40 +298,29 @@ const OVERNIGHT: &str = "2026-12-22T08:11:00Z";
 
 /// The mids are Black-Scholes at 7332.75, σ 0.174, 4.34% and 12h49m, as in
 /// `an_index_chain_quoted_while_the_index_is_shut_is_priced_at_the_parity_spot`: the call's put is
-/// quoted beside it in the one call, and only the call answered.
+/// quoted beside it in the one call, and only the call answered. A call and a put at one strike are
+/// each other's counterpart: no contract is asked twice.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_index_leg_priced_while_the_index_is_shut_is_at_the_parity_spot() {
-    let (net, asked) = priced_at(
-        OVERNIGHT,
-        "spread:buy:1:SPXW261222C07335000",
-        &[(CALL, 1859, None), (PUT, 2037, None)],
-        false,
-    )
-    .await;
-    near(net.spot, 7332.75, 0.02);
-    assert_eq!(asked, [[CALL, PUT]]);
-    let [leg] = net.legs.as_slice() else {
-        panic!("{:?}", net.legs);
-    };
-    assert_eq!(leg.row.contract, CALL);
-    near(leg.row.iv, 0.174, 0.0005);
-    near(leg.row.delta, 0.4867, 0.001);
-}
-
-/// A call and a put at one strike are each other's counterpart: no contract is asked twice.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_straddle_priced_overnight_asks_its_own_legs_alone() {
-    let (net, asked) = priced_at(
-        OVERNIGHT,
-        "spread:buy:1:SPXW261222C07335000,buy:1:SPXW261222P07335000",
-        &[(CALL, 1859, None), (PUT, 2037, None)],
-        false,
-    )
-    .await;
-    near(net.spot, 7332.75, 0.02);
-    assert_eq!(asked, [[CALL, PUT]]);
-    near(net.legs[0].row.delta, 0.4867, 0.001);
-    near(net.legs[1].row.delta, -0.5133, 0.001);
+async fn index_legs_priced_while_the_index_is_shut_are_at_the_parity_spot_each_asked_once() {
+    for (legs, deltas) in [
+        ("spread:buy:1:SPXW261222C07335000", &[(CALL, 0.4867)][..]),
+        (
+            "spread:buy:1:SPXW261222C07335000,buy:1:SPXW261222P07335000",
+            &[(CALL, 0.4867), (PUT, -0.5133)][..],
+        ),
+    ] {
+        eprintln!("case: {legs}");
+        let mids = [(CALL, 1859, None), (PUT, 2037, None)];
+        let (net, asked) = priced_at(OVERNIGHT, legs, &mids, false).await;
+        near(net.spot, 7332.75, 0.02);
+        assert_eq!(asked, [[CALL, PUT]]);
+        assert_eq!(net.legs.len(), deltas.len(), "{:?}", net.legs);
+        near(net.legs[0].row.iv, 0.174, 0.0005);
+        for (leg, (contract, delta)) in net.legs.iter().zip(deltas) {
+            assert_eq!(leg.row.contract, *contract);
+            near(leg.row.delta, *delta, 0.001);
+        }
+    }
 }
 
 /// With no put quoted at its strike the call keeps its quote, with no figure and no `spot`: neither

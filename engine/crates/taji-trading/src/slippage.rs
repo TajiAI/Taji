@@ -257,22 +257,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_mean_stop_gap_over_25_fills() {
-        let sample = measure(
-            &view(stopped_out(&future(), 25)).await,
-            InstrumentClass::Future,
-        );
-        assert_eq!(sample.points, Some(Decimal::new(2500, 4)));
-        assert_eq!(sample.fills, 25);
-    }
-
-    #[tokio::test]
-    async fn under_20_fills_states_no_gap() {
-        let sample = measure(
-            &view(stopped_out(&future(), 19)).await,
-            InstrumentClass::Future,
-        );
-        assert_eq!((sample.points, sample.fills), (None, 19));
+    async fn the_mean_stop_gap_is_stated_from_20_fills_of_its_own_class() {
+        for (case, fills, class, want) in [
+            (
+                "25 fills",
+                25,
+                InstrumentClass::Future,
+                Sample {
+                    points: Some(Decimal::new(2500, 4)),
+                    fills: 25,
+                    fill_rate: None,
+                    limits: 0,
+                },
+            ),
+            (
+                "19 fills, under the 20",
+                19,
+                InstrumentClass::Future,
+                Sample {
+                    points: None,
+                    fills: 19,
+                    fill_rate: None,
+                    limits: 0,
+                },
+            ),
+            (
+                "25 fills of another class",
+                25,
+                InstrumentClass::Equity,
+                Sample::default(),
+            ),
+        ] {
+            let sample = measure(&view(stopped_out(&future(), fills)).await, class);
+            assert_eq!(sample, want, "{case}");
+        }
     }
 
     #[tokio::test]
@@ -315,12 +333,5 @@ mod tests {
         let sample = measure(&view(events).await, InstrumentClass::Equity);
         assert_eq!(sample.fill_rate, Some(Decimal::new(70, 2)));
         assert_eq!(sample.limits, 30);
-    }
-
-    #[tokio::test]
-    async fn another_class_is_not_counted() {
-        let view = view(stopped_out(&future(), 25)).await;
-        assert_eq!(measure(&view, InstrumentClass::Equity), Sample::default());
-        assert_eq!(measure(&view, InstrumentClass::Future).fills, 25);
     }
 }

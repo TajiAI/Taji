@@ -88,7 +88,7 @@ mod tests {
     };
 
     #[test]
-    fn each_tie_reads_its_row_and_an_unnamed_id_its_default() {
+    fn each_tie_reads_its_row_and_an_id_it_does_not_name_its_default() {
         assert!(AB.names("a") && AB.names("b") && !AB.names("c"));
         assert_eq!([AB.seat("b"), AB.seat("a"), AB.seat("c")], [0, 1, 2]);
         assert_eq!([AB.listed("a"), AB.listed("b"), AB.listed("c")], [0, 1, 2]);
@@ -104,10 +104,8 @@ mod tests {
             None
         );
         assert!(AB.last("a") && !AB.last("b"));
-    }
+        assert!(AB.live_first("b") && !AB.live_first("a") && !AB.live_first("c"));
 
-    #[test]
-    fn none_names_no_provider() {
         let none = &Ties::NONE;
         assert!(!none.names("a"));
         assert_eq!(
@@ -120,6 +118,7 @@ mod tests {
         );
         assert!(!none.last("a"));
         assert_eq!(none.listed("a"), 0);
+        assert!(!none.live_first("b"));
         assert!(<&Ties>::default().seat.is_empty());
     }
 
@@ -139,11 +138,5 @@ mod tests {
         name_no_adapter(ROWS);
         assert!(std::ptr::eq(no_adapter(), ROWS));
         assert!(std::panic::catch_unwind(|| name_no_adapter(&[])).is_err());
-    }
-
-    #[test]
-    fn live_first_is_its_row_alone() {
-        assert!(AB.live_first("b") && !AB.live_first("a") && !AB.live_first("c"));
-        assert!(!Ties::NONE.live_first("b"));
     }
 }

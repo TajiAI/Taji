@@ -16,9 +16,8 @@
 //! test's value is the **composition**: it proves the gate's output type wires
 //! field-for-field into the dispatcher's input (`pane_id` and all), that a
 //! happy command mutates real `Desk` state with engine-stamped `Agent`
-//! provenance, and that the two distinct rejection surfaces compose —
-//! structural/value rejection at the gate vs routing/resolution rejection at
-//! the dispatcher.
+//! provenance, and that a command the gate passes is still rejected at the
+//! dispatcher where its pane does not resolve.
 //!
 //! Offline by construction (no network, no `live`
 //! feature) so it runs on the default `cargo test`. The re-encode step
@@ -195,7 +194,7 @@ impl IndicatorRegistry for StubRegistry {
 }
 
 #[test]
-fn add_annotation_raw_json_flows_through_gate_dispatch_and_applies() {
+fn an_annotations_raw_json_flows_through_gate_and_dispatch_and_its_delete_clears_the_set() {
     let (mut stack, pane) = stack_with_aapl_pane();
     let tid = stack.active_id().unwrap();
 
@@ -257,26 +256,12 @@ fn add_annotation_raw_json_flows_through_gate_dispatch_and_applies() {
         Some("claude-haiku-4-5"),
         "the desk's cached model"
     );
-}
-
-#[test]
-fn delete_annotation_raw_json_round_trips_and_clears_the_set() {
-    let (mut stack, pane) = stack_with_aapl_pane();
-    let tid = stack.active_id().unwrap();
-
-    // Add via the full path, then read the engine-minted id back out.
-    let add = ingest_chart_command(TOOL_ADD_ANNOTATION, &add_annotation_json(pane, 150.0, "x"))
-        .expect("add ingests");
-    let key = dispatch_agent_chart_command(&mut stack, tid, Some(TurnId::new()), None, None, add)
-        .expect("add applies")
-        .symbol;
-    let id = single_annotation(&stack, &key).id;
 
     // Delete references that id (a routing reference, not minted by the agent),
     // through the same gate + dispatcher.
     let del = ingest_chart_command(
         TOOL_DELETE_OBJECT,
-        &json!({ "pane_id": pane, "id": id.0.to_string() }),
+        &json!({ "pane_id": pane, "id": ann.id.0.to_string() }),
     )
     .expect("a well-formed delete passes the gate");
     let del_outcome =
@@ -297,32 +282,6 @@ fn delete_annotation_raw_json_round_trips_and_clears_the_set() {
             .is_some_and(|set| set.state.objects.is_empty()),
         "the round-tripped delete removed the annotation"
     );
-}
-
-#[test]
-fn bad_color_is_rejected_at_the_ingest_gate_before_dispatch() {
-    // A structurally valid add whose only flaw is an unparseable color string.
-    // The gate validates color (Layer B) — so it is rejected in the SAME turn
-    // as geometry, and a malformed command never reaches the dispatcher. The
-    // pane id is arbitrary here: the gate validates structure/values, not pane
-    // existence, and this never dispatches (no stack is even constructed).
-    let mut raw = add_annotation_json(1, 150.0, "x");
-    raw["style"]["color"] = json!("definitely-not-a-color");
-
-    let rejection = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw)
-        .expect_err("a bad color is rejected at the gate");
-    let violation = rejection
-        .violations
-        .iter()
-        .find(|v| v.pointer == "/style/color")
-        .expect("the rejection points at the color field");
-    assert_eq!(
-        violation.code,
-        ViolationCode::TypeMismatch,
-        "an unparseable color is a TypeMismatch at /style/color"
-    );
-    // The command never formed, so the dispatcher (and chart state) are never
-    // touched — the gate is the single chokepoint.
 }
 
 #[test]

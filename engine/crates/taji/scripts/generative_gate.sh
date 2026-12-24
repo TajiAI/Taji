@@ -112,10 +112,10 @@ case "$1" in
   m3) TESTS="breakout_swing value_screen earnings_season premium table_cancel" ;;
   m4) TESTS="index_day_trade call_wall_study product_alert tool_alert watch_columns badge origin" ;;
   m5) TESTS="catalog desk desk_dry desk_not_built shipped_desks earnings_desk playbook_write desk_budget" ;;
-  m6) TESTS="written refused escape runaway memory assemblyscript_custom plugin_script" ;;
-  m7) TESTS="backend_write backend_refused health_throw untested_then_tested origin_on_order source_seated source_proxy source_keyed a_written_source_streams_a_keyed_http_answer manifest_refused sheet_hosts stated_times ts_backend ts_refused ts_source pane_python" ;;
+  m6) TESTS="a_written_and_a_plugins_rsi_draw_the_builtins_rows an_escape_or_a_type_error_is_refused_at_its_place a_runaway_or_a_leak_faults_alone assemblyscript_custom" ;;
+  m7) TESTS="backend_write backend_refused health_throw untested_then_tested origin_on_order source_seated source_proxy source_keyed a_written_source_streams_a_keyed_http_answer manifest_refused stated_times ts_backend ts_refused ts_source pane_python" ;;
   m8) TESTS="repair" ;;
-  m9) TESTS="pane_write pane_refused pane_serves pane_package pane_write_budget pane_fault" ;;
+  m9) TESTS="pane_write pane_refused pane_package pane_write_budget pane_fault" ;;
   m14) TESTS="every_shipped_playbook_runs untrusted_stamp recorder_bytes" ;;
   m15) TESTS="card_nets_costs value_screen every_shipped_playbook_runs untrusted_stamp" ;;
   m17) TESTS="card_nets_costs value_screen every_shipped_playbook_runs untrusted_stamp" ;;

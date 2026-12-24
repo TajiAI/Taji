@@ -840,154 +840,108 @@ mod tests {
         );
     }
 
+    /// A stock is STK on its session's venue; a pair CRYPTO on PAXOS or CASH on
+    /// IDEALPRO in any session; an index IND on CBOE; a dated future FUT for its
+    /// month and a front one CONTFUT, each on no exchange; every option spelling one
+    /// OPT contract, `SPXW` IB's weekly class on SPX; a future option FOP on its
+    /// future's month, in the class asked. What IB does not map is refused.
     #[test]
-    fn an_equity_maps_to_stk_on_its_sessions_venue() {
-        let aapl = contract_of(&it("equity:aapl"), EquitySession::Regular).unwrap();
-        assert_eq!(aapl.symbol.as_str(), "AAPL");
-        assert_eq!(aapl.security_type, Some(SecurityType::Stock));
-        assert_eq!(aapl.exchange.as_str(), "SMART");
-        assert_eq!(aapl.currency.as_str(), "USD");
-        let extended = contract_of(&it("equity:AAPL"), EquitySession::Extended).unwrap();
-        assert_eq!(extended.exchange.as_str(), "SMART");
-        let h24 = contract_of(&it("equity:AAPL"), EquitySession::H24).unwrap();
-        assert_eq!(h24.exchange.as_str(), "OVERNIGHT");
-    }
-
-    /// `BTC/USD` is CRYPTO on PAXOS in any session, `$SPX` IND on CBOE;
-    /// each spells back; a pair off USD is refused.
-    #[test]
-    fn a_crypto_pair_and_an_index_map_and_spell_back() {
-        for session in [EquitySession::Regular, EquitySession::H24] {
-            let btc = contract_of(&it("crypto:btc/usd"), session).unwrap();
-            assert_eq!(
-                (
-                    btc.symbol.as_str(),
-                    btc.security_type.clone(),
-                    btc.exchange.as_str(),
-                    btc.currency.as_str()
-                ),
-                ("BTC", Some(SecurityType::Crypto), "PAXOS", "USD")
-            );
-            assert_eq!(taji_symbol(&btc), "BTC/USD");
-        }
-        for spelled in ["$SPX.X", "$SPX"] {
-            let spx = contract_of(
-                &crate::contract::untyped(spelled).unwrap(),
-                EquitySession::Regular,
-            )
-            .unwrap();
-            assert_eq!(
-                (
-                    spx.symbol.as_str(),
-                    spx.security_type.clone(),
-                    spx.exchange.as_str(),
-                    spx.currency.as_str()
-                ),
-                ("SPX", Some(SecurityType::Index), "CBOE", "USD"),
-                "{spelled}"
-            );
-            assert_eq!(taji_symbol(&spx), "$SPX");
-        }
-        let aapl = contract_of(&it("equity:AAPL"), EquitySession::Regular).unwrap();
-        assert_eq!(taji_symbol(&aapl), "AAPL");
-        assert!(matches!(
-            contract_of(&it("crypto:BTC/EUR"), EquitySession::Regular),
-            Err(IbkrError::Unsupported(_))
-        ));
-    }
-
-    /// `EUR/USD` is CASH on IDEALPRO in any session (base symbol, quote
-    /// currency) and spells back; the lookup lists the pair in its quote
-    /// currency, not USD.
-    #[tokio::test]
-    async fn a_currency_pair_maps_to_cash_and_lists_in_its_quote() {
-        for (pair, base, quote) in [("EUR/USD", "EUR", "USD"), ("usd/jpy", "USD", "JPY")] {
-            for session in [EquitySession::Regular, EquitySession::H24] {
-                let c = contract_of(&crate::contract::untyped(pair).unwrap(), session).unwrap();
-                assert_eq!(
-                    (
-                        c.symbol.as_str(),
-                        c.security_type.clone(),
-                        c.exchange.as_str(),
-                        c.currency.as_str()
-                    ),
-                    (base, Some(SecurityType::ForexPair), "IDEALPRO", quote),
-                    "{pair}"
-                );
-                assert_eq!(taji_symbol(&c), format!("{base}/{quote}"));
-            }
-        }
-        let fake = FakeTws::default();
-        let mut jpy = Contract::forex("USD", "JPY").build();
-        jpy.contract_id = 7;
-        fake.details(vec![ContractDetails {
-            contract: jpy,
-            ..ContractDetails::default()
-        }]);
-        let found = super::listing(&fake, &it("forex:USD/JPY")).await.unwrap();
-        assert_eq!(found.contract.contract_id, 7);
-        fake.details(vec![]);
-        assert!(matches!(
-            super::listing(&fake, &it("forex:USD/JPY")).await,
-            Err(IbkrError::NotFound(_))
-        ));
-    }
-
-    /// A dated future in either year spelling is FUT for its month, a front
-    /// continuous one CONTFUT, each on no exchange; a later continuous one is
-    /// refused.
-    #[test]
-    fn a_future_maps_to_its_month_or_the_front() {
+    fn each_class_maps_to_its_ib_contract() {
+        use EquitySession::{Extended, H24, Regular};
         let q = quarterly(0);
-        for dated in [q.id("MNQ"), q.local("MNQ").to_lowercase()] {
-            let c = contract_of(
-                &crate::contract::untyped(&dated).unwrap(),
-                EquitySession::Regular,
-            )
-            .unwrap();
-            assert_eq!(c.security_type, Some(SecurityType::Future), "{dated}");
-            assert_eq!(c.symbol.as_str(), "MNQ");
-            assert_eq!(
-                crate::contract::expiry_text(c.last_trade_date_or_contract_month.as_ref()),
-                q.ym()
-            );
-            assert_eq!(c.exchange.as_str(), "");
-            assert_eq!(c.currency.as_str(), "USD");
+        let (nq, ym) = (q.id("NQ"), q.ym());
+        let text = |text: &str| crate::contract::untyped(text).unwrap();
+        // Symbol, type, class, expiry, strike, right, exchange and currency.
+        let fields = |c: &Contract| {
+            [
+                c.symbol.as_str(),
+                c.security_type.as_ref().map_or("", |t| t.as_str()),
+                &c.trading_class,
+                &expiry_text(c.last_trade_date_or_contract_month.as_ref()),
+                &c.strike
+                    .map(|strike| strike.to_string())
+                    .unwrap_or_default(),
+                c.right.map_or("", |right| right.as_str()),
+                c.exchange.as_str(),
+                c.currency.as_str(),
+            ]
+            .join("|")
+        };
+        let aapl_call = "AAPL|OPT|AAPL|20261218|330|C|SMART|USD";
+        let spxw_put = "SPX|OPT|SPXW|20261218|5000.5|P|SMART|USD";
+        let mnq = format!("MNQ|FUT||{ym}||||USD");
+        let nq_call = format!("NQ|FOP||{ym}|30750|C||USD");
+        let q1a_call = format!("NQ|FOP|Q1A|{ym}|30500|C||USD");
+        for (item, session, want) in [
+            (it("equity:aapl"), Regular, "AAPL|STK|||||SMART|USD"),
+            (it("equity:AAPL"), Extended, "AAPL|STK|||||SMART|USD"),
+            (it("equity:AAPL"), H24, "AAPL|STK|||||OVERNIGHT|USD"),
+            (it("crypto:btc/usd"), Regular, "BTC|CRYPTO|||||PAXOS|USD"),
+            (it("crypto:btc/usd"), H24, "BTC|CRYPTO|||||PAXOS|USD"),
+            (text("EUR/USD"), Regular, "EUR|CASH|||||IDEALPRO|USD"),
+            (text("EUR/USD"), H24, "EUR|CASH|||||IDEALPRO|USD"),
+            (text("usd/jpy"), Regular, "USD|CASH|||||IDEALPRO|JPY"),
+            (text("usd/jpy"), H24, "USD|CASH|||||IDEALPRO|JPY"),
+            (text("$SPX.X"), Regular, "SPX|IND|||||CBOE|USD"),
+            (text("$SPX"), Regular, "SPX|IND|||||CBOE|USD"),
+            (text(&q.id("MNQ")), Regular, mnq.as_str()),
+            (text(&q.local("MNQ").to_lowercase()), Regular, mnq.as_str()),
+            (text("@ES"), H24, "ES|CONTFUT||||||USD"),
+            (text("ES1!"), H24, "ES|CONTFUT||||||USD"),
+            (text("AAPL261218C00330000"), Regular, aapl_call),
+            (text("AAPL 261218C330"), Regular, aapl_call),
+            (text("aapl  261218c00330000"), Regular, aapl_call),
+            (it("option:SPXW 261218P5000.5"), Extended, spxw_put),
+            (it("option:SPXW  261218P05000500"), Regular, spxw_put),
+            (
+                text(&format!("{nq} c30750").to_lowercase()),
+                H24,
+                nq_call.as_str(),
+            ),
+            (
+                text(&format!("{nq} c30500 q1a").to_lowercase()),
+                Regular,
+                q1a_call.as_str(),
+            ),
+            (
+                it("future_option:ESH27 P6000.5"),
+                Regular,
+                "ES|FOP||202703|6000.5|P||USD",
+            ),
+        ] {
+            let contract = contract_of(&item, session).unwrap();
+            assert_eq!(fields(&contract), want, "{item} {session:?}");
         }
-        for front in ["@ES", "ES1!"] {
-            let c = contract_of(
-                &crate::contract::untyped(front).unwrap(),
-                EquitySession::H24,
-            )
-            .unwrap();
-            assert_eq!(
-                c.security_type,
-                Some(SecurityType::ContinuousFuture),
-                "{front}"
+        for (item, session) in [
+            (it("crypto:BTC/EUR"), Regular),
+            (it("continuous:ES2!"), Regular),
+            (it("option:AAPL261218C00330000"), H24),
+        ] {
+            assert!(
+                matches!(contract_of(&item, session), Err(IbkrError::Unsupported(_))),
+                "{item} {session:?}"
             );
-            assert_eq!((c.symbol.as_str(), c.exchange.as_str()), ("ES", ""));
         }
-        assert!(matches!(
-            contract_of(&it("continuous:ES2!"), EquitySession::Regular),
-            Err(IbkrError::Unsupported(_))
-        ));
     }
 
     /// Taji's spelling of what IB answered: the canonical two-digit year off
-    /// the local symbol, else off the date; `@<root>` for the front.
+    /// the local symbol, else off the date; `@<root>` for the front; a future
+    /// option its future's month and a class off its root's own; a pair, an index
+    /// or a stock off its fields, whatever the session.
     #[test]
     fn a_contract_spells_back_canonically() {
         let q = quarterly(0);
         let (id, local) = (q.id("MNQ"), q.local("MNQ"));
-        let spelled = |symbol: &str, local: &str| {
+        let answered = |symbol: &str, local: &str| {
             let mut c = contract_of(
                 &crate::contract::untyped(symbol).unwrap(),
                 EquitySession::Regular,
             )
             .unwrap();
             c.local_symbol = local.into();
-            spell(&c)
+            c
         };
+        let spelled = |symbol: &str, local: &str| spell(&answered(symbol, local));
         assert_eq!(spelled(&id, &local), id);
         assert_eq!(spelled(&local, &local), id);
         assert_eq!(spelled(&id, ""), id, "off the date");
@@ -999,15 +953,47 @@ mod tests {
             "AAPL  261218C00330000"
         );
         // CL's last trade date is the month before its contract month.
-        let mut cl = contract_of(
-            &crate::contract::untyped(&q.id("CL")).unwrap(),
-            EquitySession::Regular,
-        )
-        .unwrap();
+        let mut cl = answered(&q.id("CL"), "");
         cl.last_trade_date_or_contract_month = crate::contract::expiry_field(&q.prior().ymd(19));
         assert_eq!(spell(&cl), q.prior().id("CL"));
         cl.local_symbol = q.local("CL");
         assert_eq!(spell(&cl), q.id("CL"));
+
+        // A future option, off IB's local symbol or, off another class's, the date.
+        let call = format!("{} C30750", q.id("NQ"));
+        for (local, date) in [
+            (format!("{} C30750", q.local("NQ")), q.expiry8()),
+            (String::new(), q.expiry8()),
+            (format!("{} C30750", q.local("Q1A")), q.ymd(7)),
+        ] {
+            let mut c = answered(&call.to_lowercase(), &local);
+            c.last_trade_date_or_contract_month = crate::contract::expiry_field(&date);
+            assert_eq!(spell(&c), call, "{local:?} {date}");
+        }
+        let put = contract_of(&it("future_option:ESH27 P6000.5"), EquitySession::Regular).unwrap();
+        assert_eq!(spell(&put), "ESH27 P6000.5");
+        let weekly = format!("{} C30500 Q1A", q.id("NQ"));
+        let mut held = answered(
+            &weekly.to_lowercase(),
+            &format!("{} C30500", q.local("Q1A")),
+        );
+        assert_eq!(spell(&held), weekly);
+        held.trading_class = "NQ".into();
+        assert_eq!(spell(&held), format!("{} C30500", q.id("NQ")));
+
+        for session in [EquitySession::Regular, EquitySession::H24] {
+            for (item, symbol) in [
+                (it("crypto:btc/usd"), "BTC/USD"),
+                (crate::contract::untyped("EUR/USD").unwrap(), "EUR/USD"),
+                (crate::contract::untyped("usd/jpy").unwrap(), "USD/JPY"),
+                (crate::contract::untyped("$SPX.X").unwrap(), "$SPX"),
+                (crate::contract::untyped("$SPX").unwrap(), "$SPX"),
+                (it("equity:AAPL"), "AAPL"),
+            ] {
+                let c = contract_of(&item, session).unwrap();
+                assert_eq!(taji_symbol(&c), symbol, "{session:?}");
+            }
+        }
     }
 
     /// Several USD listings of one future are named by exchange, multiplier
@@ -1046,79 +1032,151 @@ mod tests {
         );
     }
 
-    /// IB lists one contract on each venue that takes it (NQZ26's conid on CME
-    /// and on its algo venue QBALGO, paper 2026-09-30): one conid is one
-    /// contract, read on the non-QBALGO row.
+    /// IB's rows for an ask come to one listing, or a refusal naming why. IB lists
+    /// one contract on each venue that takes it (NQZ26's conid on CME and on its algo
+    /// venue QBALGO, paper 2026-09-30): one conid is one contract, read on the
+    /// non-QBALGO row. A month lists the standard class beside the weeklies: the class
+    /// named as the root is picked, one other class alone is refused naming its
+    /// three-token spelling (and taken under it), and several are named by class.
     #[tokio::test]
-    async fn one_conid_on_two_exchanges_is_one_contract() {
-        let row = |exchange: &str| {
-            let mut contract = contract_of(&it("future:NQZ26"), EquitySession::Regular).unwrap();
+    async fn ibs_rows_come_to_the_one_listing_asked_or_a_refusal() {
+        let nq = quarterly(0).id("NQ");
+        let row = |ask: &Subject, class: &str, exchange: &str, conid: i32| {
+            let mut contract = contract_of(ask, EquitySession::Regular).unwrap();
+            contract.trading_class = class.into();
             contract.exchange = exchange.into();
-            contract.multiplier = Some(20.0);
-            contract.trading_class = "NQ".into();
-            contract.contract_id = 563_947_726;
+            contract.contract_id = conid;
             ContractDetails {
                 contract,
                 ..ContractDetails::default()
             }
         };
-        let fake = FakeTws::default();
-        fake.details(vec![row("QBALGO"), row("CME")]);
-        let found = super::listing(&fake, &it("future:NQZ26")).await.unwrap();
-        assert_eq!(
-            (found.contract.contract_id, found.contract.exchange.as_str()),
-            (563_947_726, "CME")
-        );
-    }
-
-    /// `NQZ26 C30750` is FOP on the future's month, and spells back from IB's
-    /// local symbol or, off another class's, from the date.
-    #[test]
-    fn a_future_option_maps_to_fop_and_spells_back() {
-        let q = quarterly(0);
-        let c = contract_of(
-            &crate::contract::untyped(&format!("{} c30750", q.id("NQ")).to_lowercase()).unwrap(),
-            EquitySession::H24,
-        )
-        .unwrap();
-        assert_eq!(c.security_type, Some(SecurityType::FuturesOption));
-        assert_eq!(
+        let jpy = it("forex:USD/JPY");
+        let future = it("future:NQZ26");
+        let nq_on = |exchange: &str| {
+            let mut d = row(&future, "NQ", exchange, 563_947_726);
+            d.contract.multiplier = Some(20.0);
+            d
+        };
+        let option = it("option:AAPL261218C00330000");
+        let adjusted = |class: &str, conid: i32| row(&option, class, "SMART", conid);
+        let q1a = crate::contract::untyped(&format!("{nq} C30500 Q1A")).unwrap();
+        let bare = crate::contract::untyped(&format!("{nq} C30500")).unwrap();
+        let weekly = |class: &str, conid: i32| row(&bare, class, "CME", conid);
+        let standard = it("future_option:NQZ26 C30750");
+        let fop = |class: &str, conid: i32| row(&standard, class, "CME", conid);
+        // The standard class is IB's own symbol's, as `class_token` reads it,
+        // not the asked root: `XNQ` on a contract IB names `XNQ` needs no token.
+        let ib_named = |class: &str, conid: i32| {
+            let mut d = fop(class, conid);
+            d.contract.symbol = "XNQ".into();
+            d
+        };
+        for (case, asked, rows, want) in [
             (
-                c.symbol.as_str(),
-                crate::contract::expiry_text(c.last_trade_date_or_contract_month.as_ref()).as_str(),
-                c.strike,
-                c.right,
-                c.exchange.as_str(),
-                c.currency.as_str()
+                "a pair, in its quote currency",
+                jpy.clone(),
+                vec![row(&jpy, "", "IDEALPRO", 7)],
+                Ok((7, "IDEALPRO", "")),
+            ),
+            ("a pair with no row", jpy, vec![], Err("NotFound(")),
+            (
+                "one conid on two exchanges",
+                future.clone(),
+                vec![nq_on("QBALGO"), nq_on("CME")],
+                Ok((563_947_726, "CME", "")),
             ),
             (
-                "NQ",
-                q.ym().as_str(),
-                Some(30750.0),
-                Some(IbRight::Call),
-                "",
-                "USD"
-            )
-        );
-        let spelled = |local: &str, date: &str| {
-            let mut c = c.clone();
-            c.local_symbol = local.into();
-            c.last_trade_date_or_contract_month = crate::contract::expiry_field(date);
-            spell(&c)
-        };
-        let spelling = format!("{} C30750", q.id("NQ"));
-        assert_eq!(
-            spelled(&format!("{} C30750", q.local("NQ")), &q.expiry8()),
-            spelling
-        );
-        assert_eq!(spelled("", &q.expiry8()), spelling);
-        assert_eq!(
-            spelled(&format!("{} C30750", q.local("Q1A")), &q.ymd(7)),
-            spelling
-        );
-        let put = contract_of(&it("future_option:ESH27 P6000.5"), EquitySession::Regular).unwrap();
-        assert_eq!(put.right, Some(IbRight::Put));
-        assert_eq!(spell(&put), "ESH27 P6000.5");
+                "an option beside its adjusted class",
+                option.clone(),
+                vec![adjusted("AAPL7", 1), adjusted("AAPL", 2)],
+                Ok((2, "SMART", "")),
+            ),
+            (
+                "two rows of the option's class",
+                it("option:AAPL 261218C330"),
+                vec![adjusted("AAPL", 1), adjusted("AAPL", 2)],
+                Err("Ambiguous {"),
+            ),
+            (
+                "a weekly class asked",
+                q1a.clone(),
+                vec![weekly("Q1A", 1), weekly("NQ", 2), weekly("QN4", 3)],
+                Ok((1, "CME", " Q1A")),
+            ),
+            (
+                "a weekly class not listed",
+                q1a,
+                vec![weekly("NQ", 2)],
+                Err("NotFound("),
+            ),
+            (
+                "the standard class beside the weeklies",
+                standard.clone(),
+                vec![fop("Q1A", 1), fop("NQ", 2), fop("QN4", 3)],
+                Ok((2, "CME", "")),
+            ),
+            (
+                "one other class alone",
+                it("future_option:CLZ26 C70"),
+                vec![fop("LO", 4)],
+                Err("spell it CLZ26 C70 LO\")"),
+            ),
+            (
+                "that class asked",
+                it("future_option:CLZ26 C70 LO"),
+                vec![fop("LO", 4)],
+                Ok((4, "CME", " LO")),
+            ),
+            (
+                "several other classes",
+                it("future_option:CLZ26 C70"),
+                vec![fop("LO", 4), fop("LO1", 5)],
+                Err("names: [\"LO (CME"),
+            ),
+            // The held row reads without it.
+            (
+                "the root's own class as a token",
+                it("future_option:NQZ26 C30750 NQ"),
+                vec![fop("NQ", 2)],
+                Err("spell it NQZ26 C30750\")"),
+            ),
+            (
+                "the class of IB's own symbol beside a weekly",
+                standard.clone(),
+                vec![ib_named("XNQ", 6), ib_named("Q1A", 7)],
+                Ok((6, "CME", "")),
+            ),
+            (
+                "the class of IB's own symbol alone",
+                standard.clone(),
+                vec![ib_named("XNQ", 6)],
+                Ok((6, "CME", "")),
+            ),
+        ] {
+            let fake = FakeTws::default();
+            fake.details(rows);
+            let found = super::listing(&fake, &asked).await;
+            assert_eq!(
+                *fake.details_asked.lock().unwrap(),
+                [contract_of(&asked, EquitySession::Regular).unwrap()],
+                "{case}"
+            );
+            match (found, want) {
+                (Ok(found), Ok(want)) => {
+                    let c = &found.contract;
+                    assert_eq!(
+                        (c.contract_id, c.exchange.as_str(), &*class_token(c)),
+                        want,
+                        "{case}"
+                    );
+                }
+                (Err(refused), Err(want)) => {
+                    assert!(format!("{refused:?}").contains(want), "{case}: {refused:?}");
+                }
+                (found, want) => panic!("{case}: {found:?}, not {want:?}"),
+            }
+        }
     }
 
     /// A future option spells the future month its row names, never its own
@@ -1234,191 +1292,6 @@ mod tests {
         }
     }
 
-    /// `NQZ26 C30500 Q1A` asks FOP in the Q1A class alone, and a Q1A row
-    /// spells back with it; the standard class spells two tokens.
-    #[tokio::test]
-    async fn a_weekly_class_is_the_third_token_both_ways() {
-        let q = quarterly(0);
-        let nq = q.id("NQ");
-        let c = contract_of(
-            &crate::contract::untyped(&format!("{nq} c30500 q1a").to_lowercase()).unwrap(),
-            EquitySession::Regular,
-        )
-        .unwrap();
-        assert_eq!(
-            (
-                c.symbol.as_str(),
-                crate::contract::expiry_text(c.last_trade_date_or_contract_month.as_ref()).as_str(),
-                c.strike,
-                c.right,
-                c.trading_class.as_str()
-            ),
-            (
-                "NQ",
-                q.ym().as_str(),
-                Some(30500.0),
-                Some(IbRight::Call),
-                "Q1A"
-            )
-        );
-        let mut held = c.clone();
-        held.local_symbol = format!("{} C30500", q.local("Q1A"));
-        assert_eq!(spell(&held), format!("{nq} C30500 Q1A"));
-        held.trading_class = "NQ".into();
-        assert_eq!(spell(&held), format!("{nq} C30500"));
-        let row = |class: &str, conid: i32| {
-            let mut contract = contract_of(
-                &crate::contract::untyped(&format!("{nq} C30500")).unwrap(),
-                EquitySession::Regular,
-            )
-            .unwrap();
-            contract.trading_class = class.into();
-            contract.exchange = "CME".into();
-            contract.contract_id = conid;
-            ContractDetails {
-                contract,
-                ..ContractDetails::default()
-            }
-        };
-        let fake = FakeTws::default();
-        fake.details(vec![row("Q1A", 1), row("NQ", 2), row("QN4", 3)]);
-        let found = super::listing(
-            &fake,
-            &crate::contract::untyped(&format!("{nq} C30500 Q1A")).unwrap(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(found.contract.contract_id, 1);
-        assert_eq!(fake.details_asked.lock().unwrap()[0].trading_class, "Q1A");
-        fake.details(vec![row("NQ", 2)]);
-        assert!(matches!(
-            super::listing(
-                &fake,
-                &crate::contract::untyped(&format!("{nq} C30500 Q1A")).unwrap()
-            )
-            .await,
-            Err(IbkrError::NotFound(_))
-        ));
-    }
-
-    /// A month lists the standard class beside the weeklies: the class named
-    /// as the root is picked, one other class alone is refused naming its
-    /// three-token spelling (and taken under it), and several are named by
-    /// class.
-    #[tokio::test]
-    async fn a_future_option_resolves_to_its_standard_class() {
-        let row = |class: &str, conid: i32| {
-            let mut contract =
-                contract_of(&it("future_option:NQZ26 C30750"), EquitySession::Regular).unwrap();
-            contract.trading_class = class.into();
-            contract.exchange = "CME".into();
-            contract.contract_id = conid;
-            ContractDetails {
-                contract,
-                ..ContractDetails::default()
-            }
-        };
-        let fake = FakeTws::default();
-        fake.details(vec![row("Q1A", 1), row("NQ", 2), row("QN4", 3)]);
-        let found = super::listing(&fake, &it("future_option:NQZ26 C30750"))
-            .await
-            .unwrap();
-        assert_eq!(found.contract.contract_id, 2);
-        assert_eq!(
-            fake.details_asked.lock().unwrap()[0].security_type,
-            Some(SecurityType::FuturesOption)
-        );
-        fake.details(vec![row("LO", 4)]);
-        let err = super::listing(&fake, &it("future_option:CLZ26 C70"))
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("spell it CLZ26 C70 LO"), "{err}");
-        let found = super::listing(&fake, &it("future_option:CLZ26 C70 LO"))
-            .await
-            .unwrap();
-        assert_eq!(found.contract.contract_id, 4);
-        fake.details(vec![row("LO", 4), row("LO1", 5)]);
-        let err = super::listing(&fake, &it("future_option:CLZ26 C70"))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&err, IbkrError::Ambiguous { names, .. } if names[0].starts_with("LO (CME")),
-            "{err}"
-        );
-        // The root's own class as a token is refused: the held row reads without it.
-        fake.details(vec![row("NQ", 2)]);
-        let err = super::listing(&fake, &it("future_option:NQZ26 C30750 NQ"))
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("spell it NQZ26 C30750"), "{err}");
-        // The standard class is IB's own symbol's, as `class_token` reads it,
-        // not the asked root: `XNQ` on a contract IB names `XNQ` needs no token.
-        let ib_named = |class: &str, conid: i32| {
-            let mut d = row(class, conid);
-            d.contract.symbol = "XNQ".into();
-            d
-        };
-        fake.details(vec![ib_named("XNQ", 6), ib_named("Q1A", 7)]);
-        let found = super::listing(&fake, &it("future_option:NQZ26 C30750"))
-            .await
-            .unwrap();
-        assert_eq!(found.contract.contract_id, 6);
-        assert_eq!(class_token(&found.contract), "");
-        fake.details(vec![ib_named("XNQ", 6)]);
-        assert_eq!(
-            super::listing(&fake, &it("future_option:NQZ26 C30750"))
-                .await
-                .unwrap()
-                .contract
-                .contract_id,
-            6
-        );
-    }
-
-    /// Both spellings name one OPT contract; `SPXW` is IB's weekly class on
-    /// the SPX symbol; an option trades no `24h` session.
-    #[test]
-    fn both_option_spellings_map_to_one_opt_contract() {
-        for spelled in [
-            "AAPL261218C00330000",
-            "AAPL 261218C330",
-            "aapl  261218c00330000",
-        ] {
-            let c = contract_of(
-                &crate::contract::untyped(spelled).unwrap(),
-                EquitySession::Regular,
-            )
-            .unwrap();
-            assert_eq!(c.security_type, Some(SecurityType::Option), "{spelled}");
-            assert_eq!(c.symbol.as_str(), "AAPL");
-            assert_eq!(c.trading_class, "AAPL");
-            assert_eq!(
-                crate::contract::expiry_text(c.last_trade_date_or_contract_month.as_ref()),
-                "20261218"
-            );
-            assert_eq!(c.strike, Some(330.0));
-            assert_eq!(c.right, Some(IbRight::Call));
-            assert_eq!(c.exchange.as_str(), "SMART");
-            assert_eq!(c.currency.as_str(), "USD");
-        }
-        let weekly =
-            contract_of(&it("option:SPXW 261218P5000.5"), EquitySession::Extended).unwrap();
-        assert_eq!(weekly.symbol.as_str(), "SPX");
-        assert_eq!(weekly.trading_class, "SPXW");
-        assert_eq!(weekly.strike, Some(5000.5));
-        assert_eq!(weekly.right, Some(IbRight::Put));
-        assert_eq!(
-            contract_of(&it("option:SPXW  261218P05000500"), EquitySession::Regular)
-                .unwrap()
-                .strike,
-            Some(5000.5)
-        );
-        assert!(matches!(
-            contract_of(&it("option:AAPL261218C00330000"), EquitySession::H24),
-            Err(IbkrError::Unsupported(_))
-        ));
-    }
-
     /// A held contract reads as OCC: IB's own local symbol with its padding
     /// dropped, else built from the fields; nothing off a stock.
     #[test]
@@ -1435,33 +1308,6 @@ mod tests {
             occ_symbol("AAPL", expiry, Decimal::new(3305, 1), OptionRight::Call),
             "AAPL261218C00330500"
         );
-    }
-
-    /// Several rows for one spelling (`AAPL` beside the adjusted `AAPL7`):
-    /// the asked class picks one.
-    #[tokio::test]
-    async fn the_asked_class_picks_one_option_row() {
-        let row = |class: &str, conid: i32| {
-            let mut contract =
-                contract_of(&it("option:AAPL261218C00330000"), EquitySession::Regular).unwrap();
-            contract.trading_class = class.into();
-            contract.contract_id = conid;
-            ContractDetails {
-                contract,
-                ..ContractDetails::default()
-            }
-        };
-        let fake = FakeTws::default();
-        fake.details(vec![row("AAPL7", 1), row("AAPL", 2)]);
-        let found = super::listing(&fake, &it("option:AAPL261218C00330000"))
-            .await
-            .unwrap();
-        assert_eq!(found.contract.contract_id, 2);
-        fake.details(vec![row("AAPL", 1), row("AAPL", 2)]);
-        assert!(matches!(
-            super::listing(&fake, &it("option:AAPL 261218C330")).await,
-            Err(IbkrError::Ambiguous { .. })
-        ));
     }
 
     /// A stock underlying through its listing; an index root through CBOE's

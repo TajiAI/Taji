@@ -1944,18 +1944,6 @@ mod tests {
         }
     }
 
-    /// With nothing linked a search answers off `listings`.
-    #[test]
-    fn a_search_with_nothing_linked_reads_listings() {
-        let page = render_panels();
-        let equity = page
-            .lines()
-            .find(|line| line.starts_with("| search | equity |"))
-            .expect("the search/equity row");
-        let default = equity.split(" | ").nth(2).expect("the Default cell");
-        assert!(default.contains("listings"), "{equity}");
-    }
-
     /// The probe judges what a provider declares, not what its window refuses now: Robinhood, which holds no chart in
     /// this process, is listed for a future's book.
     #[test]
@@ -2033,10 +2021,19 @@ mod tests {
         }
     }
 
-    /// The page's First paint table holds one row per [`FIRST_PAINT`] case, in its order.
+    /// The page: a search with nothing linked answers off `listings`, the First paint table holds one row per
+    /// [`FIRST_PAINT`] case in its order, and each file is named, as in `first-paint.json`, from the repo root,
+    /// never through `..`.
     #[test]
-    fn the_page_has_the_first_paint_table() {
+    fn the_page_reads_listings_unlinked_holds_every_first_paint_and_names_repo_paths() {
         let page = render_panels();
+        let equity = page
+            .lines()
+            .find(|line| line.starts_with("| search | equity |"))
+            .expect("the search/equity row");
+        let default = equity.split(" | ").nth(2).expect("the Default cell");
+        assert!(default.contains("listings"), "{equity}");
+
         let (_, section) = page
             .split_once("\n## First paint\n")
             .expect("a First paint section");
@@ -2048,16 +2045,9 @@ mod tests {
             .collect();
         let ids: Vec<&str> = FIRST_PAINT.iter().map(|one| one.id).collect();
         assert_eq!(rows, ids);
-    }
 
-    /// The page and `first-paint.json` name each file from the repo root, never through `..`.
-    #[test]
-    fn every_named_file_is_a_repo_path() {
         let fixture = first_paint().to_string();
-        for (name, out) in [
-            ("panels.md", render_panels()),
-            ("first-paint.json", fixture),
-        ] {
+        for (name, out) in [("panels.md", &page), ("first-paint.json", &fixture)] {
             assert!(!out.contains("/../"), "{name} names a file through ..");
         }
     }

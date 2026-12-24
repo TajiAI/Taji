@@ -6182,7 +6182,7 @@
             ]
           },
           "exit_price": {
-            "description": "Quantity-weighted over the exit side; `null` while open or when any part of the side is unpriced.",
+            "description": "Quantity-weighted over the exit side so far; `null` before its first fill or when any part of the side is unpriced.",
             "pattern": "^-?\\d+(\\.\\d+)?$",
             "type": [
               "string",
@@ -38713,7 +38713,7 @@
             ]
           },
           "exit_price": {
-            "description": "Quantity-weighted over the exit side; `null` while open or when any part of the side is unpriced.",
+            "description": "Quantity-weighted over the exit side so far; `null` before its first fill or when any part of the side is unpriced.",
             "pattern": "^-?\\d+(\\.\\d+)?$",
             "type": [
               "string",

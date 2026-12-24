@@ -464,31 +464,31 @@ mod tests {
     }
 
     #[test]
-    fn the_observed_barcharts_headers_parse() {
-        let o = Observation::from_headers(&headers("barcharts", "500", "499")).unwrap();
-        assert_eq!(o.resource, "barcharts");
-        assert_eq!(o.limit, Some(500));
-        assert_eq!(o.remaining, Some(499));
-        assert_eq!(o.period_secs, Some(300));
-        assert_eq!(o.reset_secs, Some(30));
-        assert!((o.used_fraction().unwrap() - 0.002).abs() < 1e-9);
-    }
-
-    #[test]
-    fn a_response_without_rate_headers_yields_nothing_rather_than_zeros() {
+    fn an_observation_is_what_the_headers_say_and_none_where_they_are_silent() {
         assert!(Observation::from_headers(&HeaderMap::new()).is_none());
-    }
-
-    #[test]
-    fn absent_and_exhausted_are_distinguishable() {
+        let said = Observation::from_headers(&headers("barcharts", "500", "499")).unwrap();
+        assert_eq!(
+            said,
+            Observation {
+                resource: "barcharts".into(),
+                limit: Some(500),
+                remaining: Some(499),
+                period_secs: Some(300),
+                reset_secs: Some(30),
+            }
+        );
+        assert!((said.used_fraction().unwrap() - 0.002).abs() < 1e-9);
         let mut h = HeaderMap::new();
         h.insert(
             "x-ratelimit-resource",
             HeaderValue::from_static("barcharts"),
         );
-        let o = Observation::from_headers(&h).unwrap();
-        assert_eq!(o.remaining, None, "silence must not read as exhaustion");
-        assert!(o.used_fraction().is_none());
+        let silent = Observation::from_headers(&h).unwrap();
+        assert_eq!(
+            silent.remaining, None,
+            "silence must not read as exhaustion"
+        );
+        assert!(silent.used_fraction().is_none());
     }
 
     #[test]
@@ -520,7 +520,17 @@ mod tests {
             ),
             (
                 true,
+                "/v3/brokerage/positiongroups/groups",
+                "positiongroups-ops",
+            ),
+            (
+                true,
                 "/v3/brokerage/positiongroups/groups/split",
+                "positiongroups-ops",
+            ),
+            (
+                true,
+                "/v3/brokerage/positiongroups/groups/merge",
                 "positiongroups-ops",
             ),
             (
@@ -566,6 +576,9 @@ mod tests {
 
     #[test]
     fn an_op_charges_its_seed_until_the_server_names_it() {
+        for op in ["positions", "stream-positiongroups", "positiongroups-ops"] {
+            assert_eq!(seed(op), Some((320, Duration::from_secs(300))), "{op}");
+        }
         let limits = RateLimits::new();
         for _ in 0..320 {
             read(&limits, "positions").unwrap();
@@ -585,16 +598,6 @@ mod tests {
         assert_eq!(named.spend().name, "brokerage-positions");
         assert_eq!(named.spend().quota, Some(400));
         read(&limits, "positions").expect("the server's counter says 50 left");
-    }
-
-    /// The vendor publishes only a concurrency cap for the option-quote
-    /// stream, so its opens are charged no per-interval budget.
-    #[test]
-    fn the_option_quote_stream_opens_are_bounded_by_its_cap_alone() {
-        let limits = RateLimits::new();
-        for _ in 0..600 {
-            read(&limits, "stream-option-quotes").expect("no published open budget");
-        }
     }
 
     #[test]
@@ -657,11 +660,15 @@ mod tests {
         );
     }
 
+    /// The vendor publishes only a concurrency cap for the option-quote
+    /// stream, so its opens are charged no per-interval budget.
     #[test]
     fn an_unpublished_budget_is_unlimited_until_its_first_reply() {
         let limits = RateLimits::new();
-        for _ in 0..10_000 {
-            read(&limits, "symbols").unwrap();
+        for (op, reads) in [("stream-option-quotes", 600), ("symbols", 10_000)] {
+            for _ in 0..reads {
+                read(&limits, op).expect(op);
+            }
         }
         limits.reply(Env::Live, "symbols", 200, &headers("symbols", "100", "0"));
         assert_eq!(
@@ -671,44 +678,48 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_429_holds_the_named_resource_only() {
-        let limits = RateLimits::new();
-        let held = limits
-            .reply(Env::Live, "quotes", 429, &headers("quotes", "500", "0"))
-            .expect("a 429 is a refusal");
-        assert_eq!(held.budget, "quotes");
-        assert_eq!(
-            held.until,
-            tokio::time::Instant::now() + Duration::from_secs(30)
-        );
-        assert!(read(&limits, "quotes").is_err());
-        assert!(
-            limits.admit(Kind::Write, Env::Live, "quotes", 0).is_err(),
-            "a hold refuses writes too"
-        );
-        read(&limits, "barcharts").expect("another resource is not held");
-        tokio::time::sleep(Duration::from_secs(30)).await;
-        read(&limits, "quotes").expect("the reset passed");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_bare_429_holds_the_op_but_is_no_refusal() {
-        let limits = RateLimits::new();
-        assert!(
-            limits
-                .reply(Env::Live, "orderexecution", 429, &HeaderMap::new())
-                .is_none(),
-            "a 429 of unknown origin is the caller's to classify"
-        );
-        assert!(
-            limits
-                .admit(Kind::Write, Env::Live, "orderexecution", 0)
-                .is_err()
-        );
-        tokio::time::sleep(UNNAMED_RESET).await;
-        limits
-            .admit(Kind::Write, Env::Live, "orderexecution", 0)
-            .expect("the unnamed reset passed");
+    async fn a_429_holds_its_resource_alone_until_the_reset_and_unnamed_is_no_refusal() {
+        for (case, op, headers, refusal, reset) in [
+            // A 429 of unknown origin is the caller's to classify.
+            (
+                "a bare 429",
+                "orderexecution",
+                HeaderMap::new(),
+                None,
+                UNNAMED_RESET,
+            ),
+            (
+                "a 429 naming its resource",
+                "quotes",
+                headers("quotes", "500", "0"),
+                Some("quotes"),
+                Duration::from_secs(30),
+            ),
+        ] {
+            let limits = RateLimits::new();
+            assert_eq!(
+                limits.reply(Env::Live, op, 429, &headers),
+                refusal.map(|budget| Held {
+                    budget: budget.into(),
+                    until: tokio::time::Instant::now() + reset,
+                }),
+                "{case}"
+            );
+            for kind in [Kind::Write, Kind::Read] {
+                assert!(
+                    limits.admit(kind, Env::Live, op, 0).is_err(),
+                    "{case}: a {kind:?} got past the hold"
+                );
+            }
+            read(&limits, "barcharts").expect("another resource is not held");
+            tokio::time::sleep(reset).await;
+            for kind in [Kind::Write, Kind::Read] {
+                assert!(
+                    limits.admit(kind, Env::Live, op, 0).is_ok(),
+                    "{case}: a {kind:?} held past the reset"
+                );
+            }
+        }
     }
 
     #[test]
@@ -745,72 +756,47 @@ mod tests {
         assert_eq!(limits.budget_for(Env::Live, "barcharts").spend().used, 1);
     }
 
+    /// Each cap is per sign-in: the stream past it is refused, the open ones
+    /// and another sign-in's unaffected.
     #[test]
-    fn the_cap_refuses_the_eleventh_marketdepth_stream() {
+    fn a_cap_refuses_the_stream_past_its_published_size_or_a_replys() {
         let limits = RateLimits::new();
-        let cap = limits.cap_for("stream-marketdepth").unwrap();
-        let open: Vec<_> = (0..10).map(|_| cap.open().unwrap()).collect();
-        let full = cap.open().err().expect("the eleventh");
-        assert_eq!((full.cap.as_str(), full.limit), ("marketdepth", 10));
-        drop(open);
+        for (op, name, size) in [
+            ("stream-marketdepth", "marketdepth", 10),
+            ("stream-positiongroups", "positiongroups", 40),
+            (
+                "stream-option-quotes",
+                "option-quotes",
+                MAX_CONCURRENT_SPREAD_STREAMS,
+            ),
+            (
+                "stream-option-chains",
+                "option-chains",
+                MAX_CONCURRENT_SPREAD_STREAMS,
+            ),
+        ] {
+            let cap = limits.cap_for(op).unwrap();
+            let open: Vec<_> = (0..size).map(|_| cap.open().unwrap()).collect();
+            let full = cap.open().err().expect(op);
+            assert_eq!(
+                (full.cap.as_str(), full.limit as usize),
+                (name, size),
+                "{op}"
+            );
+            assert_eq!(cap.full(), Some(full), "{op}: every place is taken");
+            assert!(
+                RateLimits::new().cap_for(op).unwrap().full().is_none(),
+                "{op}: another sign-in's"
+            );
+            drop(open);
+            assert!(cap.full().is_none(), "{op}: released");
+        }
         let mut h = HeaderMap::new();
         h.insert("x-concurrency-limit", HeaderValue::from_static("1"));
         limits.reply(Env::Live, "stream-marketdepth", 200, &h);
+        let cap = limits.cap_for("stream-marketdepth").unwrap();
         let _one = cap.open().unwrap();
         assert!(cap.open().is_err(), "x-concurrency-limit sets the cap");
-    }
-
-    #[test]
-    fn the_position_group_stream_is_320_per_5_minutes_and_40_at_once() {
-        let limits = RateLimits::new();
-        assert_eq!(
-            seed("stream-positiongroups"),
-            Some((320, Duration::from_secs(300)))
-        );
-        let cap = limits.cap_for("stream-positiongroups").unwrap();
-        let open: Vec<_> = (0..40).map(|_| cap.open().unwrap()).collect();
-        let full = cap.open().err().expect("the forty-first");
-        assert_eq!((full.cap.as_str(), full.limit), ("positiongroups", 40));
-        drop(open);
-    }
-
-    #[test]
-    fn the_position_group_operations_are_320_per_5_minutes() {
-        assert_eq!(
-            seed("positiongroups-ops"),
-            Some((320, Duration::from_secs(300)))
-        );
-        for tail in ["", "/split", "/merge"] {
-            let url = format!(
-                "https://sim-api.tradestation.com/v3/brokerage/positiongroups/groups{tail}"
-            );
-            assert_eq!(op(true, &url), "positiongroups-ops", "{tail}");
-        }
-    }
-
-    /// Option quote and chain streams are capped at the one constant, per
-    /// sign-in: the stream past it is refused and the open ones are unaffected.
-    #[test]
-    fn the_cap_refuses_the_option_stream_past_the_constant() {
-        let limits = RateLimits::new();
-        for op in ["stream-option-quotes", "stream-option-chains"] {
-            let cap = limits.cap_for(op).unwrap();
-            let open: Vec<_> = (0..MAX_CONCURRENT_SPREAD_STREAMS)
-                .map(|_| cap.open().unwrap())
-                .collect();
-            let full = cap.full().expect("every place is taken");
-            assert_eq!(full.limit as usize, MAX_CONCURRENT_SPREAD_STREAMS);
-            assert!(cap.open().is_err());
-            drop(open);
-            assert!(cap.full().is_none());
-        }
-        assert!(
-            RateLimits::new()
-                .cap_for("stream-option-chains")
-                .unwrap()
-                .full()
-                .is_none()
-        );
     }
 
     #[test]

@@ -505,7 +505,7 @@ mod tests {
         assert_eq!((one.venues, one.missing), (None, None));
     }
 
-    // The kernel's `a_rust_plugins_extended_depth_stream_is_accepted` takes this query.
+    // The kernel's `an_input_ask_is_refused_as_the_stream_refuses_it` takes this query.
     #[test]
     fn extended_reaches_the_query() {
         let q = Depth::of("crypto:BTC/USD")

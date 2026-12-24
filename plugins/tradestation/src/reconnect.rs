@@ -280,72 +280,94 @@ mod tests {
         }
     }
 
-    /// The central lesson of the lifetime measurement: streams die every few
+    /// The replay burst must not read as progress, or the backoff cannot engage.
+    ///
+    /// A stream that connects, serves its 5-bar history burst and dies delivers
+    /// frames on every attempt. A total-frame discriminator resets
+    /// `consecutive_failures` every time, so the exponential backoff never arms:
+    /// the relay spins at full speed, firing a REST gap fill each turn against a
+    /// vendor that asked for less request load. Streams also die every few
     /// minutes after working perfectly, and that must not accumulate backoff.
     #[test]
-    fn a_stream_that_delivered_data_reconnects_immediately_and_clears_backoff() {
-        let mut r = Reconnector::new(ReconnectPolicy::default());
-        r.on_stream_end(0, None);
-        r.on_stream_end(0, None);
-        assert_eq!(r.consecutive_failures(), 2);
-        assert_eq!(r.on_stream_end(500, None), Action::ReconnectNow);
-        assert_eq!(
-            r.consecutive_failures(),
-            0,
-            "a productive stream is not a failure"
-        );
-    }
-
-    #[test]
-    fn a_stream_that_produced_nothing_backs_off_exponentially_and_is_capped() {
-        let mut r = Reconnector::new(ReconnectPolicy::default());
-        let mut delays = Vec::new();
-        for _ in 0..8 {
-            if let Action::ReconnectAfter { delay, .. } = r.on_stream_end(0, None) {
-                delays.push(delay);
+    fn only_live_frames_count_as_progress_so_the_backoff_can_engage() {
+        for (empty, live) in [(3, 1), (2, 500), (1, 1)] {
+            let mut r = Reconnector::new(ReconnectPolicy::default());
+            // Connects that each replayed and died: zero LIVE frames apiece.
+            let mut delays = Vec::new();
+            for _ in 0..empty {
+                match r.on_stream_end(0, None) {
+                    Action::ReconnectAfter { delay, .. } => delays.push(delay),
+                    other => panic!("a connect with no live frame must back off, got {other:?}"),
+                }
             }
-        }
-        assert_eq!(delays[0], Duration::from_secs(1));
-        assert_eq!(delays[1], Duration::from_secs(2));
-        assert_eq!(delays[2], Duration::from_secs(4));
-        assert!(delays.iter().all(|d| *d <= Duration::from_secs(60)));
-        assert!(delays.windows(2).all(|w| w[0] <= w[1]), "must be monotonic");
-    }
-
-    #[test]
-    fn a_401_control_frame_forces_a_token_refresh_before_redialling() {
-        let mut r = Reconnector::new(ReconnectPolicy::default());
-        let e = TsError::StreamControl {
-            status: Some(401),
-            message: "expired".into(),
-        };
-        match r.on_stream_end(0, Some(&e)) {
-            Action::ReconnectAfter { refresh_token, .. } => assert!(refresh_token),
-            other => panic!("expected a delayed reconnect with a refresh, got {other:?}"),
+            assert_eq!(r.consecutive_failures(), empty);
+            assert!(
+                delays.windows(2).all(|w| w[1] > w[0]),
+                "and the backoff must actually grow: {delays:?}"
+            );
+            assert_eq!(
+                r.on_stream_end(live, None),
+                Action::ReconnectNow,
+                "{live} live after {empty} empty"
+            );
+            assert_eq!(
+                r.consecutive_failures(),
+                0,
+                "{live} live after {empty} empty: a productive stream is not a failure"
+            );
         }
     }
 
     #[test]
-    fn an_unrecoverable_error_stops_instead_of_looping() {
-        let mut r = Reconnector::new(ReconnectPolicy::default());
-        let e = TsError::InvalidRequest("barsback=0".into());
-        assert!(matches!(r.on_stream_end(0, Some(&e)), Action::Stop { .. }));
-    }
-
-    #[test]
-    fn empty_connects_never_give_up() {
-        let mut r = Reconnector::new(ReconnectPolicy::default());
+    fn empty_connects_back_off_exponentially_to_a_cap_and_never_give_up() {
         let stalled = TsError::StreamStalled { elapsed_secs: 30 };
-        for _ in 0..1000 {
-            assert!(matches!(
-                r.on_stream_end(0, Some(&stalled)),
-                Action::ReconnectAfter { delay, .. } if delay <= Duration::from_secs(60)
-            ));
+        for err in [None, Some(&stalled)] {
+            let mut r = Reconnector::new(ReconnectPolicy::default());
+            let delays: Vec<Duration> = (0..1000)
+                .map(|n| match r.on_stream_end(0, err) {
+                    Action::ReconnectAfter { delay, .. } => delay,
+                    other => panic!("end {n} of {err:?}: {other:?}"),
+                })
+                .collect();
+            assert_eq!(
+                delays[..6],
+                [1, 2, 4, 8, 16, 32].map(Duration::from_secs),
+                "{err:?}"
+            );
+            assert!(
+                delays[6..].iter().all(|d| *d == Duration::from_secs(60)),
+                "{err:?}: {delays:?}"
+            );
         }
     }
 
     #[test]
-    fn only_settled_bars_advance_the_watermark() {
+    fn an_empty_streams_401_refreshes_the_token_and_an_unrecoverable_error_stops() {
+        for (err, action) in [
+            (
+                TsError::StreamControl {
+                    status: Some(401),
+                    message: "expired".into(),
+                },
+                Action::ReconnectAfter {
+                    delay: Duration::from_secs(1),
+                    refresh_token: true,
+                },
+            ),
+            (
+                TsError::InvalidRequest("barsback=0".into()),
+                Action::Stop {
+                    reason: "unrecoverable: invalid request: barsback=0".into(),
+                },
+            ),
+        ] {
+            let mut r = Reconnector::new(ReconnectPolicy::default());
+            assert_eq!(r.on_stream_end(0, Some(&err)), action, "{err}");
+        }
+    }
+
+    #[test]
+    fn the_watermark_is_the_last_settled_bar_and_a_replay_neither_moves_it_nor_reads_as_new() {
         let mut g = GapTracker::new();
         g.observe(&bar(18, 5, BarStatus::Open));
         assert_eq!(
@@ -355,39 +377,25 @@ mod tests {
         );
         g.observe(&bar(18, 5, BarStatus::Closed));
         assert_eq!(g.watermark(), Some(t(18, 5)));
-    }
-
-    #[test]
-    fn the_watermark_never_moves_backwards_under_replay() {
-        let mut g = GapTracker::new();
         g.observe(&bar(18, 10, BarStatus::Closed));
-        // The reconnect burst re-delivers 200 older bars.
+        // The reconnect burst re-delivers older bars.
         for m in 0..10 {
             g.observe(&bar(18, m, BarStatus::Closed));
         }
-        assert_eq!(g.watermark(), Some(t(18, 10)));
+        assert_eq!(g.watermark(), Some(t(18, 10)), "moved back under replay");
+        for (m, new) in [(10, false), (3, false), (11, true)] {
+            assert_eq!(g.is_new(&bar(18, m, BarStatus::Closed)), new, "18:{m:02}");
+        }
     }
 
     #[test]
-    fn replayed_bars_are_recognised_as_already_held() {
+    fn a_gap_fill_is_an_exact_window_from_the_watermark_and_nothing_without_a_gap() {
         let mut g = GapTracker::new();
+        let fill = |g: &GapTracker, m| g.gap_fill("NQU26", BarUnit::one_minute(), t(18, m));
+        assert!(fill(&g, 10).is_none(), "a cold start has no window");
         g.observe(&bar(18, 10, BarStatus::Closed));
-        assert!(
-            !g.is_new(&bar(18, 10, BarStatus::Closed)),
-            "the boundary bar is not new"
-        );
-        assert!(!g.is_new(&bar(18, 3, BarStatus::Closed)));
-        assert!(g.is_new(&bar(18, 11, BarStatus::Closed)));
-    }
-
-    #[test]
-    fn gap_fill_requests_an_exact_window_that_overlaps_the_watermark_by_one_bar() {
-        let mut g = GapTracker::new();
-        g.observe(&bar(18, 10, BarStatus::Closed));
-        let req = g
-            .gap_fill("NQU26", BarUnit::one_minute(), t(18, 20))
-            .unwrap();
-        let url = req.url().unwrap();
+        assert!(fill(&g, 10).is_none(), "nothing has advanced");
+        let url = fill(&g, 20).unwrap().url().unwrap();
         // firstdate = the watermark itself. Because the bound is EXCLUSIVE, this
         // returns 18:11 onward -- the first bar actually missing.
         assert!(url.contains("firstdate=2026-07-29T18:10:00Z"), "{url}");
@@ -395,66 +403,6 @@ mod tests {
         assert!(
             !url.contains("barsback"),
             "gap fill must be idempotent, not now-relative"
-        );
-    }
-
-    #[test]
-    fn there_is_no_gap_to_fill_when_nothing_has_advanced() {
-        let mut g = GapTracker::new();
-        g.observe(&bar(18, 10, BarStatus::Closed));
-        assert!(
-            g.gap_fill("NQU26", BarUnit::one_minute(), t(18, 10))
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn a_cold_start_has_no_window_to_request() {
-        let g = GapTracker::new();
-        assert!(
-            g.gap_fill("NQU26", BarUnit::one_minute(), t(18, 10))
-                .is_none()
-        );
-    }
-
-    /// The replay burst must not read as progress, or the backoff cannot engage.
-    ///
-    /// A stream that connects, serves its 5-bar history burst and dies delivers
-    /// frames on every attempt. Under the old total-frame discriminator that reset
-    /// `consecutive_failures` every time, so the exponential backoff never armed —
-    /// the relay spun at full speed, firing a REST gap fill each turn against a
-    /// vendor that had asked for less request load. Counting only LIVE frames makes
-    /// the same sequence back off.
-    #[test]
-    fn only_live_frames_count_as_progress_so_the_backoff_can_engage() {
-        let mut r = Reconnector::new(ReconnectPolicy::default());
-
-        // Three connects that each replayed and died: zero LIVE frames apiece.
-        let mut delays = Vec::new();
-        for _ in 0..3 {
-            match r.on_stream_end(0, None) {
-                Action::ReconnectAfter { delay, .. } => delays.push(delay),
-                other => panic!("a connect with no live frame must back off, got {other:?}"),
-            }
-        }
-        assert_eq!(r.consecutive_failures(), 3);
-        assert!(
-            delays.windows(2).all(|w| w[1] > w[0]),
-            "and the backoff must actually grow: {delays:?}"
-        );
-
-        // One live frame is progress, and clears the count.
-        let mut r = Reconnector::new(ReconnectPolicy::default());
-        assert!(matches!(
-            r.on_stream_end(0, None),
-            Action::ReconnectAfter { .. }
-        ));
-        assert_eq!(r.consecutive_failures(), 1);
-        assert!(matches!(r.on_stream_end(1, None), Action::ReconnectNow));
-        assert_eq!(
-            r.consecutive_failures(),
-            0,
-            "one live bar proves the connect worked"
         );
     }
 }

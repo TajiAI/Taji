@@ -1583,6 +1583,12 @@ mod tests {
             .to_vec()
     }
 
+    /// The values of `batch`'s text column `name`, none null.
+    fn texts(batch: &arrow::array::RecordBatch, name: &str) -> Vec<String> {
+        let column = batch.column_by_name(name).unwrap().as_string::<i32>();
+        column.iter().map(|v| v.unwrap().to_string()).collect()
+    }
+
     /// Every spelling each source emits names its venue's MIC, the MIC
     /// itself included; anything else is no MIC, never a guess.
     #[test]
@@ -1776,132 +1782,139 @@ mod tests {
         assert_eq!(text("item"), [Some("crypto:BTC/USD".to_string())]);
     }
 
-    /// Each Databento tick product, a one-instrument body naming no
-    /// symbol: the row received past `AT` is cut, the one before stays.
+    /// A tick row is cut until it is known: Databento's at its receipt, an
+    /// Alpaca auction print at its own instant, an IBKR daily volatility bar
+    /// once its date has ended in New York, a Massive settlement at the end of
+    /// its session's date. Read now both rows are there, named as the
+    /// one-instrument body or, where it names none, the ask names them.
     #[test]
-    fn databento_tick_rows_received_past_at_are_cut() {
-        let (before, after) = ((AT - 1) * NS, (AT + 1) * NS);
-        let stamped = |row: Value, recv: i64| {
-            let mut row = row;
-            row["ts_recv_ns"] = recv.into();
-            row["ts_event_ns"] = (recv - 5).into();
-            row["ts_utc"] = recv.div_euclid(NS).into();
-            row
+    fn a_tick_row_is_cut_until_it_is_known() {
+        use DataProduct::{Depth, Imbalance, Statistics, Status};
+        use InstrumentClass::{Equity, Future};
+        /// One body of two records, `per` rows each, known at `known`.
+        struct Case {
+            of: &'static str,
+            on: (ProviderId, DataProduct, InstrumentClass),
+            body: Value,
+            symbol: &'static str,
+            per: usize,
+            known: [i64; 2],
+            stats: Option<[&'static str; 2]>,
+        }
+        let (databento, day) = (taji_databento::provider(), AT - AT.rem_euclid(86_400));
+        let ticks = |of, product, per, row: Value| {
+            let stamped = |recv: i64| {
+                let mut row = row.clone();
+                row["ts_recv_ns"] = recv.into();
+                row["ts_event_ns"] = (recv - 5).into();
+                row["ts_utc"] = recv.div_euclid(NS).into();
+                row
+            };
+            let known = [(AT - 1) * NS, (AT + 1) * NS];
+            Case {
+                of,
+                on: (databento, product, Future),
+                body: json!({"rows": known.map(stamped)}),
+                symbol: "ESZ26",
+                per,
+                known,
+                stats: None,
+            }
         };
-        let cases = [
-            (
-                DataProduct::Statistics,
+        let print = |at: i64, auction| json!({"timestamp_ns": at * NS, "auction": auction, "price": "185.1", "size": 100});
+        let bar = |ts: i64| json!({"symbol": "X", "kind": "hv", "ts_utc": ts, "close": 0.21});
+        let settle = |date| json!({"session_end_date": date, "settlement_price": "4800.5"});
+        // 2024-01-01 and 2024-01-02 end in New York five hours past their UTC midnight.
+        let ended = [(day + 5 * 3_600) * NS, (day + 29 * 3_600) * NS];
+        for case in [
+            ticks(
+                "databento statistics",
+                Statistics,
+                1,
                 json!({"dataset": "GLBX.MDP3", "stat_type": 3, "price": "5000.25"}),
             ),
-            (
-                DataProduct::Imbalance,
+            ticks(
+                "databento imbalance",
+                Imbalance,
+                1,
                 json!({"ref_price": "10.5", "side": "B", "auction_type": "C"}),
             ),
-            (DataProduct::Status, json!({"action": 7, "is_trading": "Y"})),
-            (
-                DataProduct::Depth,
+            ticks(
+                "databento status",
+                Status,
+                1,
+                json!({"action": 7, "is_trading": "Y"}),
+            ),
+            ticks(
+                "databento depth, a bid and an ask",
+                Depth,
+                2,
                 json!({"levels": [{"bid_px": "10.1", "ask_px": "10.2", "bid_sz": 3,
                     "ask_sz": 4, "bid_ct": 1, "ask_ct": 2}]}),
             ),
-        ];
-        for (product, row) in cases {
-            let body = json!({"rows": [stamped(row.clone(), before), stamped(row, after)]});
-            let class = InstrumentClass::Future;
-            let cut = rows(
-                taji_databento::provider(),
-                product,
-                class,
-                body.clone(),
-                Some(AT),
-            );
-            assert!(inits(&cut).iter().all(|i| *i == before), "{product:?}");
-            assert!(cut.num_rows() > 0, "{product:?}");
-            let now = rows(taji_databento::provider(), product, class, body, None);
-            assert!(inits(&now).contains(&after), "{product:?}");
-            let symbols = now.column_by_name("symbol").unwrap().as_string::<i32>();
-            assert_eq!(symbols.value(0), "ESZ26", "{product:?}");
+            Case {
+                of: "alpaca auctions",
+                on: (taji_alpaca::provider(), Statistics, Equity),
+                body: json!({"rows": [print(AT - 60, "open"), print(AT + 60, "close")]}),
+                symbol: "X",
+                per: 1,
+                known: [(AT - 60) * NS, (AT + 60) * NS],
+                stats: Some(["auction_open", "auction_close"]),
+            },
+            Case {
+                of: "ibkr volatility bars",
+                on: (taji_ibkr::provider(), Statistics, Equity),
+                body: json!({"rows": [bar(day - 86_400), bar(day)]}),
+                symbol: "X",
+                per: 1,
+                known: ended,
+                stats: None,
+            },
+            Case {
+                of: "massive settlements",
+                on: (taji_massive::provider(), Statistics, Future),
+                body: json!({"symbol": "X", "rows": [settle("2024-01-01"), settle("2024-01-02")]}),
+                symbol: "X",
+                per: 1,
+                known: ended,
+                stats: None,
+            },
+        ] {
+            let (of, (provider, product, class)) = (case.of, case.on);
+            let read = |at| rows(provider, product, class, case.body.clone(), at);
+            let [first, second] = case.known.map(|known| vec![known; case.per]);
+            let cut = read(Some(AT));
+            assert_eq!(inits(&cut), first, "{of} at AT");
+            let now = read(None);
+            assert_eq!(inits(&now), [first, second].concat(), "{of} now");
+            assert_eq!(texts(&now, "symbol")[0], case.symbol, "{of}");
+            if let Some(stats) = case.stats {
+                assert_eq!(texts(&cut, "stat"), stats[..1], "{of}");
+                assert_eq!(texts(&now, "stat"), stats, "{of}");
+            }
         }
     }
 
-    /// Alpaca's auction prints are known at their own instant.
+    /// A status now is a row: an IBKR stock's, whose body names no symbol, of
+    /// the asked one, and a Massive future's market status.
     #[test]
-    fn an_alpaca_auction_printed_past_at_is_cut() {
-        let print = |at: i64, auction| json!({"timestamp_ns": at * NS, "auction": auction, "price": "185.1", "size": 100});
-        let body = json!({"rows": [print(AT - 60, "open"), print(AT + 60, "close")]});
-        let stat = |at| {
-            let batch = rows(
-                taji_alpaca::provider(),
-                DataProduct::Statistics,
-                InstrumentClass::Equity,
-                body.clone(),
-                at,
-            );
-            let stats = batch.column_by_name("stat").unwrap().as_string::<i32>();
-            stats
-                .iter()
-                .flatten()
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(stat(Some(AT)), ["auction_open"]);
-        assert_eq!(stat(None), ["auction_open", "auction_close"]);
-    }
-
-    /// IBKR's daily volatility bar is known once its date has ended in New
-    /// York; its now status names the asked symbol.
-    #[test]
-    fn an_ibkr_volatility_bar_is_cut_until_its_date_ends() {
-        let day = AT - AT.rem_euclid(86_400);
-        let bar = |ts: i64| json!({"symbol": "X", "kind": "hv", "ts_utc": ts, "close": 0.21});
-        let body = json!({"rows": [bar(day - 86_400), bar(day)]});
-        let count = |at| {
-            rows(
+    fn a_status_now_is_a_row_naming_its_symbol() {
+        for (provider, class, body) in [
+            (
                 taji_ibkr::provider(),
-                DataProduct::Statistics,
                 InstrumentClass::Equity,
-                body.clone(),
-                at,
-            )
-            .num_rows()
-        };
-        assert_eq!((count(Some(AT)), count(None)), (1, 2));
-        let status = rows(
-            taji_ibkr::provider(),
-            DataProduct::Status,
-            InstrumentClass::Equity,
-            json!({"rows": [{"ts_utc": AT, "status": "trading", "status_code": 0}]}),
-            None,
-        );
-        let symbols = status.column_by_name("symbol").unwrap().as_string::<i32>();
-        assert_eq!(symbols.value(0), "X");
-    }
-
-    /// A Massive settlement is known at the end of its session's date; a
-    /// future's market status now is a row.
-    #[test]
-    fn a_massive_settlement_is_cut_until_its_session_ends() {
-        let settle = |date| json!({"session_end_date": date, "settlement_price": "4800.5"});
-        let body = json!({"symbol": "X", "rows": [settle("2024-01-01"), settle("2024-01-02")]});
-        let count = |at| {
-            rows(
+                json!({"rows": [{"ts_utc": AT, "status": "trading", "status_code": 0}]}),
+            ),
+            (
                 taji_massive::provider(),
-                DataProduct::Statistics,
                 InstrumentClass::Future,
-                body.clone(),
-                at,
-            )
-            .num_rows()
-        };
-        assert_eq!((count(Some(AT)), count(None)), (1, 2));
-        let status = rows(
-            taji_massive::provider(),
-            DataProduct::Status,
-            InstrumentClass::Future,
-            json!({"symbol": "X", "rows": [{"market_event": "open",
-                "timestamp": "2024-01-02T14:30:00Z"}]}),
-            None,
-        );
-        assert_eq!(status.num_rows(), 1);
+                json!({"symbol": "X", "rows": [{"market_event": "open",
+                    "timestamp": "2024-01-02T14:30:00Z"}]}),
+            ),
+        ] {
+            let status = rows(provider, DataProduct::Status, class, body, None);
+            assert_eq!(texts(&status, "symbol"), ["X"], "{}", provider.wire());
+        }
     }
 
     /// Every product answered as rows carries the column its `at` cut reads,
@@ -1969,10 +1982,11 @@ mod tests {
         }
     }
 
-    /// A `trades` span at `AT` off a source serving a print received past
-    /// it: the cut, not the span's `to`, drops the print.
+    /// A `trades` or `quotes` span at `AT` off a source serving a print or a
+    /// quote received past it: the cut, on `ts_init`, not the span's `to`,
+    /// drops it.
     #[test]
-    fn a_trades_span_at_a_past_instant_cuts_a_print_received_after_it() {
+    fn a_tick_span_at_a_past_instant_cuts_a_tick_received_after_it() {
         let print = |recv: i64| taji_brokerage::TradeTick {
             symbol: "X".into(),
             class: InstrumentClass::Equity,
@@ -1991,24 +2005,6 @@ mod tests {
             ask: None,
             side: None,
         };
-        let batch = taji_brokerage::read::trades_batch(&[print(AT * NS), print((AT + 1) * NS)]);
-        let g = get(DataProduct::Trades, InstrumentClass::Equity, "X", Some(AT));
-        let answer = futures_util::FutureExt::now_or_never(super::answer(
-            &Batched(batch),
-            &g,
-            &Policy::default(),
-            AT + 3_600,
-        ))
-        .expect("a sync plane")
-        .expect("an answer");
-        let cut = answer.parts[0].rows.batch().expect("rows");
-        assert_eq!(inits(cut), [AT * NS]);
-    }
-
-    /// A `quotes` span at `AT` off a source serving a quote received past it:
-    /// the cut drops it on `ts_init`.
-    #[test]
-    fn a_quotes_span_at_a_past_instant_cuts_a_quote_received_after_it() {
         let quote = |recv: i64| taji_brokerage::QuoteTick {
             volume: None,
             symbol: "X".into(),
@@ -2024,24 +2020,32 @@ mod tests {
             halted: None,
             session: None,
         };
-        let rows: Vec<_> = [AT * NS, (AT + 1) * NS]
-            .iter()
-            .map(|recv| {
-                taji_brokerage::read::QuoteRow::of_ticks("X", None, Some(&quote(*recv)), None)
-            })
-            .collect();
-        let batch = taji_brokerage::read::quotes_batch(&rows);
-        let g = get(DataProduct::Quotes, InstrumentClass::Equity, "X", Some(AT));
-        let answer = futures_util::FutureExt::now_or_never(super::answer(
-            &Batched(batch),
-            &g,
-            &Policy::default(),
-            AT + 3_600,
-        ))
-        .expect("a sync plane")
-        .expect("an answer");
-        let cut = answer.parts[0].rows.batch().expect("rows");
-        assert_eq!(inits(cut), [AT * NS]);
+        let received = [AT * NS, (AT + 1) * NS];
+        let quotes = received.map(|recv| {
+            taji_brokerage::read::QuoteRow::of_ticks("X", None, Some(&quote(recv)), None)
+        });
+        for (product, batch) in [
+            (
+                DataProduct::Trades,
+                taji_brokerage::read::trades_batch(&received.map(print)),
+            ),
+            (
+                DataProduct::Quotes,
+                taji_brokerage::read::quotes_batch(&quotes),
+            ),
+        ] {
+            let g = get(product, InstrumentClass::Equity, "X", Some(AT));
+            let answer = futures_util::FutureExt::now_or_never(super::answer(
+                &Batched(batch),
+                &g,
+                &Policy::default(),
+                AT + 3_600,
+            ))
+            .expect("a sync plane")
+            .expect("an answer");
+            let cut = answer.parts[0].rows.batch().expect("rows");
+            assert_eq!(inits(cut), [AT * NS], "{}", product.wire());
+        }
     }
 
     /// A plane answering a news read symbol by symbol: A's stories are 1 and
@@ -2082,37 +2086,6 @@ mod tests {
         }
     }
 
-    /// A story on several asked symbols is in the first part that told it and
-    /// dropped from the later ones, their counts recomputed.
-    #[test]
-    fn a_story_on_several_symbols_is_told_once_per_page() {
-        let mut g = get(DataProduct::News, InstrumentClass::Equity, "A", None);
-        g.symbols = vec!["equity:A".parse().unwrap(), "equity:B".parse().unwrap()];
-        let answer = futures_util::FutureExt::now_or_never(super::answer(
-            &Stories,
-            &g,
-            &Policy::default(),
-            AT + 3_600,
-        ))
-        .expect("a sync plane")
-        .expect("an answer");
-        let ids = |part: &taji_brokerage::Part| -> Vec<String> {
-            let batch = part.rows.batch().expect("rows");
-            assert_eq!(part.count, batch.num_rows());
-            batch
-                .column_by_name("id")
-                .unwrap()
-                .as_string::<i32>()
-                .iter()
-                .map(|id| id.unwrap().to_string())
-                .collect()
-        };
-        assert_eq!(
-            (ids(&answer.parts[0]), ids(&answer.parts[1])),
-            (vec!["1".to_string(), "2".into()], vec!["3".to_string()])
-        );
-    }
-
     /// A plane answering a corporate-actions read symbol by symbol, each part
     /// the same FB→META rename, as Alpaca serves it on either symbol.
     struct Renames;
@@ -2146,25 +2119,40 @@ mod tests {
         }
     }
 
-    /// A rename both asked symbols find is in the first part only.
+    /// A story or a rename several asked symbols tell is in the first part
+    /// that told it and dropped from the later ones, their counts recomputed.
     #[test]
-    fn a_rename_on_both_symbols_is_told_once_per_page() {
-        let mut g = get(
-            DataProduct::CorporateActions,
-            InstrumentClass::Equity,
-            "FB",
-            None,
-        );
-        g.symbols = vec!["equity:FB".parse().unwrap(), "equity:META".parse().unwrap()];
-        let answer = futures_util::FutureExt::now_or_never(super::answer(
+    fn a_row_several_symbols_tell_is_told_once_per_page() {
+        let page = |plane: &dyn HistoryPlane, product, symbols: [&str; 2]| {
+            let mut g = get(product, InstrumentClass::Equity, "X", None);
+            g.symbols = (symbols.iter())
+                .map(|symbol| symbol.parse().unwrap())
+                .collect();
+            let answer = futures_util::FutureExt::now_or_never(super::answer(
+                plane,
+                &g,
+                &Policy::default(),
+                AT + 3_600,
+            ))
+            .expect("a sync plane")
+            .expect("an answer");
+            for part in &answer.parts {
+                let batch = part.rows.batch().expect("rows");
+                assert_eq!(part.count, batch.num_rows(), "{}", product.wire());
+            }
+            answer.parts
+        };
+        let stories = page(&Stories, DataProduct::News, ["equity:A", "equity:B"]);
+        let ids: Vec<Vec<String>> = (stories.iter())
+            .map(|part| texts(part.rows.batch().expect("rows"), "id"))
+            .collect();
+        assert_eq!(ids, [vec!["1", "2"], vec!["3"]]);
+        let renames = page(
             &Renames,
-            &g,
-            &Policy::default(),
-            AT + 3_600,
-        ))
-        .expect("a sync plane")
-        .expect("an answer");
-        let counts: Vec<usize> = answer.parts.iter().map(|part| part.count).collect();
+            DataProduct::CorporateActions,
+            ["equity:FB", "equity:META"],
+        );
+        let counts: Vec<usize> = renames.iter().map(|part| part.count).collect();
         assert_eq!(counts, [1, 0]);
     }
 
@@ -2312,7 +2300,10 @@ mod tests {
 
     /// Each read whose rows name a symbol names it as an item of the read's
     /// class, never of its spelling: an IBKR index scan's rows are indices, a
-    /// 13F line naming no symbol has no item.
+    /// 13F line naming no symbol has no item. A Yahoo hotlist row names the
+    /// type Yahoo states instead, a coin and a future in an equity ask
+    /// `crypto:` and `future:`, and one of a type Taji has no class for is
+    /// left out as `unnamed`.
     #[test]
     fn every_row_naming_a_symbol_carries_its_item() {
         use DataProduct::{
@@ -2410,36 +2401,29 @@ mod tests {
             let batch = rows(provider, product, class, body, None);
             assert_eq!(items(&batch), want, "{}", product.wire());
         }
-    }
-
-    /// A Yahoo hotlist row names the type Yahoo states, not the ask's
-    /// class: a coin and a future in an equity ask are `crypto:` and
-    /// `future:`; a type Taji has no class for is left out as `unnamed`.
-    #[test]
-    fn a_yahoo_screen_row_is_named_by_its_quote_type() {
-        let body = json!({"rows": [
-            {"symbol": "AAPL", "quote_type": "EQUITY", "last": 250.0},
-            {"symbol": "BTC/USD", "quote_type": "CRYPTOCURRENCY", "last": 110_000.0},
-            {"symbol": "ESZ26", "quote_type": "FUTURE", "last": 6_700.0},
-            {"symbol": "EURUSD=X", "quote_type": "CURRENCY", "last": 1.16},
-        ]});
-        let batch = rows(
+        let screen = rows(
             taji_yahoo::provider(),
-            DataProduct::Screener,
-            InstrumentClass::Equity,
-            body,
+            Screener,
+            Equity,
+            json!({"rows": [
+                {"symbol": "AAPL", "quote_type": "EQUITY", "last": 250.0},
+                {"symbol": "BTC/USD", "quote_type": "CRYPTOCURRENCY", "last": 110_000.0},
+                {"symbol": "ESZ26", "quote_type": "FUTURE", "last": 6_700.0},
+                {"symbol": "EURUSD=X", "quote_type": "CURRENCY", "last": 1.16},
+            ]}),
             None,
         );
         assert_eq!(
-            items(&batch),
+            items(&screen),
             [
                 Some("equity:AAPL".to_string()),
                 Some("crypto:BTC/USD".into()),
                 Some("future:ESZ26".into())
-            ]
+            ],
+            "a Yahoo hotlist"
         );
         assert_eq!(
-            taji_brokerage::read::meta::of(&batch, taji_brokerage::read::meta::SUMMARY),
+            taji_brokerage::read::meta::of(&screen, taji_brokerage::read::meta::SUMMARY),
             Some(r#"{"unnamed":["EURUSD=X"]}"#)
         );
     }

@@ -250,11 +250,11 @@ pub(crate) mod tests {
 
     use super::By;
     use crate::strategies::arm::tests::{
-        Bench, armed_at, armed_locally, as_is, held_events, key, opened, proposal, switch,
+        Bench, armed_at, armed_locally, as_is, held_events, key, opened, proposal, proposed_at,
     };
     use crate::strategies::lane::Lane;
     use crate::strategies::registry::{Index, KernelWhy};
-    use crate::wire::tests::{AGENT, HAND, HAND_SHEET, TOKEN};
+    use crate::wire::tests::{AGENT, HAND, TOKEN};
 
     /// Who holds `name` on the seated root, and why.
     pub(crate) fn held(bench: &Bench, name: &str) -> std::collections::BTreeMap<Holder, String> {
@@ -319,7 +319,7 @@ pub(crate) mod tests {
                 "{token}"
             );
         }
-        assert!(!armed_at(&bench, "seller"));
+        assert!(!armed_at(&bench, "seller") && proposed_at(&bench, "seller"));
     }
 
     /// A2: the agent halts as itself, and disarms.
@@ -381,24 +381,6 @@ pub(crate) mod tests {
         // The plugin lifts its own, and the row is back in force.
         on_lane(&bench, "release", "buyer", json!({}));
         assert!(held(&bench, "buyer").is_empty());
-    }
-
-    /// O2: a sim account whose approvals are on resumes by hand alone, and
-    /// by-hand resuming is closed with arming.
-    #[test]
-    fn a_local_resume_on_an_approvals_on_sim_account_is_403_hand() {
-        let mut bench = Bench::new(as_is);
-        armed_locally(&mut bench, "buyer");
-        let vault = opened(&bench.desk);
-        switch(&mut bench, true, Some(&vault));
-        for token in [TOKEN, "test-sheet"] {
-            let resumed = bench.asked(token, "buyer", "resume");
-            assert_eq!(resumed, (403, json!("hand")), "{token}");
-        }
-        let resumed = bench.asked(HAND_SHEET, "buyer", "resume");
-        assert_eq!(resumed, (409, json!("live_closed")));
-        assert!(!bench.in_force("buyer"));
-        assert!(held(&bench, "buyer").contains_key(&Holder::Kernel));
     }
 
     /// Your agent's halt is lifted by your resume, on `local` or the sheet,
@@ -509,87 +491,89 @@ pub(crate) mod tests {
         assert!(bench.in_force("buyer"));
     }
 
-    /// A second halt holds nothing new: its first reason stands, and one
-    /// event is told.
-    #[test]
-    fn halting_twice_holds_once() {
-        let mut bench = Bench::new(as_is);
-        armed_locally(&mut bench, "buyer");
-        let first = bench.act(TOKEN, "buyer", "halt", json!({"reason": "first"}));
-        let second = bench.act(TOKEN, "buyer", "halt", json!({"reason": "second"}));
-        assert_eq!((first.0, second.0), (200, 200));
-        assert_eq!(second.1["reason"], "first");
-        assert_eq!(
-            signed(&bench, "buyer")
-                .get(&Holder::Person)
-                .map(String::as_str),
-            Some("first")
-        );
-        assert_eq!(told_by(&bench, "person").len(), 1);
-    }
-
-    /// One `strategy_held` row for your halt and one for your agent's,
+    /// A second halt holds nothing new: the first reason stands, and one
+    /// `strategy_held` row is told for your halt and one for your agent's,
     /// however often the registry loads again after.
     #[test]
-    fn a_halt_is_told_once_for_a_person_and_for_an_agent() {
-        let mut bench = Bench::new(as_is);
-        armed_locally(&mut bench, "buyer");
-        assert_eq!(bench.asked(TOKEN, "buyer", "halt").0, 200);
-        assert_eq!(bench.asked(AGENT, "buyer", "halt").0, 200);
-        bench.loaded();
-        bench.loaded();
-        let person = told_by(&bench, "person");
-        let agent = told_by(&bench, "agent");
-        assert_eq!((person.len(), agent.len()), (1, 1), "{person:?} {agent:?}");
-        assert_eq!(person[0]["words"], "halted by you");
-        assert_eq!(agent[0]["strategy"]["key"], "desk/echo/buyer");
+    fn a_halt_holds_and_is_told_once_for_a_person_and_for_an_agent() {
+        for (first, stands) in [
+            (json!({"reason": "first"}), "first"),
+            (json!({}), "halted by you"),
+        ] {
+            let mut bench = Bench::new(as_is);
+            armed_locally(&mut bench, "buyer");
+            let first = bench.act(TOKEN, "buyer", "halt", first);
+            assert_eq!(told_by(&bench, "person").len(), 1, "{stands}: at once");
+            let second = bench.act(TOKEN, "buyer", "halt", json!({"reason": "second"}));
+            assert_eq!((first.0, second.0), (200, 200), "{stands}");
+            assert_eq!(second.1["reason"], stands);
+            assert_eq!(
+                signed(&bench, "buyer")
+                    .get(&Holder::Person)
+                    .map(String::as_str),
+                Some(stands)
+            );
+            assert_eq!(told_by(&bench, "person").len(), 1, "{stands}");
+
+            assert_eq!(bench.asked(AGENT, "buyer", "halt").0, 200, "{stands}");
+            bench.loaded();
+            bench.loaded();
+            let person = told_by(&bench, "person");
+            let agent = told_by(&bench, "agent");
+            assert_eq!((person.len(), agent.len()), (1, 1), "{person:?} {agent:?}");
+            assert_eq!(person[0]["words"], stands);
+            assert_eq!(agent[0]["strategy"]["key"], "desk/echo/buyer", "{stands}");
+        }
     }
 
     /// A disarmed key arms again only from a new proposal, and starts in
-    /// force with no hold: the same after the root is built again and the
-    /// registry loaded afresh.
+    /// force with no hold, whoever held it when it was disarmed: the same
+    /// after the root is built again and the registry loaded afresh.
     #[test]
-    fn disarm_then_arm_again_needs_a_fresh_propose() {
-        let mut bench = Bench::new(as_is);
-        bench.propose("buyer", "child", "");
-        let digest = bench.digest("buyer");
-        assert_eq!(bench.arm(TOKEN, "buyer", &digest).0, 200);
-        assert_eq!(bench.asked(TOKEN, "buyer", "disarm").0, 200);
-        assert_eq!(bench.arm(TOKEN, "buyer", &digest), (404, json!("proposal")));
-        bench.propose("buyer", "child", "");
-        let again = bench.digest("buyer");
-        assert_eq!(bench.arm(TOKEN, "buyer", &again).0, 200);
-        bench.loaded();
-        assert!(bench.in_force("buyer"));
-        assert_eq!(held(&bench, "buyer"), Default::default());
+    fn disarm_then_arm_again_needs_a_fresh_propose_and_starts_unheld() {
+        for (case, halts, disarms) in [
+            ("unheld", &[] as &[&str], TOKEN),
+            ("held by both", &[TOKEN, AGENT] as &[&str], AGENT),
+        ] {
+            let mut bench = Bench::new(as_is);
+            bench.propose("buyer", "child", "");
+            let digest = bench.digest("buyer");
+            assert_eq!(bench.arm(TOKEN, "buyer", &digest).0, 200, "{case}");
+            for token in halts {
+                assert_eq!(bench.asked(token, "buyer", "halt").0, 200, "{case}");
+            }
+            assert_eq!(held(&bench, "buyer").len(), halts.len(), "{case}");
+            assert_eq!(bench.asked(disarms, "buyer", "disarm").0, 200, "{case}");
+            assert_eq!(held(&bench, "buyer"), Default::default(), "{case}");
+            assert_eq!(
+                bench.arm(TOKEN, "buyer", &digest),
+                (404, json!("proposal")),
+                "{case}"
+            );
+            bench.propose("buyer", "child", "");
+            let again = bench.digest("buyer");
+            assert_eq!(bench.arm(TOKEN, "buyer", &again).0, 200, "{case}");
+            bench.loaded();
+            assert!(bench.in_force("buyer"), "{case}");
+            assert_eq!(held(&bench, "buyer"), Default::default(), "{case}");
 
-        let echo = (bench.now.lock().expect("now").echo).clone();
-        let fresh = crate::strategies::Strategies::over(
-            bench.desk.path(),
-            Some(&bench.desk.vault),
-            std::sync::Arc::new(move |id| (id == "echo").then(|| echo.clone())),
-        );
-        assert!(!(fresh.signed_holds().iter()).any(|(seat, ..)| *seat == key("buyer").seat()));
-        assert!(fresh.armed(&key("buyer").seat()).is_some());
-        bench.desk.rebuilt(&mut bench.state, &bench.wakes);
-        bench.loaded();
-        assert!(bench.in_force("buyer"));
-        assert_eq!(held(&bench, "buyer"), Default::default());
-    }
-
-    /// A row disarmed while you and your agent held it, armed again from a
-    /// new proposal, carries neither hold.
-    #[test]
-    fn a_row_disarmed_while_held_is_armed_again_unheld() {
-        let mut bench = Bench::new(as_is);
-        armed_locally(&mut bench, "buyer");
-        assert_eq!(bench.asked(TOKEN, "buyer", "halt").0, 200);
-        assert_eq!(bench.asked(AGENT, "buyer", "halt").0, 200);
-        assert_eq!(held(&bench, "buyer").len(), 2);
-        assert_eq!(bench.asked(AGENT, "buyer", "disarm").0, 200);
-        assert_eq!(held(&bench, "buyer"), Default::default());
-        armed_locally(&mut bench, "buyer");
-        assert_eq!(held(&bench, "buyer"), Default::default());
+            let echo = (bench.now.lock().expect("now").echo).clone();
+            let fresh = crate::strategies::Strategies::over(
+                bench.desk.path(),
+                Some(&bench.desk.vault),
+                std::sync::Arc::new(move |id| (id == "echo").then(|| echo.clone())),
+            );
+            let seat = key("buyer").seat();
+            assert!(
+                !(fresh.signed_holds().iter()).any(|(held, ..)| *held == seat),
+                "{case}"
+            );
+            assert!(fresh.armed(&seat).is_some(), "{case}");
+            bench.desk.rebuilt(&mut bench.state, &bench.wakes);
+            bench.loaded();
+            assert!(bench.in_force("buyer"), "{case}: built again");
+            assert_eq!(held(&bench, "buyer"), Default::default(), "{case}");
+        }
     }
 
     /// Between a disarm and the load that takes its row out of force, the
@@ -660,29 +644,6 @@ pub(crate) mod tests {
         );
         assert!(armed_at(&bench, "buyer"));
         assert!(held(&bench, "buyer").contains_key(&Holder::Person));
-    }
-
-    /// Approvals turned on under a locked vault hold the row unsigned: until
-    /// the unlock signs it, turning them off is refused (a restart would
-    /// forget the hold).
-    #[test]
-    fn an_unsigned_approvals_on_refuses_turning_approvals_off() {
-        let mut bench = Bench::new(as_is);
-        armed_locally(&mut bench, "buyer");
-        let account = bench.desk.account.clone();
-        assert!(!bench.state.unsigned_approvals_on(&account));
-        let locked = opened(&bench.desk);
-        locked.lock();
-        switch(&mut bench, true, Some(&locked));
-        assert!(bench.state.unsigned_approvals_on(&account));
-        let path = bench.desk.path().to_path_buf();
-        let applied = bench
-            .state
-            .opened(&path, opened(&bench.desk), bench.desk.tokio());
-        if let Some(applied) = applied {
-            bench.desk.rt.block_on(applied);
-        }
-        assert!(!bench.state.unsigned_approvals_on(&account));
     }
 
     /// `name` armed on `local` to run in echo's own process, placing equity

@@ -253,27 +253,39 @@ mod tests {
     }
 
     /// A reconnect's preview, under its new connection, lands before the old
-    /// connection's close is heard: the close passes the lease on, reverting nothing.
+    /// connection's close is heard: the close passes the lease on, reverting
+    /// nothing. Another open connection's preview takes no lease: its close
+    /// leaves the first owner owning it.
     #[test]
-    fn a_close_passes_the_lease_to_the_open_connection_that_previewed_last() {
-        let id = ObjectId::new();
-        let (mut leases, desk, now) = opened(id, Some("old"));
-        leases.landed(desk, &update(id, 70, true, None, Some("new")), None, now);
-        assert!(leases.gone("old").is_empty(), "passed on, not reverted");
-        let gone = leases.gone("new");
-        assert_eq!((gone.len(), &gone[0].1.base), (1, &json!({ "period": 9 })));
-    }
-
-    /// Another open connection's preview keeps the first owner, which a close
-    /// of the other leaves owning it.
-    #[test]
-    fn another_open_connections_preview_does_not_take_the_lease() {
-        let id = ObjectId::new();
-        let (mut leases, desk, now) = opened(id, Some("one"));
-        leases.landed(desk, &update(id, 70, true, None, Some("two")), None, now);
-        leases.landed(desk, &update(id, 80, true, None, Some("one")), None, now);
-        assert!(leases.gone("two").is_empty());
-        assert_eq!(leases.gone("one")[0].1.base, json!({ "period": 9 }));
+    fn a_lease_two_connections_previewed_reverts_when_the_last_of_them_closes() {
+        for (case, owner, previews, closed, last) in [
+            ("a reconnect", "old", &[(70, "new")][..], "old", "new"),
+            (
+                "another connection, then the owner again",
+                "one",
+                &[(70, "two"), (80, "one")],
+                "two",
+                "one",
+            ),
+        ] {
+            let id = ObjectId::new();
+            let (mut leases, desk, now) = opened(id, Some(owner));
+            for &(period, client) in previews {
+                leases.landed(
+                    desk,
+                    &update(id, period, true, None, Some(client)),
+                    None,
+                    now,
+                );
+            }
+            assert!(leases.gone(closed).is_empty(), "{case}: not reverted");
+            let gone = leases.gone(last);
+            assert_eq!(
+                (gone.len(), &gone[0].1.base),
+                (1, &json!({ "period": 9 })),
+                "{case}"
+            );
+        }
     }
 
     /// A preview named by a connection already closed is owned by none, so the

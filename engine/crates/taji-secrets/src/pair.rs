@@ -294,75 +294,76 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_absent_record_refuses_without_creating_a_vault() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(read(dir.path(), PAPER, Some(PAIR), None).is_none());
-        assert!(
-            !dir.path().join("secrets").join("vault.taji").exists(),
-            "the promptless presence gate must not mint a vault"
-        );
-    }
-
-    #[test]
-    fn a_state_dir_env_file_supplies_the_credential() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join(ENV_FILE),
-            "FIRST_API_KEY=test-key\nFIRST_API_SECRET=test-secret\n",
-        )
-        .unwrap();
-        let creds = read(dir.path(), PAPER, Some(PAIR), None)
-            .expect("the vault-absent fallback supplies the pair");
-        assert_eq!(creds.key(), "test-key");
-        assert_eq!(creds.secret(), "test-secret");
-        assert!(
-            !dir.path().join("secrets").join("vault.taji").exists(),
-            "the fallback must never write a vault"
-        );
-    }
-
     /// The precedence is spelled twice — once as the read, once as the
-    /// question — so it is pinned that they answer together.
+    /// question — so it is pinned that they answer together, and that neither
+    /// mints a vault.
     #[test]
-    fn source_names_where_read_found_it() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(source(dir.path(), PAPER, Some(PAIR)), None);
-        assert!(read(dir.path(), PAPER, Some(PAIR), None).is_none());
+    fn with_no_vault_the_credential_is_a_whole_env_pair_or_nothing() {
+        for (case, file, want) in [
+            ("no file", None, None),
+            (
+                "both names",
+                Some("FIRST_API_KEY=test-key\nFIRST_API_SECRET=test-secret\n"),
+                Some(("test-key", "test-secret")),
+            ),
+            (
+                "neither of our names",
+                Some("OTHER_SERVICE_KEY=not-ours\n"),
+                None,
+            ),
+            ("half the pair", Some("FIRST_API_KEY=test-key\n"), None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            if let Some(contents) = file {
+                std::fs::write(dir.path().join(ENV_FILE), contents).unwrap();
+            }
+            let found = read(dir.path(), PAPER, Some(PAIR), None);
+            assert_eq!(
+                found.as_ref().map(|c| (c.key(), c.secret())),
+                want,
+                "{case}"
+            );
+            assert_eq!(
+                source(dir.path(), PAPER, Some(PAIR)),
+                want.map(|_| Source::Env),
+                "{case}"
+            );
 
-        std::fs::write(
-            dir.path().join(ENV_FILE),
-            "FIRST_API_KEY=test-key\nFIRST_API_SECRET=test-secret\n",
-        )
-        .unwrap();
-        assert_eq!(source(dir.path(), PAPER, Some(PAIR)), Some(Source::Env));
-        assert!(read(dir.path(), PAPER, Some(PAIR), None).is_some());
-
-        // A file with neither of our keys in it is not a credential.
-        std::fs::write(dir.path().join(ENV_FILE), "OTHER_SERVICE_KEY=not-ours\n").unwrap();
-        assert_eq!(source(dir.path(), PAPER, Some(PAIR)), None);
-        assert!(read(dir.path(), PAPER, Some(PAIR), None).is_none());
+            let vault = dir.path().join("secrets").join("vault.taji");
+            assert!(!vault.exists(), "{case}: looking must not mint a vault");
+            VaultHandle::open(dir.path())
+                .unwrap()
+                .unlock(&SecretBytes::from_slice(b"creds-vault-test-pass"))
+                .unwrap();
+            assert!(vault.exists(), "{case}: an unlock mints it there");
+        }
     }
 
-    /// The precedence pin. A sealed vault holds the record, so a run without
-    /// the password refuses rather than falling through, even with a perfectly
-    /// good `.env` beside it.
+    /// The precedence pin. With the session's vault the sealed record reads;
+    /// a run without it refuses rather than falling through, even with a
+    /// perfectly good `.env` beside it.
     #[test]
-    fn env_fallback_only_when_vault_absent() {
+    fn a_sealed_record_reads_through_its_vault_and_never_falls_back_to_env() {
         let dir = tempfile::tempdir().unwrap();
         let provider = ProviderId::new(PAPER).unwrap();
-        {
-            let handle = VaultHandle::open(dir.path()).unwrap();
-            let vault = handle
-                .unlock(&SecretBytes::from_slice(b"creds-vault-test-pass"))
-                .expect("an absent vault unlocks into a fresh sealed vault");
-            vault
-                .store(
-                    &provider,
-                    &SecretBytes::from_slice(br#"{"key":"vault-key","secret":"vault-secret"}"#),
-                )
-                .unwrap();
-        }
+        let vault = VaultHandle::open(dir.path())
+            .unwrap()
+            .unlock(&SecretBytes::from_slice(b"minted-vault-password"))
+            .expect("an absent vault unlocks into a fresh sealed vault");
+        vault
+            .store(
+                &provider,
+                &SecretBytes::from_slice(br#"{"key":"vault-key","secret":"vault-secret"}"#),
+            )
+            .unwrap();
+
+        let creds =
+            read(dir.path(), PAPER, Some(PAIR), Some(&vault)).expect("the sealed vault opens");
+        assert_eq!(creds.key(), "vault-key");
+        assert_eq!(creds.secret(), "vault-secret");
+        assert!(read(dir.path(), PAPER, Some(PAIR), None).is_none());
+
+        drop(vault);
         assert!(
             VaultHandle::open(dir.path()).unwrap().present(&provider),
             "the bootstrap must leave the record present"
@@ -372,8 +373,10 @@ mod tests {
             "FIRST_API_KEY=env-key\nFIRST_API_SECRET=env-secret\n",
         )
         .unwrap();
-
-        assert!(read(dir.path(), PAPER, Some(PAIR), None).is_none());
+        assert!(
+            read(dir.path(), PAPER, Some(PAIR), None).is_none(),
+            "a sealed record, a good `.env` beside it"
+        );
         // The record is where the credential is, readable this run or not.
         assert_eq!(source(dir.path(), PAPER, Some(PAIR)), Some(Source::Vault));
     }
@@ -399,43 +402,21 @@ mod tests {
         assert_eq!(source(dir.path(), PAPER, Some(PAIR)), None);
     }
 
-    /// The sealed-vault path: with the session's vault the record reads; the
-    /// same vault without one refuses (and never falls through to `.env`).
+    /// A record whose venue declares no `.env` names, as a live one, never
+    /// reads the file, even one holding the names another declares: it reads
+    /// out of a sealed vault under its own id, beside the paper one.
     #[test]
-    fn credential_reads_a_passphrase_sealed_vault() {
-        let dir = tempfile::tempdir().unwrap();
-        let provider = ProviderId::new(PAPER).unwrap();
-        let vault = VaultHandle::open(dir.path())
-            .unwrap()
-            .unlock(&SecretBytes::from_slice(b"minted-vault-password"))
-            .unwrap();
-        vault
-            .store(
-                &provider,
-                &SecretBytes::from_slice(br#"{"key":"vault-key","secret":"vault-secret"}"#),
-            )
-            .unwrap();
-
-        let creds =
-            read(dir.path(), PAPER, Some(PAIR), Some(&vault)).expect("the sealed vault opens");
-        assert_eq!(creds.key(), "vault-key");
-        assert_eq!(creds.secret(), "vault-secret");
-
-        assert!(read(dir.path(), PAPER, Some(PAIR), None).is_none());
-    }
-
-    /// The live record reads out of a sealed vault under its own id, beside
-    /// the paper one, and a `.env` never stands in for it.
-    #[test]
-    fn the_live_record_is_its_own_and_env_never_serves_it() {
+    fn a_record_declaring_no_env_pair_reads_from_the_vault_alone() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join(ENV_FILE),
             "FIRST_API_KEY=env-key\nFIRST_API_SECRET=env-secret\n",
         )
         .unwrap();
-        assert!(read(dir.path(), LIVE, None, None).is_none());
-        assert_eq!(source(dir.path(), LIVE, None), None);
+        for record in [LIVE, PAPER] {
+            assert!(read(dir.path(), record, None, None).is_none(), "{record}");
+            assert_eq!(source(dir.path(), record, None), None, "{record}");
+        }
         assert!(read(dir.path(), PAPER, Some(PAIR), None).is_some());
 
         let vault = VaultHandle::open(dir.path())
@@ -456,51 +437,8 @@ mod tests {
         assert_eq!(paper.key(), "env-key");
     }
 
-    /// A record whose venue declares no `.env` names never reads the file,
-    /// even one holding the names another declares.
     #[test]
-    fn a_record_declaring_no_env_pair_never_reads_the_file() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join(ENV_FILE),
-            "FIRST_API_KEY=test-key\nFIRST_API_SECRET=test-secret\n",
-        )
-        .unwrap();
-        assert!(read(dir.path(), PAPER, None, None).is_none());
-        assert_eq!(source(dir.path(), PAPER, None), None);
-        assert!(read(dir.path(), PAPER, Some(PAIR), None).is_some());
-    }
-
-    #[test]
-    fn a_half_present_env_file_refuses_rather_than_half_reads() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(ENV_FILE), "FIRST_API_KEY=test-key\n").unwrap();
-        assert!(read(dir.path(), PAPER, Some(PAIR), None).is_none());
-    }
-
-    #[test]
-    fn a_malformed_env_value_on_a_required_key_refuses() {
-        let unclosed = "FIRST_API_KEY=\"test-key\nFIRST_API_SECRET=test-secret\n";
-        assert!(parse_env(unclosed, PAIR).is_none());
-
-        let empty = "FIRST_API_KEY=\nFIRST_API_SECRET=test-secret\n";
-        assert!(parse_env(empty, PAIR).is_none());
-
-        let duplicate = "FIRST_API_KEY=one\nFIRST_API_KEY=two\nFIRST_API_SECRET=test-secret\n";
-        assert!(parse_env(duplicate, PAIR).is_none());
-
-        let inline_comment = "FIRST_API_KEY=test-key # live\nFIRST_API_SECRET=test-secret\n";
-        assert!(parse_env(inline_comment, PAIR).is_none());
-
-        let no_assignment = "FIRST_API_KEY\nFIRST_API_SECRET=test-secret\n";
-        assert!(parse_env(no_assignment, PAIR).is_none());
-
-        let escaped = "FIRST_API_KEY=\"test\\\\key\"\nFIRST_API_SECRET=test-secret\n";
-        assert!(parse_env(escaped, PAIR).is_none());
-    }
-
-    #[test]
-    fn env_parse_tolerates_the_operator_file_shape() {
+    fn an_env_file_reads_in_the_operators_shape_and_a_malformed_required_key_refuses_it() {
         let contents = concat!(
             "# first paper\n",
             "\n",
@@ -511,5 +449,31 @@ mod tests {
         let creds = parse_env(contents, PAIR).expect("the operator file shape parses");
         assert_eq!(creds.key(), "test-key");
         assert_eq!(creds.secret(), "test-secret");
+
+        for (case, contents) in [
+            (
+                "unclosed",
+                "FIRST_API_KEY=\"test-key\nFIRST_API_SECRET=test-secret\n",
+            ),
+            ("empty", "FIRST_API_KEY=\nFIRST_API_SECRET=test-secret\n"),
+            (
+                "duplicate",
+                "FIRST_API_KEY=one\nFIRST_API_KEY=two\nFIRST_API_SECRET=test-secret\n",
+            ),
+            (
+                "inline comment",
+                "FIRST_API_KEY=test-key # live\nFIRST_API_SECRET=test-secret\n",
+            ),
+            (
+                "no assignment",
+                "FIRST_API_KEY\nFIRST_API_SECRET=test-secret\n",
+            ),
+            (
+                "escaped",
+                "FIRST_API_KEY=\"test\\\\key\"\nFIRST_API_SECRET=test-secret\n",
+            ),
+        ] {
+            assert!(parse_env(contents, PAIR).is_none(), "{case}");
+        }
     }
 }

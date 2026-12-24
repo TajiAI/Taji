@@ -2748,102 +2748,60 @@ mod tests {
         TradingState::inert()
     }
 
-    /// A feed opening is framed on `data/hub`, `data/liveness` and `link`
-    /// (the composed sources declare an option) before the open returns, and
-    /// its close before the drop does: a wire verb answered after either
-    /// counts it in its `seq`, whenever it comes.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_feed_opening_and_closing_is_framed_before_either_returns() {
-        let _vendors = crate::wire::fixture::composed();
-        let changes = crate::wire::ws::Stamper::booted();
-        let plane = Arc::new(Plane::default());
-        let hub = taji_trading::hub::Hub::quiet(Handle::current());
-        plane.seat(Some(hub.clone()), Vec::new());
-        plane.frame(changes.clone(), Default::default());
-        let mut heard = changes.subscribe();
-        let mut framed = || {
-            std::iter::from_fn(|| heard.try_recv().ok())
-                .map(|crate::wire::ws::Stamped(_, event)| match event {
-                    ModelEvent::Changed { path } => path,
-                    other => panic!("{other:?}"),
-                })
-                .collect::<Vec<_>>()
-        };
-        let ask = taji_brokerage::StreamAsk {
-            product: taji_brokerage::DataProduct::Bars,
-            symbols: vec![crate::it("equity:SPY")],
-            timeframe: Some(taji_types::Timeframe::from_word("1m").expect("1m")),
-            since_utc: None,
-            session: Some(taji_brokerage::EquitySession::Regular),
-            words: std::collections::BTreeMap::new(),
-        };
-        let feed = taji_trading::hub::HistoryPlane::stream(
-            plane.as_ref(),
-            &ask,
-            &taji_brokerage::Policy::default(),
-        )
-        .expect("SPY's minutes stream");
-        assert_eq!(hub.rows().len(), 1, "the upstream opened");
-        assert_eq!(
-            framed(),
-            ["data/hub", "data/liveness", "link"],
-            "framed as it opened"
-        );
-        drop(feed);
-        assert!(hub.rows().is_empty(), "the upstream closed");
-        assert_eq!(
-            framed(),
-            ["data/hub", "data/liveness", "link"],
-            "framed as it closed"
-        );
-    }
-
-    /// A re-seat that changes the upstreams read is framed on `data/hub`,
-    /// `data/liveness` and `link` as it seats: an uncarried one, which seats
-    /// no hub until the new root lands, as a carried one's moves are.
+    /// A move of the upstreams is framed on `data/hub`, `data/liveness` and
+    /// `link` (the composed sources declare an option) before what moved them
+    /// returns, so a wire verb answered after it counts it in its `seq`,
+    /// whenever it comes: a feed's open, its close, and a re-seat that drops
+    /// them, an uncarried one, which seats no hub until the new root lands.
     /// Carried, the same hub again, it moves nothing and frames nothing.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_re_seat_that_drops_the_upstreams_is_framed_as_it_seats() {
+    async fn a_move_of_the_upstreams_is_framed_before_it_returns() {
+        const MOVED: [&str; 3] = ["data/hub", "data/liveness", "link"];
         let _vendors = crate::wire::fixture::composed();
-        let changes = crate::wire::ws::Stamper::booted();
-        let plane = Arc::new(Plane::default());
-        let hub = taji_trading::hub::Hub::quiet(Handle::current());
-        plane.seat(Some(hub.clone()), Vec::new());
-        plane.frame(changes.clone(), Default::default());
-        let mut heard = changes.subscribe();
-        let mut framed = || {
-            std::iter::from_fn(|| heard.try_recv().ok())
-                .map(|crate::wire::ws::Stamped(_, event)| match event {
-                    ModelEvent::Changed { path } => path,
-                    other => panic!("{other:?}"),
-                })
-                .collect::<Vec<_>>()
-        };
-        let ask = taji_brokerage::StreamAsk {
-            product: taji_brokerage::DataProduct::Bars,
-            symbols: vec![crate::it("equity:SPY")],
-            timeframe: Some(taji_types::Timeframe::from_word("1m").expect("1m")),
-            since_utc: None,
-            session: Some(taji_brokerage::EquitySession::Regular),
-            words: std::collections::BTreeMap::new(),
-        };
-        let _feed = taji_trading::hub::HistoryPlane::stream(
-            plane.as_ref(),
-            &ask,
-            &taji_brokerage::Policy::default(),
-        )
-        .expect("SPY's minutes stream");
-        assert_eq!(framed(), ["data/hub", "data/liveness", "link"], "the open");
+        for closes in [true, false] {
+            let changes = crate::wire::ws::Stamper::booted();
+            let plane = Arc::new(Plane::default());
+            let hub = taji_trading::hub::Hub::quiet(Handle::current());
+            plane.seat(Some(hub.clone()), Vec::new());
+            plane.frame(changes.clone(), Default::default());
+            let mut heard = changes.subscribe();
+            let mut framed = || {
+                std::iter::from_fn(|| heard.try_recv().ok())
+                    .map(|crate::wire::ws::Stamped(_, event)| match event {
+                        ModelEvent::Changed { path } => path,
+                        other => panic!("{other:?}"),
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let ask = taji_brokerage::StreamAsk {
+                product: taji_brokerage::DataProduct::Bars,
+                symbols: vec![crate::it("equity:SPY")],
+                timeframe: Some(taji_types::Timeframe::from_word("1m").expect("1m")),
+                since_utc: None,
+                session: Some(taji_brokerage::EquitySession::Regular),
+                words: std::collections::BTreeMap::new(),
+            };
+            let feed = taji_trading::hub::HistoryPlane::stream(
+                plane.as_ref(),
+                &ask,
+                &taji_brokerage::Policy::default(),
+            )
+            .expect("SPY's minutes stream");
+            assert_eq!(hub.rows().len(), 1, "the upstream opened");
+            assert_eq!(framed(), MOVED, "framed as it opened");
 
-        plane.seat(Some(hub), Vec::new());
-        assert_eq!(framed(), Vec::<String>::new(), "carried: nothing moved");
-        plane.seat(None, Vec::new());
-        assert!(plane.rows().is_empty(), "no upstream is read");
-        assert_eq!(
-            framed(),
-            ["data/hub", "data/liveness", "link"],
-            "framed as it seated"
-        );
+            if closes {
+                drop(feed);
+                assert!(hub.rows().is_empty(), "the upstream closed");
+                assert_eq!(framed(), MOVED, "framed as it closed");
+                continue;
+            }
+            plane.seat(Some(hub), Vec::new());
+            assert_eq!(framed(), Vec::<String>::new(), "carried: nothing moved");
+            plane.seat(None, Vec::new());
+            assert!(plane.rows().is_empty(), "no upstream is read");
+            assert_eq!(framed(), MOVED, "framed as it seated");
+        }
     }
 
     static WINDOW: [taji_plugin::vendor::SourceOption; 1] = [taji_plugin::vendor::SourceOption {
@@ -3127,44 +3085,47 @@ mod tests {
         assert!(app.bound().contains_key("taji_sim"));
     }
 
-    /// A rebind asked during a flight: the root boots once more, over the
-    /// landed root's arms and hub.
+    /// Asked during a flight: two rebinds boot the root once more, over the
+    /// landed root's arms and hub. A link seals, a credential change follows,
+    /// then `after_vault_opened`: over the same session and rows as the flight,
+    /// that is the same boot.
     #[test]
-    fn a_rebind_mid_flight_boots_once_more_over_its_arms() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let ground = sim_only(dir.path());
-        let rt = runtime();
-        let (mut app, rx) = waking();
+    fn a_rebind_mid_flight_boots_once_more_and_the_same_unlock_not_again() {
+        for (case, rebinds, next, boots) in [
+            ("two rebinds", true, Some(Next::Carry), 2),
+            ("the same unlock", false, None, 1),
+        ] {
+            let dir = tempfile::tempdir().expect("a temp state dir");
+            let ground = sim_only(dir.path());
+            let rt = runtime();
+            let (mut app, rx) = waking();
 
-        app.vault_opened_over(ground(), rt.handle(), |_| {});
-        let first = app.plane.held().expect("the flight's hub");
-        app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Rebind);
-        app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Rebind);
+            app.vault_opened_over(ground(), rt.handle(), |_| {});
+            let first = app.plane.held().expect("the flight's hub");
+            if rebinds {
+                app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Rebind);
+                app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Rebind);
+            } else {
+                app.reboot_on_credential_change_over(
+                    alpaca(),
+                    &["alpaca"],
+                    &ground,
+                    rt.handle(),
+                    |_| {},
+                );
+                app.vault_opened_over(ground(), rt.handle(), |_| {});
+            }
+            assert_eq!(app.next, next, "{case}");
 
-        settle(&mut app, &rx, &rt, &ground);
-        assert_eq!(app.boots, 2, "two asks, one boot more");
-        let bridge = app.bridge.as_ref().expect("the re-seated root");
-        assert!(Arc::ptr_eq(bridge.root.hub(), &first), "the hub carried");
-        assert!(app.bound().contains_key("taji_sim"));
-    }
-
-    /// A link seals, a credential change follows, then `after_vault_opened`:
-    /// over the same session and rows as the flight, that is the same boot.
-    #[test]
-    fn a_second_unlock_mid_flight_is_the_same_boot() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let ground = sim_only(dir.path());
-        let rt = runtime();
-        let (mut app, rx) = waking();
-
-        app.vault_opened_over(ground(), rt.handle(), |_| {});
-        app.reboot_on_credential_change_over(alpaca(), &["alpaca"], &ground, rt.handle(), |_| {});
-        app.vault_opened_over(ground(), rt.handle(), |_| {});
-        assert_eq!(app.next, None);
-
-        settle(&mut app, &rx, &rt, &ground);
-        assert_eq!(app.boots, 1);
-        assert!(app.bound().contains_key("taji_sim"));
+            settle(&mut app, &rx, &rt, &ground);
+            assert_eq!(app.boots, boots, "{case}");
+            let bridge = app.bridge.as_ref().expect("the seated root");
+            assert!(
+                Arc::ptr_eq(bridge.root.hub(), &first),
+                "{case}: the hub carried"
+            );
+            assert!(app.bound().contains_key("taji_sim"), "{case}");
+        }
     }
 
     /// A link that minted a row lands during a flight over the rows before
@@ -3431,81 +3392,71 @@ mod tests {
 
     /// The timer-entry panic at quit: a flight driven by `block_on` on a
     /// detached thread polled its timers after the runtime's time driver shut
-    /// down. Quit mid-probe lands no panicked flight.
+    /// down. Quit mid-probe or mid-boot lands no panicked flight.
     #[test]
-    fn a_quit_mid_probe_lands_no_panicked_flight() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let (ground, hung) = beside(dir.path(), "hung");
-        let rt = runtime();
-        let (mut app, rx) = waking();
-        app.vendors = fake_vendors().clone();
-        app.reboot(
-            sim_only(dir.path())(),
-            rt.handle(),
-            |_| {},
-            None,
-            Trigger::Boot,
-        );
-        settle(&mut app, &rx, &rt, sim_only(dir.path()));
-        app.failed.insert(hung.clone(), 0);
-        app.woke_over(
-            Wake::Due(app.boots, hung.clone()),
-            &ground,
-            rt.handle(),
-            |_| {},
-        );
-        assert!(matches!(&app.flight, Some(Flight::Probe { account, .. }) if *account == hung));
-        after_quit(rt, app, &rx);
-    }
-
-    /// [`a_quit_mid_probe_lands_no_panicked_flight`], mid-boot.
-    #[test]
-    fn a_quit_mid_boot_lands_no_panicked_flight() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let (ground, _) = beside(dir.path(), "hung");
-        let rt = runtime();
-        let (mut app, rx) = waking();
-        app.vendors = fake_vendors().clone();
-        app.reboot(ground(), rt.handle(), |_| {}, None, Trigger::Boot);
-        assert!(app.settling(), "a boot is up");
-        after_quit(rt, app, &rx);
+    fn a_quit_mid_flight_lands_no_panicked_flight() {
+        for probing in [true, false] {
+            eprintln!("case: probing {probing}");
+            let dir = tempfile::tempdir().expect("a temp state dir");
+            let (ground, hung) = beside(dir.path(), "hung");
+            let rt = runtime();
+            let (mut app, rx) = waking();
+            app.vendors = fake_vendors().clone();
+            if probing {
+                app.reboot(
+                    sim_only(dir.path())(),
+                    rt.handle(),
+                    |_| {},
+                    None,
+                    Trigger::Boot,
+                );
+                settle(&mut app, &rx, &rt, sim_only(dir.path()));
+                app.failed.insert(hung.clone(), 0);
+                app.woke_over(
+                    Wake::Due(app.boots, hung.clone()),
+                    &ground,
+                    rt.handle(),
+                    |_| {},
+                );
+                assert!(
+                    matches!(&app.flight, Some(Flight::Probe { account, .. }) if *account == hung)
+                );
+            } else {
+                app.reboot(ground(), rt.handle(), |_| {}, None, Trigger::Boot);
+                assert!(app.settling(), "a boot is up");
+            }
+            after_quit(rt, app, &rx);
+        }
     }
 
     /// A sign-in the venue refuses at bind leaves the row unbound in the
     /// kernel's words for an expired sign-in, retried never: only a new
-    /// sign-in repairs it.
+    /// sign-in repairs it. A retry whose probe finds it expired says so as the
+    /// boot does, and leaves `failed`.
     #[test]
-    fn a_sign_in_refused_at_bind_says_sign_in_again_and_is_not_retried() {
+    fn a_refused_sign_in_says_sign_in_again_and_is_not_retried() {
         let dir = tempfile::tempdir().expect("a temp state dir");
         let (ground, spent) = beside(dir.path(), "spent");
         let rt = runtime();
         let (mut app, rx) = waking();
         app.vendors = fake_vendors().clone();
+        let refused = |app: &TradingState, at: &str| {
+            assert!(
+                !app.failed.contains_key(&spent),
+                "{at}: a refused sign-in is retried"
+            );
+            assert_eq!(
+                app.unbound().get(&spent).map(String::as_str),
+                Some("bind: Your Spent sign-in expired. Sign in again."),
+                "{at}"
+            );
+            assert_eq!(app.states().get(&spent), None, "{at}");
+        };
         app.reboot(ground(), rt.handle(), |_| {}, None, Trigger::Boot);
         settle(&mut app, &rx, &rt, &ground);
         assert!(app.bound().contains_key("taji_sim"));
-        assert_eq!(
-            app.unbound().get(&spent).map(String::as_str),
-            Some("bind: Your Spent sign-in expired. Sign in again.")
-        );
-        assert!(
-            !app.failed.contains_key(&spent),
-            "a refused sign-in is retried"
-        );
-        assert_eq!(app.states().get(&spent), None);
-    }
+        refused(&app, "at bind");
 
-    /// A retry whose probe finds the sign-in expired says so as the boot
-    /// does, and leaves `failed`: no retry fixes it.
-    #[test]
-    fn a_sign_in_refused_at_a_retry_probe_is_not_retried_again() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let (ground, spent) = beside(dir.path(), "spent");
-        let rt = runtime();
-        let (mut app, rx) = waking();
-        app.vendors = fake_vendors().clone();
-        app.reboot(ground(), rt.handle(), |_| {}, None, Trigger::Boot);
-        settle(&mut app, &rx, &rt, &ground);
         app.failed.insert(spent.clone(), 1);
         app.woke_over(
             Wake::Due(app.boots, spent.clone()),
@@ -3517,46 +3468,7 @@ mod tests {
             panic!("the probe lands");
         };
         app.woke_over(probed, &ground, rt.handle(), |_| {});
-        assert!(
-            !app.failed.contains_key(&spent),
-            "a refused sign-in is retried"
-        );
-        assert_eq!(
-            app.unbound().get(&spent).map(String::as_str),
-            Some("bind: Your Spent sign-in expired. Sign in again.")
-        );
-        assert_eq!(app.states().get(&spent), None);
-    }
-
-    /// A row that fails its boot check never stays unbound until a relaunch.
-    /// A failed probe says why and when it retries, and counts.
-    #[test]
-    fn a_failed_probe_says_why_and_when_it_retries() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let rt = runtime();
-        let (mut app, rx) = waking();
-        let (ground, paper) = seated_beside_paper(dir.path(), &mut app, &rx, &rt);
-        app.probes = 1;
-        app.flight = Some(Flight::Probe {
-            id: 1,
-            account: paper.clone(),
-        });
-
-        let settled = app.woke_over(
-            Wake::Probed(1, paper.clone(), Box::new(Err(retried("reconcile: down")))),
-            &ground,
-            rt.handle(),
-            |_| {},
-        );
-        assert!(settled, "a failed probe boots nothing");
-        let why = &app.unbound()[&paper];
-        assert!(why.starts_with("reconcile: down; retries after "), "{why}");
-        assert_eq!(app.failed.get(&paper), Some(&1));
-        assert_eq!(app.states().get(&paper), Some(&AccountState::Failed));
-        assert!(
-            app.bound().contains_key("taji_sim"),
-            "the seated root stands"
-        );
+        refused(&app, "at a retry's probe");
     }
 
     /// A retry falls due only under the seated boot, for a row still failed,
@@ -3675,26 +3587,48 @@ mod tests {
         assert!(matches!(rx.recv_timeout(HANG), Ok(Wake::Probed(..))));
     }
 
-    /// A probe that answered boots the root once more, over the seated arms
-    /// and the probed one: the row reads `connecting` through that boot, then
-    /// `bound`, and is failed no more.
+    /// A row that fails its boot check never stays unbound until a relaunch.
+    /// A failed probe says why and when it retries, and counts; one that
+    /// answered boots the root once more, over the seated arms and the probed
+    /// one: the row reads `connecting` through that boot, then `bound`, and is
+    /// failed no more.
     #[test]
-    fn an_answered_probe_boots_once_over_its_arm() {
+    fn a_failed_probe_says_when_it_retries_and_an_answered_one_boots_once() {
         let dir = tempfile::tempdir().expect("a temp state dir");
         let rt = runtime();
         let (mut app, rx) = waking();
         let (ground, paper) = seated_beside_paper(dir.path(), &mut app, &rx, &rt);
         let hub = app.plane.held().expect("the seated hub");
-        app.failed.insert(paper.clone(), 1);
         app.probes = 1;
         app.flight = Some(Flight::Probe {
             id: 1,
             account: paper.clone(),
         });
+        let settled = app.woke_over(
+            Wake::Probed(1, paper.clone(), Box::new(Err(retried("reconcile: down")))),
+            &ground,
+            rt.handle(),
+            |_| {},
+        );
+        assert!(settled, "a failed probe boots nothing");
+        assert_eq!(app.boots, 1, "a failed probe boots nothing");
+        let why = &app.unbound()[&paper];
+        assert!(why.starts_with("reconcile: down; retries after "), "{why}");
+        assert_eq!(app.failed.get(&paper), Some(&1));
+        assert_eq!(app.states().get(&paper), Some(&AccountState::Failed));
+        assert!(
+            app.bound().contains_key("taji_sim"),
+            "the seated root stands"
+        );
 
+        app.probes = 2;
+        app.flight = Some(Flight::Probe {
+            id: 2,
+            account: paper.clone(),
+        });
         let armed = taji_trading::config::Armed::sim(&hub);
         let settled = app.woke_over(
-            Wake::Probed(1, paper.clone(), Box::new(Ok(armed))),
+            Wake::Probed(2, paper.clone(), Box::new(Ok(armed))),
             &ground,
             rt.handle(),
             |_| {},
@@ -3709,6 +3643,8 @@ mod tests {
         assert!(app.bound().contains_key("taji_sim"));
         assert!(app.states().is_empty(), "{:?}", app.states());
         assert!(app.failed.is_empty());
+        let bridge = app.bridge.as_ref().expect("the root over both rows");
+        assert!(Arc::ptr_eq(bridge.root.hub(), &hub), "the hub carried");
     }
 
     /// `desk`'s sim row and an Alpaca paper row bound on the sim arm (as its
@@ -3785,11 +3721,14 @@ mod tests {
         assert!(facts(&desk, &lanes).is_ok());
     }
 
-    /// A credential change during a probe drops the seated root at once:
-    /// every lane, a plugin's and an armed child's, is parked then, and told
-    /// `seated` once the boot after the probe seats.
+    /// A credential deleted or replaced during a probe left the seated root and
+    /// its runners trading on the old key until the probe landed. The root goes
+    /// at once, as with no flight: every lane, a plugin's and an armed child's,
+    /// is parked then, and told `seated` once the boot after the probe seats.
+    /// That boot carries every row but the changed record's, and the hub, which
+    /// serves reads meanwhile, the sim row with it.
     #[test]
-    fn a_credential_change_during_a_probe_parks_every_lane() {
+    fn a_credential_change_during_a_probe_drops_the_root_and_parks_every_lane() {
         use crate::strategies::park::tests::{armed, heard, lane};
         use crate::strategies::registry::Runner;
         let desk = crate::trading::automated::Desk::new();
@@ -3798,6 +3737,8 @@ mod tests {
         let (mut app, rx) = waking();
         let (tx, calls) = std::sync::mpsc::channel();
         let (ground, lanes) = bound_beside_paper(&desk, &mut app, &rx, lane(tx, None));
+        let paper = ground().rows[1].id.clone();
+        let hub = app.plane.held().expect("the seated hub");
         let (child, kids) = std::sync::mpsc::channel();
         lanes.hear(&kid, lane(child, None));
         for landing in ["boot", "probe"] {
@@ -3814,6 +3755,16 @@ mod tests {
         });
         app.reboot_on_credential_change_over(alpaca(), &["alpaca"], &ground, desk.tokio(), |_| {});
         assert!(app.bridge.is_none(), "the root on the old key is gone");
+        assert!(app.plane.models().is_empty());
+        assert!(
+            app.plane
+                .held()
+                .is_some_and(|held| Arc::ptr_eq(&held, &hub)),
+            "the hub serves through the probe"
+        );
+        assert!(app.settling(), "nothing is seated");
+        assert_eq!(app.next, Some(Next::Carry), "no fresh boot");
+        assert_eq!(app.states().get(&paper), Some(&AccountState::Connecting));
         let park = heard(&calls, "park").map(|park| park["automation"].clone());
         assert_eq!(park, Some(serde_json::json!("desk/buyer")));
         assert_eq!(
@@ -3830,75 +3781,22 @@ mod tests {
             |_| {},
         );
         settle(&mut app, &rx, &desk.rt, &ground);
-        assert!(app.bridge.is_some(), "the boot after the probe seated");
-        for heard_on in [&calls, &kids] {
-            let seated = heard(heard_on, "seated").expect("seated after the probe");
-            assert_eq!(seated["bound"], true, "{seated}");
-        }
-        assert!(facts(&desk, &lanes).is_ok());
-    }
-
-    /// A credential deleted or replaced during a probe left
-    /// the seated root and its runners trading on the old key until the probe
-    /// landed. The root goes at once, as with no flight; the boot after the
-    /// probe carries every row but the changed record's, and the hub, which
-    /// serves reads meanwhile, the sim row
-    /// with it.
-    #[test]
-    fn a_credential_change_mid_probe_drops_the_seated_root_at_once() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let rt = runtime();
-        let (mut app, rx) = waking();
-        let (ground, paper) = seated_beside_paper(dir.path(), &mut app, &rx, &rt);
-        let hub = app.plane.held().expect("the seated hub");
-        app.probes = 1;
-        app.flight = Some(Flight::Probe {
-            id: 1,
-            account: paper.clone(),
-        });
-        let armed = taji_trading::config::Armed::sim(&hub);
-        app.woke_over(
-            Wake::Probed(1, paper.clone(), Box::new(Ok(armed))),
-            &ground,
-            rt.handle(),
-            |_| {},
-        );
-        settle(&mut app, &rx, &rt, &ground);
-        assert!(app.bound().contains_key(&paper), "a venue row is seated");
-
-        app.probes = 2;
-        app.flight = Some(Flight::Probe {
-            id: 2,
-            account: "another".into(),
-        });
-        app.reboot_on_credential_change_over(alpaca(), &["alpaca"], &ground, rt.handle(), |_| {});
-        assert!(app.bridge.is_none(), "the root on the old key is gone");
-        assert!(app.plane.models().is_empty());
-        assert!(
-            app.plane
-                .held()
-                .is_some_and(|held| Arc::ptr_eq(&held, &hub)),
-            "the hub serves through the probe"
-        );
-        assert!(app.settling(), "nothing is seated");
-        assert_eq!(app.next, Some(Next::Carry), "no fresh boot");
-        assert_eq!(app.states().get(&paper), Some(&AccountState::Connecting));
-
-        app.woke_over(
-            Wake::Probed(2, "another".into(), Box::new(Err(retried("bind: down")))),
-            &ground,
-            rt.handle(),
-            |_| {},
-        );
-        settle(&mut app, &rx, &rt, &ground);
         assert!(app.bound().contains_key("taji_sim"));
         assert!(
             !app.bound().contains_key(&paper),
             "the changed record's arm is not carried"
         );
-        let bridge = app.bridge.as_ref().expect("the carried root");
+        let bridge = app
+            .bridge
+            .as_ref()
+            .expect("the boot after the probe seated");
         assert!(Arc::ptr_eq(bridge.root.hub(), &hub), "the hub carried");
         assert_eq!(app.held.last().map(|held| held.carry), Some(true));
+        for heard_on in [&calls, &kids] {
+            let seated = heard(heard_on, "seated").expect("seated after the probe");
+            assert_eq!(seated["bound"], true, "{seated}");
+        }
+        assert!(facts(&desk, &lanes).is_ok());
     }
 
     /// The kernel follows every credential change with the
@@ -3975,13 +3873,16 @@ mod tests {
         assert!(taji_secrets::pair::store(Some(vault), "alpaca", pair, "SK"));
     }
 
-    /// A rotation dropped the whole root and
-    /// its hub, so every row booted anew. The changed record's row reboots on
-    /// the new pair; every other row's arm and the hub carry, the hub's Alpaca
-    /// client rebuilt off the new pair before the boot.
+    /// A rotation dropped the whole root and its hub, so every row booted anew.
+    /// The changed record's row reboots on the new pair; every other row's arm
+    /// and the hub carry, the hub's Alpaca client rebuilt off the new pair
+    /// before the boot. The boot waits for the old root to be quiesced and
+    /// gone: neither are its reconcile and exits left running on the old key
+    /// beside the new one over the same journal, nor is a seat on a row the
+    /// change keeps restarted cold.
     #[test]
     #[ignore = "binds an Alpaca paper row, whose arm dials paper-api.alpaca.markets"]
-    fn a_credential_change_carries_every_row_the_record_does_not_bind() {
+    fn a_credential_change_carries_every_other_row_once_the_old_root_is_gone() {
         let dir = tempfile::tempdir().expect("a temp state dir");
         let rt = runtime();
         let (mut app, rx) = waking();
@@ -4005,69 +3906,23 @@ mod tests {
         let vault = session_vault(dir.path());
         seal(&vault, "PK1");
         hub.unlocked(Some(&vault));
-        let old = client_of(&app, taji_alpaca::provider()).expect("seated");
+        let client = client_of(&app, taji_alpaca::provider()).expect("seated");
         let open = || Ground {
             vault: Some(vault.clone()),
             ..ground()
         };
 
         seal(&vault, "PK2");
+        let old = Arc::downgrade(&app.bridge.as_ref().expect("the seated root").root);
+        app.flown.lock().unwrap().clear();
         let boots = app.boots;
         app.reboot_on_credential_change_over(alpaca(), &["alpaca"], open, rt.handle(), |_| {});
         assert_eq!(app.boots, boots + 1, "the root boots again");
         let held = *app.held.last().expect("the reboot");
         assert!(held.carry && held.trigger == Trigger::Credential, "{held}");
         let new = client_of(&app, taji_alpaca::provider()).expect("rebuilt");
-        assert_ne!(new, old, "the hub's client is on the new pair");
+        assert_ne!(new, client, "the hub's client is on the new pair");
 
-        settle(&mut app, &rx, &rt, open);
-        let bridge = app.bridge.as_ref().expect("the carried root");
-        assert!(Arc::ptr_eq(bridge.root.hub(), &hub), "the hub carried");
-        assert!(app.bound().contains_key("taji_sim"));
-        assert!(
-            !app.bound().contains_key(&paper),
-            "the paper row's old arm did not carry"
-        );
-        assert_eq!(client_of(&app, taji_alpaca::provider()), Some(new));
-    }
-
-    /// A credential change carried by the reboot must neither leave the old
-    /// root's reconcile and exits running on the old key beside the new one
-    /// over the same journal, nor restart cold a seat on a row the change
-    /// keeps. The boot waits for the old root to be quiesced and gone.
-    #[test]
-    #[ignore = "binds an Alpaca paper row, whose arm dials paper-api.alpaca.markets"]
-    fn a_credential_change_boots_once_the_old_root_is_gone() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let rt = runtime();
-        let (mut app, rx) = waking();
-        let (ground, paper) = seated_beside_paper(dir.path(), &mut app, &rx, &rt);
-        let hub = app.plane.held().expect("the seated hub");
-        app.probes = 1;
-        app.flight = Some(Flight::Probe {
-            id: 1,
-            account: paper.clone(),
-        });
-        let armed = taji_trading::config::Armed::sim(&hub);
-        app.woke_over(
-            Wake::Probed(1, paper.clone(), Box::new(Ok(armed))),
-            &ground,
-            rt.handle(),
-            |_| {},
-        );
-        settle(&mut app, &rx, &rt, &ground);
-        let vault = session_vault(dir.path());
-        seal(&vault, "PK2");
-        let open = || Ground {
-            vault: Some(vault.clone()),
-            ..ground()
-        };
-        let old = Arc::downgrade(&app.bridge.as_ref().expect("the seated root").root);
-        app.flown.lock().unwrap().clear();
-
-        app.reboot_on_credential_change_over(alpaca(), &["alpaca"], open, rt.handle(), |_| {});
-        let held = *app.held.last().expect("the reboot");
-        assert!(held.carry && held.trigger == Trigger::Credential, "{held}");
         settle(&mut app, &rx, &rt, open);
         // `quiesced` only where something still held the old root then, and
         // `rendered` where it kept a book.
@@ -4077,7 +3932,14 @@ mod tests {
             .collect();
         assert_eq!(flown, ["released", "booting"]);
         assert_eq!(old.strong_count(), 0, "the old root outlived its boot");
+        let bridge = app.bridge.as_ref().expect("the carried root");
+        assert!(Arc::ptr_eq(bridge.root.hub(), &hub), "the hub carried");
         assert!(app.bound().contains_key("taji_sim"));
+        assert!(
+            !app.bound().contains_key(&paper),
+            "the paper row's old arm did not carry"
+        );
+        assert_eq!(client_of(&app, taji_alpaca::provider()), Some(new));
     }
 
     /// A first link from a sim-only root booted
@@ -4385,9 +4247,11 @@ mod tests {
 
     /// A sign while the vault is idle-locked never re-boots the root off the
     /// vault and drops the bound account. A rebind re-boots over the arms it
-    /// holds: every bound row stays, on the same hub, with no vault read.
+    /// holds: every bound row stays, on the same hub, with no vault read. Every
+    /// reboot names the loop time it held and why it ran, with a carry and
+    /// without.
     #[test]
-    fn a_rebind_keeps_every_bound_account_with_no_vault() {
+    fn a_rebind_keeps_every_bound_account_and_logs_the_loop_time_it_held() {
         let dir = tempfile::tempdir().expect("a temp state dir");
         let ground = sim_only(dir.path());
         let rt = runtime();
@@ -4403,6 +4267,20 @@ mod tests {
         assert_eq!(bridge.accounts, bound);
         assert!(app.bound().contains_key("taji_sim"));
         assert!(Arc::ptr_eq(bridge.root.hub(), &hub), "the hub carried");
+
+        let held: Vec<(bool, Trigger)> = app.held.iter().map(|h| (h.carry, h.trigger)).collect();
+        assert_eq!(
+            held,
+            [(false, Trigger::Boot), (true, Trigger::Rebind)],
+            "{:?}",
+            app.held
+        );
+        let line = app.held[1].to_string();
+        assert!(line.starts_with("reboot held the loop "), "{line}");
+        assert!(line.ends_with(" carry=true trigger=rebind)"), "{line}");
+        for part in ["ground=0 ", "preserve=", "runners=", "unseat=", "prepare="] {
+            assert!(line.contains(part), "{line}");
+        }
     }
 
     /// The sim row booted and seated, with one buy limit resting far below
@@ -4724,12 +4602,14 @@ mod tests {
 
     /// A root still held past the wait fails the flight closed, never two
     /// roots on one journal, and the boot is asked again once the wait has
-    /// passed once more.
+    /// passed once more. The failed flight drops the books it kept: a frozen
+    /// book never answers past its flight, nor holds the gate.
     #[test]
-    fn a_held_old_root_fails_closed_and_rearms() {
+    fn a_held_old_root_fails_closed_drops_its_frozen_books_and_rearms() {
         let (_dir, rt, mut app, rx, held, ground) =
             held_through_a_reboot(Duration::from_millis(200));
         render(&mut app, &rx, &rt, &ground);
+        assert!(!app.preserved().is_empty(), "kept through the flight");
         let booted = rx.recv_timeout(HANG).expect("the flight lands");
         assert!(
             matches!(&booted, Wake::Booted(_, b) if matches!(&**b, Err(taji_trading::TradingError::Config(why)) if why == STILL_HELD)),
@@ -4738,6 +4618,14 @@ mod tests {
         app.woke_over(booted, &ground, rt.handle(), |_| {});
         assert!(app.bridge.is_none(), "nothing seated over a held root");
         assert!(!app.flown.lock().unwrap().contains(&"booting"));
+        assert!(app.preserved().is_empty() && app.carried().is_empty());
+        assert!(app.models().is_empty() && app.keeping().is_empty());
+        assert!(!app.bound().contains_key("taji_sim"));
+        assert!(
+            app.unbound()["taji_sim"].contains(STILL_HELD),
+            "{:?}",
+            app.unbound()
+        );
 
         let rearmed = rx.recv_timeout(HANG).expect("the boot is asked again");
         assert!(
@@ -4748,28 +4636,6 @@ mod tests {
         app.woke_over(rearmed, &ground, rt.handle(), |_| {});
         settle(&mut app, &rx, &rt, &ground);
         assert!(app.bridge.is_some() && app.bound().contains_key("taji_sim"));
-    }
-
-    /// A flight that fails drops the books it kept: a frozen book never
-    /// answers past its flight, nor holds the gate.
-    #[test]
-    fn a_frozen_book_drops_on_err() {
-        let (_dir, rt, mut app, rx, held, ground) =
-            held_through_a_reboot(Duration::from_millis(100));
-        render(&mut app, &rx, &rt, &ground);
-        assert!(!app.preserved().is_empty(), "kept through the flight");
-        let booted = rx.recv_timeout(HANG).expect("the flight lands");
-        app.woke_over(booted, &ground, rt.handle(), |_| {});
-
-        assert!(app.preserved().is_empty() && app.carried().is_empty());
-        assert!(app.models().is_empty() && app.keeping().is_empty());
-        assert!(!app.bound().contains_key("taji_sim"));
-        assert!(
-            app.unbound()["taji_sim"].contains(STILL_HELD),
-            "{:?}",
-            app.unbound()
-        );
-        drop(held);
     }
 
     /// The cost of keeping a book through a flight: the loop's (marking it
@@ -4828,34 +4694,6 @@ mod tests {
                 .all(|loop_time| *loop_time < Duration::from_millis(1)),
             "the loop held {took:?}"
         );
-    }
-
-    /// Every reboot names the loop time it held
-    /// and why it ran, with a carry and without.
-    #[test]
-    fn a_reboot_logs_the_loop_time_it_held() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let ground = sim_only(dir.path());
-        let rt = runtime();
-        let (mut app, rx) = waking();
-        app.reboot(ground(), rt.handle(), |_| {}, None, Trigger::Boot);
-        settle(&mut app, &rx, &rt, &ground);
-        app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Rebind);
-        settle(&mut app, &rx, &rt, &ground);
-
-        let held: Vec<(bool, Trigger)> = app.held.iter().map(|h| (h.carry, h.trigger)).collect();
-        assert_eq!(
-            held,
-            [(false, Trigger::Boot), (true, Trigger::Rebind)],
-            "{:?}",
-            app.held
-        );
-        let line = app.held[1].to_string();
-        assert!(line.starts_with("reboot held the loop "), "{line}");
-        assert!(line.ends_with(" carry=true trigger=rebind)"), "{line}");
-        for part in ["ground=0 ", "preserve=", "runners=", "unseat=", "prepare="] {
-            assert!(line.contains(part), "{line}");
-        }
     }
 
     /// `data.yahoo` set in the hub's own state dir, as the kernel does it: a
@@ -4948,21 +4786,38 @@ mod tests {
     }
 
     /// Every venue answer says so on the chart, and stops saying
-    /// it: an echo that stayed would be a log, and the book is the log.
+    /// it: an echo that stayed would be a log, and the book is the log. An
+    /// answer about an intent no surface knows says nothing: there is no
+    /// pane to say it on. A receipt is posted once: a node that changes again
+    /// for another reason (the pending line seated by the next drag) must not
+    /// re-post an answer the trader has already read.
     #[test]
-    fn the_venue_echo_posts_on_an_answer_and_ages_out() {
+    fn the_venue_echo_posts_a_known_intents_answer_once_and_ages_out() {
         let mut app = state();
-        let row = row(Exec::Lmt, Decimal::new(21240, 2), LineState::Working);
-        let intent_id = row.intent_id;
-        seated(&mut app, vec![row]);
-        app.on_event(&ModelEvent::Failed {
+        let failed = |intent_id: Uuid| ModelEvent::Failed {
             path: format!("trading/alpaca_paper_0000/orders/{intent_id}"),
             err: "insufficient buying power".to_string(),
-        });
-        let echoed = app.echoed.clone().expect("an echo");
+        };
+        let row = row(Exec::Lmt, Decimal::new(21240, 2), LineState::Working);
+        let intent_id = row.intent_id;
+        app.on_event(&failed(intent_id));
+        assert!(app.echoed.is_none(), "no surface knows the intent");
+
+        seated(&mut app, vec![row]);
+        app.on_event(&failed(intent_id));
+        let echoed = app.echoed.take().expect("an echo");
         assert_eq!(echoed.symbol, "AMD".to_string());
         assert_eq!(echoed.text, "FAILED · insufficient buying power");
 
+        app.on_event(&ModelEvent::Changed {
+            path: format!("trading/alpaca_paper_0000/orders/{intent_id}"),
+        });
+        assert!(
+            app.echoed.is_none(),
+            "no model, no fresh answer — and nothing re-posted"
+        );
+
+        app.echoed = Some(echoed);
         let desk_id = DeskId(taji_types::ids::mint("desk"));
         app.rebuild("AMD", desk_id, Some(213.10));
         assert!(app.echoed.is_some(), "still inside the linger");
@@ -4970,21 +4825,21 @@ mod tests {
         app.echoed.as_mut().expect("an echo").at = Instant::now() - ECHO_LINGER;
         app.rebuild("AMD", desk_id, Some(213.10));
         assert!(app.echoed.is_none(), "it ages out on the next rebuild");
-    }
 
-    /// An answer about an intent no surface knows says nothing: there is no
-    /// pane to say it on.
-    #[test]
-    fn an_echo_about_an_unknown_intent_is_not_posted() {
-        let mut app = state();
-        app.on_event(&ModelEvent::Failed {
-            path: format!(
-                "trading/alpaca_paper_0000/orders/{}",
-                taji_types::ids::mint("intent")
-            ),
-            err: "gone".to_string(),
-        });
-        assert!(app.echoed.is_none());
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        seated_with_a_resting_order(&mut app, &rx, &rt, &sim_only(dir.path()));
+        let model = app.models()[0].clone();
+        let id = model.orders()[0].intent_id;
+        let changed = ModelEvent::Changed {
+            path: format!("trading/taji_sim/orders/{id}"),
+        };
+        app.on_event(&changed);
+        let answered = app.echoed.take().expect("the sim's answer");
+        assert_eq!(Some(answered.text), model.answer(id));
+        app.on_event(&changed);
+        assert!(app.echoed.is_none(), "the same answer is not posted twice");
     }
 
     /// Only an order node names an intent; the account and the plan are not
@@ -4999,28 +4854,6 @@ mod tests {
         assert_eq!(order_id("trading/alpaca_paper_0000/account"), None);
         assert_eq!(order_id("trading/alpaca_paper_0000/plans"), None);
         assert_eq!(order_id("trading/alpaca_paper_0000/orders/not-an-id"), None);
-    }
-
-    /// A receipt is posted once. A node that changes again for another reason —
-    /// the pending line seated by the next drag — must not re-post an answer
-    /// the trader has already read.
-    #[test]
-    fn the_same_answer_is_not_posted_twice() {
-        let mut app = state();
-        let row = row(Exec::Lmt, Decimal::new(21240, 2), LineState::Working);
-        let intent_id = row.intent_id;
-        seated(&mut app, vec![row]);
-        let path = format!("trading/alpaca_paper_0000/orders/{intent_id}");
-        app.on_event(&ModelEvent::Failed {
-            path: path.clone(),
-            err: "gone".to_string(),
-        });
-        app.echoed = None;
-        app.on_event(&ModelEvent::Changed { path });
-        assert!(
-            app.echoed.is_none(),
-            "no model, no fresh answer — and nothing re-posted"
-        );
     }
 
     /// The plane forwards `get` and `held_spans` to its seated hub, whose

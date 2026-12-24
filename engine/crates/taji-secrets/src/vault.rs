@@ -838,6 +838,25 @@ mod update_tests {
         }
     }
 
+    /// Only an absent file is no vault: one that cannot be read, here a
+    /// directory in its place, is an error, never "not stored".
+    #[test]
+    fn a_vault_file_that_cannot_be_read_is_an_error_and_an_absent_one_holds_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let handle = VaultHandle::open(dir.path()).unwrap();
+        let vault = handle.unlock(&SecretBytes::from_slice(b"pw")).unwrap();
+        let id = ProviderId::new("unreadable").unwrap();
+        vault.store(&id, &SecretBytes::from_slice(b"k")).unwrap();
+        let path = dir.path().join("secrets").join("vault.taji");
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(vault.read(&id), Ok(None)), "absent");
+        std::fs::create_dir(&path).unwrap();
+        assert!(
+            matches!(vault.read(&id), Err(crate::VaultError::Io(_))),
+            "unreadable"
+        );
+    }
+
     /// A relink another handle stores while a rotation is kept lands wholly
     /// before or after it, so the vault ends holding the relink's client and
     /// token, never the rotation written over them. The test holds the

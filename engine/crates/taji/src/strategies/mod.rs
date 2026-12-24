@@ -1645,69 +1645,57 @@ mod tests {
         assert!(!bench.in_force("buyer"), "a row put back arms nothing");
     }
 
-    /// A desk deleted under a locked vault: its row is out of force at once,
-    /// and the unlock takes its key out of the vault's index.
+    /// A desk deleted under a locked vault: its row is out of force at once
+    /// and stays out, its files put back before the unlock or not, and the
+    /// unlock takes its key out of the vault's index, so nothing arms.
     #[test]
     fn a_desk_deleted_under_a_locked_vault_leaves_the_index_at_the_unlock() {
-        let mut bench = Bench::new(as_is);
-        armed_process(&mut bench, "buyer");
-        let locked = opened(&bench.desk);
-        locked.lock();
-        let applied = (bench.state).desk_gone(Some(&locked), "desk", bench.desk.tokio());
-        settled(&bench, applied);
-        assert!(!bench.in_force("buyer"));
-        let index = Index::read(&bench.desk.vault).expect("the index");
-        assert!(index.rows.contains_key(&key("buyer").source()), "not yet");
+        for put_back in [false, true] {
+            eprintln!("case: put back: {put_back}");
+            let mut bench = Bench::new(as_is);
+            armed_process(&mut bench, "buyer");
+            let dir = key("buyer").dir(bench.desk.path());
+            let row = std::fs::read(dir.join("row.json")).expect("its row");
+            let snapshot: Vec<_> = (std::fs::read_dir(dir.join(super::registry::SNAPSHOT))
+                .expect("its snapshot"))
+            .map(|e| e.expect("a file").path())
+            .map(|path| {
+                (
+                    path.file_name().expect("named").to_owned(),
+                    std::fs::read(&path).expect("read"),
+                )
+            })
+            .collect();
+            assert!(!snapshot.is_empty());
+            let locked = opened(&bench.desk);
+            locked.lock();
+            let applied = (bench.state).desk_gone(Some(&locked), "desk", bench.desk.tokio());
+            settled(&bench, applied);
+            assert!(!bench.in_force("buyer"), "put back: {put_back}");
+            let index = Index::read(&bench.desk.vault).expect("the index");
+            assert!(index.rows.contains_key(&key("buyer").source()), "not yet");
 
-        let path = bench.desk.path().to_path_buf();
-        let applied = (bench.state).opened(&path, opened(&bench.desk), bench.desk.tokio());
-        settled(&bench, applied);
-        let index = Index::read(&bench.desk.vault).expect("the index");
-        assert!(index.rows.is_empty(), "{index:?}");
-    }
+            if put_back {
+                std::fs::create_dir_all(dir.join(super::registry::SNAPSHOT)).expect("put back");
+                for (name, bytes) in snapshot {
+                    std::fs::write(dir.join(super::registry::SNAPSHOT).join(name), bytes)
+                        .expect("put back");
+                }
+                std::fs::write(dir.join("row.json"), row).expect("put back");
+                let applied = (bench.state).moved(Some(&locked), bench.desk.tokio());
+                settled(&bench, applied);
+                assert!(!bench.in_force("buyer"), "put back under the lock");
+            }
 
-    /// A desk deleted under a locked vault, its row's files put back before
-    /// the unlock: the row stays out of force, and the unlock takes its key
-    /// out of the index, file or none, so nothing arms.
-    #[test]
-    fn a_desk_deleted_while_locked_arms_nothing_put_back_before_the_unlock() {
-        let mut bench = Bench::new(as_is);
-        armed_process(&mut bench, "buyer");
-        let dir = key("buyer").dir(bench.desk.path());
-        let row = std::fs::read(dir.join("row.json")).expect("its row");
-        let snapshot: Vec<_> = (std::fs::read_dir(dir.join(super::registry::SNAPSHOT))
-            .expect("its snapshot"))
-        .map(|e| e.expect("a file").path())
-        .map(|path| {
-            (
-                path.file_name().expect("named").to_owned(),
-                std::fs::read(&path).expect("read"),
-            )
-        })
-        .collect();
-        assert!(!snapshot.is_empty());
-        let locked = opened(&bench.desk);
-        locked.lock();
-        let applied = (bench.state).desk_gone(Some(&locked), "desk", bench.desk.tokio());
-        settled(&bench, applied);
-        std::fs::create_dir_all(dir.join(super::registry::SNAPSHOT)).expect("put back");
-        for (name, bytes) in snapshot {
-            std::fs::write(dir.join(super::registry::SNAPSHOT).join(name), bytes)
-                .expect("put back");
+            let path = bench.desk.path().to_path_buf();
+            let applied = (bench.state).opened(&path, opened(&bench.desk), bench.desk.tokio());
+            settled(&bench, applied);
+            let index = Index::read(&bench.desk.vault).expect("the index");
+            assert!(index.rows.is_empty(), "put back: {put_back}: {index:?}");
+            assert!(!bench.in_force("buyer"), "put back: {put_back}");
+            bench.loaded();
+            assert!(!bench.in_force("buyer"), "put back: {put_back}, loaded");
         }
-        std::fs::write(dir.join("row.json"), row).expect("put back");
-        let applied = (bench.state).moved(Some(&locked), bench.desk.tokio());
-        settled(&bench, applied);
-        assert!(!bench.in_force("buyer"));
-
-        let path = bench.desk.path().to_path_buf();
-        let applied = (bench.state).opened(&path, opened(&bench.desk), bench.desk.tokio());
-        settled(&bench, applied);
-        let index = Index::read(&bench.desk.vault).expect("the index");
-        assert!(index.rows.is_empty(), "{index:?}");
-        assert!(!bench.in_force("buyer"));
-        bench.loaded();
-        assert!(!bench.in_force("buyer"));
     }
 
     /// Decision 12, owner call 18: a wake past a row's expiry, before 2b's

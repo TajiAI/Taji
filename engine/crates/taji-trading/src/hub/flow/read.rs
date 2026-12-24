@@ -683,42 +683,36 @@ pub(crate) mod tests {
     fn frames_at_each_width_equal_a_direct_fold_of_the_frames() {
         let s = &*SEEDED;
         let next = T0 + DAY;
+        let open = next + HOUR;
+        for tier in [60_000, 900_000] {
+            let rolled = s.flow.segments(s.ds, tier, open, open + HOUR, None);
+            assert_eq!(rolled.unwrap(), Vec::new(), "{tier} of the open hour");
+        }
         for (width, from, to) in [
             (100, next + HOUR + 10 * MIN, next + HOUR + 12 * MIN),
             (1_000, next - 2 * MIN, next + 3 * MIN),
             (5_000, next + 50 * MIN, next + HOUR + 5 * MIN),
             (60_000, T0 + 21 * HOUR + 59 * MIN, NOW),
+            // The open hour, read through the finer tiers' tail.
+            (60_000, open, NOW),
             (3_600_000, T0 + 21 * HOUR, next + 2 * HOUR),
             (DAY, T0 - DAY, next + DAY),
         ] {
             let (rows, _) = read(s, from, to, width);
-            assert!(!rows.is_empty(), "{width}");
+            assert!(!rows.is_empty(), "{width} from {from}");
             let want = direct(&[&s.first, &s.second], from, to, width);
-            assert_eq!(rows.len(), want.len(), "{width}");
+            assert_eq!(rows.len(), want.len(), "{width} from {from}");
             for (got, want) in rows.iter().zip(&want) {
-                assert_eq!(got, want, "{width}");
+                assert_eq!(got, want, "{width} from {from}");
             }
         }
-    }
-
-    #[test]
-    fn the_open_hour_is_read_through_the_tail() {
-        let s = &*SEEDED;
-        let open = T0 + DAY + HOUR;
-        let unrolled = |tier| {
-            s.flow
-                .segments(s.ds, tier, open, open + HOUR, None)
-                .unwrap()
-        };
-        assert_eq!(unrolled(60_000), Vec::new());
-        assert_eq!(unrolled(900_000), Vec::new());
-        let (rows, _) = read(s, open, NOW, 60_000);
-        let want = direct(&[&s.first, &s.second], open, NOW, 60_000);
+        let tail = (open + 20 * MIN) * 1_000_000;
         assert!(
-            want.iter()
-                .any(|r| r.ts_init == (open + 20 * MIN) * 1_000_000)
+            read(s, open, NOW, 60_000)
+                .0
+                .iter()
+                .any(|r| r.ts_init == tail)
         );
-        assert_eq!(rows, want);
     }
 
     #[test]

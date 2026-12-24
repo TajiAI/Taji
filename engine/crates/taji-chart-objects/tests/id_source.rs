@@ -31,42 +31,37 @@ fn object_id_from_uuid_preserves_identity() {
 }
 
 #[test]
-fn source_user_roundtrip_json() {
-    let src = ChartObjectSource {
-        owner: ObjectOwner::User,
-        desk_id: DeskId(taji_types::ids::mint("desk")),
-        model: None,
-        turn_id: None,
-    };
-    let json = serde_json::to_string(&src).expect("serialize");
-    // User source has no agent fields — assert they were skipped on the wire
-    assert!(
-        !json.contains("model"),
-        "User source must skip model (got: {json})"
-    );
-    assert!(
-        !json.contains("turn_id"),
-        "User source must skip turn_id (got: {json})"
-    );
-    let back: ChartObjectSource = serde_json::from_str(&json).expect("deserialize");
-    assert_eq!(src, back);
-}
-
-#[test]
-fn source_agent_full_roundtrip_json() {
-    let src = ChartObjectSource {
-        owner: ObjectOwner::Agent,
-        desk_id: DeskId(taji_types::ids::mint("desk")),
-        model: Some("claude-opus-4-7".to_string()),
-        turn_id: Some(TurnId(taji_types::ids::mint("turn"))),
-    };
-    let json = serde_json::to_string(&src).expect("serialize");
-    assert!(json.contains("desk_id"));
-    assert!(json.contains("model"));
-    assert!(json.contains("turn_id"));
-    assert!(json.contains("claude-opus-4-7"));
-    let back: ChartObjectSource = serde_json::from_str(&json).expect("deserialize");
-    assert_eq!(src, back);
+fn a_source_round_trips_and_names_a_model_and_a_turn_only_where_it_has_them() {
+    for (case, src, by_agent) in [
+        (
+            "a user's",
+            ChartObjectSource {
+                owner: ObjectOwner::User,
+                desk_id: DeskId(taji_types::ids::mint("desk")),
+                model: None,
+                turn_id: None,
+            },
+            false,
+        ),
+        (
+            "an agent's",
+            ChartObjectSource {
+                owner: ObjectOwner::Agent,
+                desk_id: DeskId(taji_types::ids::mint("desk")),
+                model: Some("claude-opus-4-7".to_string()),
+                turn_id: Some(TurnId(taji_types::ids::mint("turn"))),
+            },
+            true,
+        ),
+    ] {
+        let json = serde_json::to_string(&src).expect("serialize");
+        assert!(json.contains("desk_id"), "{case}: {json}");
+        for word in ["model", "turn_id", "claude-opus-4-7"] {
+            assert_eq!(json.contains(word), by_agent, "{case}: {word} in {json}");
+        }
+        let back: ChartObjectSource = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(src, back, "{case}");
+    }
 }
 
 #[test]

@@ -510,55 +510,67 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refused_listing_is_evicted_before_the_next_port() {
-        let (found, tried) = walk(
-            &[4002, 7497],
-            &[((4002, 1701), Miss::Refused(LinkRefusal::EnvMismatch))],
-        )
-        .await;
-        assert_eq!(found, Ok((7497, 1701)));
-        assert_eq!(tried, ["try 4002:1701", "evict 4002:1701", "try 7497:1701"]);
-    }
-
-    /// A re-link that finds the bound arm's session already held and misses on
-    /// it leaves that session connected.
-    #[tokio::test]
-    async fn a_miss_on_a_held_session_is_never_evicted() {
-        let (found, tried) = walk_held(
-            &[4002, 7497],
-            &[((4002, 1701), Miss::Unreachable)],
-            &[(4002, 1701)],
-        )
-        .await;
-        assert_eq!(found, Ok((7497, 1701)));
-        assert_eq!(tried, ["try 4002:1701", "try 7497:1701"]);
-    }
-
-    #[tokio::test]
-    async fn the_furthest_miss_names_the_refusal() {
-        let closed = [((4002, 1701), Miss::Closed), ((7497, 1701), Miss::Closed)];
-        let (found, tried) = walk(&[4002, 7497], &closed).await;
-        assert_eq!(found, Err(LinkRefusal::NotRunning));
-        assert_eq!(tried, ["try 4002:1701", "try 7497:1701"]);
-
-        let (found, _) = walk(
-            &[4002, 7497],
-            &[
-                ((4002, 1701), Miss::Unreachable),
-                ((7497, 1701), Miss::Closed),
-            ],
-        )
-        .await;
-        assert_eq!(found, Err(LinkRefusal::Unreachable));
-
-        let (found, _) = walk(
-            &[4002, 7497],
-            &[
-                ((4002, 1701), Miss::Refused(LinkRefusal::EnvMismatch)),
-                ((7497, 1701), Miss::Unreachable),
-            ],
-        )
-        .await;
-        assert_eq!(found, Err(LinkRefusal::EnvMismatch));
+    async fn a_missed_port_evicts_only_what_it_dialled_and_the_furthest_miss_is_named() {
+        type Case = (
+            &'static str,
+            [Option<Miss>; 2],
+            &'static [(u16, i32)],
+            Result<(u16, i32), LinkRefusal>,
+            &'static [&'static str],
+        );
+        let env = LinkRefusal::EnvMismatch;
+        let cases: [Case; 5] = [
+            (
+                "a refused listing",
+                [Some(Miss::Refused(env)), None],
+                &[],
+                Ok((7497, 1701)),
+                &["try 4002:1701", "evict 4002:1701", "try 7497:1701"],
+            ),
+            // A re-link that finds the bound arm's session already held and
+            // misses on it leaves that session connected.
+            (
+                "a miss on a held session",
+                [Some(Miss::Unreachable), None],
+                &[(4002, 1701)],
+                Ok((7497, 1701)),
+                &["try 4002:1701", "try 7497:1701"],
+            ),
+            (
+                "both closed",
+                [Some(Miss::Closed), Some(Miss::Closed)],
+                &[],
+                Err(LinkRefusal::NotRunning),
+                &["try 4002:1701", "try 7497:1701"],
+            ),
+            (
+                "unreachable is further than closed",
+                [Some(Miss::Unreachable), Some(Miss::Closed)],
+                &[],
+                Err(LinkRefusal::Unreachable),
+                &["try 4002:1701", "evict 4002:1701", "try 7497:1701"],
+            ),
+            (
+                "the wrong env is further than unreachable",
+                [Some(Miss::Refused(env)), Some(Miss::Unreachable)],
+                &[],
+                Err(LinkRefusal::EnvMismatch),
+                &[
+                    "try 4002:1701",
+                    "evict 4002:1701",
+                    "try 7497:1701",
+                    "evict 7497:1701",
+                ],
+            ),
+        ];
+        for (case, [first, second], held, linked, walked) in cases {
+            let misses: Vec<_> = [(4002, first), (7497, second)]
+                .into_iter()
+                .filter_map(|(port, miss)| Some(((port, 1701), miss?)))
+                .collect();
+            let (found, tried) = walk_held(&[4002, 7497], &misses, held).await;
+            assert_eq!(found, linked, "{case}");
+            assert_eq!(tried, walked, "{case}");
+        }
     }
 }

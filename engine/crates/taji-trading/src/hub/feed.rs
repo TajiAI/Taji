@@ -1004,16 +1004,6 @@ mod tests {
         }
     }
 
-    fn closes(events: &[FeedEvent]) -> Vec<i64> {
-        events
-            .iter()
-            .filter_map(|e| match e {
-                FeedEvent::Closed { bar, .. } => Some(bar.time),
-                _ => None,
-            })
-            .collect()
-    }
-
     /// One negative-volume bar in a connect burst costs only itself.
     #[test]
     fn a_negative_volume_bar_leaves_the_rest_of_its_seam() {
@@ -1028,175 +1018,254 @@ mod tests {
         assert_eq!(times, vec![MINUTE - 120, MINUTE]);
     }
 
-    /// A window that has not elapsed is never forwarded as final, whatever the
-    /// provider's own flag says — the seam arm's whole reason to exist.
-    #[test]
-    fn a_seam_never_closes_a_window_that_has_not_elapsed() {
-        let mut state = RelayState::new(60, true, 0, i64::MIN);
-        let now = MINUTE + 30;
-        let out = relay_step(
-            &mut state,
-            &BarEvent::Seam(vec![bar(MINUTE - 120, 1.0), bar(MINUTE, 2.0)]),
-            now,
-        );
-        assert_eq!(
-            closes(&out),
-            vec![MINUTE - 120],
-            "the current window came in force-marked closed: {out:?}",
-        );
+    /// `event` lands at `now`, and `want` is every event forwarded on it.
+    #[track_caller]
+    fn lands(state: &mut RelayState, now: i64, event: BarEvent, want: &[FeedEvent]) {
+        assert_eq!(relay_step(state, &event, now), want);
     }
 
-    /// The watermark is the replay guard: a reconnect re-serves its burst and
-    /// nothing a consumer already folded is delivered twice.
+    /// The kernel clock reads `now`, and `want` is every close it makes.
+    #[track_caller]
+    fn clock(state: &mut RelayState, now: i64, want: &[FeedEvent]) {
+        assert_eq!(relay_due(state, now), want);
+    }
+
+    /// A window closes once it has elapsed, and once: in a seam, on its own
+    /// close, or on the first frame of a later window; never on a forming frame
+    /// of its own or a retroactive correction.
     #[test]
-    fn the_watermark_drops_a_reconnects_re_served_burst() {
-        let mut state = RelayState::new(60, true, 0, i64::MIN);
+    fn an_elapsed_window_closes_once_in_a_seam_on_its_close_or_on_a_later_windows_frame() {
+        let relay = || RelayState::new(60, true, 0, i64::MIN);
+
+        // A seam that force-marks the current window closed.
+        let mut state = relay();
+        let seam = || BarEvent::Seam(vec![bar(MINUTE - 120, 1.0), bar(MINUTE, 2.0)]);
+        let elapsed = FeedEvent::closed(bar(MINUTE - 120, 1.0));
+        lands(&mut state, MINUTE + 30, seam(), &[elapsed]);
+        let current = FeedEvent::closed(bar(MINUTE, 2.0));
+        lands(&mut state, MINUTE + 60, seam(), &[current]);
+
+        // A reconnect re-serves its burst: nothing already folded passes twice.
+        let mut state = relay();
+        let mut burst = vec![bar(MINUTE, 1.0), bar(MINUTE + 60, 2.0)];
+        let both = [
+            FeedEvent::closed(bar(MINUTE, 1.0)),
+            FeedEvent::closed(bar(MINUTE + 60, 2.0)),
+        ];
         let now = MINUTE + 300;
-        let burst = || BarEvent::Seam(vec![bar(MINUTE, 1.0), bar(MINUTE + 60, 2.0)]);
-        assert_eq!(
-            closes(&relay_step(&mut state, &burst(), now)),
-            vec![MINUTE, MINUTE + 60],
-        );
-        assert!(
-            relay_step(&mut state, &burst(), now).is_empty(),
-            "the same burst arrived twice and was forwarded twice",
-        );
-    }
+        lands(&mut state, now, BarEvent::Seam(burst.clone()), &both);
+        lands(&mut state, now, BarEvent::Seam(burst.clone()), &[]);
+        burst.push(bar(MINUTE + 120, 3.0));
+        let new = FeedEvent::closed(bar(MINUTE + 120, 3.0));
+        lands(&mut state, now, BarEvent::Seam(burst), &[new]);
 
-    /// A forming frame is forwarded AND leaves the watermark alone, so the real
-    /// close for that same window still passes.
-    #[test]
-    fn a_forming_frame_is_forwarded_and_does_not_burn_the_watermark() {
-        let mut state = RelayState::new(60, true, 0, i64::MIN);
-        let forming = relay_step(&mut state, &live(MINUTE, 1.0, false), MINUTE + 10);
-        assert_eq!(forming, vec![FeedEvent::Forming(bar(MINUTE, 1.0))]);
-
-        let closed = relay_step(&mut state, &live(MINUTE, 2.0, true), MINUTE + 61);
-        assert_eq!(
-            closed,
-            vec![FeedEvent::closed(bar(MINUTE, 2.0))],
-            "the close of a window a forming frame already described was dropped",
+        // A forming frame leaves the watermark alone: the real close passes.
+        let mut state = relay();
+        let forming = FeedEvent::Forming(bar(MINUTE, 1.0));
+        lands(
+            &mut state,
+            MINUTE + 10,
+            live(MINUTE, 1.0, false),
+            &[forming],
         );
-    }
+        let closed = FeedEvent::closed(bar(MINUTE, 2.0));
+        lands(&mut state, MINUTE + 61, live(MINUTE, 2.0, true), &[closed]);
 
-    /// The forming frame of a later window is the only finality signal a
-    /// republishing tape offers, and the window it finishes is promoted rather
-    /// than lost.
-    #[test]
-    fn a_later_forming_frame_closes_the_window_it_held() {
-        let mut state = RelayState::new(60, true, 0, i64::MIN);
-        let _ = relay_step(&mut state, &live(MINUTE, 1.0, false), MINUTE + 10);
-        let out = relay_step(&mut state, &live(MINUTE + 60, 2.0, false), MINUTE + 70);
-        assert_eq!(
-            out,
-            vec![
+        // A republishing tape: the held window's close precedes the next one's
+        // first forming frame.
+        let mut state = relay();
+        let forming = FeedEvent::Forming(bar(MINUTE, 1.0));
+        lands(
+            &mut state,
+            MINUTE + 10,
+            live(MINUTE, 1.0, false),
+            &[forming],
+        );
+        lands(
+            &mut state,
+            MINUTE + 70,
+            live(MINUTE + 60, 2.0, false),
+            &[
                 FeedEvent::closed(bar(MINUTE, 1.0)),
                 FeedEvent::Forming(bar(MINUTE + 60, 2.0)),
             ],
-            "the close precedes the next window's first forming frame",
         );
+
+        // A correction is no close, whatever its flag.
+        let mut state = relay();
+        let BarEvent::Live(snap) = live(MINUTE, 1.0, true) else {
+            unreachable!("`live` builds a Live");
+        };
+        lands(
+            &mut state,
+            MINUTE + 61,
+            BarEvent::Updated(snap.clone()),
+            &[],
+        );
+        let closed = FeedEvent::closed(bar(MINUTE, 1.0));
+        lands(&mut state, MINUTE + 61, BarEvent::Live(snap), &[closed]);
     }
 
     /// An upstream that closes every window itself (Schwab, whose forming
     /// minute is folded off conflated level one): a later window's forming
     /// frame never makes the held partial a close, and the window's real
-    /// close, late, is still forwarded; one whose close never came is closed
-    /// on its partial when a later window's close passes it.
+    /// close, late, is still forwarded, once and in the order of closes, with
+    /// no forming frame of its window after it; one whose close never came is
+    /// closed on its partial when a later window's close passes it.
     #[test]
     fn an_upstream_closing_every_window_has_a_partial_closed_only_for_a_missing_close() {
+        // The closes of MINUTE + 60 and + 120 never come.
         let mut state = RelayState::new(60, false, 0, i64::MIN);
-        let _ = relay_step(&mut state, &live(MINUTE, 1.0, false), MINUTE + 10);
-        let out = relay_step(&mut state, &live(MINUTE + 60, 2.0, false), MINUTE + 70);
-        assert_eq!(out, vec![FeedEvent::Forming(bar(MINUTE + 60, 2.0))]);
-        let late = relay_step(&mut state, &live(MINUTE, 1.5, true), MINUTE + 75);
-        assert_eq!(
-            late,
-            vec![FeedEvent::closed(bar(MINUTE, 1.5))],
-            "the late real close is kept"
-        );
-        let _ = relay_step(&mut state, &live(MINUTE + 120, 3.0, false), MINUTE + 130);
-        // The chart rows of MINUTE + 60 and + 120 never come.
-        let out = relay_step(&mut state, &live(MINUTE + 180, 4.0, true), MINUTE + 241);
-        assert_eq!(
-            out,
-            vec![
-                partial(bar(MINUTE + 60, 2.0)),
-                partial(bar(MINUTE + 120, 3.0)),
-                FeedEvent::closed(bar(MINUTE + 180, 4.0)),
+        for (at, event, want) in [
+            (
+                10,
+                live(MINUTE, 1.0, false),
+                vec![FeedEvent::Forming(bar(MINUTE, 1.0))],
+            ),
+            (
+                70,
+                live(MINUTE + 60, 2.0, false),
+                vec![FeedEvent::Forming(bar(MINUTE + 60, 2.0))],
+            ),
+            (
+                75,
+                live(MINUTE, 1.5, true),
+                vec![FeedEvent::closed(bar(MINUTE, 1.5))],
+            ),
+            (
+                130,
+                live(MINUTE + 120, 3.0, false),
+                vec![FeedEvent::Forming(bar(MINUTE + 120, 3.0))],
+            ),
+            (
+                241,
+                live(MINUTE + 180, 4.0, true),
+                vec![
+                    partial(bar(MINUTE + 60, 2.0)),
+                    partial(bar(MINUTE + 120, 3.0)),
+                    FeedEvent::closed(bar(MINUTE + 180, 4.0)),
+                ],
+            ),
+        ] {
+            let out = relay_step(&mut state, &event, MINUTE + at);
+            assert_eq!(out, want, "a missing close: {at} s in");
+        }
+
+        let mut state = RelayState::new(60, false, 0, i64::MIN);
+        for (at, event, want) in [
+            (
+                30,
+                live(MINUTE, 1.0, false),
+                vec![FeedEvent::Forming(bar(MINUTE, 1.0))],
+            ),
+            (
+                61,
+                live(MINUTE + 60, 2.0, false),
+                vec![FeedEvent::Forming(bar(MINUTE + 60, 2.0))],
+            ),
+            (
+                63,
+                live(MINUTE, 1.5, true),
+                vec![FeedEvent::closed(bar(MINUTE, 1.5))],
+            ),
+            (
+                70,
+                live(MINUTE + 60, 2.5, false),
+                vec![FeedEvent::Forming(bar(MINUTE + 60, 2.5))],
+            ),
+            (71, live(MINUTE, 1.25, false), vec![]),
+            (
+                123,
+                live(MINUTE + 60, 2.25, true),
+                vec![FeedEvent::closed(bar(MINUTE + 60, 2.25))],
+            ),
+        ] {
+            let out = relay_step(&mut state, &event, MINUTE + at);
+            assert_eq!(out, want, "a late close: {at} s in");
+        }
+    }
+
+    /// The clock closes a held window unconfirmed at its end plus the grace,
+    /// once; what the vendor sends after confirms it, once.
+    #[test]
+    fn the_clock_closes_a_held_window_once_and_the_vendor_confirms_it_after() {
+        let end = MINUTE + 60;
+        let due = end + CLOSE_GRACE_S;
+        let first = || live(MINUTE, 1.0, false);
+        let formed = [FeedEvent::Forming(bar(MINUTE, 1.0))];
+        let clocked = [partial(bar(MINUTE, 1.0))];
+
+        // Schwab's tape when a chart row never comes: N forms, N+1's first
+        // trade forms before N's row is due, and N's row is missing.
+        let mut state = RelayState::new(60, false, 0, i64::MIN);
+        lands(&mut state, MINUTE + 30, first(), &formed);
+        let next = FeedEvent::Forming(bar(end, 2.0));
+        lands(&mut state, end + 1, live(end, 2.0, false), &[next]);
+        assert_eq!(state.due(), Some(due));
+        clock(&mut state, due - 1, &[]);
+        clock(&mut state, due, &clocked);
+        clock(&mut state, due, &[]);
+        clock(&mut state, due + 60, &[partial(bar(end, 2.0))]);
+
+        // An Alpaca stock's minute is sealed only at the next print: its seal
+        // confirms it on the seal's own values, and moves no later deadline.
+        let mut state = RelayState::new(60, false, 0, i64::MIN);
+        lands(&mut state, MINUTE + 30, first(), &formed);
+        clock(&mut state, due - 1, &[]);
+        clock(&mut state, due, &clocked);
+        let seal = OHLCV {
+            vwap: Some(d(1.1)),
+            ..bar(MINUTE, 1.2)
+        };
+        let sealed = BarEvent::Live(BarSnapshot {
+            symbol: "AAPL".into(),
+            timeframe: Timeframe::OneMinute,
+            bar: seal,
+            is_closed: true,
+        });
+        let confirmed = FeedEvent::closed(seal);
+        lands(&mut state, end + 200, sealed.clone(), &[confirmed]);
+        let next = MINUTE + 240;
+        let forming = FeedEvent::Forming(bar(next, 2.0));
+        lands(&mut state, end + 200, live(next, 2.0, false), &[forming]);
+        lands(&mut state, end + 201, sealed, &[]);
+        assert_eq!(state.due(), Some(next + 60 + CLOSE_GRACE_S));
+
+        // A promoting upstream's own close, late: the next window's frame
+        // closes nothing again.
+        let mut state = RelayState::new(60, true, 0, i64::MIN);
+        lands(&mut state, MINUTE + 30, first(), &formed);
+        clock(&mut state, due, &clocked);
+        let close = || live(MINUTE, 1.5, true);
+        let confirmed = FeedEvent::closed(bar(MINUTE, 1.5));
+        lands(&mut state, end + 3, close(), &[confirmed]);
+        lands(&mut state, end + 4, close(), &[]);
+        let next = FeedEvent::Forming(bar(end, 2.0));
+        lands(&mut state, end + 5, live(end, 2.0, false), &[next]);
+
+        // No vendor close at all: a late frame is held but not forwarded, and
+        // the next window's frame, however late, confirms the window on it.
+        let mut state = RelayState::new(60, true, 0, i64::MIN);
+        lands(&mut state, MINUTE + 30, first(), &formed);
+        clock(&mut state, due, &clocked);
+        lands(&mut state, end + 4, live(MINUTE, 1.2, false), &[]);
+        clock(&mut state, end + 600, &[]);
+        lands(
+            &mut state,
+            end + 600,
+            live(MINUTE + 600, 2.0, false),
+            &[
+                FeedEvent::closed(bar(MINUTE, 1.2)),
+                FeedEvent::Forming(bar(MINUTE + 600, 2.0)),
             ],
         );
     }
 
-    /// Schwab's tape when a chart row never comes: N forms, N+1's first
-    /// trade forms before N's row is due, and N's row is missing. N closes on
-    /// the clock at its end plus the grace, once; N+1 at its own.
-    #[test]
-    fn a_missing_vendor_close_after_the_next_minute_formed_closes_on_the_clock() {
-        let mut state = RelayState::new(60, false, 0, i64::MIN);
-        let _ = relay_step(&mut state, &live(MINUTE, 1.0, false), MINUTE + 30);
-        let _ = relay_step(&mut state, &live(MINUTE + 60, 2.0, false), MINUTE + 61);
-        let due = MINUTE + 60 + CLOSE_GRACE_S;
-        assert_eq!(state.due(), Some(due));
-        assert!(relay_due(&mut state, due - 1).is_empty());
-        assert_eq!(relay_due(&mut state, due), vec![partial(bar(MINUTE, 1.0))]);
-        assert!(relay_due(&mut state, due).is_empty(), "closed once");
-        assert_eq!(
-            relay_due(&mut state, due + 60),
-            vec![partial(bar(MINUTE + 60, 2.0))]
-        );
-    }
-
-    /// The tape of a feed whose next minute is never held for the last one's
-    /// close: forming N, forming N+1, N's close late, forming
-    /// N+1 again, N+1's close. Every frame passes in that order, each close
-    /// once and in the order of closes, and no forming frame for N after its
-    /// close.
-    #[test]
-    fn a_late_close_after_the_next_minute_formed_passes_in_order() {
-        let mut state = RelayState::new(60, false, 0, i64::MIN);
-        let tape = [
-            (live(MINUTE, 1.0, false), MINUTE + 30),
-            (live(MINUTE + 60, 2.0, false), MINUTE + 61),
-            (live(MINUTE, 1.5, true), MINUTE + 63),
-            (live(MINUTE + 60, 2.5, false), MINUTE + 70),
-            (live(MINUTE, 1.25, false), MINUTE + 71),
-            (live(MINUTE + 60, 2.25, true), MINUTE + 123),
-        ];
-        let out: Vec<FeedEvent> = tape
-            .iter()
-            .flat_map(|(event, now)| relay_step(&mut state, event, *now))
-            .collect();
-        assert_eq!(
-            out,
-            vec![
-                FeedEvent::Forming(bar(MINUTE, 1.0)),
-                FeedEvent::Forming(bar(MINUTE + 60, 2.0)),
-                FeedEvent::closed(bar(MINUTE, 1.5)),
-                FeedEvent::Forming(bar(MINUTE + 60, 2.5)),
-                FeedEvent::closed(bar(MINUTE + 60, 2.25)),
-            ]
-        );
-        assert_eq!(closes(&out), vec![MINUTE, MINUTE + 60]);
-    }
-
-    /// A retroactive correction is not a decision input, and a consumer must
-    /// not re-evaluate on it.
-    #[test]
-    fn a_retroactive_correction_is_not_forwarded() {
-        let mut state = RelayState::new(60, true, 0, i64::MIN);
-        let BarEvent::Live(snap) = live(MINUTE, 1.0, true) else {
-            unreachable!("`live` builds a Live");
-        };
-        assert!(
-            relay_step(&mut state, &BarEvent::Updated(snap), MINUTE + 61).is_empty(),
-            "a correction reached the decision path",
-        );
-    }
-
     /// The bounds the runner reads instead of polling a venue calendar, and the
-    /// days that have none.
+    /// days that have none: the regular session's, and an `extended` window's,
+    /// 04:00 ET to four hours past the bell, so a half day's ends at 17:00.
     #[test]
-    fn the_session_bounds_are_the_nyse_calendars() {
+    fn the_regular_and_extended_bounds_are_the_nyse_calendars() {
         let tuesday = jiff::Timestamp::from_second(MINUTE).expect("an instant");
         let (open, close) =
             super::super::session_bounds(MINUTE).expect("2026-09-15 is a session day");
@@ -1204,61 +1273,44 @@ mod tests {
         assert_eq!(close - open, 6 * 3600 + 30 * 60, "a full session");
         assert!(in_session(tuesday));
 
-        // The Saturday after it: no session, so nothing is served at all.
+        let rth_open = open;
+        let (open, close) =
+            super::super::extended_bounds(MINUTE).expect("2026-09-15 is a session day");
+        assert_eq!(rth_open - open, 5 * 3600 + 30 * 60, "04:00 ET");
+        assert_eq!(close - rth_open, 10 * 3600 + 30 * 60, "20:00 ET");
+        let extended = |secs| in_extended(jiff::Timestamp::from_second(secs).expect("an instant"));
+        assert!(!extended(open - 1), "before the extended open");
+        assert!(extended(open), "at the extended open");
+        assert!(extended(close - 1), "before the extended close");
+        assert!(!extended(close), "at the extended close");
+
+        // The day after Thanksgiving closes at 13:00 ET (EST, 18:00Z).
+        let half = at("2026-11-27T17:00:00Z").as_second();
+        let (_, close) = super::super::extended_bounds(half).expect("a half day trades");
+        assert_eq!(close, at("2026-11-27T22:00:00Z").as_second(), "17:00 ET");
+
+        // Saturday 2026-09-19: no session, so nothing is served at all.
         let saturday = tuesday + jiff::SignedDuration::from_hours(24 * 4);
         assert_eq!(super::super::session_bounds(saturday.as_second()), None);
         assert!(!in_session(saturday));
-    }
-
-    /// An `extended` window: 04:00 ET to four hours past the bell, so a
-    /// half day's ends at 17:00.
-    #[test]
-    fn the_extended_bounds_run_from_four_to_four_hours_past_the_bell() {
-        let tuesday = jiff::Timestamp::from_second(MINUTE).expect("an instant");
-        let (open, close) =
-            super::super::extended_bounds(MINUTE).expect("2026-09-15 is a session day");
-        let rth_open = MINUTE - 60;
-        assert_eq!(rth_open - open, 5 * 3600 + 30 * 60, "04:00 ET");
-        assert_eq!(close - rth_open, 10 * 3600 + 30 * 60, "20:00 ET");
-
-        // The day after Thanksgiving closes at 13:00 ET (EST, 18:00Z).
-        let half: jiff::Timestamp = "2026-11-27T17:00:00Z".parse().expect("an instant");
-        let (_, close) =
-            super::super::extended_bounds(half.as_second()).expect("a half day trades");
-        assert_eq!(
-            close,
-            "2026-11-27T22:00:00Z"
-                .parse::<jiff::Timestamp>()
-                .expect("an instant")
-                .as_second(),
-            "17:00 ET"
-        );
-
-        let saturday = tuesday + jiff::SignedDuration::from_hours(24 * 4);
         assert_eq!(super::super::extended_bounds(saturday.as_second()), None);
         assert!(!in_extended(saturday));
-
-        let (open, close) = super::super::extended_bounds(MINUTE).expect("a session day");
-        let at = |secs| in_extended(jiff::Timestamp::from_second(secs).expect("an instant"));
-        assert!(!at(open - 1) && at(open) && at(close - 1) && !at(close));
     }
 
     /// Robinhood's equity quotes are asked over the 24/5 day: Wed 21:07 ET
     /// (2026-11-05 02:07Z), past the extended close, is in it; a Saturday and
-    /// Sunday before 20:00 ET are not, Sunday from 20:00 ET is.
+    /// Sunday before 20:00 ET are not, Sunday from 20:00 ET is. Every overnight
+    /// minute, where a `24h` pane reads live on Robinhood or Alpaca, is inside
+    /// it, so Robinhood's quotes and book are never shut then: every minute of
+    /// November 2026, Thanksgiving with it.
     #[test]
-    fn the_24_5_day_holds_a_weekday_night_and_no_weekend() {
-        assert!(in_h24(at("2026-11-05T02:07:00Z")) && !in_extended(at("2026-11-05T02:07:00Z")));
+    fn the_24_5_day_holds_every_overnight_minute_and_no_weekend() {
+        assert!(in_h24(at("2026-11-05T02:07:00Z")), "Wednesday 21:07 ET");
+        assert!(!in_extended(at("2026-11-05T02:07:00Z")), "past extended");
         assert!(!in_h24(at("2026-11-07T17:00:00Z")), "Saturday");
         assert!(!in_h24(at("2026-11-09T00:59:00Z")), "Sunday 19:59 ET");
         assert!(in_h24(at("2026-11-09T01:00:00Z")), "Sunday 20:00 ET");
-    }
 
-    /// Every overnight minute, where a `24h` pane reads live on Robinhood or
-    /// Alpaca, is inside the 24/5 day, so Robinhood's quotes and book are
-    /// never shut then: every minute of November 2026, Thanksgiving with it.
-    #[test]
-    fn every_overnight_minute_is_inside_the_24_5_day() {
         let (from, to) = (at("2026-11-01T00:00:00Z"), at("2026-12-01T00:00:00Z"));
         let nights = (from.as_second()..to.as_second())
             .step_by(60)
@@ -1394,35 +1446,105 @@ mod tests {
     }
 
     /// Each class's own session: Globex's runs 18:00 ET to the next 17:00 and
-    /// dates by its close; crypto's is the UTC day.
+    /// dates by its close; crypto's is the UTC day. A future's is its root's:
+    /// grains pause 08:45-09:30 ET and close 14:20; bitcoin trades the weekend
+    /// into Monday's session but for Saturday 03:00-05:00; crude keeps the
+    /// equity-index hours.
     #[test]
-    fn the_trade_session_is_the_classs_own() {
-        // Tue 2026-09-15 19:00 EDT.
-        assert_eq!(
-            trade_session("ESZ26", InstrumentClass::Future, at("2026-09-15T23:00:00Z")),
+    fn the_trade_session_is_the_classs_own_and_a_futures_its_roots() {
+        let session = |open, close, date| {
             Some(Session {
-                open: at("2026-09-15T22:00:00Z").as_second(),
-                close: at("2026-09-16T21:00:00Z").as_second(),
-                date: at("2026-09-16T00:00:00Z").as_second(),
-            }),
-        );
-        // Sat 2026-09-19 noon EDT.
-        assert_eq!(
-            trade_session("ESZ26", InstrumentClass::Future, at("2026-09-19T16:00:00Z")),
-            None
-        );
-        assert_eq!(
-            trade_session(
-                "BTC/USD",
-                InstrumentClass::Crypto,
-                at("2026-09-20T02:00:00Z")
+                open: at(open).as_second(),
+                close: at(close).as_second(),
+                date: at(date).as_second(),
+            })
+        };
+        let (future, crypto) = (InstrumentClass::Future, InstrumentClass::Crypto);
+        for (case, symbol, class, now, want) in [
+            (
+                "Tue 19:00 EDT",
+                "ESZ26",
+                future,
+                "2026-09-15T23:00:00Z",
+                session(
+                    "2026-09-15T22:00:00Z",
+                    "2026-09-16T21:00:00Z",
+                    "2026-09-16T00:00:00Z",
+                ),
             ),
-            Some(Session {
-                open: at("2026-09-20T00:00:00Z").as_second(),
-                close: at("2026-09-21T00:00:00Z").as_second(),
-                date: at("2026-09-20T00:00:00Z").as_second(),
-            }),
-        );
+            (
+                "Sat noon EDT",
+                "ESZ26",
+                future,
+                "2026-09-19T16:00:00Z",
+                None,
+            ),
+            ("Christmas", "ESZ26", future, "2026-12-25T15:00:00Z", None),
+            (
+                "Sun 02:00 UTC",
+                "BTC/USD",
+                crypto,
+                "2026-09-20T02:00:00Z",
+                session(
+                    "2026-09-20T00:00:00Z",
+                    "2026-09-21T00:00:00Z",
+                    "2026-09-20T00:00:00Z",
+                ),
+            ),
+            (
+                "the grains' pause",
+                "ZCZ26",
+                future,
+                "2026-09-15T13:00:00Z",
+                None,
+            ),
+            (
+                "the grains' day",
+                "ZCZ26",
+                future,
+                "2026-09-15T18:00:00Z",
+                session(
+                    "2026-09-15T00:00:00Z",
+                    "2026-09-15T18:20:00Z",
+                    "2026-09-15T00:00:00Z",
+                ),
+            ),
+            (
+                "past the grains' close",
+                "ZCZ26",
+                future,
+                "2026-09-15T19:00:00Z",
+                None,
+            ),
+            (
+                "bitcoin's Sat 12:00 EDT",
+                "BTCZ26",
+                future,
+                "2026-09-19T16:00:00Z",
+                session(
+                    "2026-09-18T21:02:00Z",
+                    "2026-09-21T21:00:00Z",
+                    "2026-09-21T00:00:00Z",
+                ),
+            ),
+            (
+                "bitcoin's Sat 04:00 EDT",
+                "BTCZ26",
+                future,
+                "2026-09-19T08:00:00Z",
+                None,
+            ),
+            (
+                "bitcoin's Fri 17:01 EDT",
+                "BTCZ26",
+                future,
+                "2026-09-18T21:01:00Z",
+                None,
+            ),
+        ] {
+            assert_eq!(trade_session(symbol, class, at(now)), want, "{case}");
+        }
+
         let tuesday = jiff::Timestamp::from_second(MINUTE).expect("an instant");
         let (open, close) = super::super::session_bounds(MINUTE).expect("a session day");
         assert_eq!(
@@ -1433,119 +1555,7 @@ mod tests {
                 date: at("2026-09-15T00:00:00Z").as_second(),
             }),
         );
-    }
 
-    #[test]
-    fn trade_live_follows_the_classs_session() {
-        assert!(trade_live(
-            "BTC/USD",
-            InstrumentClass::Crypto,
-            at("2026-09-20T15:00:00Z")
-        ));
-        // Fri 2026-09-18 17:30 EDT.
-        assert!(!trade_live(
-            "ESZ26",
-            InstrumentClass::Future,
-            at("2026-09-18T21:30:00Z")
-        ));
-        // Tue 2026-09-15 21:00 EDT.
-        assert!(!trade_live(
-            "AAPL",
-            InstrumentClass::Equity,
-            at("2026-09-16T01:00:00Z")
-        ));
-    }
-
-    /// A forex pair trades Sun 17:00 to Fri 17:00 New York, round the clock:
-    /// Wed 03:00 and Sun 17:00 EST live, Fri 17:00 to Sun 16:59 dark.
-    #[test]
-    fn a_forex_pair_trades_the_forex_week() {
-        let live = |ts| trade_live("EUR/USD", InstrumentClass::Forex, at(ts));
-        assert!(live("2026-11-04T08:00:00Z"));
-        assert!(live("2026-11-06T21:59:00Z"));
-        assert!(!live("2026-11-06T22:00:00Z"));
-        assert!(!live("2026-11-07T15:00:00Z"));
-        assert!(!live("2026-11-08T21:59:00Z"));
-        assert!(live("2026-11-08T22:00:00Z"));
-    }
-
-    /// Globex dark on a full-closure holiday, halted early on a shortened one
-    /// and on an NYSE half day, and reopening at 18:00 ET for the next date.
-    #[test]
-    fn a_futures_session_keeps_the_cme_holidays() {
-        let live = |ts| trade_live("ESZ26", InstrumentClass::Future, at(ts));
-        // Christmas, Fri 2026-12-25 10:00 EST.
-        assert!(!live("2026-12-25T15:00:00Z"));
-        assert_eq!(
-            trade_session("ESZ26", InstrumentClass::Future, at("2026-12-25T15:00:00Z")),
-            None
-        );
-        // Christmas Eve, an NYSE half day: 13:00 EST trades, 13:15 does not.
-        assert!(live("2026-12-24T18:00:00Z"));
-        assert!(!live("2026-12-24T18:15:00Z"));
-        // Thanksgiving, Thu 2026-11-26: trades to 13:00 EST.
-        assert!(live("2026-11-26T17:59:00Z"));
-        assert!(!live("2026-11-26T18:00:00Z"));
-        // The day after reopens 18:00 EST Thursday.
-        assert!(live("2026-11-26T23:00:00Z"));
-        // New Year's Day 2027 and Good Friday 2027 (03-26) are dark.
-        assert!(!live("2027-01-01T15:00:00Z"));
-        assert!(!live("2027-03-26T14:00:00Z"));
-        // 2027-01-04 Monday's session opens Sunday 18:00 EST.
-        assert!(live("2027-01-03T23:30:00Z"));
-    }
-
-    /// Each root's own Globex hours: grains pause 08:45-09:30 ET and close
-    /// 14:20; bitcoin trades the weekend into Monday's session but for
-    /// Saturday 03:00-05:00; crude keeps the equity-index hours.
-    #[test]
-    fn a_futures_session_is_its_roots() {
-        // Tue 2026-09-15, EDT.
-        assert_eq!(
-            trade_session("ZCZ26", InstrumentClass::Future, at("2026-09-15T13:00:00Z")),
-            None
-        );
-        assert_eq!(
-            trade_session("ZCZ26", InstrumentClass::Future, at("2026-09-15T18:00:00Z")),
-            Some(Session {
-                open: at("2026-09-15T00:00:00Z").as_second(),
-                close: at("2026-09-15T18:20:00Z").as_second(),
-                date: at("2026-09-15T00:00:00Z").as_second(),
-            }),
-        );
-        assert_eq!(
-            trade_session("ZCZ26", InstrumentClass::Future, at("2026-09-15T19:00:00Z")),
-            None
-        );
-        // Sat 2026-09-19 12:00 and 04:00 EDT.
-        assert_eq!(
-            trade_session(
-                "BTCZ26",
-                InstrumentClass::Future,
-                at("2026-09-19T16:00:00Z")
-            ),
-            Some(Session {
-                open: at("2026-09-18T21:02:00Z").as_second(),
-                close: at("2026-09-21T21:00:00Z").as_second(),
-                date: at("2026-09-21T00:00:00Z").as_second(),
-            }),
-        );
-        assert_eq!(
-            trade_session(
-                "BTCZ26",
-                InstrumentClass::Future,
-                at("2026-09-19T08:00:00Z")
-            ),
-            None
-        );
-        assert_eq!(
-            trade_session(
-                "BTCZ26",
-                InstrumentClass::Future,
-                at("2026-09-18T21:01:00Z")
-            ),
-            None
-        );
         for ts in [
             "2026-09-15T23:00:00Z",
             "2026-09-15T21:30:00Z",
@@ -1554,10 +1564,46 @@ mod tests {
             "2026-11-26T18:00:00Z",
         ] {
             assert_eq!(
-                trade_session("CLZ26", InstrumentClass::Future, at(ts)),
-                trade_session("ESZ26", InstrumentClass::Future, at(ts)),
+                trade_session("CLZ26", future, at(ts)),
+                trade_session("ESZ26", future, at(ts)),
                 "{ts}"
             );
+        }
+    }
+
+    /// Crypto trades round the clock and a forex pair Sun 17:00 to Fri 17:00
+    /// New York. Globex is dark on a full-closure holiday, halted early on a
+    /// shortened one and on an NYSE half day, and reopens at 18:00 ET for the
+    /// next date.
+    #[test]
+    fn trade_live_follows_the_classs_session() {
+        let crypto = ("BTC/USD", InstrumentClass::Crypto);
+        let equity = ("AAPL", InstrumentClass::Equity);
+        let forex = ("EUR/USD", InstrumentClass::Forex);
+        let future = ("ESZ26", InstrumentClass::Future);
+        for (case, (symbol, class), now, live) in [
+            ("a Sunday", crypto, "2026-09-20T15:00:00Z", true),
+            ("Tue 21:00 EDT", equity, "2026-09-16T01:00:00Z", false),
+            ("Wed 03:00 EST", forex, "2026-11-04T08:00:00Z", true),
+            ("Fri 16:59 EST", forex, "2026-11-06T21:59:00Z", true),
+            ("Fri 17:00 EST", forex, "2026-11-06T22:00:00Z", false),
+            ("a Saturday", forex, "2026-11-07T15:00:00Z", false),
+            ("Sun 16:59 EST", forex, "2026-11-08T21:59:00Z", false),
+            ("Sun 17:00 EST", forex, "2026-11-08T22:00:00Z", true),
+            ("Fri 17:30 EDT", future, "2026-09-18T21:30:00Z", false),
+            ("Christmas", future, "2026-12-25T15:00:00Z", false),
+            // An NYSE half day.
+            ("Dec 24 13:00 EST", future, "2026-12-24T18:00:00Z", true),
+            ("Dec 24 13:15 EST", future, "2026-12-24T18:15:00Z", false),
+            ("Thanksgiving 12:59", future, "2026-11-26T17:59:00Z", true),
+            ("Thanksgiving 13:00", future, "2026-11-26T18:00:00Z", false),
+            ("Thanksgiving 18:00", future, "2026-11-26T23:00:00Z", true),
+            ("New Year's Day", future, "2027-01-01T15:00:00Z", false),
+            ("Good Friday", future, "2027-03-26T14:00:00Z", false),
+            // Sunday 2027-01-03, for Monday's session.
+            ("Sun 18:30 EST", future, "2027-01-03T23:30:00Z", true),
+        ] {
+            assert_eq!(trade_live(symbol, class, at(now)), live, "{case}: {now}");
         }
     }
 
@@ -1565,74 +1611,108 @@ mod tests {
         at(&format!("{date}T00:00:00Z")).as_second()
     }
 
-    /// A daily bar stops forming at its instrument's session close, not at the
-    /// next midnight.
+    /// An intraday bar forms until its bucket ends; a daily one until its
+    /// instrument's own session closes (an equity's bell, 13:00 ET on a half
+    /// day, a future's Globex 17:00 ET, crypto's UTC midnight), not at the next
+    /// midnight; a week and a month until their last session closes.
     #[test]
-    fn an_equity_daily_bar_forms_until_the_session_close() {
-        let daily = |bar, now| {
-            forming(
-                "AAPL",
-                InstrumentClass::Equity,
-                Timeframe::Daily,
-                bar,
-                at(now),
-            )
-        };
-        // Tue 2026-09-15, a full day: 16:00 EDT is 20:00Z.
+    fn a_bar_forms_until_its_bucket_or_its_last_session_closes() {
+        let equity = ("AAPL", InstrumentClass::Equity);
+        let future = ("ESZ26", InstrumentClass::Future);
+        let crypto = ("BTC/USD", InstrumentClass::Crypto);
+        let (daily, weekly, monthly) = (Timeframe::Daily, Timeframe::Weekly, Timeframe::Monthly);
         let tuesday = day("2026-09-15");
-        assert!(daily(tuesday, "2026-09-15T19:59:00Z"));
-        assert!(!daily(tuesday, "2026-09-15T20:00:00Z"));
-        // A vendor's own stamp inside the date, read in the pre-market.
-        assert!(daily(tuesday + 4 * 3600, "2026-09-15T12:00:00Z"));
-        assert!(!daily(day("2026-09-14"), "2026-09-15T12:00:00Z"));
-        // The day after Thanksgiving closes at 13:00 EST, 18:00Z.
-        let half = day("2026-11-27");
-        assert!(daily(half, "2026-11-27T17:59:00Z"));
-        assert!(!daily(half, "2026-11-27T18:00:00Z"));
-    }
+        for (case, (symbol, class), tf, bar, still, done) in [
+            (
+                "a full day",
+                equity,
+                daily,
+                tuesday,
+                &["2026-09-15T19:59:00Z"][..],
+                &["2026-09-15T20:00:00Z"][..],
+            ),
+            (
+                "a vendor's own stamp inside the date, in the pre-market",
+                equity,
+                daily,
+                tuesday + 4 * 3600,
+                &["2026-09-15T12:00:00Z"][..],
+                &[][..],
+            ),
+            (
+                "the day before",
+                equity,
+                daily,
+                day("2026-09-14"),
+                &[][..],
+                &["2026-09-15T12:00:00Z"][..],
+            ),
+            (
+                "the day after Thanksgiving",
+                equity,
+                daily,
+                day("2026-11-27"),
+                &["2026-11-27T17:59:00Z"][..],
+                &["2026-11-27T18:00:00Z"][..],
+            ),
+            (
+                "a week",
+                equity,
+                weekly,
+                day("2026-09-14"),
+                &["2026-09-15T23:00:00Z", "2026-09-18T19:59:00Z"][..],
+                &["2026-09-18T20:00:00Z"][..],
+            ),
+            (
+                "a month",
+                equity,
+                monthly,
+                day("2026-09-01"),
+                &["2026-09-30T19:59:00Z"][..],
+                &["2026-09-30T20:00:00Z"][..],
+            ),
+            (
+                "a future's Tuesday",
+                future,
+                daily,
+                tuesday,
+                &["2026-09-15T20:59:59Z"][..],
+                &["2026-09-15T21:00:00Z", "2026-09-15T22:00:00Z"][..],
+            ),
+            (
+                "a future's Wednesday",
+                future,
+                daily,
+                day("2026-09-16"),
+                &["2026-09-15T23:00:00Z"][..],
+                &["2026-09-16T21:00:00Z"][..],
+            ),
+            (
+                "crypto's Tuesday",
+                crypto,
+                daily,
+                tuesday,
+                &["2026-09-15T23:59:59Z"][..],
+                &["2026-09-16T00:00:00Z"][..],
+            ),
+        ] {
+            for now in still {
+                assert!(forming(symbol, class, tf, bar, at(now)), "{case} at {now}");
+            }
+            for now in done {
+                assert!(!forming(symbol, class, tf, bar, at(now)), "{case} at {now}");
+            }
+        }
 
-    #[test]
-    fn a_week_and_a_month_form_until_their_last_session_closes() {
-        let equity = |tf, bar, now| forming("AAPL", InstrumentClass::Equity, tf, bar, at(now));
-        let week = day("2026-09-14");
-        assert!(equity(Timeframe::Weekly, week, "2026-09-15T23:00:00Z"));
-        assert!(equity(Timeframe::Weekly, week, "2026-09-18T19:59:00Z"));
-        assert!(!equity(Timeframe::Weekly, week, "2026-09-18T20:00:00Z"));
-        let month = day("2026-09-01");
-        assert!(equity(Timeframe::Monthly, month, "2026-09-30T19:59:00Z"));
-        assert!(!equity(Timeframe::Monthly, month, "2026-09-30T20:00:00Z"));
-    }
-
-    /// A future's daily bar forms until its Globex session ends, 17:00 ET,
-    /// not the next UTC midnight; crypto's is the UTC day.
-    #[test]
-    fn a_future_and_a_crypto_daily_bar_form_over_their_own_sessions() {
-        let future = |bar, now| {
-            forming(
-                "ESZ26",
-                InstrumentClass::Future,
-                Timeframe::Daily,
-                bar,
-                at(now),
-            )
+        let intraday = |tf, bar, now| {
+            let now = jiff::Timestamp::from_second(now).expect("an instant");
+            forming("AAPL", InstrumentClass::Equity, tf, bar, now)
         };
-        let (tuesday, wednesday) = (day("2026-09-15"), day("2026-09-16"));
-        assert!(future(tuesday, "2026-09-15T20:59:59Z"));
-        assert!(!future(tuesday, "2026-09-15T21:00:00Z"));
-        assert!(!future(tuesday, "2026-09-15T22:00:00Z"));
-        assert!(future(wednesday, "2026-09-15T23:00:00Z"));
-        assert!(!future(wednesday, "2026-09-16T21:00:00Z"));
-        let crypto = |bar, now| {
-            forming(
-                "BTC/USD",
-                InstrumentClass::Crypto,
-                Timeframe::Daily,
-                bar,
-                at(now),
-            )
-        };
-        assert!(crypto(tuesday, "2026-09-15T23:59:59Z"));
-        assert!(!crypto(tuesday, "2026-09-16T00:00:00Z"));
+        assert!(intraday(Timeframe::OneMinute, MINUTE, MINUTE + 59));
+        assert!(!intraday(Timeframe::OneMinute, MINUTE, MINUTE + 60));
+        let five = bar_start(MINUTE, Timeframe::FiveMinute);
+        assert!(intraday(Timeframe::FiveMinute, five, five + 299));
+        assert!(!intraday(Timeframe::FiveMinute, five, five + 300));
     }
 
     /// Each class's daily bar ends at its own session's end: an equity's
@@ -1666,19 +1746,6 @@ mod tests {
             end("BTC/USD", InstrumentClass::Crypto, tuesday),
             day("2026-09-16")
         );
-    }
-
-    #[test]
-    fn an_intraday_bar_forms_until_its_bucket_ends() {
-        let equity = |tf, bar, now| {
-            let now = jiff::Timestamp::from_second(now).expect("an instant");
-            forming("AAPL", InstrumentClass::Equity, tf, bar, now)
-        };
-        assert!(equity(Timeframe::OneMinute, MINUTE, MINUTE + 59));
-        assert!(!equity(Timeframe::OneMinute, MINUTE, MINUTE + 60));
-        let five = bar_start(MINUTE, Timeframe::FiveMinute);
-        assert!(equity(Timeframe::FiveMinute, five, five + 299));
-        assert!(!equity(Timeframe::FiveMinute, five, five + 300));
     }
 
     /// 09:30 ET, the session's open and a 5m bucket's start.
@@ -1741,143 +1808,95 @@ mod tests {
         );
     }
 
-    /// A promoting upstream's vendor close landing after the clock's: the
-    /// clock closes unconfirmed, the vendor's close confirms, once, and the
-    /// next window's frame closes nothing again.
+    /// A bucket whose last minute is never confirmed, or begun before the fold
+    /// opened and so lacking the minutes before then, closes unconfirmed once,
+    /// and is let go on the first confirmed minute past its end, closing
+    /// nothing; the next, watched whole, closes confirmed.
     #[test]
-    fn a_promoting_upstreams_late_vendor_close_confirms_after_the_clock() {
+    fn a_bucket_lacking_a_confirmed_minute_closes_unconfirmed_and_is_let_go() {
+        for (case, opened, minutes, unconfirmed, want) in [
+            (
+                "its last minute unconfirmed",
+                OPEN - 10,
+                0..6,
+                Some(4),
+                &[(4, OPEN, false)][..],
+            ),
+            (
+                "begun before the fold opened",
+                OPEN + 100,
+                2..10,
+                None,
+                &[(4, OPEN, false), (9, OPEN + 300, true)][..],
+            ),
+        ] {
+            let mut fold = five(opened);
+            let mut closed = Vec::new();
+            for m in minutes {
+                let minute = bar(OPEN + 60 * m, 1.0);
+                let event = if unconfirmed == Some(m) {
+                    partial(minute)
+                } else {
+                    FeedEvent::closed(minute)
+                };
+                let out = closed_as(&fold.step(&event));
+                closed.extend(out.into_iter().map(|(start, sure)| (m, start, sure)));
+            }
+            assert_eq!(closed, want, "{case}");
+            assert!(!fold.buckets.contains_key(&OPEN), "{case}: let go");
+        }
+    }
+
+    /// A window is due at its own end plus the grace and the plan's delay.
+    #[test]
+    fn a_held_window_is_due_its_width_the_grace_and_the_plans_delay_after_its_start() {
+        // A frame heard late is no lag the wire keeps.
         let mut state = RelayState::new(60, true, 0, i64::MIN);
-        let end = MINUTE + 60;
-        let _ = relay_step(&mut state, &live(MINUTE, 1.0, false), MINUTE + 30);
-        assert_eq!(
-            relay_due(&mut state, end + CLOSE_GRACE_S),
-            vec![partial(bar(MINUTE, 1.0))]
+        let forming = FeedEvent::Forming(bar(MINUTE, 1.0));
+        lands(
+            &mut state,
+            MINUTE + 70,
+            live(MINUTE, 1.0, false),
+            &[forming],
         );
-        let close = live(MINUTE, 1.5, true);
-        assert_eq!(
-            relay_step(&mut state, &close, end + 3),
-            vec![FeedEvent::closed(bar(MINUTE, 1.5))]
+        lands(
+            &mut state,
+            MINUTE + 71,
+            live(MINUTE + 60, 2.0, false),
+            &[
+                FeedEvent::closed(bar(MINUTE, 1.0)),
+                FeedEvent::Forming(bar(MINUTE + 60, 2.0)),
+            ],
         );
-        assert!(
-            relay_step(&mut state, &close, end + 4).is_empty(),
-            "re-sent"
-        );
-        assert_eq!(
-            relay_step(&mut state, &live(MINUTE + 60, 2.0, false), end + 5),
-            vec![FeedEvent::Forming(bar(MINUTE + 60, 2.0))]
-        );
-    }
-
-    /// A window no vendor close reaches: the clock closes it unconfirmed, a
-    /// late frame is held but not forwarded, the clock closes it once, and
-    /// the next window's frame, however late, confirms it on that frame.
-    #[test]
-    fn a_window_no_vendor_close_reaches_is_confirmed_by_the_next_windows_frame() {
-        let mut state = RelayState::new(60, true, 0, i64::MIN);
-        let end = MINUTE + 60;
-        let _ = relay_step(&mut state, &live(MINUTE, 1.0, false), MINUTE + 30);
-        assert_eq!(
-            relay_due(&mut state, end + CLOSE_GRACE_S),
-            vec![partial(bar(MINUTE, 1.0))]
-        );
-        assert!(relay_step(&mut state, &live(MINUTE, 1.2, false), end + 4).is_empty());
-        assert!(relay_due(&mut state, end + 600).is_empty(), "closed once");
-        assert_eq!(
-            relay_step(&mut state, &live(MINUTE + 600, 2.0, false), end + 600),
-            vec![
-                FeedEvent::closed(bar(MINUTE, 1.2)),
-                FeedEvent::Forming(bar(MINUTE + 600, 2.0)),
-            ]
-        );
-    }
-
-    /// A bucket closed unconfirmed whose last minute is never confirmed is
-    /// let go on the first confirmed minute past its end, closing nothing.
-    #[test]
-    fn a_bucket_closed_unconfirmed_is_let_go_once_a_later_minute_confirms() {
-        let mut fold = five(OPEN - 10);
-        let mut out: Vec<FeedEvent> = (0..4)
-            .flat_map(|m| fold.step(&FeedEvent::closed(bar(OPEN + 60 * m, 1.0))))
-            .collect();
-        out.extend(fold.step(&partial(bar(OPEN + 240, 1.0))));
-        assert_eq!(closed_as(&out), [(OPEN, false)]);
-        let out = fold.step(&FeedEvent::closed(bar(OPEN + 300, 1.0)));
-        assert!(closed_as(&out).is_empty(), "{out:?}");
-        assert!(!fold.buckets.contains_key(&OPEN));
-    }
-
-    /// A bucket begun before the fold opened lacks the minutes before then:
-    /// it closes unconfirmed; the next, watched whole, confirmed.
-    #[test]
-    fn a_bucket_begun_before_the_fold_opened_closes_unconfirmed() {
-        let mut fold = five(OPEN + 100);
-        let out: Vec<FeedEvent> = (2..10)
-            .flat_map(|m| fold.step(&FeedEvent::closed(bar(OPEN + 60 * m, 1.0))))
-            .collect();
-        assert_eq!(closed_as(&out), [(OPEN, false), (OPEN + 300, true)]);
-    }
-
-    /// A frame heard late is no lag the wire keeps: the next window's
-    /// deadline is its own end plus the grace.
-    #[test]
-    fn a_late_frame_moves_no_later_deadline() {
-        let mut state = RelayState::new(60, true, 0, i64::MIN);
-        let _ = relay_step(&mut state, &live(MINUTE, 1.0, false), MINUTE + 70);
-        let _ = relay_step(&mut state, &live(MINUTE + 60, 2.0, false), MINUTE + 71);
         assert_eq!(state.due(), Some(MINUTE + 120 + CLOSE_GRACE_S));
-    }
 
-    /// An Alpaca stock's minute is sealed only at the next print: a quiet
-    /// minute closes unconfirmed at its end plus the grace, and its seal
-    /// follows as the confirmed close, on the seal's own values, once. The
-    /// wait moves no later deadline.
-    #[test]
-    fn a_quiet_minute_closes_unconfirmed_and_its_seal_follows() {
-        let mut state = RelayState::new(60, false, 0, i64::MIN);
-        let end = MINUTE + 60;
-        let _ = relay_step(&mut state, &live(MINUTE, 1.0, false), MINUTE + 30);
-        assert!(relay_due(&mut state, end + CLOSE_GRACE_S - 1).is_empty());
-        assert_eq!(
-            relay_due(&mut state, end + CLOSE_GRACE_S),
-            vec![partial(bar(MINUTE, 1.0))]
-        );
-        let seal = OHLCV {
-            vwap: Some(d(1.1)),
-            ..bar(MINUTE, 1.2)
-        };
-        let sealed = BarEvent::Live(BarSnapshot {
-            symbol: "AAPL".into(),
-            timeframe: Timeframe::OneMinute,
-            bar: seal,
-            is_closed: true,
-        });
-        assert_eq!(
-            relay_step(&mut state, &sealed, end + 200),
-            vec![FeedEvent::closed(seal)]
-        );
-        let next = MINUTE + 240;
-        let _ = relay_step(&mut state, &live(next, 2.0, false), end + 200);
-        assert!(
-            relay_step(&mut state, &sealed, end + 201).is_empty(),
-            "a re-sent seal"
-        );
-        assert_eq!(state.due(), Some(next + 60 + CLOSE_GRACE_S));
-    }
-
-    /// A plan whose frames land 900 s late holds each window its end plus
-    /// the grace and the delay, so its last frames still land.
-    #[test]
-    fn a_delayed_plan_holds_each_window_its_delay() {
+        // A plan whose frames land 900 s late: its last frames still land.
         let mut state = RelayState::new(60, true, 900, i64::MIN);
-        let end = MINUTE + 60;
-        let _ = relay_step(&mut state, &live(MINUTE, 1.0, false), MINUTE + 910);
-        let _ = relay_step(&mut state, &live(MINUTE, 1.5, false), MINUTE + 959);
-        assert_eq!(state.due(), Some(end + 900 + CLOSE_GRACE_S));
-        assert!(relay_due(&mut state, end + 900 + CLOSE_GRACE_S - 1).is_empty());
-        assert_eq!(
-            relay_due(&mut state, end + 900 + CLOSE_GRACE_S),
-            vec![partial(bar(MINUTE, 1.5))]
-        );
+        for (at, close) in [(910, 1.0), (959, 1.5)] {
+            let forming = FeedEvent::Forming(bar(MINUTE, close));
+            lands(
+                &mut state,
+                MINUTE + at,
+                live(MINUTE, close, false),
+                &[forming],
+            );
+        }
+        let due = MINUTE + 60 + 900 + CLOSE_GRACE_S;
+        assert_eq!(state.due(), Some(due));
+        clock(&mut state, due - 1, &[]);
+        clock(&mut state, due, &[partial(bar(MINUTE, 1.5))]);
+
+        // A 1 s wire's window is its second, and a seam's current one stays
+        // forming.
+        let mut state = RelayState::new(1, false, 0, i64::MIN);
+        let seam = BarEvent::Seam(vec![bar(OPEN, 1.0), bar(OPEN + 1, 2.0)]);
+        let elapsed = FeedEvent::closed(bar(OPEN, 1.0));
+        lands(&mut state, OPEN + 1, seam, &[elapsed]);
+        let forming = FeedEvent::Forming(bar(OPEN + 1, 2.0));
+        lands(&mut state, OPEN + 1, live(OPEN + 1, 2.0, false), &[forming]);
+        assert_eq!(state.due(), Some(OPEN + 1 + 1 + CLOSE_GRACE_S));
+        let due = OPEN + 2 + CLOSE_GRACE_S;
+        clock(&mut state, due, &[partial(bar(OPEN + 1, 2.0))]);
     }
 
     /// A re-dial inside a window: its clock close is unconfirmed, the
@@ -1950,21 +1969,6 @@ mod tests {
             "{out:?}"
         );
         assert_eq!(fold.due(), None);
-    }
-
-    /// A 1 s wire's window is its second: the clock closes it at its start
-    /// plus one plus the grace, and a seam's current second stays forming.
-    #[test]
-    fn a_one_second_window_closes_on_its_own_width() {
-        let mut state = RelayState::new(1, false, 0, i64::MIN);
-        let seam = BarEvent::Seam(vec![bar(OPEN, 1.0), bar(OPEN + 1, 2.0)]);
-        assert_eq!(closes(&relay_step(&mut state, &seam, OPEN + 1)), [OPEN]);
-        let _ = relay_step(&mut state, &live(OPEN + 1, 2.0, false), OPEN + 1);
-        assert_eq!(state.due(), Some(OPEN + 1 + 1 + CLOSE_GRACE_S));
-        assert_eq!(
-            relay_due(&mut state, OPEN + 2 + CLOSE_GRACE_S),
-            [partial(bar(OPEN + 1, 2.0))]
-        );
     }
 
     /// A 15 s wire folds off the 1 s wire's closes: its bucket closes,

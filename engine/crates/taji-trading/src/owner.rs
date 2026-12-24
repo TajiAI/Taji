@@ -610,9 +610,10 @@ mod tests {
     }
 
     /// A mark past the stream's rows is refused, naming the mark and the
-    /// stream's length.
+    /// stream's length; so is an account the root does not bring up, and any
+    /// once it is quiesced.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_feed_past_the_streams_end_is_refused() {
+    async fn a_feed_past_the_streams_end_or_on_an_account_not_up_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let root = rows_root(dir.path(), vec![breakout()]).await;
         seed(&root, &round(&ours(), "AMD", Side::Buy, 1)).await;
@@ -630,30 +631,27 @@ mod tests {
             ),
             "{refused:?}"
         );
+
+        let refused = root.owner_feed(&ours(), "nobody", Mark::START).await.err();
+        assert!(
+            matches!(&refused, Some(TradingError::UnknownAccount(a)) if a == "nobody"),
+            "{refused:?}"
+        );
+        root.quiesce().await;
+        let refused = root.owner_feed(&ours(), ACCOUNT, Mark::START).await.err();
+        assert!(
+            matches!(&refused, Some(TradingError::UnknownAccount(a)) if a == ACCOUNT),
+            "{refused:?}"
+        );
     }
 
-    /// A fill after the mark of an order placed before it is the source's.
+    /// A feed opens after its mark: the halt state it opens with carries that
+    /// mark, not the stream's last row's, and each fact past it is sent, a fill
+    /// of an order placed before it included. From
+    /// [`crate::read_model::Facts::through`] it sends the first fact `facts`
+    /// did not read, and none it did.
     #[tokio::test(flavor = "multi_thread")]
-    async fn the_feed_names_a_fill_whose_intent_precedes_its_cursor() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = rows_root(dir.path(), vec![breakout()]).await;
-        let (id, rows) = placed(&ours(), "AMD", Side::Buy, 1);
-        seed(&root, &rows).await;
-        let rows = rows_of(&root).await;
-        let after = Mark::of(&rows, rows.len());
-        let fill = filled(id, "AMD", Side::Buy, 1, "1");
-        seed(&root, std::slice::from_ref(&fill)).await;
-
-        let mut feed = feed(&root, after).await;
-        let got = facts(&mut feed, 1).await;
-        assert_eq!(kinds(&got), [fill.kind]);
-        assert_eq!(got[0].0.n, after.n + 1);
-    }
-
-    /// The halt state a feed opens with carries the mark it opened after,
-    /// not the mark of the stream's last row.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_first_halt_carries_the_cursor_not_the_streams_end() {
+    async fn a_feed_opens_at_its_mark_and_sends_each_fact_past_it() {
         let dir = tempfile::tempdir().unwrap();
         let root = rows_root(dir.path(), vec![breakout()]).await;
         let first = round(&ours(), "AMD", Side::Buy, 1);
@@ -662,17 +660,37 @@ mod tests {
         seed(&root, &second).await;
         let rows = rows_of(&root).await;
         let after = Mark::of(&rows, rows.len() - second.len());
-
-        let mut feed = feed(&root, after).await;
-        let (mark, halt) = next(&mut feed).await;
+        let mut behind = feed(&root, after).await;
+        let (mark, halt) = next(&mut behind).await;
         assert!(matches!(halt, Fact::Halt { .. }), "{halt:?}");
         assert_eq!(mark, after);
         assert_ne!(mark, Mark::of(&rows, rows.len()));
-        let got = facts(&mut feed, 2).await;
+        let got = facts(&mut behind, 2).await;
         assert_eq!(
             kinds(&got),
             [second[2].kind.clone(), second[3].kind.clone()]
         );
+
+        let (id, rows) = placed(&ours(), "AMD", Side::Buy, 2);
+        seed(&root, &rows).await;
+        let rows = rows_of(&root).await;
+        let after = Mark::of(&rows, rows.len());
+        let fill = filled(id, "AMD", Side::Buy, 1, "1");
+        seed(&root, std::slice::from_ref(&fill)).await;
+        let mut past_intent = feed(&root, after).await;
+        let got = facts(&mut past_intent, 1).await;
+        assert_eq!(kinds(&got), [fill.kind], "its intent precedes the mark");
+        assert_eq!(got[0].0.n, after.n + 1);
+
+        let read = (root.read_model().facts(ACCOUNT, &ours(), &breakout().gate))
+            .await
+            .expect("the facts read");
+        let mut unread = feed(&root, read.through).await;
+        let fill = filled(id, "AMD", Side::Buy, 1, "2");
+        seed(&root, std::slice::from_ref(&fill)).await;
+        let got = facts(&mut unread, 1).await;
+        assert_eq!(kinds(&got), [fill.kind], "past `facts`");
+        assert_eq!(got[0].0.n, read.through.n + 1);
     }
 
     /// A hold landing after a fill the feed has not yet delivered is sent
@@ -742,25 +760,6 @@ mod tests {
             fills.iter().map(|f| f.kind.clone()).collect::<Vec<_>>()
         );
         assert!(got.windows(2).all(|w| w[1].0.n == w[0].0.n + 1), "{got:?}");
-    }
-
-    /// An account the root does not bring up, or a quiesced root's, is
-    /// refused.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_feed_on_an_account_not_brought_up_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = rows_root(dir.path(), vec![breakout()]).await;
-        let refused = root.owner_feed(&ours(), "nobody", Mark::START).await.err();
-        assert!(
-            matches!(&refused, Some(TradingError::UnknownAccount(a)) if a == "nobody"),
-            "{refused:?}"
-        );
-        root.quiesce().await;
-        let refused = root.owner_feed(&ours(), ACCOUNT, Mark::START).await.err();
-        assert!(
-            matches!(&refused, Some(TradingError::UnknownAccount(a)) if a == ACCOUNT),
-            "{refused:?}"
-        );
     }
 
     /// A mark taken on a stream whose file was then lost, the stream
@@ -834,27 +833,6 @@ mod tests {
         drop(root);
         let ended = tokio::time::timeout(Duration::from_secs(60), feed.next()).await;
         assert!(matches!(ended, Ok(None)), "{ended:?}");
-    }
-
-    /// A feed opened from [`crate::read_model::Facts::through`] delivers
-    /// the first fact `facts` did not read, and none it did.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn facts_through_resumes_the_feed_with_no_gap() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = rows_root(dir.path(), vec![breakout()]).await;
-        let (id, rows) = placed(&ours(), "AMD", Side::Buy, 2);
-        seed(&root, &rows).await;
-        seed(&root, &[filled(id, "AMD", Side::Buy, 1, "1")]).await;
-        let read = (root.read_model().facts(ACCOUNT, &ours(), &breakout().gate))
-            .await
-            .expect("the facts read");
-
-        let mut feed = feed(&root, read.through).await;
-        let second = filled(id, "AMD", Side::Buy, 1, "2");
-        seed(&root, std::slice::from_ref(&second)).await;
-        let got = facts(&mut feed, 1).await;
-        assert_eq!(kinds(&got), [second.kind]);
-        assert_eq!(got[0].0.n, read.through.n + 1);
     }
 
     /// An account whose name sorts before [`ACCOUNT`]'s, and one after.

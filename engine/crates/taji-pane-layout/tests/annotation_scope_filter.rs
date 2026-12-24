@@ -1,21 +1,5 @@
-//! Per-pane annotation scope-filter coverage.
-//!
-//! Unit-tests the pure `filter_annotations_for_pane` free fn directly: the
-//! scope + visibility predicate for one chart pane.
-//!
-//! Fixture: ONE `AnnotationSet` (one symbol, shared by two same-symbol panes
-//! P1 + P2) holding four annotations —
-//!   - one `Desk`-scoped (shared across every pane in the desk),
-//!   - one `Pane{P1}` (private to pane 1),
-//!   - one `Pane{P2}` (private to pane 2),
-//!   - one `visible = false` (`Desk`-scoped but eye-toggled off).
-//!
-//! Assertions:
-//!   (b) P1's filtered set == {Desk, Pane{P1}};  P2's == {Desk, Pane{P2}}.
-//!       Both panes include the Desk-scoped line (multi-pane sharing). The
-//!       invisible one is in NEITHER.
-//!   (c) scope-EXCLUSION: the `Pane{P2}` annotation never appears in P1's list
-//!       (and vice-versa) — the negative guard.
+//! `filter_annotations_for_pane`: which of a symbol's annotations one chart
+//! pane shows, by scope and visibility.
 
 use std::collections::HashSet;
 
@@ -56,18 +40,17 @@ fn ann(price: f64, scope: AnnotationScope, visible: bool) -> Annotation {
     a
 }
 
-/// IDs present in `filter_annotations_for_pane(Some(&set), pane)` — downcast
-/// back to `Annotation` to read identity.
-fn filtered_ids(set: &AnnotationSet, pane: u32) -> HashSet<ObjectId> {
-    filter_annotations_for_pane(Some(set), pane)
+/// The ids `filter_annotations_for_pane(set, pane)` answers.
+fn filtered_ids(set: Option<&AnnotationSet>, pane: u32) -> HashSet<ObjectId> {
+    filter_annotations_for_pane(set, pane)
         .into_iter()
-        .filter_map(|o| o.as_any().downcast_ref::<Annotation>().map(|a| a.id))
+        .map(|o| o.as_any().downcast_ref::<Annotation>().unwrap().id)
         .collect()
 }
 
-/// Build the four-annotation fixture set, returning the set plus the IDs of the
-/// Desk / Pane{P1} / Pane{P2} / invisible annotations.
-fn fixture() -> (AnnotationSet, ObjectId, ObjectId, ObjectId, ObjectId) {
+/// One set of a Desk, a Pane{P1}, a Pane{P2} and an invisible Desk annotation;
+/// the ids of the first three.
+fn fixture() -> (AnnotationSet, ObjectId, ObjectId, ObjectId) {
     let mut set = AnnotationSet::new("equity:AAPL".parse().unwrap());
 
     let desk_ann = ann(100.0, AnnotationScope::Desk, true);
@@ -78,97 +61,46 @@ fn fixture() -> (AnnotationSet, ObjectId, ObjectId, ObjectId, ObjectId) {
     let desk_id = desk_ann.id;
     let p1_id = p1_ann.id;
     let p2_id = p2_ann.id;
-    let hidden_id = hidden_ann.id;
 
     set.state.add(Box::new(desk_ann)).unwrap();
     set.state.add(Box::new(p1_ann)).unwrap();
     set.state.add(Box::new(p2_ann)).unwrap();
     set.state.add(Box::new(hidden_ann)).unwrap();
 
-    (set, desk_id, p1_id, p2_id, hidden_id)
+    (set, desk_id, p1_id, p2_id)
 }
 
 #[test]
-fn pane1_sees_desk_and_its_own_pane_scope() {
-    let (set, desk_id, p1_id, p2_id, hidden_id) = fixture();
-    let got = filtered_ids(&set, P1);
+fn a_pane_shows_what_is_scoped_to_it_its_desk_or_everywhere_and_nothing_hidden() {
+    let (set, desk_id, p1_id, p2_id) = fixture();
+    let everywhere = ann(99.0, AnnotationScope::Global, true);
+    let global_id = everywhere.id;
+    let mut global = AnnotationSet::new("equity:AAPL".parse().unwrap());
+    global.state.add(Box::new(everywhere)).unwrap();
 
-    assert_eq!(
-        got,
-        HashSet::from([desk_id, p1_id]),
-        "P1 must see exactly the Desk-scoped + Pane{{P1}} annotations"
-    );
-    assert!(
-        !got.contains(&p2_id),
-        "P1 must NOT see the Pane{{P2}} annotation"
-    );
-    assert!(
-        !got.contains(&hidden_id),
-        "P1 must NOT see the invisible annotation"
-    );
-}
-
-#[test]
-fn pane2_sees_desk_and_its_own_pane_scope() {
-    let (set, desk_id, p1_id, p2_id, hidden_id) = fixture();
-    let got = filtered_ids(&set, P2);
-
-    assert_eq!(
-        got,
-        HashSet::from([desk_id, p2_id]),
-        "P2 must see exactly the Desk-scoped + Pane{{P2}} annotations"
-    );
-    assert!(
-        !got.contains(&p1_id),
-        "P2 must NOT see the Pane{{P1}} annotation"
-    );
-    assert!(
-        !got.contains(&hidden_id),
-        "P2 must NOT see the invisible annotation"
-    );
-}
-
-#[test]
-fn desk_scoped_annotation_renders_on_both_panes() {
-    // Multi-pane sharing: the SAME Desk-scoped annotation is present in both
-    // P1's and P2's filtered lists (this is what makes a desk-level line show
-    // on every same-symbol pane).
-    let (set, desk_id, ..) = fixture();
-    assert!(filtered_ids(&set, P1).contains(&desk_id));
-    assert!(filtered_ids(&set, P2).contains(&desk_id));
-}
-
-#[test]
-fn pane_scoped_exclusion_is_symmetric() {
-    // The negative guard, stated directly: a Pane{P2} annotation never leaks to
-    // P1, and a Pane{P1} annotation never leaks to P2.
-    let (set, _desk_id, p1_id, p2_id, _hidden) = fixture();
-    assert!(
-        !filtered_ids(&set, P1).contains(&p2_id),
-        "Pane{{P2}} excluded from P1"
-    );
-    assert!(
-        !filtered_ids(&set, P2).contains(&p1_id),
-        "Pane{{P1}} excluded from P2"
-    );
-}
-
-#[test]
-fn global_scope_shows_on_every_pane() {
-    // `Global` shares the same "show regardless of pane_id" branch as `Desk`.
-    let mut set = AnnotationSet::new("equity:AAPL".parse().unwrap());
-    let g = ann(99.0, AnnotationScope::Global, true);
-    let gid = g.id;
-    set.state.add(Box::new(g)).unwrap();
-
-    assert!(filtered_ids(&set, P1).contains(&gid));
-    assert!(filtered_ids(&set, P2).contains(&gid));
-    // Even a pane id the fixture never named.
-    assert!(filtered_ids(&set, 999).contains(&gid));
-}
-
-#[test]
-fn none_set_yields_empty() {
-    // Non-chart pane, or a symbol with no annotations yet → empty slice.
-    assert!(filter_annotations_for_pane(None, P1).is_empty());
+    for (case, set, pane, want) in [
+        ("pane 1", Some(&set), P1, HashSet::from([desk_id, p1_id])),
+        ("pane 2", Some(&set), P2, HashSet::from([desk_id, p2_id])),
+        (
+            "global, on pane 1",
+            Some(&global),
+            P1,
+            HashSet::from([global_id]),
+        ),
+        (
+            "global, on pane 2",
+            Some(&global),
+            P2,
+            HashSet::from([global_id]),
+        ),
+        (
+            "global, on a pane no annotation names",
+            Some(&global),
+            999,
+            HashSet::from([global_id]),
+        ),
+        ("no set", None, P1, HashSet::new()),
+    ] {
+        assert_eq!(filtered_ids(set, pane), want, "{case}");
+    }
 }

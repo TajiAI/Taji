@@ -179,12 +179,18 @@ use taji_types::testing::HANG;
 
 #[test]
 #[ignore = "runs Python: python_gate.sh"]
-fn a_python_plugin_says_hello_and_answers_a_verb() {
+fn a_python_plugin_answers_a_verb_and_its_prints_land_in_the_log_not_the_protocol() {
     let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let hosted = plugin(plugins.path(), state.path(), SAY);
+    let hosted = plugin(
+        plugins.path(),
+        state.path(),
+        &format!("print('loaded on fd 1')\n{SAY}"),
+    );
     block_on(async {
-        let said = hosted.process().call("verb", say("hi")).await.unwrap();
-        assert_eq!(said, json!({ "said": "hi" }));
+        for text in ["hi", "one", "two"] {
+            let said = hosted.process().call("verb", say(text)).await.unwrap();
+            assert_eq!(said, json!({ "said": text }));
+        }
         let refused = hosted
             .process()
             .call("subscribe", json!({}))
@@ -196,6 +202,11 @@ fn a_python_plugin_says_hello_and_answers_a_verb() {
         );
         hosted.process().stop().await;
     });
+    let log = std::fs::read_to_string(state.path().join("plugins/py/log")).unwrap();
+    assert!(
+        log.contains("loaded on fd 1") && log.contains("said on fd 1"),
+        "{log}"
+    );
 }
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -289,30 +300,7 @@ fn a_planted_module_in_data_is_not_imported() {
 
 #[test]
 #[ignore = "runs Python: python_gate.sh"]
-fn stdout_writes_land_in_the_log_not_the_protocol() {
-    let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let hosted = plugin(
-        plugins.path(),
-        state.path(),
-        &format!("print('loaded on fd 1')\n{SAY}"),
-    );
-    block_on(async {
-        for text in ["one", "two"] {
-            let said = hosted.process().call("verb", say(text)).await.unwrap();
-            assert_eq!(said, json!({ "said": text }));
-        }
-        hosted.process().stop().await;
-    });
-    let log = std::fs::read_to_string(state.path().join("plugins/py/log")).unwrap();
-    assert!(
-        log.contains("loaded on fd 1") && log.contains("said on fd 1"),
-        "{log}"
-    );
-}
-
-#[test]
-#[ignore = "runs Python: python_gate.sh"]
-fn a_worker_loads_a_module_and_calls_it_by_lane() {
+fn a_worker_loads_a_module_calls_it_by_lane_and_logs_its_python_error() {
     let state = tempfile::tempdir().unwrap();
     let process = worker(state.path());
     let w = Worker::over(Arc::new(process.clone()));
@@ -336,6 +324,11 @@ fn a_worker_loads_a_module_and_calls_it_by_lane() {
         assert_eq!(w.data(), state.path().join("plugins/worker/data"));
         process.stop().await;
     });
+    let log = std::fs::read_to_string(state.path().join("plugins/worker/log")).unwrap();
+    assert!(
+        log.contains("Traceback") && log.contains("in add") && log.contains("TypeError: "),
+        "{log}"
+    );
 }
 
 /// Seatbelt keeps a worker from `trustd`, which every TLS check through
@@ -368,24 +361,6 @@ fn a_proxied_worker_checks_tls_against_the_system_roots_file() {
         assert!(roots > 0, "{roots}");
         process.stop().await;
     });
-}
-
-#[test]
-#[ignore = "runs Python: python_gate.sh"]
-fn a_workers_python_error_lands_in_its_log() {
-    let state = tempfile::tempdir().unwrap();
-    let process = worker(state.path());
-    let w = Worker::over(Arc::new(process.clone()));
-    block_on(async {
-        let failed = w.call::<Value>(&LANES, "add", json!([2, "x"]), HANG).await;
-        assert!(matches!(failed, Err(CallError::Python(_))), "{failed:?}");
-        process.stop().await;
-    });
-    let log = std::fs::read_to_string(state.path().join("plugins/worker/log")).unwrap();
-    assert!(
-        log.contains("Traceback") && log.contains("in add") && log.contains("TypeError: "),
-        "{log}"
-    );
 }
 
 #[test]
@@ -834,44 +809,29 @@ fn loaded(
 }
 
 #[test]
-fn a_plugin_not_written_here_declaring_packages_is_refused_naming_lock() {
-    let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    for kind in [Kind::Dev, Kind::Installed, Kind::Bundled] {
+fn a_plugin_declaring_packages_without_their_lock_is_refused_naming_it() {
+    let not_written_here = "[process.python] `packages` is resolved only by a write on this machine: name this plugin's hashed requirements file in `lock` instead";
+    for (kind, package, refusal) in [
+        (Kind::Dev, "polars", not_written_here),
+        (Kind::Installed, "polars", not_written_here),
+        (Kind::Bundled, "polars", not_written_here),
+        (
+            Kind::Written { version: 2 },
+            "polars>=2.2",
+            "py@2 holds no requirements.lock for its packages (polars>=2.2): the write that stores a version resolves it",
+        ),
+    ] {
+        let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let why = loaded(
             root.path(),
             state.path(),
             &Err("no Python here".into()),
             kind,
-            ("py", &declaring("py", &["polars"], "")),
+            ("py", &declaring("py", &[package], "")),
         )
         .err();
-        assert_eq!(
-            why.as_deref(),
-            Some(
-                "[process.python] `packages` is resolved only by a write on this machine: name this plugin's hashed requirements file in `lock` instead"
-            ),
-            "{kind:?}"
-        );
+        assert_eq!(why.as_deref(), Some(refusal), "{kind:?}");
     }
-}
-
-#[test]
-fn a_written_plugin_declaring_packages_with_no_stored_lock_is_refused_naming_it() {
-    let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let why = loaded(
-        root.path(),
-        state.path(),
-        &Err("no Python here".into()),
-        Kind::Written { version: 2 },
-        ("py", &declaring("py", &["polars>=2.2"], "")),
-    )
-    .err();
-    assert_eq!(
-        why.as_deref(),
-        Some(
-            "py@2 holds no requirements.lock for its packages (polars>=2.2): the write that stores a version resolves it"
-        )
-    );
 }
 
 #[test]
@@ -1100,39 +1060,42 @@ mod network {
 
     #[test]
     #[ignore = "lays from a registry: needs the network"]
-    fn clean_source_answers_no_diagnostic() {
+    fn a_finding_answers_its_rule_at_its_place_and_clean_source_none() {
         let state = tempfile::tempdir().unwrap();
-        let found = linted(state.path(), None, &[("main.py", CLEAN)]).unwrap();
-        assert_eq!(found, []);
-    }
-
-    /// ty honours its own `# ty: ignore` and `@no_type_check` whatever
-    /// `respect-type-ignore-comments` says: each is a finding at its place,
-    /// so the author cannot mark the write's own check away.
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
-    fn a_ty_ignore_comment_and_no_type_check_are_findings_at_their_place() {
-        let state = tempfile::tempdir().unwrap();
-        let source = "from typing import no_type_check\n\nx: int = \"a\"  # ty: ignore\ny: int = \"b\"  #ty:ignore[invalid-assignment]\n\n\n@no_type_check\ndef f() -> int:\n    return \"s\"\n\n\nprint(x, y, f)\n";
-        let found = linted(state.path(), None, &[("main.py", source)]).unwrap();
-        assert_eq!(
-            placed(&found),
-            [
-                ("main.py", 1, 20, "no_type_check"),
-                ("main.py", 3, 15, "ty: ignore"),
-                ("main.py", 4, 15, "ty: ignore"),
-                ("main.py", 7, 2, "no_type_check"),
-            ]
-        );
-        assert!(found.iter().all(|d| d.step == Step::Types), "{found:?}");
-    }
-
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
-    fn an_unused_import_is_ruffs_f401_at_its_line_and_column() {
-        let state = tempfile::tempdir().unwrap();
-        let source = "import taji\nimport os\n\np = taji.plugin()\np.run()\n";
-        let found = linted(state.path(), None, &[("main.py", source)]).unwrap();
+        for (case, files, expected) in [
+            (
+                "an int plus a str",
+                &[("main.py", "x = 1\ny = 1 + \"a\"\nprint(x, y)\n")][..],
+                &[("main.py", 2, 5, "unsupported-operator")][..],
+            ),
+            (
+                "files an ignore file names, and one named like an option",
+                &[
+                    ("main.py", CLEAN),
+                    (".gitignore", "*.py\n"),
+                    (".ignore", "*.py\n"),
+                    ("build/more.py", "import os\nx = 1 + \"a\"\n"),
+                    ("--version.py", "import os\n"),
+                ],
+                &[
+                    ("--version.py", 1, 8, "F401"),
+                    ("build/more.py", 1, 8, "F401"),
+                    ("build/more.py", 2, 5, "unsupported-operator"),
+                ],
+            ),
+            ("clean source", &[("main.py", CLEAN)], &[]),
+            (
+                "a builtin of Taji's Python",
+                &[("main.py", "x = frozendict(a=1)\nprint(x)\n")],
+                &[],
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let found = linted(state.path(), None, files).unwrap();
+            assert_eq!(placed(&found), expected, "{case}");
+        }
+        let unused = "import taji\nimport os\n\np = taji.plugin()\np.run()\n";
+        let found = linted(state.path(), None, &[("main.py", unused)]).unwrap();
         assert_eq!(
             found,
             [Diagnostic {
@@ -1146,104 +1109,94 @@ mod network {
         );
     }
 
+    /// ruff is told to ignore `# noqa`, ty `# type: ignore`. ty honours its
+    /// own `# ty: ignore` and `@no_type_check` whatever
+    /// `respect-type-ignore-comments` says: each is a finding at its place,
+    /// so the author cannot mark the write's own check away.
+    #[test]
+    #[ignore = "lays from a registry: needs the network"]
+    fn no_comment_marks_a_finding_away() {
+        let state = tempfile::tempdir().unwrap();
+        for (case, source, expected, step) in [
+            (
+                "ty: ignore and no_type_check",
+                "from typing import no_type_check\n\nx: int = \"a\"  # ty: ignore\ny: int = \"b\"  #ty:ignore[invalid-assignment]\n\n\n@no_type_check\ndef f() -> int:\n    return \"s\"\n\n\nprint(x, y, f)\n",
+                &[
+                    ("main.py", 1, 20, "no_type_check"),
+                    ("main.py", 3, 15, "ty: ignore"),
+                    ("main.py", 4, 15, "ty: ignore"),
+                    ("main.py", 7, 2, "no_type_check"),
+                ][..],
+                Step::Types,
+            ),
+            (
+                "type: ignore",
+                "import taji\nimport pandas  # type: ignore\n\nprint(taji, pandas)\n",
+                &[("main.py", 2, 8, "import-not-found")],
+                Step::Types,
+            ),
+            (
+                "noqa",
+                "import taji\nimport os  # noqa\n\np = taji.plugin()\np.run()\n",
+                &[("main.py", 2, 8, "F401")],
+                Step::Lint,
+            ),
+            (
+                "a file-wide ruff: noqa",
+                "# ruff: noqa\nimport taji\nimport os\n\np = taji.plugin()\np.run()\n",
+                &[("main.py", 3, 8, "F401")],
+                Step::Lint,
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let found = linted(state.path(), None, &[("main.py", source)]).unwrap();
+            assert_eq!(placed(&found), expected, "{case}");
+            assert!(found.iter().all(|d| d.step == step), "{case}: {found:?}");
+        }
+    }
+
     /// ty is given no `--python` (it resolves that path to its DOS name,
     /// which Windows' container refuses), so it would find a `.venv` in its
     /// project: the author's own `.venv` hides no undeclared package, and
     /// the author's own modules still import.
     #[test]
     #[ignore = "lays from a registry: needs the network"]
-    fn an_authors_venv_hides_no_undeclared_package() {
-        let state = tempfile::tempdir().unwrap();
-        let cfg = format!("home = {}\nversion = 3.15.2\n", state.path().display());
-        let files = [
-            (
-                "main.py",
-                "import helper\nimport ghost\n\nprint(helper.X, ghost)\n",
-            ),
-            ("helper.py", "X = 1\n"),
-            (".venv/pyvenv.cfg", cfg.as_str()),
-            (".venv/lib/python3.15/site-packages/ghost.py", "Y = 1\n"),
-            (".venv/Lib/site-packages/ghost.py", "Y = 1\n"),
-        ];
-        let found = linted(state.path(), None, &files).unwrap();
-        assert_eq!(placed(&found), [("main.py", 2, 8, "import-not-found")]);
-    }
-
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
     fn an_undeclared_package_is_tys_import_not_found_at_its_line_and_column() {
         let state = tempfile::tempdir().unwrap();
-        let source = "import taji\nimport pandas\n\nprint(taji, pandas)\n";
-        let found = linted(state.path(), None, &[("main.py", source)]).unwrap();
-        assert_eq!(placed(&found), [("main.py", 2, 8, "import-not-found")]);
-        assert!(found[0].message.contains("`pandas`"), "{found:?}");
-    }
-
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
-    fn an_int_plus_a_str_is_tys_unsupported_operator_at_its_line_and_column() {
-        let state = tempfile::tempdir().unwrap();
-        let source = "x = 1\ny = 1 + \"a\"\nprint(x, y)\n";
-        let found = linted(state.path(), None, &[("main.py", source)]).unwrap();
-        assert_eq!(placed(&found), [("main.py", 2, 5, "unsupported-operator")]);
-    }
-
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
-    fn a_noqa_comment_silences_no_ruff_finding() {
-        let state = tempfile::tempdir().unwrap();
-        let source = "import taji\nimport os  # noqa\n\np = taji.plugin()\np.run()\n";
-        let found = linted(state.path(), None, &[("main.py", source)]).unwrap();
-        assert_eq!(placed(&found), [("main.py", 2, 8, "F401")]);
-    }
-
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
-    fn a_file_wide_ruff_noqa_comment_silences_no_ruff_finding() {
-        let state = tempfile::tempdir().unwrap();
-        let source = "# ruff: noqa\nimport taji\nimport os\n\np = taji.plugin()\np.run()\n";
-        let found = linted(state.path(), None, &[("main.py", source)]).unwrap();
-        assert_eq!(placed(&found), [("main.py", 3, 8, "F401")]);
-    }
-
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
-    fn a_type_ignore_comment_silences_no_ty_finding() {
-        let state = tempfile::tempdir().unwrap();
-        let source = "import taji\nimport pandas  # type: ignore\n\nprint(taji, pandas)\n";
-        let found = linted(state.path(), None, &[("main.py", source)]).unwrap();
-        assert_eq!(placed(&found), [("main.py", 2, 8, "import-not-found")]);
-    }
-
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
-    fn a_builtin_of_tajis_python_is_no_undefined_name() {
-        let state = tempfile::tempdir().unwrap();
-        let source = "x = frozendict(a=1)\nprint(x)\n";
-        let found = linted(state.path(), None, &[("main.py", source)]).unwrap();
-        assert_eq!(found, []);
-    }
-
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
-    fn a_file_an_ignore_file_names_or_named_like_an_option_is_still_checked() {
-        let state = tempfile::tempdir().unwrap();
-        let files = [
-            ("main.py", CLEAN),
-            (".gitignore", "*.py\n"),
-            (".ignore", "*.py\n"),
-            ("build/more.py", "import os\nx = 1 + \"a\"\n"),
-            ("--version.py", "import os\n"),
-        ];
-        let found = linted(state.path(), None, &files).unwrap();
-        assert_eq!(
-            placed(&found),
-            [
-                ("--version.py", 1, 8, "F401"),
-                ("build/more.py", 1, 8, "F401"),
-                ("build/more.py", 2, 5, "unsupported-operator")
-            ]
-        );
+        let cfg = format!("home = {}\nversion = 3.15.2\n", state.path().display());
+        for (case, files, package) in [
+            (
+                "laid nowhere",
+                &[(
+                    "main.py",
+                    "import taji\nimport pandas\n\nprint(taji, pandas)\n",
+                )][..],
+                "`pandas`",
+            ),
+            (
+                "in the author's own .venv",
+                &[
+                    (
+                        "main.py",
+                        "import helper\nimport ghost\n\nprint(helper.X, ghost)\n",
+                    ),
+                    ("helper.py", "X = 1\n"),
+                    (".venv/pyvenv.cfg", cfg.as_str()),
+                    (".venv/lib/python3.15/site-packages/ghost.py", "Y = 1\n"),
+                    (".venv/Lib/site-packages/ghost.py", "Y = 1\n"),
+                ],
+                "`ghost`",
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let found = linted(state.path(), None, files).unwrap();
+            assert_eq!(
+                placed(&found),
+                [("main.py", 2, 8, "import-not-found")],
+                "{case}"
+            );
+            assert!(found[0].message.contains(package), "{case}: {found:?}");
+        }
     }
 
     #[test]

@@ -2414,14 +2414,11 @@ pub(crate) mod tests {
         plugin::assert_fills(&FACTS, class, product, rows.iter().flat_map(R::filled));
     }
 
+    /// No class is by order until its live session is measured.
     #[test]
-    fn no_class_is_by_order_until_its_live_session_is_measured() {
-        assert!(FACTS.by_order.is_empty());
-    }
-
-    #[test]
-    fn depth_states_its_book_scope() {
+    fn facts_state_each_book_scope_no_class_by_order_and_a_day_of_replay() {
         use taji_plugin::vendor::BookScope;
+        assert!(FACTS.by_order.is_empty(), "a class is by order");
         assert_eq!(
             FACTS.book,
             &[
@@ -2440,6 +2437,11 @@ pub(crate) mod tests {
                     }
                 ),
             ]
+        );
+        assert_eq!(
+            FACTS.replay_s,
+            Some(86_400),
+            "how far back a replay reaches"
         );
     }
 
@@ -2482,11 +2484,6 @@ pub(crate) mod tests {
         assert_eq!(source.link_tier(&|_| None), None);
     }
 
-    #[test]
-    fn its_replays_reach_back_one_day() {
-        assert_eq!(FACTS.replay_s, Some(86_400));
-    }
-
     fn ask(product: DataProduct, class: InstrumentClass, from: Option<i64>) -> Unit {
         Unit {
             product,
@@ -2500,6 +2497,9 @@ pub(crate) mod tests {
         }
     }
 
+    /// An item's kind reaches the client as the vendor's `stype_in`, the
+    /// symbol spelled for it; a dated contract is `raw_symbol`. A continuous or
+    /// parent item is its own store series, keyed apart from the dated contract.
     #[test]
     fn each_product_reads_its_own_dataset_schema_and_spelling() {
         use DataProduct::{Bars, Depth, Quotes, Trades};
@@ -2579,6 +2579,21 @@ pub(crate) mod tests {
                 "{product:?} {class:?}"
             );
         }
+        let item = |item: &str| Unit {
+            asked: Some(item.parse().unwrap()),
+            ..ask(Trades, Future, at)
+        };
+        for (asked, stype_in, symbol) in [
+            ("continuous:ES.C.0", Stype::Continuous, "ES.c.0"),
+            ("parent:ES.FUT", Stype::Parent, "ES.FUT"),
+            ("future:ESZ26", Stype::RawSymbol, "ESZ6"),
+        ] {
+            let (_, _, stype, sym, _, _) = target(&item(asked), 0).unwrap();
+            assert_eq!((stype, sym.as_str()), (stype_in, symbol), "{asked}");
+        }
+        let key = |asked| fake::key(&item(asked), provider());
+        assert_ne!(key("continuous:ES.C.0"), key("future:ESZ26"));
+        assert_ne!(key("parent:ES.FUT"), key("future:ESZ26"));
     }
 
     const FLOW_FROM: i64 = 1_795_618_800;
@@ -2737,12 +2752,8 @@ pub(crate) mod tests {
                 print("SPY   261218P00590000", 1.0, 2, (None, Some(1.1), None), 2),
             ]
         );
-    }
-
-    /// OPRA's `definition` states no multiplier (README Open), so a print fills
-    /// its size and quote and no multiplier.
-    #[tokio::test]
-    async fn an_option_flow_print_fills_what_facts_declares() {
+        // OPRA's `definition` states no multiplier (README Open), so a print fills
+        // its size and quote and no multiplier.
         let prints = option_flow_hour(None).await;
         holds(InstrumentClass::Option, DataProduct::OptionFlow, &prints);
     }
@@ -2810,37 +2821,6 @@ pub(crate) mod tests {
             )
         };
         assert_eq!(sent, [bought(TO - 10), bought(TO - 60)]);
-    }
-
-    /// An item's kind reaches the client as the vendor's `stype_in`, the
-    /// symbol spelled for it; a dated contract is `raw_symbol`. A continuous or
-    /// parent item is its own store series, keyed apart from the dated contract.
-    #[test]
-    fn an_items_kind_is_the_stype_in_it_buys() {
-        let on = |item: &str| Unit {
-            asked: Some(item.parse().unwrap()),
-            ..ask(
-                DataProduct::Trades,
-                InstrumentClass::Future,
-                Some(1_790_087_400),
-            )
-        };
-        let bought = |ask: Unit| target(&ask, 0).map(|(_, _, stype_in, sym, _, _)| (stype_in, sym));
-        assert_eq!(
-            bought(on("continuous:ES.C.0")).unwrap(),
-            (Stype::Continuous, "ES.c.0".into())
-        );
-        assert_eq!(
-            bought(on("parent:ES.FUT")).unwrap(),
-            (Stype::Parent, "ES.FUT".into())
-        );
-        assert_eq!(
-            bought(on("future:ESZ26")).unwrap(),
-            (Stype::RawSymbol, "ESZ6".into())
-        );
-        let key = |item| fake::key(&on(item), provider());
-        assert_ne!(key("continuous:ES.C.0"), key("future:ESZ26"));
-        assert_ne!(key("parent:ES.FUT"), key("future:ESZ26"));
     }
 
     /// A chain is the root's parent, over the UTC day of the New York date:
@@ -2936,6 +2916,18 @@ pub(crate) mod tests {
         assert_eq!(answer.unwrap(), ("rows", SEP_24 - 2 * DAY));
         assert_eq!(asked.borrow().len(), 3);
 
+        // The device's budget gate prices what is bought: `get_cost` refuses
+        // today's unfinished session too, so the quote is the session before.
+        let quoted = newest(&sessions, async |from, _| {
+            if from == SEP_24 {
+                Err(not_yet())
+            } else {
+                Ok(0.006)
+            }
+        })
+        .await;
+        assert_eq!(quoted.unwrap(), (0.006, SEP_24 - DAY));
+
         let asked = std::cell::Cell::new(0);
         let refused = newest(&sessions, async |_, _| -> Result<(), _> {
             asked.set(asked.get() + 1);
@@ -2967,22 +2959,6 @@ pub(crate) mod tests {
             instrument_class: class.into(),
             multiplier: None,
         }
-    }
-
-    /// The device's budget gate prices what is bought: `get_cost` refuses
-    /// today's unfinished session too, so the quote is the session before.
-    #[tokio::test]
-    async fn a_chain_is_priced_on_the_session_it_buys() {
-        let sessions = chain_sessions(&chains(), SEP_24 + 10 * 3_600);
-        let quoted = newest(&sessions, async |from, _| {
-            if from == SEP_24 {
-                Err(not_yet())
-            } else {
-                Ok(0.006)
-            }
-        })
-        .await;
-        assert_eq!(quoted.unwrap(), (0.006, SEP_24 - DAY));
     }
 
     #[test]
@@ -3054,8 +3030,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Every record product `READS` names has a dataset and schema, so a read of
-    /// it is never refused for want of one.
     #[test]
     fn a_batch_job_is_looked_at_once_and_only_a_done_one_is_read() {
         assert_eq!(next("done"), Next::Rows);
@@ -3169,15 +3143,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn every_record_read_has_a_schema() {
-        for (class, product, _) in READS {
-            if !matches!(product, DataProduct::Bars | DataProduct::Instrument) {
-                assert!(schema(*class, *product).is_some(), "{class:?} {product:?}");
-            }
-        }
-    }
-
-    #[test]
     fn a_row_is_stamped_by_its_receive_second_and_levels_ride_the_book_alone() {
         let record = Record {
             ts_recv_ns: 1_790_087_405_200_000_000,
@@ -3202,7 +3167,8 @@ pub(crate) mod tests {
 
     /// The eight live cells and each venue's status stream the dataset and
     /// schema history reads them from, but a print's, which streams `trades`;
-    /// a status tick is its own row.
+    /// a status tick is its own row. Every record product `READS` names has a
+    /// dataset and schema, so a read of it is never refused for want of one.
     #[test]
     fn each_live_cell_streams_its_history_schema_and_status_is_a_frame() {
         use DataProduct::{Depth, Quotes, Status, Trades};
@@ -3224,6 +3190,11 @@ pub(crate) mod tests {
             assert_eq!(schema(class, product), Some(want), "{class:?} {product:?}");
             let live = if product == Trades { "trades" } else { want.1 };
             assert_eq!(live_schema(want.1), live, "{class:?} {product:?}");
+        }
+        for (class, product, _) in READS {
+            if !matches!(product, DataProduct::Bars | DataProduct::Instrument) {
+                assert!(schema(*class, *product).is_some(), "{class:?} {product:?}");
+            }
         }
         let status = crate::Status {
             ts_recv_ns: 1_790_087_405_200_000_000,
@@ -3265,52 +3236,13 @@ pub(crate) mod tests {
 
     /// A futures print's `side` is its aggressor (`B` buy, `A` sell, `N`
     /// none, as an implied trade is); an equity print's is not stated by its
-    /// dataset, so neither is its aggressor. No print says off-exchange.
-    #[test]
-    fn a_futures_print_states_its_aggressor_and_an_equity_print_none() {
-        let tick = |dataset: &str, side: &str| {
-            let record = crate::Record {
-                ts_recv_ns: 1_790_087_405_200_000_000,
-                ts_event_ns: 1_790_087_404_999_000_000,
-                publisher_id: 1,
-                instrument_id: 38,
-                action: "T".into(),
-                side: side.into(),
-                depth: Some(0),
-                price: Some(d(6052.0)),
-                size: 3,
-                flags: 130,
-                sequence: Some(7),
-                levels: Vec::new(),
-            };
-            let class = if dataset == "GLBX.MDP3" {
-                InstrumentClass::Future
-            } else {
-                InstrumentClass::Equity
-            };
-            match tick_event(
-                "ESZ6",
-                class,
-                DataProduct::Trades,
-                dataset,
-                &Tick::Record(record),
-                9,
-            ) {
-                Some(TickEvent::Trade(t)) => (t.aggressor, t.off_exchange),
-                other => panic!("{dataset} {side}: {other:?}"),
-            }
-        };
-        assert_eq!(tick("GLBX.MDP3", "B"), (Some(Aggressor::Buy), None));
-        assert_eq!(tick("GLBX.MDP3", "A"), (Some(Aggressor::Sell), None));
-        assert_eq!(tick("GLBX.MDP3", "N"), (None, None));
-        assert_eq!(tick("EQUS.MINI", "B"), (None, None));
-    }
-
-    /// A `tbbo` or `tcbbo` record's print carries the bid and ask before it; a
+    /// dataset, so neither is its aggressor. No print says off-exchange. A
+    /// `tbbo` or `tcbbo` record's print carries the bid and ask before it; a
     /// `trades` record's, or one whose quote lacks a side, states none.
     #[test]
-    fn a_print_with_its_quote_carries_the_bid_and_ask() {
-        let record = |levels| crate::Record {
+    fn a_print_states_the_aggressor_and_the_quote_its_record_does() {
+        use InstrumentClass::{Equity, Future};
+        let print = crate::Record {
             ts_recv_ns: 1_790_087_405_200_000_000,
             ts_event_ns: 1_790_087_404_999_000_000,
             publisher_id: 2,
@@ -3322,8 +3254,30 @@ pub(crate) mod tests {
             size: 100,
             flags: 130,
             sequence: Some(7),
-            levels,
+            levels: Vec::new(),
         };
+        for (dataset, class, side, aggressor) in [
+            ("GLBX.MDP3", Future, "B", Some(Aggressor::Buy)),
+            ("GLBX.MDP3", Future, "A", Some(Aggressor::Sell)),
+            ("GLBX.MDP3", Future, "N", None),
+            ("EQUS.MINI", Equity, "B", None),
+        ] {
+            let tick = Tick::Record(crate::Record {
+                publisher_id: 1,
+                side: side.into(),
+                price: Some(d(6052.0)),
+                size: 3,
+                ..print.clone()
+            });
+            match tick_event("ESZ6", class, DataProduct::Trades, dataset, &tick, 9) {
+                Some(TickEvent::Trade(t)) => assert_eq!(
+                    (t.aggressor, t.off_exchange),
+                    (aggressor, None),
+                    "{dataset} {side}"
+                ),
+                other => panic!("{dataset} {side}: {other:?}"),
+            }
+        }
         let level = |bid, ask| crate::Level {
             bid_px: bid,
             ask_px: ask,
@@ -3334,111 +3288,27 @@ pub(crate) mod tests {
             bid_pb: None,
             ask_pb: None,
         };
-        let quoted = |levels| {
-            let of = ("AAPL", InstrumentClass::Equity, provider());
-            let tick = trade_tick(of, "EQUS.MINI", &record(levels), 9).expect("a print");
-            (tick.bid, tick.ask)
-        };
-        assert_eq!(
-            quoted(vec![level(Some(d(213.49)), Some(d(213.51)))]),
-            (Some(d(213.49)), Some(d(213.51)))
-        );
-        assert_eq!(
-            quoted(vec![level(Some(d(213.49)), None)]),
-            (Some(d(213.49)), None)
-        );
-        assert_eq!(quoted(Vec::new()), (None, None));
+        let (bid, ask) = (Some(d(213.49)), Some(d(213.51)));
+        for (case, levels, quote) in [
+            ("a whole quote", vec![level(bid, ask)], (bid, ask)),
+            ("a quote with no ask", vec![level(bid, None)], (bid, None)),
+            ("no quote", Vec::new(), (None, None)),
+        ] {
+            let of = ("AAPL", Equity, provider());
+            let record = crate::Record {
+                levels,
+                ..print.clone()
+            };
+            let tick = trade_tick(of, "EQUS.MINI", &record, 9).expect("a print");
+            assert_eq!((tick.bid, tick.ask), quote, "{case}");
+        }
     }
 
     /// A live `trades` record is a print and an `mbp-1` record the quote's
-    /// book, each at its `ts_event`, neither stating a delay.
+    /// book, each at its `ts_event`, neither stating a delay. Each class's are as
+    /// its dataset's records decode.
     #[test]
-    fn a_print_and_a_top_of_book_are_typed() {
-        use DataProduct::{Quotes, Trades};
-        use InstrumentClass::Equity;
-        let record = |levels| crate::Record {
-            ts_recv_ns: 1_790_087_405_200_000_000,
-            ts_event_ns: 1_790_087_404_999_000_000,
-            publisher_id: 2,
-            instrument_id: 38,
-            action: "T".into(),
-            side: "B".into(),
-            depth: Some(0),
-            price: Some(d(213.5)),
-            size: 100,
-            flags: 130,
-            sequence: Some(7),
-            levels,
-        };
-        let event = |product, levels| {
-            tick_event(
-                "AAPL",
-                Equity,
-                product,
-                "XNAS.ITCH",
-                &Tick::Record(record(levels)),
-                9,
-            )
-        };
-        let Some(TickEvent::Trade(trade)) = event(Trades, Vec::new()) else {
-            panic!("a print");
-        };
-        assert_eq!(
-            (trade.price, trade.size, trade.ts_event, trade.ts_init),
-            (
-                rust_decimal::Decimal::new(2135, 1),
-                Some(100.into()),
-                Some(1_790_087_404_999_000_000),
-                9
-            )
-        );
-        let level = crate::Level {
-            bid_px: Some(d(213.49)),
-            ask_px: None,
-            bid_sz: 300,
-            ask_sz: 0,
-            bid_ct: Some(2),
-            ask_ct: Some(0),
-            bid_pb: None,
-            ask_pb: None,
-        };
-        let Some(TickEvent::Quote(quote)) = event(Quotes, vec![level.clone()]) else {
-            panic!("a quote");
-        };
-        assert_eq!(
-            (quote.symbol.as_str(), quote.provider, quote.ts_init),
-            ("AAPL", provider(), 9)
-        );
-        assert_eq!(
-            [
-                quote.bid_price,
-                quote.ask_price,
-                quote.bid_size,
-                quote.ask_size
-            ],
-            [
-                Some(rust_decimal::Decimal::new(21349, 2)),
-                None,
-                Some(300.into()),
-                None
-            ]
-        );
-        assert_eq!(quote.ts_event, Some(1_790_087_404_999_000_000));
-        assert_eq!(
-            (trade.delayed, quote.delayed),
-            (None, None),
-            "Databento states no delay"
-        );
-        let Some(TickEvent::Batch(book)) = event(DataProduct::Depth, vec![level]) else {
-            panic!("a depth frame");
-        };
-        assert_eq!(book.schema(), reference::depth::schema());
-        assert_eq!(book.num_rows(), 1, "the one priced side");
-    }
-
-    /// Each class's prints and top of book, as its dataset's records decode.
-    #[test]
-    fn each_classs_ticks_fill_what_facts_declares() {
+    fn each_classs_ticks_are_typed_and_fill_what_facts_declares() {
         use DataProduct::{Quotes, Trades};
         let (equity, future, option) = (
             InstrumentClass::Equity,
@@ -3469,6 +3339,66 @@ pub(crate) mod tests {
             bid_pb: None,
             ask_pb: None,
         };
+        let event = |product, levels| {
+            tick_event(
+                "AAPL",
+                equity,
+                product,
+                "XNAS.ITCH",
+                &Tick::Record(record("B", levels)),
+                9,
+            )
+        };
+        let Some(TickEvent::Trade(trade)) = event(Trades, Vec::new()) else {
+            panic!("a print");
+        };
+        assert_eq!(
+            (trade.price, trade.size, trade.ts_event, trade.ts_init),
+            (
+                rust_decimal::Decimal::new(2135, 1),
+                Some(100.into()),
+                Some(1_790_087_404_999_000_000),
+                9
+            )
+        );
+        let bid_alone = crate::Level {
+            ask_sz: 0,
+            ask_ct: Some(0),
+            ..level(Some(213.49), None)
+        };
+        let Some(TickEvent::Quote(quote)) = event(Quotes, vec![bid_alone.clone()]) else {
+            panic!("a quote");
+        };
+        assert_eq!(
+            (quote.symbol.as_str(), quote.provider, quote.ts_init),
+            ("AAPL", provider(), 9)
+        );
+        assert_eq!(
+            [
+                quote.bid_price,
+                quote.ask_price,
+                quote.bid_size,
+                quote.ask_size
+            ],
+            [
+                Some(rust_decimal::Decimal::new(21349, 2)),
+                None,
+                Some(300.into()),
+                None
+            ]
+        );
+        assert_eq!(quote.ts_event, Some(1_790_087_404_999_000_000));
+        assert_eq!(
+            (trade.delayed, quote.delayed),
+            (None, None),
+            "Databento states no delay"
+        );
+        let Some(TickEvent::Batch(book)) = event(DataProduct::Depth, vec![bid_alone]) else {
+            panic!("a depth frame");
+        };
+        assert_eq!(book.schema(), reference::depth::schema());
+        assert_eq!(book.num_rows(), 1, "the one priced side");
+
         let quoted = vec![level(Some(213.49), Some(213.51))];
         let of = |class| ("X", class, provider());
         let print = |class, dataset, side, levels| {
@@ -3500,28 +3430,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// A future's contract off its `definition`, listed as `instrument` rows.
-    #[test]
-    fn a_listed_future_fills_what_facts_declares() {
-        let definition = FutureDefinition {
-            ts_recv_ns: 1_790_087_405_200_000_000,
-            instrument_id: 1,
-            raw_symbol: "ESZ6".into(),
-            exchange: "XCME".into(),
-            expiration_ns: 1_797_552_000_000_000_000,
-            tick: d(0.25),
-            multiplier: d(50.0),
-        };
-        let rows = instrument_rows(&json!({ "rows": listing(vec![definition], false) }), 7);
-        assert_eq!(rows.len(), 1);
-        holds(InstrumentClass::Future, DataProduct::Instrument, &rows);
-    }
-
     /// Nasdaq's open and close cross, CME's settlement and open interest
     /// (README: a price with `ts_ref`, open interest a quantity and no
-    /// price), OPRA's open interest.
+    /// price), OPRA's open interest. A price limit is LULD on equities alone.
     #[test]
-    fn each_venues_statistics_fill_what_facts_declares() {
+    fn each_venues_statistics_fill_what_facts_declares_and_luld_is_equities_alone() {
         let stat = |dataset, stat_type, price: Option<f64>, quantity, ts_ref_ns| {
             let stat = Statistic {
                 ts_recv_ns: 1_790_087_405_200_000_000,
@@ -3567,6 +3480,18 @@ pub(crate) mod tests {
             DataProduct::Statistics,
             &rows(vec![stat("OPRA.PILLAR", 9, None, Some(1_000), None)]),
         );
+        for (dataset, ty, want) in [
+            ("XNAS.ITCH", 17, Some(reference::Stat::LuldUpper)),
+            ("XNAS.ITCH", 18, Some(reference::Stat::LuldLower)),
+            ("GLBX.MDP3", 17, None),
+            ("GLBX.MDP3", 18, None),
+        ] {
+            let limit = json!({
+                "dataset": dataset, "ts_event_ns": 1, "ts_recv_ns": 2, "stat_type": ty, "price": "1.5",
+            });
+            let word = rows(vec![limit]).first().and_then(|r| r.stat);
+            assert_eq!(word, want, "{dataset} {ty}");
+        }
     }
 
     /// Nasdaq's closing-cross imbalance, its near and far prices stated.
@@ -3605,8 +3530,23 @@ pub(crate) mod tests {
         );
     }
 
+    /// A future's contract off its `definition`, listed as `instrument` rows.
+    /// A body that does not say it is one raw symbol may be a parent's: its
+    /// symbol names none of its rows.
     #[test]
-    fn an_instrument_row_keeps_a_ladder_and_drops_what_has_no_symbol() {
+    fn an_instrument_row_fills_what_facts_declares_keeps_a_ladder_and_needs_a_symbol() {
+        let definition = FutureDefinition {
+            ts_recv_ns: 1_790_087_405_200_000_000,
+            instrument_id: 1,
+            raw_symbol: "ESZ6".into(),
+            exchange: "XCME".into(),
+            expiration_ns: 1_797_552_000_000_000_000,
+            tick: d(0.25),
+            multiplier: d(50.0),
+        };
+        let rows = instrument_rows(&json!({ "rows": listing(vec![definition], false) }), 7);
+        assert_eq!(rows.len(), 1);
+        holds(InstrumentClass::Future, DataProduct::Instrument, &rows);
         let raw = json!({ "rows": [
             { "symbol": "ZB", "ts_utc": 100, "tradable": false, "expiry": null,
               "facts": { "multiplier": "1000", "ticks": [
@@ -3626,6 +3566,8 @@ pub(crate) mod tests {
             7,
         );
         assert_eq!((rows[0].symbol.as_str(), rows[0].knowable_utc), ("ES", 7));
+        let body = json!({ "symbol": "ES.FUT", "rows": [{ "instrument_id": 1 }] });
+        assert_eq!(symbol_rows(&body).count(), 0, "no stype_in");
     }
 
     #[test]
@@ -3735,32 +3677,6 @@ pub(crate) mod tests {
             DataProduct::Depth,
             &depth_rows(&globex, 7),
         );
-    }
-
-    #[test]
-    fn price_limits_are_luld_only_on_equities() {
-        let stat = |dataset: &str, ty: u64| {
-            json!({ "stype_in": "raw_symbol", "symbol": "X", "rows": [{
-                "dataset": dataset, "ts_event_ns": 1, "ts_recv_ns": 2, "stat_type": ty, "price": "1.5",
-            }] })
-        };
-        let word = |dataset, ty| {
-            statistics_rows(&stat(dataset, ty), 7)
-                .first()
-                .and_then(|r| r.stat)
-        };
-        assert_eq!(word("XNAS.ITCH", 17), Some(reference::Stat::LuldUpper));
-        assert_eq!(word("XNAS.ITCH", 18), Some(reference::Stat::LuldLower));
-        assert_eq!(word("GLBX.MDP3", 17), None);
-        assert_eq!(word("GLBX.MDP3", 18), None);
-    }
-
-    /// A body that does not say it is one raw symbol may be a parent's: its
-    /// symbol names none of its rows.
-    #[test]
-    fn a_body_without_stype_in_does_not_name_its_rows() {
-        let body = json!({ "symbol": "ES.FUT", "rows": [{ "instrument_id": 1 }] });
-        assert_eq!(symbol_rows(&body).count(), 0);
     }
 
     #[tokio::test]

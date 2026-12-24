@@ -511,8 +511,17 @@ mod tests {
     }
 
     #[test]
-    fn the_prior_session_gap_and_stamp() {
+    fn a_row_holds_the_prior_session_the_gap_and_the_later_stamp() {
         let mut prior = equity_bars(date(2026, 2, 2), date(2026, 3, 3));
+        let early = First {
+            knowable_utc: 0,
+            ..first(date(2026, 3, 4), 100)
+        };
+        assert_eq!(
+            one(&prior, early).knowable_utc,
+            et(date(2026, 3, 3), 16, 0),
+            "the prior close is later than the first bar's instant"
+        );
         set(&mut prior, date(2026, 3, 3), |b| {
             b.high = d(120);
             b.low = d(95);
@@ -529,16 +538,6 @@ mod tests {
         assert_eq!((r.outside, r.basis.as_str()), ("above", "split"));
         assert_eq!(one(&prior, first(date(2026, 3, 4), 90)).outside, "below");
         assert_eq!(one(&prior, first(date(2026, 3, 4), 100)).outside, "inside");
-    }
-
-    #[test]
-    fn the_stamp_is_the_prior_close_when_that_is_later() {
-        let prior = equity_bars(date(2026, 2, 2), date(2026, 3, 3));
-        let early = First {
-            knowable_utc: 0,
-            ..first(date(2026, 3, 4), 100)
-        };
-        assert_eq!(one(&prior, early).knowable_utc, et(date(2026, 3, 3), 16, 0));
     }
 
     #[test]
@@ -560,24 +559,43 @@ mod tests {
     }
 
     #[test]
-    fn short_history_leaves_its_columns_null() {
+    fn a_row_reads_the_history_there_is_up_to_its_depth() {
+        let cal = SessionCalendar::UsEquities;
         let prior = equity_bars(date(2026, 3, 2), date(2026, 3, 4));
+        for (case, prior, firsts) in [
+            (
+                "no session before it",
+                &prior[..],
+                vec![first(date(2026, 3, 2), 100)],
+            ),
+            ("no bars", &prior[..0], vec![first(date(2026, 3, 5), 100)]),
+            ("no first", &prior[..], vec![]),
+            ("a Saturday", &prior[..], vec![first(date(2026, 3, 7), 100)]),
+        ] {
+            assert!(
+                rows(cal, prior, &firsts, "split").is_empty(),
+                "{case}: no row"
+            );
+        }
+
         let r = one(&prior, first(date(2026, 3, 5), 100));
         assert_eq!(r.prior_close, d(100));
         assert_eq!((r.week_high, r.week_low), (None, None));
         assert_eq!((r.month_high, r.month_low), (None, None));
         assert_eq!((r.swing_above, r.swing_below), (None, None));
         assert_eq!(r.gap_atr, None);
-    }
 
-    #[test]
-    fn no_prior_session_no_first_or_no_session_is_no_row() {
-        let cal = SessionCalendar::UsEquities;
-        let prior = equity_bars(date(2026, 3, 2), date(2026, 3, 4));
-        assert!(rows(cal, &prior, &[first(date(2026, 3, 2), 100)], "split").is_empty());
-        assert!(rows(cal, &[], &[first(date(2026, 3, 5), 100)], "split").is_empty());
-        assert!(rows(cal, &prior, &[], "split").is_empty());
-        assert!(rows(cal, &prior, &[first(date(2026, 3, 7), 100)], "split").is_empty());
+        let mut prior = equity_bars(date(2025, 1, 2), date(2026, 3, 3));
+        assert!(prior.len() > DEPTH + SWING);
+        let before = one(&prior, first(date(2026, 3, 4), 100));
+        let n = prior.len();
+        prior[n - DEPTH - 1].high = d(1000);
+        prior[n - DEPTH - 1].low = d(1);
+        assert_eq!(
+            one(&prior, first(date(2026, 3, 4), 100)),
+            before,
+            "a session past the depth is not read"
+        );
     }
 
     #[test]
@@ -640,17 +658,6 @@ mod tests {
         let r = one(&prior, first(date(2026, 3, 4), 141));
         assert_eq!(r.swing_above, None);
         assert_eq!(r.swing_below, Some(d(85)));
-    }
-
-    #[test]
-    fn a_row_reads_no_further_back_than_its_depth() {
-        let mut prior = equity_bars(date(2025, 1, 2), date(2026, 3, 3));
-        assert!(prior.len() > DEPTH + SWING);
-        let before = one(&prior, first(date(2026, 3, 4), 100));
-        let n = prior.len();
-        prior[n - DEPTH - 1].high = d(1000);
-        prior[n - DEPTH - 1].low = d(1);
-        assert_eq!(one(&prior, first(date(2026, 3, 4), 100)), before);
     }
 
     #[test]

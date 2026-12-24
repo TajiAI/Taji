@@ -1497,15 +1497,14 @@ mod tests {
         );
     }
 
-    /// `/verb/trading/orders/<class>/place` exposes the refusal codes its
-    /// header cell names, and the guard fails on a constructed refusal outside
-    /// the row while admitting listed and every-route codes.
+    /// A row exposes the refusal codes its header cell names: a place's, and
+    /// those `Installed::install` gives past the registry's (a locked vault
+    /// where another publisher's package must forget the link, and a record or
+    /// data budget that cannot be written). The guard fails on a constructed
+    /// refusal outside the row while admitting listed and every-route codes.
     #[test]
-    fn place_row_names_its_refusals_and_guard_rejects_unlisted() {
-        let place = (CORE_ROWS.iter())
-            .find(|r| r.route == "/verb/trading/orders/<class>/place")
-            .expect("place row");
-        for (status, code) in [
+    fn a_row_names_its_refusals_and_the_guard_rejects_an_unlisted_one() {
+        let place: &[(u16, &str)] = &[
             (409, "no_route"),
             (409, "not_bound"),
             (422, "intent_id_reused"),
@@ -1513,15 +1512,21 @@ mod tests {
             (409, "held"),
             (400, "continuous"),
             (404, "account"),
+        ];
+        for (route, refusals) in [
+            ("/verb/trading/orders/<class>/place", place),
+            ("/verb/plugins/install", &[(409, "vault"), (500, "io")][..]),
         ] {
-            assert!(
-                place
-                    .refusals
-                    .iter()
-                    .any(|r| r.status == status && r.code.as_str() == code),
-                "missing {status} `{code}` in {:?}",
-                place.refusals
-            );
+            let row = (CORE_ROWS.iter())
+                .find(|r| r.route == route)
+                .unwrap_or_else(|| panic!("{route}: no row"));
+            for (status, code) in refusals {
+                assert!(
+                    (row.refusals.iter()).any(|r| r.status == *status && r.code.as_str() == *code),
+                    "{route}: missing {status} `{code}` in {:?}",
+                    row.refusals
+                );
+            }
         }
         assert_eq!(
             super::super::answers::refusal_conforms(
@@ -1551,23 +1556,6 @@ mod tests {
             .is_err(),
             "guard must reject a refusal code outside the row and every-route list"
         );
-    }
-
-    /// `plugins/install` names the refusals `Installed::install` gives past
-    /// the registry's: a locked vault where another publisher's package must
-    /// forget the link, and a record or data budget that cannot be written.
-    #[test]
-    fn the_install_row_names_vault_and_io() {
-        let install = (CORE_ROWS.iter())
-            .find(|r| r.route == "/verb/plugins/install")
-            .expect("install row");
-        for (status, code) in [(409, "vault"), (500, "io")] {
-            assert!(
-                (install.refusals.iter()).any(|r| r.status == status && r.code.as_str() == code),
-                "missing {status} `{code}` in {:?}",
-                install.refusals
-            );
-        }
     }
 
     /// Any header cell that writes a status number in refusal form
@@ -2039,24 +2027,36 @@ schema = { type = "object" }
     }
 
     /// `data/register` reads any path the kernel can and answers its header:
-    /// the local and agent tokens', never a page's or the sheet's.
+    /// the local and agent tokens', never a page's or the sheet's. Every
+    /// chat's transcript is the user's to search, never the agent's.
     #[test]
-    fn data_register_is_the_local_and_agent_tokens() {
+    fn data_register_refuses_the_page_and_the_sheet_and_a_chat_search_the_agent() {
         let (addr, _) = counted();
+        let register =
+            |token: &str| super::super::tests::post_as(addr, token, "/verb/data/register", "{}");
+        let search =
+            |token: &str| super::super::tests::get_as(addr, token, "/read/agent/search?q=key");
         for (token, scope) in TOKENS {
-            let got = refusal(super::super::tests::post_as(
-                addr,
-                token,
-                "/verb/data/register",
-                "{}",
-            ));
-            let refused = matches!(scope, Page | Sheet);
-            assert_eq!(got == (403, json!("scope")), refused, "{scope}: {got:?}");
+            for (route, got, refused) in [
+                (
+                    "data/register",
+                    refusal(register(token)),
+                    matches!(scope, Page | Sheet),
+                ),
+                ("agent/search", refusal(search(token)), scope == Agent),
+            ] {
+                assert_eq!(
+                    got == (403, json!("scope")),
+                    refused,
+                    "{route} as {scope}: {got:?}"
+                );
+            }
         }
     }
 
     /// A raw place carries no draft: the agent's is 403 `scope` naming its
-    /// draft's stage and place; `local`'s and the page's are admitted.
+    /// draft's stage and place, the sheet's 403 `scope`; `local`'s and the
+    /// page's are admitted.
     #[test]
     fn the_agent_places_only_its_draft() {
         let (addr, _) = counted();
@@ -2083,27 +2083,11 @@ schema = { type = "object" }
                             "{path} as {scope}"
                         );
                     }
-                    Sheet => {}
+                    Sheet => {
+                        assert_eq!((status, &body["error"]), (403, &json!("scope")), "{path}");
+                    }
                 }
             }
-        }
-    }
-
-    /// Every chat's transcript is the user's to search, never the agent's.
-    #[test]
-    fn the_agent_token_cannot_search_the_chats() {
-        let (addr, _) = counted();
-        for (token, scope) in TOKENS {
-            let got = refusal(super::super::tests::get_as(
-                addr,
-                token,
-                "/read/agent/search?q=key",
-            ));
-            assert_eq!(
-                got == (403, json!("scope")),
-                scope == Agent,
-                "{scope}: {got:?}"
-            );
         }
     }
 

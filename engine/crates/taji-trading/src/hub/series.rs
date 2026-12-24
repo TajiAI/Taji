@@ -2757,38 +2757,38 @@ mod tests {
 
     /// An equity chart preferring its live ranking's first, as the window's
     /// door names it (`taji::data::first_named`), reads its history and
-    /// streams off it.
+    /// streams off it. A pin holds both on the pin.
     #[tokio::test]
-    async fn a_chart_reads_and_streams_off_its_live_provider() {
-        let (hub, live, _tmp) = two_streamers();
-        let prefer = Policy {
-            prefer: Some(live),
-            ..Policy::default()
-        };
-        let mut series = hub.series(&aapl_minutes(), &prefer);
-        let first = next(&mut series).await;
-        assert!(matches!(first, SeriesEvent::History { .. }), "{first:?}");
-        assert_eq!(series.provider(), Some(live));
-        assert_eq!(series.feed().map(Feed::provider), Some(live));
-    }
-
-    /// A pin holds the history and the stream on it.
-    #[tokio::test]
-    async fn a_pinned_chart_reads_and_streams_off_its_pin() {
-        let (hub, live, _tmp) = two_streamers();
-        let pinned = [taji_alpaca::provider(), taji_tradestation::provider()]
-            .into_iter()
-            .find(|p| *p != live)
-            .expect("a second provider");
-        let pin = Policy {
-            provider: Some(pinned),
-            ..Policy::default()
-        };
-        let mut series = hub.series(&aapl_minutes(), &pin);
-        let first = next(&mut series).await;
-        assert!(matches!(first, SeriesEvent::History { .. }), "{first:?}");
-        assert_eq!(series.provider(), Some(pinned));
-        assert_eq!(series.feed().map(Feed::provider), Some(pinned));
+    async fn a_chart_reads_and_streams_off_the_provider_it_prefers_or_pins() {
+        for pinned in [false, true] {
+            let (hub, live, _tmp) = two_streamers();
+            let (named, policy) = if pinned {
+                let other = [taji_alpaca::provider(), taji_tradestation::provider()]
+                    .into_iter()
+                    .find(|p| *p != live)
+                    .expect("a second provider");
+                let pin = Policy {
+                    provider: Some(other),
+                    ..Policy::default()
+                };
+                (other, pin)
+            } else {
+                let prefer = Policy {
+                    prefer: Some(live),
+                    ..Policy::default()
+                };
+                (live, prefer)
+            };
+            let case = format!("pinned: {pinned}");
+            let mut series = hub.series(&aapl_minutes(), &policy);
+            let first = next(&mut series).await;
+            assert!(
+                matches!(first, SeriesEvent::History { .. }),
+                "{case}: {first:?}"
+            );
+            assert_eq!(series.provider(), Some(named), "{case}");
+            assert_eq!(series.feed().map(Feed::provider), Some(named), "{case}");
+        }
     }
 
     /// A daily series opened after its session ended, Tuesday 2026-09-15
@@ -3266,19 +3266,32 @@ mod tests {
         (hub, tmp, series, friday)
     }
 
-    /// An intraday scroll-back over a holiday weekend widens a day at a time
-    /// to the session before it.
+    /// Over a holiday weekend an intraday scroll-back widens a day at a time
+    /// to the session before it; a reach reads exactly the span asked, there
+    /// nothing.
     #[tokio::test]
-    async fn an_extend_across_a_holiday_weekend_reaches_the_session_before() {
+    async fn over_a_holiday_weekend_an_extend_widens_to_a_session_and_a_reach_does_not() {
+        let alpaca = Some(taji_alpaca::provider());
+        {
+            let (_hub, _tmp, mut series, friday) = after_labor_day().await;
+            let now = friday + 4 * DAY;
+            let (bars, provider) = series
+                .extend(&[now - 3_600 - DAY], true, |_, _, _| {})
+                .await
+                .expect("a chunk");
+            assert_eq!(times(&bars), hour_at(friday).collect::<Vec<_>>());
+            assert_eq!(provider, alpaca);
+        }
         let (_hub, _tmp, mut series, friday) = after_labor_day().await;
         let now = friday + 4 * DAY;
-        let (bars, provider) = series
-            .extend(&[now - 3_600 - DAY], true, |_, _, _| {})
-            .await
-            .expect("a chunk");
-        let times: Vec<i64> = bars.iter().map(|bar| bar.time).collect();
-        assert_eq!(times, hour_at(friday).collect::<Vec<_>>());
-        assert_eq!(provider, Some(taji_alpaca::provider()));
+        assert_eq!(
+            series.reach(now - 3_600 - DAY, |_, _, _| {}).await,
+            Ok((Vec::new(), alpaca))
+        );
+        let (bars, provider) =
+            (series.reach(friday - 1_800, |_, _, _| {}).await).expect("Friday's");
+        assert_eq!(times(&bars), minutes(friday - 1_800, friday + 600));
+        assert_eq!(provider, alpaca);
     }
 
     fn times(bars: &[OHLCV]) -> Vec<i64> {
@@ -3330,28 +3343,6 @@ mod tests {
             .expect("Friday's");
         assert_eq!(landed, [vec![now - 3_660], vec![]]);
         assert_eq!(times(&oldest), hour_at(friday).collect::<Vec<_>>());
-    }
-
-    /// A reach reads exactly the span asked: over a holiday weekend nothing,
-    /// never widened to the session before.
-    #[tokio::test]
-    async fn a_reach_reads_only_the_span_asked() {
-        let (_hub, _tmp, mut series, friday) = after_labor_day().await;
-        let now = friday + 4 * DAY;
-        assert_eq!(
-            series.reach(now - 3_600 - DAY, |_, _, _| {}).await,
-            Ok((Vec::new(), Some(taji_alpaca::provider())))
-        );
-        let (bars, provider) =
-            (series.reach(friday - 1_800, |_, _, _| {}).await).expect("Friday's");
-        let times: Vec<i64> = bars.iter().map(|bar| bar.time).collect();
-        assert_eq!(
-            times,
-            (friday - 1_800..friday + 600)
-                .step_by(60)
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(provider, Some(taji_alpaca::provider()));
     }
 
     /// A daily series whose stream lapses reads its history again: what was
@@ -3409,41 +3400,39 @@ mod tests {
 
     /// A reach's chunks hold 1,000 session minutes, the oldest the rest: 45 days
     /// of AAPL's regular minutes before 2026-09-15 10:31 ET, Labor Day closed,
-    /// are 11,701 bars. A longer read widens to 20 chunks.
+    /// are 11,701 bars. A longer read widens to 20 chunks. A 1h reach off
+    /// Alpaca, whose 30m tier cuts at 33 bars, is chunks of 16 regular hours.
     #[tokio::test]
-    async fn a_reach_is_cut_by_session_minutes() {
+    async fn a_reach_is_cut_by_session_minutes_at_its_tier() {
+        let alpaca = Some(taji_alpaca::provider());
+        let session = |t: i64| {
+            let regular = EquitySession::Regular;
+            super::super::chart_session("AAPL", InstrumentClass::Equity, regular, t).is_some()
+        };
+        // The session's bars, `step` apart, in each of `starts` back from `start`.
+        let counts = |starts: &[i64], start: i64, step: usize| -> Vec<usize> {
+            let ends = std::iter::once(start).chain(starts.iter().copied());
+            (starts.iter().zip(ends))
+                .map(|(&a, b)| (a..b).step_by(step).filter(|t| session(*t)).count())
+                .collect()
+        };
+
         let tape = Tape::of(hour_at(T0));
         let (hub, _tmp) = rig(taji_alpaca::provider(), FakeStream::new(), &tape);
         let series = opened(&hub, T0).await;
         let (from, start) = (T0 - 45 * DAY, series.minutes.from);
-        let alpaca = Some(taji_alpaca::provider());
-        let session = |t: i64| {
-            super::super::chart_session("AAPL", InstrumentClass::Equity, series.ask.session, t)
-                .is_some()
-        };
-        let counts = |starts: &[i64]| -> Vec<usize> {
-            let ends = std::iter::once(start).chain(starts.iter().copied());
-            (starts.iter().zip(ends))
-                .map(|(&a, b)| (a..b).step_by(60).filter(|t| session(*t)).count())
-                .collect()
-        };
-        assert_eq!(counts(&[from]), [11_701]);
+        assert_eq!(counts(&[from], start, 60), [11_701]);
         let starts = series.chunk_starts(from, start, alpaca);
-        let mut sizes = counts(&starts);
+        let mut sizes = counts(&starts, start, 60);
         assert_eq!(sizes.pop(), Some(701), "{sizes:?}");
         assert_eq!(sizes, [1_000; 11]);
         assert!(starts[..11].iter().all(|t| session(*t)), "{starts:?}");
         assert_eq!(series.chunk_starts(start, start, alpaca), [start]);
         let far = series.chunk_starts(T0 - 200 * DAY, start, alpaca);
         assert!(far.len() <= CHART_READS, "{far:?}");
-        assert!(counts(&far)[0] > 1_000, "{far:?}");
+        assert!(counts(&far, start, 60)[0] > 1_000, "{far:?}");
         assert_eq!(series.chunk_starts(from, start, None), [from]);
-    }
 
-    /// A 1h reach off Alpaca, whose 30m tier cuts at 33 bars, is chunks of 16
-    /// regular hours.
-    #[tokio::test]
-    async fn a_coarse_reach_is_cut_by_session_minutes_at_its_tier() {
         let open = T0 - 3_660;
         let tape = Tape::of((open..T0 + 600).step_by(60));
         let (hub, _tmp) = rig(taji_alpaca::provider(), FakeStream::new(), &tape);
@@ -3461,15 +3450,8 @@ mod tests {
         let SeriesEvent::History { .. } = first else {
             panic!("no history first: {first:?}");
         };
-        let session = |t: i64| {
-            super::super::chart_session("AAPL", InstrumentClass::Equity, ask.session, t).is_some()
-        };
-        let start = open;
-        let starts = series.chunk_starts(T0 - 20 * DAY, start, Some(taji_alpaca::provider()));
-        let ends = std::iter::once(start).chain(starts.iter().copied());
-        let mut sizes: Vec<usize> = (starts.iter().zip(ends))
-            .map(|(&a, b)| (a..b).step_by(3_600).filter(|t| session(*t)).count())
-            .collect();
+        let starts = series.chunk_starts(T0 - 20 * DAY, open, alpaca);
+        let mut sizes = counts(&starts, open, 3_600);
         sizes.pop();
         assert!(sizes.len() >= 3, "{sizes:?}");
         assert!(sizes.iter().all(|n| *n == 16), "{sizes:?}");
@@ -3511,17 +3493,18 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_alpaca_first_paint_is_read_in_chunks_at_once() {
-        first_paint_in_chunks_at_once(taji_alpaca::provider(), "1h", EquitySession::Regular).await;
-        first_paint_in_chunks_at_once(taji_alpaca::provider(), "4h", EquitySession::Extended).await;
-    }
-
-    /// TradeStation's regular 1h and 4h, native, are cut at 30m's span.
-    #[tokio::test(start_paused = true)]
-    async fn a_tradestation_hour_first_paint_is_read_in_chunks_at_once() {
-        let ts = taji_tradestation::provider();
-        first_paint_in_chunks_at_once(ts, "1h", EquitySession::Regular).await;
-        first_paint_in_chunks_at_once(ts, "4h", EquitySession::Regular).await;
+    async fn a_first_paint_is_read_in_chunks_at_once() {
+        let (alpaca, ts) = (taji_alpaca::provider(), taji_tradestation::provider());
+        for (provider, tf, session) in [
+            (alpaca, "1h", EquitySession::Regular),
+            (alpaca, "4h", EquitySession::Extended),
+            // TradeStation's regular 1h and 4h, native, are cut at 30m's span.
+            (ts, "1h", EquitySession::Regular),
+            (ts, "4h", EquitySession::Regular),
+        ] {
+            eprintln!("case: {} {tf}", provider.wire());
+            first_paint_in_chunks_at_once(provider, tf, session).await;
+        }
     }
 
     /// A 4h first paint off IBKR's crypto, which folds the tier from minutes
@@ -4646,41 +4629,35 @@ mod tests {
         assert_eq!(series.due(), Some(past.1 + 60));
     }
 
-    /// A daily future's series streaming off a window that serves no history
-    /// of a future ([`ToyWindow`]): its seed minutes are read off Yahoo, which
-    /// does.
+    /// A daily future's series streaming off a window whose plan's 1m depth
+    /// stops short of the seed's session open, or off one that serves no
+    /// history of a future ([`ToyWindow`]): its seed minutes are read off
+    /// Yahoo, which does.
     #[tokio::test(start_paused = true)]
-    async fn a_daily_futures_series_seeds_off_its_history_provider_not_its_stream() {
-        let live = FakeStream::new();
-        let (hub, _tmp, _tape) = late_history(&live, 0, T0 - 3_660, false);
-        let mut series = hub.series(&mes(Timeframe::Daily, T0 - 10 * DAY), &Policy::default());
-        let SeriesEvent::History { minutes: seed, .. } = next(&mut series).await else {
-            panic!("no history first");
-        };
-        assert_eq!(series.feed().map(Feed::provider), Some(window(false)));
-        assert_eq!(times(&seed), minutes(T0 - 3_660, T0 - LATE));
-        assert_eq!(series.minutes.provider, Some(taji_yahoo::provider()));
-    }
-
-    /// A stream whose plan's 1m depth stops short of the seed's session open
-    /// is not pinned as the seed: the minutes are read off Yahoo.
-    #[tokio::test(start_paused = true)]
-    async fn a_stream_too_shallow_for_the_seed_is_not_pinned_as_it() {
-        let live = FakeStream::new();
-        let (hub, _tmp, _tape) = late_history(&live, 0, T0 - 3_660, true);
-        let bars = crate::hub::grants::ClassGrant {
-            products: [(DataProduct::Bars, Access::Realtime)].into(),
-            depth: Some(taji_brokerage::data_request::Depth::Since(T0 - 600)),
-            ..Default::default()
-        };
-        hub.seat_grants(window(true), [(InstrumentClass::Future, Some(bars))].into());
-        let mut series = hub.series(&mes(Timeframe::Daily, T0 - 10 * DAY), &Policy::default());
-        let SeriesEvent::History { minutes: seed, .. } = next(&mut series).await else {
-            panic!("no history first");
-        };
-        assert_eq!(series.feed().map(Feed::provider), Some(window(true)));
-        assert_eq!(series.minutes.provider, Some(taji_yahoo::provider()));
-        assert_eq!(times(&seed), minutes(T0 - 3_660, T0 - LATE));
+    async fn a_daily_futures_series_seeds_off_a_provider_that_holds_the_seed_not_its_stream() {
+        for shallow in [true, false] {
+            eprintln!("case: a shallow window: {shallow}");
+            let live = FakeStream::new();
+            let (hub, _tmp, _tape) = late_history(&live, 0, T0 - 3_660, shallow);
+            if shallow {
+                let bars = crate::hub::grants::ClassGrant {
+                    products: [(DataProduct::Bars, Access::Realtime)].into(),
+                    depth: Some(taji_brokerage::data_request::Depth::Since(T0 - 600)),
+                    ..Default::default()
+                };
+                hub.seat_grants(
+                    window(shallow),
+                    [(InstrumentClass::Future, Some(bars))].into(),
+                );
+            }
+            let mut series = hub.series(&mes(Timeframe::Daily, T0 - 10 * DAY), &Policy::default());
+            let SeriesEvent::History { minutes: seed, .. } = next(&mut series).await else {
+                panic!("no history first");
+            };
+            assert_eq!(series.feed().map(Feed::provider), Some(window(shallow)));
+            assert_eq!(times(&seed), minutes(T0 - 3_660, T0 - LATE));
+            assert_eq!(series.minutes.provider, Some(taji_yahoo::provider()));
+        }
     }
 
     /// AAPL's 1m series off TradeStation, which clips none of its bars,
@@ -4720,31 +4697,27 @@ mod tests {
     }
 
     /// A dense stream that skipped minutes with no break: the run is a gap,
-    /// asked once, the vendor's bars its fill.
+    /// asked once, the vendor's bars its fill. In a halt the vendor answers the
+    /// run empty once it holds all before its end: that is its answer, no gap
+    /// and never asked again.
     #[tokio::test(start_paused = true)]
-    async fn a_stream_skipping_minutes_with_no_break_is_one_gap_until_filled() {
-        let tape = Tape::of(hour());
-        let (hub, _tmp, vendor, mut series) = unclipped(&tape).await;
-        let seen = skips(&hub, &vendor, &mut series).await;
+    async fn minutes_a_stream_skips_with_no_break_are_one_gap_asked_once() {
         let hole = (T0 + 120, T0 + 300);
-        assert_eq!(gaps_of(&seen), [vec![hole], vec![]], "{seen:?}");
-        assert_eq!(closes(&seen), minutes(T0, T0 + 360), "{seen:?}");
-        assert_eq!(asked(&tape, hole), 1);
-    }
-
-    /// A halt: the vendor answers the skipped run empty once it holds all
-    /// before its end. That is its answer: no gap, never asked again.
-    #[tokio::test(start_paused = true)]
-    async fn a_run_the_vendor_answers_empty_is_asked_once_and_no_gap() {
-        let hole = (T0 + 120, T0 + 300);
-        let tape = Tape::of(hour().filter(|t| !(hole.0..hole.1).contains(t)));
-        let (hub, _tmp, vendor, mut series) = unclipped(&tape).await;
-        let seen = skips(&hub, &vendor, &mut series).await;
-        assert_eq!(gaps_of(&seen), [vec![hole], vec![]], "{seen:?}");
-        assert_eq!(asked(&tape, hole), 1);
-        let later = events_to(&hub, &mut series, hub.wall() + 7_200).await;
-        assert_eq!(asked(&tape, hole), 1, "{later:?}");
-        assert_eq!(gaps_of(&later), Vec::<Vec<_>>::new(), "{later:?}");
+        for (case, halted, closed) in [
+            ("a dense tape", false, minutes(T0, T0 + 360)),
+            ("a halt", true, vec![T0, T0 + 60, T0 + 300]),
+        ] {
+            eprintln!("case: {case}");
+            let tape = Tape::of(hour().filter(|t| !(halted && (hole.0..hole.1).contains(t))));
+            let (hub, _tmp, vendor, mut series) = unclipped(&tape).await;
+            let seen = skips(&hub, &vendor, &mut series).await;
+            assert_eq!(gaps_of(&seen), [vec![hole], vec![]], "{case}: {seen:?}");
+            assert_eq!(closes(&seen), closed, "{case}: {seen:?}");
+            assert_eq!(asked(&tape, hole), 1, "{case}");
+            let later = events_to(&hub, &mut series, hub.wall() + 7_200).await;
+            assert_eq!(asked(&tape, hole), 1, "{case}: {later:?}");
+            assert_eq!(gaps_of(&later), Vec::<Vec<_>>::new(), "{case}: {later:?}");
+        }
     }
 
     /// A hole one hub stored as held, its vendor silent then: the next hub on
@@ -4918,9 +4891,10 @@ mod tests {
     }
 
     /// The bar a dense tape lacks is a gap of the bars folded from it as it is
-    /// of its own series, the short bar still served.
+    /// of its own series, the short bar still served. A thin tape's missing
+    /// bars are quiet trading, folded or not.
     #[tokio::test(start_paused = true)]
-    async fn a_bar_missing_under_a_folded_one_is_its_series_gap() {
+    async fn a_missing_bar_is_a_gap_of_a_dense_tape_and_of_no_thin_one_folded_or_not() {
         for folds in Folds::all() {
             let tf = folds.ask.timeframe;
             assert!(folds.starts.len() >= 60, "{tf}: {}", folds.starts.len());
@@ -4929,16 +4903,10 @@ mod tests {
             assert_eq!(gaps, [(hole, hole + folds.tier.seconds())], "{tf}");
             let served = bars.contains(&folds.bar(hole));
             assert_eq!(served, tf != folds.tier, "{tf} {bars:?}");
-        }
-    }
 
-    /// A thin tape's missing bars are quiet trading, folded or not.
-    #[tokio::test(start_paused = true)]
-    async fn a_thin_tapes_missing_bars_are_no_gap_folded_or_not() {
-        for folds in Folds::all() {
             let (bars, gaps) = folds.first(|i| i % 3 == 0).await;
-            assert!(!bars.is_empty(), "{}", folds.ask.timeframe);
-            assert_eq!(gaps, [], "{}", folds.ask.timeframe);
+            assert!(!bars.is_empty(), "thin {tf}");
+            assert_eq!(gaps, [], "thin {tf}");
         }
     }
 
@@ -5496,34 +5464,34 @@ mod tests {
 
     /// A `24h` equity series on an empty store, whose one history provider
     /// serves `extended` alone, sends that history with the night a gap, and
-    /// streams off its `24h` live provider.
+    /// streams off its `24h` live provider. Where the stream opens a minute
+    /// after the history ends (the last minute not out when it was read), the
+    /// minute between them is filled off the `extended` provider at the first
+    /// close.
     #[tokio::test]
-    async fn a_24h_series_with_no_24h_history_sends_its_extended_hours_and_streams() {
+    async fn a_24h_series_with_no_24h_history_sends_its_extended_hours_streams_and_fills() {
         let _table = super::super::plugin::TABLE.write().await;
-        let live = FakeStream::new();
-        let tape = evening_and_morning();
-        let (_retract, _tmp, hub, mut series) = h24_on_extended(tape, &live, NOW - 60).await;
-        at(&hub, NOW + 61);
-        live.publish(FakeStream::closed_bar(NOW, 1.0));
-        until(&mut series, closed_at(NOW)).await;
-    }
-
-    /// The same series whose stream opens a minute after its history ends
-    /// (the last minute not out when the history was read): the minute
-    /// between them is filled off the `extended` provider at the first close.
-    #[tokio::test]
-    async fn a_24h_series_with_no_24h_history_fills_its_stream_gap_from_extended_hours() {
-        let _table = super::super::plugin::TABLE.write().await;
-        let live = FakeStream::new();
-        let tape = evening_and_morning();
-        tape.out_before.store(NOW - 60, Ordering::Relaxed);
-        let (_retract, _tmp, hub, mut series) =
-            h24_on_extended(tape.clone(), &live, NOW - 120).await;
-        tape.out_before.store(i64::MAX, Ordering::Relaxed);
-        at(&hub, NOW + 61);
-        live.publish(FakeStream::closed_bar(NOW, 1.0));
-        let filled = until(&mut series, closed_at(NOW)).await;
-        assert_eq!(gaps_of(&filled), Vec::<Vec<_>>::new(), "{filled:?}");
-        assert_eq!(closes(&filled), [NOW - 60, NOW], "{filled:?}");
+        for (case, out_before, last, closed) in [
+            ("all out", i64::MAX, NOW - 60, vec![NOW]),
+            (
+                "the last minute not out",
+                NOW - 60,
+                NOW - 120,
+                vec![NOW - 60, NOW],
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let live = FakeStream::new();
+            let tape = evening_and_morning();
+            tape.out_before.store(out_before, Ordering::Relaxed);
+            let (_retract, _tmp, hub, mut series) =
+                h24_on_extended(tape.clone(), &live, last).await;
+            tape.out_before.store(i64::MAX, Ordering::Relaxed);
+            at(&hub, NOW + 61);
+            live.publish(FakeStream::closed_bar(NOW, 1.0));
+            let seen = until(&mut series, closed_at(NOW)).await;
+            assert_eq!(gaps_of(&seen), Vec::<Vec<_>>::new(), "{case}: {seen:?}");
+            assert_eq!(closes(&seen), closed, "{case}: {seen:?}");
+        }
     }
 }

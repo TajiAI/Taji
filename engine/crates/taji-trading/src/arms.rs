@@ -673,15 +673,82 @@ mod tests {
         assert_eq!(&bound.login, &session.login().id().to_string());
     }
 
+    /// An arm its row holds no credential for refuses before any network call:
+    /// `Later` where none is stored, a `.env` beside it serving Alpaca's paper
+    /// alone and never live, and `Never` where the venue has no such env.
     #[tokio::test]
-    async fn the_agentic_venue_has_no_paper_arm() {
-        let dir = tempfile::tempdir().unwrap();
+    async fn an_arm_with_no_credential_for_its_row_refuses_before_it_binds() {
+        let (empty, paper) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(
+            paper.path().join(".env"),
+            "ALPACA_API_KEY=fake-key\nALPACA_API_SECRET=fake-secret\n",
+        )
+        .unwrap();
         let hub = crate::hub::Hub::new(Vec::new(), tokio::runtime::Handle::current());
+        let (counted, binds) = crate::hub::tests::counted_alpaca_hub();
+        let (alpaca, tradestation) = (taji_alpaca::venue(), taji_tradestation::venue());
+        for (case, hub, venue, env, dir, row, tail) in [
+            (
+                "counted alpaca live beside a .env",
+                &counted,
+                alpaca,
+                Env::Live,
+                &paper,
+                LIVE_ROW,
+                "8765",
+            ),
+            (
+                "counted alpaca paper",
+                &counted,
+                alpaca,
+                Env::Paper,
+                &empty,
+                PAPER_ROW,
+                "TEST",
+            ),
+            (
+                "alpaca live beside a .env",
+                &hub,
+                alpaca,
+                Env::Live,
+                &paper,
+                LIVE_ROW,
+                "8765",
+            ),
+            (
+                "alpaca paper",
+                &hub,
+                alpaca,
+                Env::Paper,
+                &empty,
+                PAPER_ROW,
+                "TEST",
+            ),
+            (
+                "tradestation live",
+                &hub,
+                tradestation,
+                Env::Live,
+                &empty,
+                LIVE_ROW,
+                "8765",
+            ),
+        ] {
+            let bound = venue_arm(hub, venue, env, dir.path(), None, row, "a-hash", tail).await;
+            assert_eq!(binds(), 0, "{case}: bind never called");
+            assert!(
+                matches!(
+                    bound,
+                    Err(BindError::Later(VendorError::NoStoredCredentials))
+                ),
+                "{case}"
+            );
+        }
         let refused = venue_arm(
             &hub,
             taji_robinhood::venue(),
             Env::Paper,
-            dir.path(),
+            empty.path(),
             None,
             PAPER_ROW,
             "hash",
@@ -694,122 +761,20 @@ mod tests {
             matches!(&refused, BindError::Never(VendorError::Config(why)) if why == "robinhood-agentic has no paper"),
             "{refused:?}"
         );
-    }
 
-    /// Without an `alpaca-live` record the live arm refuses before any network
-    /// call — and a `.env` beside it, which serves paper, never serves live.
-    #[tokio::test]
-    async fn the_live_arm_refuses_without_a_stored_credential() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join(".env"),
-            "ALPACA_API_KEY=fake-key\nALPACA_API_SECRET=fake-secret\n",
+        let served = venue_arm(
+            &counted,
+            alpaca,
+            Env::Paper,
+            paper.path(),
+            None,
+            PAPER_ROW,
+            "a-hash",
+            "TEST",
         )
-        .unwrap();
-        let (hub, binds) = crate::hub::tests::counted_alpaca_hub();
-        assert!(matches!(
-            venue_arm(
-                &hub,
-                taji_alpaca::venue(),
-                Env::Live,
-                dir.path(),
-                None,
-                LIVE_ROW,
-                "a-hash",
-                "8765",
-            )
-            .await,
-            Err(BindError::Later(VendorError::NoStoredCredentials))
-        ));
-        assert_eq!(binds(), 0, "bind never called");
-    }
-
-    /// Without a `tradestation` sign-in the live arm refuses before any
-    /// network call.
-    #[tokio::test]
-    async fn the_live_ts_arm_refuses_without_a_stored_credential() {
-        let dir = tempfile::tempdir().unwrap();
-        let hub = crate::hub::Hub::new(Vec::new(), tokio::runtime::Handle::current());
-        assert!(matches!(
-            venue_arm(
-                &hub,
-                taji_tradestation::venue(),
-                Env::Live,
-                dir.path(),
-                None,
-                LIVE_ROW,
-                "a-hash",
-                "8765",
-            )
-            .await,
-            Err(BindError::Later(VendorError::NoStoredCredentials))
-        ));
-    }
-
-    /// The paper arm's whole construction path is reachable and refuses BEFORE
-    /// any network call when the machine holds no credential — the fail-closed
-    /// direction, and the reason a hermetic build can link this arm at all.
-    #[tokio::test]
-    async fn the_paper_arm_refuses_without_a_stored_credential() {
-        let dir = tempfile::tempdir().unwrap();
-        let (hub, binds) = crate::hub::tests::counted_alpaca_hub();
-        assert!(matches!(
-            venue_arm(
-                &hub,
-                taji_alpaca::venue(),
-                Env::Paper,
-                dir.path(),
-                None,
-                PAPER_ROW,
-                "a-hash",
-                "TEST",
-            )
-            .await,
-            Err(BindError::Later(VendorError::NoStoredCredentials))
-        ));
-        assert_eq!(binds(), 0, "bind never called");
-    }
-
-    /// Alpaca binds through the arm the hub registered, refusing before any
-    /// network call with no credential, and live never on `.env`'s paper pair.
-    #[tokio::test]
-    async fn alpaca_binds_through_its_registered_arm() {
-        let hub = crate::hub::Hub::new(Vec::new(), tokio::runtime::Handle::current());
-        let empty = tempfile::tempdir().unwrap();
-        assert!(matches!(
-            venue_arm(
-                &hub,
-                taji_alpaca::venue(),
-                Env::Paper,
-                empty.path(),
-                None,
-                PAPER_ROW,
-                "a-hash",
-                "TEST"
-            )
-            .await,
-            Err(BindError::Later(VendorError::NoStoredCredentials))
-        ));
-        let paper = tempfile::tempdir().unwrap();
-        std::fs::write(
-            paper.path().join(".env"),
-            "ALPACA_API_KEY=fake-key\nALPACA_API_SECRET=fake-secret\n",
-        )
-        .unwrap();
-        assert!(matches!(
-            venue_arm(
-                &hub,
-                taji_alpaca::venue(),
-                Env::Live,
-                paper.path(),
-                None,
-                LIVE_ROW,
-                "a-hash",
-                "8765"
-            )
-            .await,
-            Err(BindError::Later(VendorError::NoStoredCredentials))
-        ));
+        .await;
+        assert_eq!(binds(), 1, "the .env serves paper");
+        assert!(served.is_err(), "the counting arm binds nothing");
     }
 
     /// An arm of a registered venue, its id and facts the test's: counts its
@@ -1032,12 +997,13 @@ mod tests {
     /// The arm holds both names: Taji's label is what the root addresses every
     /// call with, and the venue's own id — sealed by the sign-in, and the only
     /// word `brokerage/accounts/{}/…` accepts — is what the request routes on.
-    /// `TsEquityBroker` exposes no accessor and a call for the label would
+    /// Neither adapter exposes an accessor and a call for the label would
     /// reach the venue, so the assertion rides `check_account` through
     /// `ExecutionOps` on a FOREIGN label: the refusal names the label this arm
-    /// answers for, and it refuses before any request leaves the process. That
-    /// the URL then carries the venue id is
-    /// `taji_tradestation::equity_broker`'s own test.
+    /// answers for, not the number, and it refuses before any request leaves
+    /// the process. That the URL then carries the venue id is
+    /// `taji_tradestation::equity_broker`'s own test, and `futures_broker`'s
+    /// `positions_answers_the_label_and_reads_the_venue_account`.
     #[tokio::test]
     async fn the_tradestation_arm_takes_the_label_and_routes_on_the_venue_id() {
         let cx = crate::hub::Hub::new(Vec::new(), tokio::runtime::Handle::current())
@@ -1053,42 +1019,40 @@ mod tests {
             Some(&pass),
             &id,
             &taji_secrets::oauth::OAuthRecord {
-                env: "paper".to_string(),
-                client_id: "declaration-only".to_string(),
-                client_secret: "declaration-only".to_string(),
-                refresh_token: "declaration-only".to_string(),
-                access_token: String::new(),
-                expires_at_unix: 0,
                 account: "SIM1234567M".to_string(),
-                redirect_uri: String::new(),
-                issued_at_unix: 0,
+                ..ts_record()
             }
         ));
         let record =
             taji_secrets::oauth::read(dir.path(), &id, Some(&pass)).expect("the record reads back");
         let egress = taji_brokerage::egress::Egress::new();
-        let login = creds::admit_oauth(&egress, "tradestation", PAPER_ROW, &record, &[]);
+        let sealed = creds::admit_oauth(&egress, "tradestation", PAPER_ROW, &record, &[]);
 
-        let (ops, _reads, _) = taji_tradestation::venue::arm(
-            &cx,
-            login,
-            Env::Paper,
-            PAPER_ROW,
-            "SIM1234567M",
-            "margin",
-            None,
-        )
-        .expect("the arm builds")
-        .arm;
-        let err = ops
-            .positions("token", LIVE_ROW)
-            .await
-            .expect_err("a label this arm was not built for is not answered")
-            .to_string();
-        assert!(
-            err.contains(PAPER_ROW),
-            "the arm answers for something other than the label the root passed: {err}"
-        );
+        for (login, number, kind) in [
+            (sealed, "SIM1234567M", "margin"),
+            (declared_login(), "SIM1234567F", "futures"),
+        ] {
+            let (ops, _reads, _) = taji_tradestation::venue::arm(
+                &cx,
+                login,
+                Env::Paper,
+                PAPER_ROW,
+                number,
+                kind,
+                None,
+            )
+            .expect("the arm builds")
+            .arm;
+            let err = ops
+                .positions("token", LIVE_ROW)
+                .await
+                .expect_err("a label this arm was not built for is not answered")
+                .to_string();
+            assert!(
+                err.contains(&format!("{PAPER_ROW:?}")) && !err.contains(number),
+                "the {kind} arm is scoped to the row label, not the venue number: {err}"
+            );
+        }
     }
 
     /// A venue's refusal that names the account, by number and by the hash its
@@ -1356,61 +1320,21 @@ mod tests {
         assert!(err.to_string().contains("schwab has no paper"), "{err}");
     }
 
-    /// A `futures` account's arm is `TsFuturesBroker`: it declares that
-    /// adapter's futures, and it is scoped to the row's LABEL, not the venue
-    /// number — a foreign label is refused before any request, naming the label
-    /// the arm answers for. (The own label's call would mint a token against the
-    /// venue's sign-in host; that it then reads the number's URL is
-    /// `futures_broker`'s `positions_answers_the_label_and_reads_the_venue_account`.)
-    #[tokio::test]
-    async fn a_futures_account_arms_the_futures_adapter() {
-        let cx = crate::hub::Hub::new(Vec::new(), tokio::runtime::Handle::current())
-            .cx_of("tradestation");
-        let (ops, _reads, _) = taji_tradestation::venue::arm(
-            &cx,
-            declared_login(),
-            Env::Paper,
-            PAPER_ROW,
-            "SIM1234567F",
-            "futures",
-            None,
-        )
-        .expect("the arm builds")
-        .arm;
-        assert_eq!(
-            serde_json::to_value(ops.capabilities()).unwrap(),
-            serde_json::to_value(taji_tradestation::futures_broker::ts_futures_capabilities())
-                .unwrap()
-        );
-        let err = ops
-            .positions("token", LIVE_ROW)
-            .await
-            .expect_err("a label this arm was not built for is not answered")
-            .to_string();
-        assert!(
-            err.contains(&format!("{PAPER_ROW:?}")) && !err.contains("SIM1234567F"),
-            "the arm is scoped to the row label, not the venue number: {err}"
-        );
-    }
-
     /// TradeStation keeps futures in their own accounts: a `margin` or `cash`
-    /// row declares no future and no future option, and its `classes` say so.
+    /// row declares no future and no future option, and its `classes` say so;
+    /// a `futures` one's arm is `TsFuturesBroker`, declaring that adapter's
+    /// futures; any other kind is refused.
     #[tokio::test]
-    async fn a_margin_account_trades_no_future() {
+    async fn a_tradestation_row_arms_its_kinds_adapter() {
         let cx = crate::hub::Hub::new(Vec::new(), tokio::runtime::Handle::current())
             .cx_of("tradestation");
+        let arm = |env, number, kind| {
+            taji_tradestation::venue::arm(&cx, declared_login(), env, PAPER_ROW, number, kind, None)
+        };
         for kind in ["margin", "cash"] {
-            let (ops, _reads, _) = taji_tradestation::venue::arm(
-                &cx,
-                declared_login(),
-                Env::Paper,
-                PAPER_ROW,
-                "1234567",
-                kind,
-                None,
-            )
-            .expect("the arm builds")
-            .arm;
+            let (ops, _reads, _) = arm(Env::Paper, "1234567", kind)
+                .expect("the arm builds")
+                .arm;
             let classes = Declared::of(ops.as_ref()).classes;
             assert_eq!(
                 classes,
@@ -1418,6 +1342,18 @@ mod tests {
                 "{kind}"
             );
         }
+        let (ops, _reads, _) = arm(Env::Paper, "SIM1234567F", "futures")
+            .expect("the arm builds")
+            .arm;
+        assert_eq!(
+            serde_json::to_value(ops.capabilities()).unwrap(),
+            serde_json::to_value(taji_tradestation::futures_broker::ts_futures_capabilities())
+                .unwrap()
+        );
+        assert!(matches!(
+            arm(Env::Live, "1234567", "dvp"),
+            Err(VendorError::Config(m)) if m == "tradestation dvp accounts are not armed"
+        ));
     }
 
     fn ts_record() -> taji_secrets::oauth::OAuthRecord {
@@ -1440,9 +1376,10 @@ mod tests {
 
     /// Two rows off one sign-in are one login, and the arms `taji_tradestation::venue::arm`
     /// builds for them share its write slot; another sign-in's arm has its own.
+    /// A bound arm writes through its login's slot once.
     /// The logins are granted no host, so nothing the arms start leaves the process.
     #[tokio::test]
-    async fn two_accounts_on_one_login_share_its_write_slot() {
+    async fn the_arms_of_one_login_write_through_its_one_slot() {
         let cx = crate::hub::Hub::new(Vec::new(), tokio::runtime::Handle::current())
             .cx_of("tradestation");
         let egress = taji_brokerage::egress::Egress::new();
@@ -1464,10 +1401,7 @@ mod tests {
         assert!(Arc::ptr_eq(&one, &two), "one login, one slot");
         let (_, another) = arm("ts_paper_other", "1234567", &other);
         assert!(!Arc::ptr_eq(&one, &another), "another login, its own slot");
-    }
 
-    #[tokio::test]
-    async fn a_bound_arm_writes_through_its_logins_slot_once() {
         let login = "a-bound-arm\nits-own-login";
         let hub = crate::hub::Hub::new(Vec::new(), tokio::runtime::Handle::current());
         let _arm = queued(Bound {
@@ -1589,7 +1523,7 @@ mod tests {
             .filter(|row| row.provider == taji_alpaca::provider())
             .collect();
         assert!(alpaca.iter().all(|row| !row.login.is_empty()));
-        assert!(alpaca.iter().all(|row| row.login != "ONLY"));
+        assert!(alpaca.iter().all(|row| row.login != "only"));
         let mine: Vec<_> = alpaca.iter().filter(|row| row.login == "0000").collect();
         assert_eq!(mine.len(), 1);
         let scopes: Vec<_> = (mine[0].limits.iter())
@@ -1657,16 +1591,6 @@ mod tests {
             taji_tradestation::venue::ts_accounts_url(Env::Paper)
                 .starts_with("https://sim-api.tradestation.com/")
         );
-    }
-
-    #[tokio::test]
-    async fn a_tradestation_kind_outside_the_allow_list_is_not_armed() {
-        let cx = crate::hub::Hub::new(Vec::new(), tokio::runtime::Handle::current())
-            .cx_of("tradestation");
-        assert!(matches!(
-            taji_tradestation::venue::arm(&cx, declared_login(), Env::Live, PAPER_ROW, "1234567", "dvp", None),
-            Err(VendorError::Config(m)) if m == "tradestation dvp accounts are not armed"
-        ));
     }
 
     #[test]

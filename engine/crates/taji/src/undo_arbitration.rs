@@ -340,77 +340,94 @@ mod tests {
     use super::*;
 
     #[test]
-    fn undo_targets_the_higher_seq() {
-        assert_eq!(
-            arbitrate_undo_scope(false, Some(EditSeq(5)), Some(EditSeq(9)), None),
-            Some(UndoScope::PaneObjects),
-            "the indicator add (seq 9) is more recent than the annotation (5)"
-        );
-        assert_eq!(
-            arbitrate_undo_scope(false, Some(EditSeq(12)), Some(EditSeq(9)), None),
-            Some(UndoScope::Annotations)
-        );
-    }
-
-    #[test]
-    fn redo_replays_the_lower_seq_first() {
-        assert_eq!(
-            arbitrate_undo_scope(true, Some(EditSeq(5)), Some(EditSeq(9)), None),
-            Some(UndoScope::Annotations),
-            "forward replay is chronological — seq 5 before seq 9"
-        );
-        assert_eq!(
-            arbitrate_undo_scope(true, Some(EditSeq(12)), Some(EditSeq(9)), None),
-            Some(UndoScope::PaneObjects)
-        );
-    }
-
-    #[test]
-    fn single_scope_fallbacks() {
-        assert_eq!(
-            arbitrate_undo_scope(false, Some(EditSeq(3)), None, None),
-            Some(UndoScope::Annotations)
-        );
-        assert_eq!(
-            arbitrate_undo_scope(false, None, Some(EditSeq(3)), None),
-            Some(UndoScope::PaneObjects)
-        );
-        assert_eq!(
-            arbitrate_undo_scope(true, None, Some(EditSeq(3)), None),
-            Some(UndoScope::PaneObjects)
-        );
-    }
-
-    #[test]
-    fn empty_scopes_are_a_noop() {
-        assert_eq!(arbitrate_undo_scope(false, None, None, None), None);
-        assert_eq!(arbitrate_undo_scope(true, None, None, None), None);
-    }
-
-    #[test]
-    fn round_trip_order_is_symmetric() {
-        // Mutations at seq 5 (annotation) then 9 (pane): undo pops 9 then 5;
-        // redo replays 5 then 9.
-        assert_eq!(
-            arbitrate_undo_scope(false, Some(EditSeq(5)), Some(EditSeq(9)), None),
-            Some(UndoScope::PaneObjects)
-        );
-        assert_eq!(
-            arbitrate_undo_scope(true, Some(EditSeq(5)), Some(EditSeq(9)), None),
-            Some(UndoScope::Annotations)
-        );
-    }
-
-    #[test]
-    fn the_pane_stack_is_a_third_scope() {
-        assert_eq!(
-            arbitrate_undo_scope(false, Some(EditSeq(5)), Some(EditSeq(9)), Some(EditSeq(11))),
-            Some(UndoScope::Panes)
-        );
-        assert_eq!(
-            arbitrate_undo_scope(true, Some(EditSeq(5)), Some(EditSeq(9)), Some(EditSeq(3))),
-            Some(UndoScope::Panes)
-        );
+    fn undo_takes_the_newest_stamp_of_the_three_scopes_and_redo_the_oldest() {
+        for (case, redo, annotations, pane_objects, panes, want) in [
+            (
+                "undo, an indicator added after the annotation",
+                false,
+                Some(5),
+                Some(9),
+                None,
+                Some(UndoScope::PaneObjects),
+            ),
+            (
+                "undo, an annotation drawn after the indicator",
+                false,
+                Some(12),
+                Some(9),
+                None,
+                Some(UndoScope::Annotations),
+            ),
+            (
+                "redo, the annotation first",
+                true,
+                Some(5),
+                Some(9),
+                None,
+                Some(UndoScope::Annotations),
+            ),
+            (
+                "redo, the indicator first",
+                true,
+                Some(12),
+                Some(9),
+                None,
+                Some(UndoScope::PaneObjects),
+            ),
+            (
+                "undo, annotations alone",
+                false,
+                Some(3),
+                None,
+                None,
+                Some(UndoScope::Annotations),
+            ),
+            (
+                "undo, pane objects alone",
+                false,
+                None,
+                Some(3),
+                None,
+                Some(UndoScope::PaneObjects),
+            ),
+            (
+                "redo, pane objects alone",
+                true,
+                None,
+                Some(3),
+                None,
+                Some(UndoScope::PaneObjects),
+            ),
+            ("undo, no candidate", false, None, None, None, None),
+            ("redo, no candidate", true, None, None, None, None),
+            (
+                "undo, the pane stack newest",
+                false,
+                Some(5),
+                Some(9),
+                Some(11),
+                Some(UndoScope::Panes),
+            ),
+            (
+                "redo, the pane stack oldest",
+                true,
+                Some(5),
+                Some(9),
+                Some(3),
+                Some(UndoScope::Panes),
+            ),
+        ] {
+            assert_eq!(
+                arbitrate_undo_scope(
+                    redo,
+                    annotations.map(EditSeq),
+                    pane_objects.map(EditSeq),
+                    panes.map(EditSeq)
+                ),
+                want,
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -439,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pane_edit_undoes_and_redoes_in_words() {
+    fn a_view_edit_undoes_and_redoes_in_words() {
         let start = vec![
             pane(true, "", 2.0),
             pane(false, "rsi", 1.0),
@@ -483,11 +500,7 @@ mod tests {
             edits.step(false).map(|(_, act)| act),
             Some(UndoAct::LogScale)
         );
-    }
 
-    /// A settings change is one step back to the settings before it.
-    #[test]
-    fn a_settings_edit_undoes_in_one_step() {
         let before = ChartSettings::default();
         let mut after = before.clone();
         after.grid_v = false;
@@ -499,8 +512,9 @@ mod tests {
         );
         assert_eq!(
             edits.step(false),
-            Some((Viewed::Settings(Box::new(before)), UndoAct::EditSettings))
+            Some((Viewed::Settings(Box::new(before)), UndoAct::EditSettings)),
+            "a settings change is one step back to the settings before it"
         );
-        assert_eq!(edits.step(false), None);
+        assert_eq!(edits.step(false), None, "and no second step");
     }
 }

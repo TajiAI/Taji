@@ -173,8 +173,18 @@ mod tests {
         ]})
     }
 
+    /// Bodies with no story and no quarter to read.
+    fn malformed() -> [Value; 4] {
+        [
+            json!(null),
+            json!([]),
+            json!({"results": "x"}),
+            json!({"results": [{"contents": 3}, 4]}),
+        ]
+    }
+
     #[test]
-    fn news_maps_every_story() {
+    fn news_maps_every_story_a_missing_field_none_and_a_malformed_body_empty() {
         let rows = news_rows(&feed());
         let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["s1", "s2", "s3"]);
@@ -192,36 +202,7 @@ mod tests {
         assert_eq!(a.symbols, ["AAA", "BBB", "CCC"]);
         assert_eq!(a.published_utc, 1_796_135_401);
         assert_eq!(a.knowable_utc, a.published_utc);
-    }
 
-    /// A story the feed lists under two groups is one story: the limit counts it once.
-    #[test]
-    fn a_limit_counts_a_story_listed_twice_once() {
-        let story =
-            |id: &str, at: &str| json!({"id": id, "data": {"title": id, "published_at": at}});
-        let mut feed = json!({"results": [
-            {"category": "news", "contents": [story("a", "2026-12-03T00:00:00Z"), story("b", "2026-12-02T00:00:00Z")]},
-            {"category": "earnings", "contents": [story("a", "2026-12-03T00:00:00Z")]},
-        ]});
-        keep_newest(&mut feed, 1);
-        let ids: Vec<_> = news_rows(&feed).into_iter().map(|r| r.id).collect();
-        assert_eq!(ids, ["a"]);
-    }
-
-    #[test]
-    fn a_limit_keeps_the_newest_stories() {
-        let mut cut = feed();
-        keep_newest(&mut cut, 2);
-        let ids: Vec<_> = news_rows(&cut).into_iter().map(|r| r.id).collect();
-        assert_eq!(ids, ["s2", "s3"]);
-        let mut whole = feed();
-        keep_newest(&mut whole, 3);
-        assert_eq!(whole, feed());
-    }
-
-    #[test]
-    fn news_missing_fields_are_none() {
-        let rows = news_rows(&feed());
         let b = &rows[1];
         assert_eq!(b.summary, None);
         assert_eq!(b.author, None);
@@ -230,22 +211,34 @@ mod tests {
         assert_eq!(b.popularity, Some(Decimal::from(7)));
         assert!(b.symbols.is_empty());
         assert_eq!(rows[2].kind.as_deref(), Some("article"));
+
+        for body in malformed() {
+            assert!(news_rows(&body).is_empty(), "{body}");
+        }
+        let wrong = json!({"results": [{"contents": [{"id": 1, "data": {"title": 2, "published_at": 3}}]}]});
+        assert!(news_rows(&wrong).is_empty(), "each field of a wrong type");
     }
 
+    /// A story the feed lists under two groups is one story: the limit counts it once.
     #[test]
-    fn malformed_bodies_decode_empty() {
-        for body in [
-            json!(null),
-            json!([]),
-            json!({"results": "x"}),
-            json!({"results": [{"contents": 3}, 4]}),
-        ] {
-            assert!(news_rows(&body).is_empty());
-            assert!(earnings_call(&body).is_empty());
-        }
-        assert_eq!(crypto_details(&json!(null)), CryptoDetails::default());
-        let wrong = json!({"results": [{"contents": [{"id": 1, "data": {"title": 2, "published_at": 3}}]}]});
-        assert!(news_rows(&wrong).is_empty());
+    fn a_limit_keeps_the_newest_stories_one_listed_twice_counted_once() {
+        let kept =
+            |feed: &Value| -> Vec<String> { news_rows(feed).into_iter().map(|r| r.id).collect() };
+        let mut cut = feed();
+        keep_newest(&mut cut, 2);
+        assert_eq!(kept(&cut), ["s2", "s3"]);
+        let mut whole = feed();
+        keep_newest(&mut whole, 3);
+        assert_eq!(whole, feed());
+
+        let story =
+            |id: &str, at: &str| json!({"id": id, "data": {"title": id, "published_at": at}});
+        let mut twice = json!({"results": [
+            {"category": "news", "contents": [story("a", "2026-12-03T00:00:00Z"), story("b", "2026-12-02T00:00:00Z")]},
+            {"category": "earnings", "contents": [story("a", "2026-12-03T00:00:00Z")]},
+        ]});
+        keep_newest(&mut twice, 1);
+        assert_eq!(kept(&twice), ["a"]);
     }
 
     fn earnings() -> Value {
@@ -263,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn earnings_call_is_per_quarter_and_leaves_replay() {
+    fn earnings_call_is_per_quarter_leaves_replay_and_reads_a_malformed_body_empty() {
         let calls = earnings_call(&earnings());
         assert_eq!(calls.len(), 3);
         assert_eq!(
@@ -286,10 +279,13 @@ mod tests {
             ),
             (None, None, None)
         );
+        for body in malformed() {
+            assert!(earnings_call(&body).is_empty(), "{body}");
+        }
     }
 
     #[test]
-    fn crypto_details_reads_number_and_strings() {
+    fn crypto_details_reads_number_and_strings_and_any_other_as_none() {
         let d = crypto_details(&json!({
             "market_cap": 1_250_000_000_000_i64, "high_52_weeks": "125000.50", "low_52_weeks": "60000",
             "description": "A synthetic coin.", "volume": 5
@@ -301,5 +297,6 @@ mod tests {
         let bad =
             crypto_details(&json!({"market_cap": "x", "high_52_weeks": [], "description": ""}));
         assert_eq!(bad, CryptoDetails::default());
+        assert_eq!(crypto_details(&json!(null)), CryptoDetails::default());
     }
 }

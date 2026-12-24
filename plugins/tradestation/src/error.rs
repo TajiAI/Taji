@@ -154,58 +154,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_stalled_stream_is_recoverable_because_the_socket_is_not_the_problem() {
-        assert!(TsError::StreamStalled { elapsed_secs: 30 }.is_recoverable());
-    }
-
-    #[test]
-    fn a_bad_request_is_not_recoverable_because_retrying_rebuilds_the_same_bad_request() {
-        assert!(!TsError::InvalidRequest("barsback=0".into()).is_recoverable());
-        assert!(
-            !TsError::Api {
-                status: 400,
-                message: "mutually exclusive".into()
-            }
-            .is_recoverable()
-        );
-    }
-
-    #[test]
-    fn a_stamp_failure_never_retries_and_never_falls_back() {
-        // The point of the variant: the two conventions differ by one interval, so
-        // an un-converted stamp is a *plausible* wrong answer, not an obvious one.
-        assert!(!TsError::Stamp("unit Minute, interval 0".into()).is_recoverable());
-    }
-
-    #[test]
-    fn an_unrecognized_wire_value_never_retries_and_never_falls_back() {
-        // Same shape as the stamp seam: retrying re-decodes the identical body and
-        // gets the identical unrecognized value back.
-        assert!(!TsError::UnrecognizedValue("Status code ZZZ".into()).is_recoverable());
-    }
-
-    #[test]
-    fn server_side_and_throttle_failures_are_recoverable() {
-        assert!(
-            TsError::Api {
-                status: 503,
-                message: "".into()
-            }
-            .is_recoverable()
-        );
-        assert!(
-            TsError::Api {
-                status: 429,
-                message: "".into()
-            }
-            .is_recoverable()
-        );
-        assert!(
-            TsError::RateLimited {
-                budget: "quotes".into(),
-                retry_after_ms: 1
-            }
-            .is_recoverable()
-        );
+    fn a_stall_a_throttle_and_a_server_fault_are_recoverable_and_what_a_retry_repeats_is_not() {
+        let api = |status, message: &str| TsError::Api {
+            status,
+            message: message.into(),
+        };
+        for (case, error, recoverable) in [
+            (
+                "a stalled stream: the socket is not the problem",
+                TsError::StreamStalled { elapsed_secs: 30 },
+                true,
+            ),
+            (
+                "a bad request: a retry rebuilds it",
+                TsError::InvalidRequest("barsback=0".into()),
+                false,
+            ),
+            ("a 400", api(400, "mutually exclusive"), false),
+            // The point of the variant: the two conventions differ by one interval, so
+            // an un-converted stamp is a *plausible* wrong answer, not an obvious one.
+            (
+                "a stamp failure",
+                TsError::Stamp("unit Minute, interval 0".into()),
+                false,
+            ),
+            (
+                "an unrecognized value: a retry decodes the same body",
+                TsError::UnrecognizedValue("Status code ZZZ".into()),
+                false,
+            ),
+            ("a 503", api(503, ""), true),
+            ("a 429", api(429, ""), true),
+            (
+                "a spent budget",
+                TsError::RateLimited {
+                    budget: "quotes".into(),
+                    retry_after_ms: 1,
+                },
+                true,
+            ),
+        ] {
+            assert_eq!(error.is_recoverable(), recoverable, "{case}");
+        }
     }
 }

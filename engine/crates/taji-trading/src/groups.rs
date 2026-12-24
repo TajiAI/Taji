@@ -720,13 +720,44 @@ mod tests {
     }
 
     #[test]
-    fn groups_null_until_the_venue_answers() {
+    fn groups_null_until_the_venue_answers_drop_one_under_two_and_call_a_ratio_custom() {
         let read = groups_of(None, &vertical());
-        assert_eq!((read.groups, read.ungrouped), (None, None));
+        assert_eq!((read.groups, read.ungrouped), (None, None), "no answer yet");
+
+        let rows = vec![vertical().remove(0)];
+        let read = groups_of(Some(&[ts_vertical()]), &rows);
+        assert_eq!(read.groups, Some(vec![]), "the short leg is not held");
+        assert_eq!(read.ungrouped.unwrap().len(), 1, "the long leg left over");
+
+        let rows = vec![
+            vertical().remove(0),
+            row(
+                &call(743),
+                "-2",
+                "100",
+                Some("0.95"),
+                Some("1.10"),
+                Some("-5"),
+                None,
+            ),
+        ];
+        let ratio = group(
+            "G3",
+            vec![
+                member("SPY 261203C738", "1"),
+                member("SPY 261203C743", "-2"),
+            ],
+        );
+        let g = &groups_of(Some(&[ratio]), &rows).groups.unwrap()[0];
+        assert_eq!(
+            (g.preset.as_deref(), g.name.as_str(), g.qty),
+            (None, "Custom", None),
+            "a one by two ratio"
+        );
     }
 
     #[test]
-    fn groups_names_and_prices_a_bull_call_vertical() {
+    fn groups_name_and_price_a_vertical_and_null_a_figure_missing_a_members_input() {
         let read = groups_of(Some(&[ts_vertical()]), &vertical());
         assert_eq!(read.ungrouped, Some(vec![]));
         let groups = read.groups.unwrap();
@@ -765,22 +796,23 @@ mod tests {
                 rho: d("1"),
             })
         );
-    }
 
-    #[test]
-    fn groups_null_a_figure_whose_member_input_is_missing() {
         let mut rows = vertical();
         rows[1].mark = None;
         rows[1].day_pnl = None;
         rows[0].option.as_mut().unwrap().vega = None;
         let g = &groups_of(Some(&[ts_vertical()]), &rows).groups.unwrap()[0];
-        assert_eq!(g.cost, Some(d("200")));
-        assert_eq!((g.value, g.unrealized, g.day_pnl), (None, None, None));
-        assert_eq!(g.greeks, None);
+        assert_eq!(g.cost, Some(d("200")), "every basis is held");
+        assert_eq!(
+            (g.value, g.unrealized, g.day_pnl),
+            (None, None, None),
+            "one leg has no mark and no day P&L"
+        );
+        assert_eq!(g.greeks, None, "one leg has no vega");
     }
 
     #[test]
-    fn groups_price_a_split_position_pro_rata_and_leave_the_rest_ungrouped() {
+    fn groups_price_a_split_position_pro_rata_and_a_share_member_at_its_own_multiplier() {
         let mut rows = vertical();
         rows[0].net = d("3");
         rows[0].pnl_per_point = Some(d("300"));
@@ -798,8 +830,8 @@ mod tests {
         ));
         let read = groups_of(Some(&[ts_vertical()]), &rows);
         let g = &read.groups.unwrap()[0];
-        assert_eq!(g.cost, Some(d("200")));
-        assert_eq!(g.day_pnl, Some(d("15")));
+        assert_eq!(g.cost, Some(d("200")), "one of three long calls");
+        assert_eq!(g.day_pnl, Some(d("15")), "one of three long calls");
         assert_eq!(
             read.ungrouped,
             Some(vec![
@@ -813,10 +845,7 @@ mod tests {
                 },
             ])
         );
-    }
 
-    #[test]
-    fn groups_count_a_share_member_in_delta_and_scale_it_to_the_multiplier() {
         let mut rows = vec![row(
             &Instrument::Equity {
                 symbol: "SPY".into(),
@@ -843,45 +872,9 @@ mod tests {
         );
         let g = &groups_of(Some(&[covered]), &rows).groups.unwrap()[0];
         assert_eq!(g.preset.as_deref(), Some("covered_call"));
-        assert_eq!(g.qty, Some(Decimal::ONE));
-        assert_eq!(g.cost, Some(d("67905")));
-        assert_eq!(g.greeks.unwrap().delta, d("75"));
-    }
-
-    #[test]
-    fn groups_leave_out_an_unheld_member_and_a_group_left_under_two() {
-        let rows = vec![vertical().remove(0)];
-        let read = groups_of(Some(&[ts_vertical()]), &rows);
-        assert_eq!(read.groups, Some(vec![]));
-        assert_eq!(read.ungrouped.unwrap().len(), 1);
-    }
-
-    #[test]
-    fn groups_call_an_unmatched_group_custom() {
-        let rows = vec![
-            vertical().remove(0),
-            row(
-                &call(743),
-                "-2",
-                "100",
-                Some("0.95"),
-                Some("1.10"),
-                Some("-5"),
-                None,
-            ),
-        ];
-        let ratio = group(
-            "G3",
-            vec![
-                member("SPY 261203C738", "1"),
-                member("SPY 261203C743", "-2"),
-            ],
-        );
-        let g = &groups_of(Some(&[ratio]), &rows).groups.unwrap()[0];
-        assert_eq!(
-            (g.preset.as_deref(), g.name.as_str(), g.qty),
-            (None, "Custom", None)
-        );
+        assert_eq!(g.qty, Some(Decimal::ONE), "100 shares to one call");
+        assert_eq!(g.cost, Some(d("67905")), "the shares at a multiplier of 1");
+        assert_eq!(g.greeks.unwrap().delta, d("75"), "100 shares less 25");
     }
 
     fn put(strike: u32) -> Instrument {

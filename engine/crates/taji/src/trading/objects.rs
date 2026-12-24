@@ -515,36 +515,47 @@ mod tests {
         }
     }
 
-    /// A pending line says PENDING and shows no fill price.
+    /// A pending line says PENDING and no fill price, a proposal wears its
+    /// actor, and a sub-cent price reads at its own precision, never as 0.00.
     #[test]
-    fn a_pending_line_says_pending_and_never_a_fill_price() {
-        let segs = order(LineState::Pending).segments();
-        assert_eq!(segs, ["BUY", "LMT 212.40", "100", "PENDING"]);
-        assert!(!segs.iter().any(|t| t.contains('@')), "{segs:?}");
+    fn an_order_line_reads_its_side_type_price_size_and_state() {
+        let mut proposal = order(LineState::Staged);
+        proposal.actor = Some("agent");
+        let mut coin = order(LineState::Working);
+        (coin.symbol, coin.price) = ("SHIB/USD".into(), 0.000012);
+        for (case, line, segments, label) in [
+            (
+                "pending",
+                order(LineState::Pending),
+                ["BUY", "LMT 212.40", "100", "PENDING"],
+                "BUY LMT 212.40 · 100 · PENDING",
+            ),
+            (
+                "working",
+                order(LineState::Working),
+                ["BUY", "LMT 212.40", "100", "WORKING"],
+                "BUY LMT 212.40 · 100 · WORKING",
+            ),
+            (
+                "an agent's proposal",
+                proposal,
+                ["agent · BUY", "LMT 212.40", "100", "STAGED"],
+                "agent · BUY LMT 212.40 · 100 · STAGED",
+            ),
+            (
+                "a sub-cent price",
+                coin,
+                ["BUY", "LMT 0.000012", "100", "WORKING"],
+                "BUY LMT 0.000012 · 100 · WORKING",
+            ),
+        ] {
+            assert_eq!(line.segments(), segments, "{case}");
+            assert_eq!(line.label(), label, "{case}: the one-line form");
+        }
     }
 
-    #[test]
-    fn a_working_line_reads_side_type_price_size_and_state() {
-        assert_eq!(
-            order(LineState::Working).segments(),
-            ["BUY", "LMT 212.40", "100", "WORKING"]
-        );
-        assert_eq!(
-            order(LineState::Working).label(),
-            "BUY LMT 212.40 · 100 · WORKING",
-            "the one-line form the book and the tests read"
-        );
-    }
-
-    /// A proposal wears its actor.
-    #[test]
-    fn a_proposal_wears_its_actor() {
-        let mut staged = order(LineState::Staged);
-        staged.actor = Some("agent");
-        assert_eq!(staged.segments()[0], "agent · BUY");
-    }
-
-    /// A leg says its state, its uncover ask, and what it is worth, last.
+    /// A leg says its state, its uncover ask, and what it is worth, last; a
+    /// sub-cent price at its own precision.
     #[test]
     fn a_leg_reads_label_price_size_state_ask_and_money() {
         let mut leg = plan_leg(LineState::Supervised);
@@ -561,30 +572,27 @@ mod tests {
                 "−288"
             ]
         );
-    }
-
-    /// A sub-cent price reads at its own precision, never as 0.00.
-    #[test]
-    fn a_sub_cent_line_reads_its_price() {
-        let mut line = order(LineState::Working);
-        (line.symbol, line.price) = ("SHIB/USD".into(), 0.000012);
-        assert_eq!(line.segments()[1], "LMT 0.000012");
-        assert_eq!(line.label(), "BUY LMT 0.000012 · 100 · WORKING");
-        let mut leg = plan_leg(LineState::Supervised);
-        (leg.symbol, leg.price) = ("SHIB/USD".into(), 0.000012);
-        assert_eq!(leg.segments()[1], "0.000012");
-        let mut held = position(None);
-        (held.symbol, held.basis) = ("SHIB/USD".into(), 0.000012);
-        assert_eq!(held.label(), "+600 SHIB/USD @ 0.000012");
+        let mut coin = plan_leg(LineState::Supervised);
+        (coin.symbol, coin.price) = ("SHIB/USD".into(), 0.000012);
+        assert_eq!(coin.segments(), ["SL1", "0.000012", "600", "SUPERVISED"]);
     }
 
     #[test]
     fn the_position_line_names_its_symbol_and_average_fill() {
-        assert_eq!(position(None).segments(), ["+600 AMD @ 100.00"]);
-        assert_eq!(
-            position(Some(1240.0)).segments(),
-            ["+600 AMD @ 100.00", "+1,240"]
-        );
+        let mut coin = position(None);
+        (coin.symbol, coin.basis) = ("SHIB/USD".into(), 0.000012);
+        for (case, line, segments) in [
+            ("no mark", position(None), vec!["+600 AMD @ 100.00"]),
+            (
+                "marked",
+                position(Some(1240.0)),
+                vec!["+600 AMD @ 100.00", "+1,240"],
+            ),
+            ("a sub-cent basis", coin, vec!["+600 SHIB/USD @ 0.000012"]),
+        ] {
+            assert_eq!(line.segments(), segments, "{case}");
+            assert_eq!(line.label(), segments[0], "{case}: the one-line form");
+        }
     }
 
     /// Money is stated the way money is read: grouped, signed, and never with

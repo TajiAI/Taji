@@ -324,66 +324,55 @@ mod tests {
     // ---- aabb correctness (incl ±INF) -------------------------------------
 
     #[test]
-    fn horizontal_aabb_is_infinite_time_point_price() {
-        let ann = Annotation::horizontal(42.0, test_style(), test_scope(), test_source());
-        let bb = ann.aabb();
-        assert_eq!(bb.time_min, f64::NEG_INFINITY);
-        assert_eq!(bb.time_max, f64::INFINITY);
-        assert_eq!(bb.price_min, 42.0);
-        assert_eq!(bb.price_max, 42.0);
-    }
-
-    #[test]
-    fn trendline_aabb_bare_is_endpoint_bounds() {
-        let ann = Annotation::trendline(
-            tp(10.0, 5.0),
-            tp(90.0, 25.0),
-            false,
-            false,
-            test_style(),
-            test_scope(),
-            test_source(),
-        );
-        let bb = ann.aabb();
-        assert_eq!(bb.time_min, 10.0);
-        assert_eq!(bb.time_max, 90.0);
-        assert_eq!(bb.price_min, 5.0);
-        assert_eq!(bb.price_max, 25.0);
-    }
-
-    #[test]
-    fn trendline_aabb_extended_is_infinite_time() {
-        let ann = Annotation::trendline(
-            tp(10.0, 5.0),
-            tp(90.0, 25.0),
-            false,
-            true,
-            test_style(),
-            test_scope(),
-            test_source(),
-        );
-        let bb = ann.aabb();
-        assert_eq!(bb.time_min, f64::NEG_INFINITY);
-        assert_eq!(bb.time_max, f64::INFINITY);
-        // Price stays endpoint-bounded.
-        assert_eq!(bb.price_min, 5.0);
-        assert_eq!(bb.price_max, 25.0);
-    }
-
-    #[test]
-    fn rectangle_aabb_is_corner_bounds() {
-        let ann = Annotation::rectangle(
-            tp(90.0, 5.0),
-            tp(10.0, 25.0),
-            test_style(),
-            test_scope(),
-            test_source(),
-        );
-        let bb = ann.aabb();
-        assert_eq!(bb.time_min, 10.0);
-        assert_eq!(bb.time_max, 90.0);
-        assert_eq!(bb.price_min, 5.0);
-        assert_eq!(bb.price_max, 25.0);
+    fn an_aabb_bounds_the_anchors_and_is_infinite_where_the_line_runs_on() {
+        const INF: f64 = f64::INFINITY;
+        let trendline = |extend_right| {
+            Annotation::trendline(
+                tp(10.0, 5.0),
+                tp(90.0, 25.0),
+                false,
+                extend_right,
+                test_style(),
+                test_scope(),
+                test_source(),
+            )
+        };
+        for (case, ann, [time_min, time_max, price_min, price_max]) in [
+            (
+                "a horizontal",
+                Annotation::horizontal(42.0, test_style(), test_scope(), test_source()),
+                [-INF, INF, 42.0, 42.0],
+            ),
+            (
+                "a bare trendline",
+                trendline(false),
+                [10.0, 90.0, 5.0, 25.0],
+            ),
+            (
+                "an extended trendline",
+                trendline(true),
+                [-INF, INF, 5.0, 25.0],
+            ),
+            (
+                "a rectangle given its later corner first",
+                Annotation::rectangle(
+                    tp(90.0, 5.0),
+                    tp(10.0, 25.0),
+                    test_style(),
+                    test_scope(),
+                    test_source(),
+                ),
+                [10.0, 90.0, 5.0, 25.0],
+            ),
+        ] {
+            let want = ChartAabb {
+                time_min,
+                time_max,
+                price_min,
+                price_max,
+            };
+            assert_eq!(ann.aabb(), want, "{case}");
+        }
     }
 
     // ---- translate shifts ALL anchors -------------------------------------

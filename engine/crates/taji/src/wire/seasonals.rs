@@ -236,13 +236,13 @@ mod tests {
     }
 
     #[test]
-    fn held_bars_answer_the_years_newest_first() {
+    fn held_bars_answer_the_years_asked_newest_first_and_none_is_no_years() {
         let (_dir, hub) = plane();
         let reply = ask(&hub, "/read/seasonals?symbols=equity:aapl");
         assert_eq!(reply.status, 200, "{}", body(&reply));
-        let body = body(&reply);
-        assert_eq!(body["symbol"], "equity:AAPL");
-        let years = body["years"].as_array().unwrap();
+        let whole = body(&reply);
+        assert_eq!(whole["symbol"], "equity:AAPL");
+        let years = whole["years"].as_array().unwrap();
         let shape: Vec<(i64, bool)> = years
             .iter()
             .map(|y| (y["year"].as_i64().unwrap(), y["current"].as_bool().unwrap()))
@@ -251,34 +251,18 @@ mod tests {
         assert_eq!(years[0]["points"][1][1], "25.000000");
         assert_eq!(years[1]["points"][0], json!([1.0 / 365.0, "0.000000"]));
         assert_eq!(years[2]["points"][1][1], "10.000000");
+
+        let one = body(&ask(&hub, "/read/seasonals?symbols=equity:AAPL&years=1"));
+        assert_eq!(one["years"].as_array().unwrap().len(), 1, "years=1: {one}");
+        assert_eq!(one["years"][0]["year"], 2026, "years=1: {one}");
+
+        let empty = ask(&hub, "/read/seasonals?symbols=equity:EMPTY");
+        assert_eq!(empty.status, 200, "no bars: {}", body(&empty));
+        assert_eq!(body(&empty)["years"], json!([]), "no bars");
     }
 
     #[test]
-    fn years_cuts_the_span_and_the_cap() {
-        let (_dir, hub) = plane();
-        let body = body(&ask(&hub, "/read/seasonals?symbols=equity:AAPL&years=1"));
-        assert_eq!(body["years"].as_array().unwrap().len(), 1);
-        assert_eq!(body["years"][0]["year"], 2026);
-    }
-
-    #[test]
-    fn no_bars_is_no_years() {
-        let (_dir, hub) = plane();
-        let reply = ask(&hub, "/read/seasonals?symbols=equity:EMPTY");
-        assert_eq!(reply.status, 200, "{}", body(&reply));
-        assert_eq!(body(&reply)["years"], json!([]));
-    }
-
-    #[test]
-    fn a_span_not_held_is_refused_as_every_bars_read_refuses_it() {
-        let (_dir, hub) = plane();
-        let reply = ask(&hub, "/read/seasonals?symbols=equity:MSFT");
-        assert_ne!(reply.status, 200);
-        assert!(body(&reply)["error"].is_string(), "{}", body(&reply));
-    }
-
-    #[test]
-    fn a_bad_ask_is_400() {
+    fn a_bad_ask_is_400_and_a_span_not_held_is_refused_as_every_bars_read_refuses_it() {
         let (_dir, hub) = plane();
         for path in [
             "/read/seasonals",
@@ -293,5 +277,12 @@ mod tests {
             assert_eq!(reply.status, 400, "{path}");
             assert_eq!(body(&reply)["error"], "bad_ask", "{path}");
         }
+        let unheld = ask(&hub, "/read/seasonals?symbols=equity:MSFT");
+        assert_eq!(
+            (unheld.status, &body(&unheld)["error"]),
+            (409, &json!("fetch_first")),
+            "{}",
+            body(&unheld)
+        );
     }
 }

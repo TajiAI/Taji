@@ -3587,6 +3587,11 @@ label = "Board"
     #[test]
     fn heavy_pack_then_install_round_trips() {
         let mut rig = Rig::new();
+        let seats = |rig: &Rig| {
+            let (sources, arms) = rig.registry.vendors().seat();
+            (sources.len(), arms.len())
+        };
+        let before = seats(&rig);
         rig.packed(&tiny("0.1.0", ""));
         let offer = rig.offer("tiny");
         let m = Manifest::parse(&tiny("0.1.0", ""));
@@ -3602,6 +3607,9 @@ label = "Board"
             (&row["source"], &row["publisher"], &row["enabled"]),
             (&json!("installed"), &json!("Acme"), &json!(true))
         );
+        assert_eq!(seats(&rig), before, "it holds no source and no arm");
+        assert!(rig.registry.vendors().venue("tiny").is_none());
+        assert_eq!(taji_brokerage::ProviderId::from_wire("tiny"), None);
         assert_eq!(rig.call("tiny/say"), Some((200, json!({"said": "hi"}))));
         let records = rig.records().expect("plugins.json");
         assert_eq!(records["tiny"]["lines"], json!(lines));
@@ -3703,33 +3711,62 @@ label = "Board"
     }
 
     #[test]
-    fn an_artifact_off_its_sha256_or_over_64_mib_is_refused() {
-        let rig = Rig::new();
-        rig.packed(&tiny("0.1.0", ""));
-        let artifact = rig.reg().join("artifacts/tiny-0.1.0.tar.gz");
-        let packed = std::fs::read(&artifact).unwrap();
-        std::fs::write(&artifact, b"other bytes").unwrap();
-        let (status, body) = said(rig.install("tiny", "0.1.0"));
-        assert_eq!((status, &body["error"]), (502, &json!("artifact")));
-        assert!(
-            body["reason"].as_str().unwrap().contains("sha256"),
-            "{body}"
+    fn an_artifact_that_is_not_the_one_the_index_describes_is_refused() {
+        type Files<'a> = &'a [(&'a str, &'a str)];
+        type Swap = fn(&Rig, &Path);
+        let plain = tiny("0.1.0", "");
+        let locked = plain.replace(
+            "run = [\"bin\"]",
+            "run = [\"bin\"]\npython = { lock = \"python.lock\" }",
         );
-        assert!(rig.bare("tiny"));
-        std::fs::write(&artifact, &packed).unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&artifact)
-            .unwrap()
-            .set_len(MAX + 1)
-            .unwrap();
-        let (status, body) = said(rig.install("tiny", "0.1.0"));
-        assert_eq!((status, &body["error"]), (502, &json!("artifact")));
-        assert!(
-            body["reason"].as_str().unwrap().contains("over 64 MiB"),
-            "{body}"
-        );
-        assert!(rig.bare("tiny"));
+        let lock = [("python.lock", "idna==3.10\n")];
+        let cases: [(&str, &str, Files, Swap); 4] = [
+            ("sha256", &plain, &[], |_, artifact| {
+                std::fs::write(artifact, b"other bytes").unwrap();
+            }),
+            ("over 64 MiB", &plain, &[], |_, artifact| {
+                std::fs::File::options()
+                    .write(true)
+                    .open(artifact)
+                    .unwrap()
+                    .set_len(MAX + 1)
+                    .unwrap();
+            }),
+            (
+                "taji-plugin.toml is not the index's",
+                &locked,
+                &lock,
+                |rig, _| {
+                    rig.edit(|index| index.plugins[0].manifest.push_str("# not the artifact's\n"));
+                },
+            ),
+            (
+                "python.lock is not the index's",
+                &locked,
+                &lock,
+                |rig, _| {
+                    rig.edit(|index| {
+                        index.plugins[0]
+                            .texts
+                            .insert("python.lock".into(), "idna==3.11\n".into());
+                    });
+                },
+            ),
+        ];
+        for (why, toml, files, swap) in cases {
+            let rig = Rig::new();
+            let dir = rig.dir("tiny", toml, files);
+            rig.pack(&[dir]);
+            swap(&rig, &rig.reg().join("artifacts/tiny-0.1.0.tar.gz"));
+            let (status, body) = said(rig.install("tiny", "0.1.0"));
+            assert_eq!(
+                (status, &body["error"]),
+                (502, &json!("artifact")),
+                "{why}: {body}"
+            );
+            assert!(body["reason"].as_str().unwrap().contains(why), "{body}");
+            assert!(rig.bare("tiny"), "{why}");
+        }
     }
 
     /// A gzipped tar of `entries`, each header written as given.
@@ -3783,44 +3820,6 @@ label = "Board"
     }
 
     #[test]
-    fn a_manifest_or_texts_file_differing_from_the_entry_is_refused() {
-        let rig = Rig::new();
-        let toml = tiny("0.1.0", "").replace(
-            "run = [\"bin\"]",
-            "run = [\"bin\"]\npython = { lock = \"python.lock\" }",
-        );
-        let dir = rig.dir("tiny", &toml, &[("python.lock", "idna==3.10\n")]);
-        rig.pack(&[dir]);
-        rig.edit(|index| index.plugins[0].manifest.push_str("# not the artifact's\n"));
-        let (status, body) = said(rig.install("tiny", "0.1.0"));
-        assert_eq!((status, &body["error"]), (502, &json!("artifact")));
-        assert!(
-            body["reason"]
-                .as_str()
-                .unwrap()
-                .contains("taji-plugin.toml is not the index's"),
-            "{body}"
-        );
-        assert!(rig.bare("tiny"));
-        rig.edit(|index| {
-            index.plugins[0].manifest = toml.clone();
-            index.plugins[0]
-                .texts
-                .insert("python.lock".into(), "idna==3.11\n".into());
-        });
-        let (status, body) = said(rig.install("tiny", "0.1.0"));
-        assert_eq!((status, &body["error"]), (502, &json!("artifact")));
-        assert!(
-            body["reason"]
-                .as_str()
-                .unwrap()
-                .contains("python.lock is not the index's"),
-            "{body}"
-        );
-        assert!(rig.bare("tiny"));
-    }
-
-    #[test]
     fn an_entry_whose_id_or_version_or_texts_are_not_its_manifests_is_registry() {
         let rig = Rig::new();
         rig.packed(&tiny("0.1.0", ""));
@@ -3853,8 +3852,11 @@ label = "Board"
         assert!(rig.bare("tiny"));
     }
 
+    /// An id the build holds, a first party's, and one the package's own
+    /// `plugins/` holds, reserved whether or not the package's copy loaded
+    /// (decision 11).
     #[test]
-    fn an_id_the_build_holds_and_a_first_party_id_are_claim() {
+    fn an_id_taji_holds_is_claim_to_a_registry_plugin() {
         let rig = Rig::with(|registry, wake| {
             let held = "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.0.1\"\n";
             registry.add(crate::plugin::tests::of(held), wake, None);
@@ -3868,12 +3870,12 @@ label = "Board"
         rig.packed(&alpaca);
         assert_eq!(error(rig.install("alpaca", "0.1.0")), (409, "claim".into()));
         assert!(rig.bare("alpaca"));
-    }
+        assert_eq!(
+            rig.offer("alpaca")["refused"]["error"],
+            json!("claim"),
+            "its offer says so before an install"
+        );
 
-    /// Decision 11: an id the package's own `plugins/` holds is reserved
-    /// whether or not the package's copy loaded, so installing it is a claim.
-    #[test]
-    fn installing_a_packaged_id_is_a_claim_whatever_taji_bundled_names() {
         let package = tempfile::tempdir().unwrap();
         std::fs::create_dir(package.path().join("tiny")).unwrap();
         std::fs::write(
@@ -3883,9 +3885,8 @@ label = "Board"
         .unwrap();
         let rig = Rig::with(|registry, _| registry.reserve(package.path()));
         rig.packed(&tiny("0.1.0", ""));
-        let refused = rig.install("tiny", "0.1.0").unwrap_err();
         assert_eq!(
-            (refused.status, said_by(&refused)),
+            said(rig.install("tiny", "0.1.0")),
             (
                 409,
                 json!({
@@ -3939,47 +3940,10 @@ label = "Board"
 
     #[test]
     fn a_loopback_or_private_literal_is_refused_to_an_installed_plugin() {
-        let rig = Rig::new();
-        for (version, host) in [
-            ("0.1.0", "127.0.0.1:4002"),
-            ("0.2.0", "10.0.0.5:4002"),
-            ("0.3.0", "[::1]:4002"),
-        ] {
-            rig.packed(&tiny(
-                version,
-                &format!("\n[grants.net]\nhosts = [\"{host}\"]\n"),
-            ));
-            assert_eq!(
-                said(rig.install("tiny", version)),
-                (
-                    409,
-                    json!({
-                        "error": "manifest",
-                        "reason": format!("net.hosts under [grants] in taji-plugin.toml: \"{host}\" is a loopback or private address, which only a plugin under TAJI_PLUGINS reaches"),
-                    })
-                ),
-                "{host}"
-            );
-            assert!(rig.bare("tiny"));
-        }
-        let localhost = tiny("0.4.0", "\n[grants.net]\nhosts = [\"localhost:4002\"]\n");
-        let refused = admit(
-            &Manifest::parse(&localhost),
-            &BTreeMap::new(),
-            None,
-            &rig.registry,
-        )
-        .unwrap_err();
-        assert_eq!(
-            (refused.status, said_by(&refused)["error"].clone()),
-            (409, json!("manifest"))
-        );
-    }
-
-    #[test]
-    fn a_loopback_or_private_sign_in_literal_is_refused_to_an_installed_plugin() {
-        let rig = Rig::new();
-        let signs_in = |version: &str, host: &str| {
+        type Toml = fn(&str, &str) -> String;
+        let net: Toml =
+            |version, host| tiny(version, &format!("\n[grants.net]\nhosts = [\"{host}\"]\n"));
+        let signs_in: Toml = |version, host| {
             tiny(
                 version,
                 &format!(
@@ -3987,27 +3951,38 @@ label = "Board"
                 ),
             )
         };
-        for (version, host) in [("0.1.0", "127.0.0.1:4002"), ("0.2.0", "[::1]:4002")] {
-            rig.packed(&signs_in(version, host));
+        let (in_grants, in_sign_in) = ("net.hosts under [grants]", "hosts under [sign_in]");
+        let rig = Rig::new();
+        for (version, host, toml, line) in [
+            ("0.1.0", "127.0.0.1:4002", net, in_grants),
+            ("0.2.0", "10.0.0.5:4002", net, in_grants),
+            ("0.3.0", "[::1]:4002", net, in_grants),
+            ("0.4.0", "127.0.0.1:4002", signs_in, in_sign_in),
+            ("0.5.0", "[::1]:4002", signs_in, in_sign_in),
+        ] {
+            rig.packed(&toml(version, host));
             assert_eq!(
                 said(rig.install("tiny", version)),
                 (
                     409,
                     json!({
                         "error": "manifest",
-                        "reason": format!("hosts under [sign_in] in taji-plugin.toml: \"{host}\" is a loopback or private address, which only a plugin under TAJI_PLUGINS reaches"),
+                        "reason": format!("{line} in taji-plugin.toml: \"{host}\" is a loopback or private address, which only a plugin under TAJI_PLUGINS reaches"),
                     })
                 ),
-                "{host}"
+                "{line}: {host}"
             );
-            assert!(rig.bare("tiny"));
+            assert!(rig.bare("tiny"), "{line}: {host}");
         }
-        let localhost = Manifest::parse(&signs_in("0.3.0", "localhost:4002"));
-        let refused = admit(&localhost, &BTreeMap::new(), None, &rig.registry).unwrap_err();
-        assert_eq!(
-            (refused.status, said_by(&refused)["error"].clone()),
-            (409, json!("manifest"))
-        );
+        for (toml, line) in [(net, in_grants), (signs_in, in_sign_in)] {
+            let localhost = Manifest::parse(&toml("0.6.0", "localhost:4002"));
+            let refused = admit(&localhost, &BTreeMap::new(), None, &rig.registry).unwrap_err();
+            assert_eq!(
+                (refused.status, said_by(&refused)["error"].clone()),
+                (409, json!("manifest")),
+                "{line}: localhost"
+            );
+        }
     }
 
     #[test]
@@ -4056,26 +4031,19 @@ label = "Board"
     }
 
     #[test]
-    fn an_offer_carries_its_pane_labels() {
+    fn an_offer_carries_its_manifests_description_and_pane_labels() {
         let rig = Rig::new();
         let ui = "\n[[ui.panes]]\nkind = \"tiny.levels\"\nlabel = \"Levels\"\n\n[[ui.panes]]\nkind = \"tiny.board\"\nlabel = \"Board\"\n";
-        let dir = rig.dir("tiny", &tiny("0.1.0", ui), &[("ui/index.js", "")]);
-        rig.pack(&[dir]);
-        assert_eq!(rig.offer("tiny")["panes"], json!(["Levels", "Board"]));
-    }
-
-    #[test]
-    fn an_offer_carries_its_manifests_description() {
-        let rig = Rig::new();
-        let about = tiny("0.1.0", "").replacen(
+        let about = tiny("0.1.0", ui).replacen(
             "name = \"Tiny\"\n",
             "name = \"Tiny\"\nabout = \"Says\\u0007 hi to you.\"\n",
             1,
         );
-        let said = rig.dir("tiny", &about, &[]);
+        let said = rig.dir("tiny", &about, &[("ui/index.js", "")]);
         let none = rig.dir("echo", &tiny("0.1.0", "").replace("tiny", "echo"), &[]);
         rig.pack(&[said, none]);
         assert_eq!(rig.offer("tiny")["description"], json!("Says hi to you."));
+        assert_eq!(rig.offer("tiny")["panes"], json!(["Levels", "Board"]));
         assert_eq!(rig.offer("echo")["description"], Value::Null);
     }
 
@@ -4398,7 +4366,7 @@ hint = "a symbol"
     const ORDERS: &str = "\n[orders]\nclasses = [\"option\", \"equity\"]\nkinds = [\"limit\", \"market\"]\nreprice = false\nruns = [\"child\"]\n";
 
     #[test]
-    fn a_trading_pane_is_told_it_stages_orders_and_not_that_it_places_none() {
+    fn a_trading_pane_or_a_plugin_with_orders_is_not_told_it_places_none() {
         let none = BTreeMap::new();
         let panes = "\n[[ui.panes]]\nkind = \"tiny.levels\"\nlabel = \"Levels\"\n";
         let trades = "Its panes read every account's positions, orders and fills, stage orders in your ticket and ask to send them; each send waits for your approval.";
@@ -4415,25 +4383,17 @@ hint = "a symbol"
         );
         assert!(got.contains(&trades.to_string()), "{got:#?}");
         assert!(got.contains(&reads.to_string()), "{got:#?}");
+        let ordering = lines(&Manifest::parse(&tiny("0.1.0", ORDERS)), "Acme", &none);
+        assert!(
+            !ordering.iter().any(|l| l.starts_with("Places no order ")),
+            "{ordering:#?}"
+        );
         let plain = lines(&Manifest::parse(&tiny("0.1.0", panes)), "Acme", &none);
         assert!(plain.contains(&reads.to_string()), "{plain:#?}");
         assert!(!plain.contains(&trades.to_string()), "{plain:#?}");
         assert!(plain.iter().any(|l| l.starts_with("Places no order ")));
         let bare = lines(&Manifest::parse(&tiny("0.1.0", "")), "Acme", &none);
         assert!(bare.iter().all(|l| l != reads && l != trades), "{bare:#?}");
-    }
-
-    #[test]
-    fn a_plugin_with_orders_is_not_told_it_places_none() {
-        let got = lines(
-            &Manifest::parse(&tiny("0.1.0", ORDERS)),
-            "Acme",
-            &BTreeMap::new(),
-        );
-        assert!(
-            !got.iter().any(|l| l.starts_with("Places no order ")),
-            "{got:#?}"
-        );
     }
 
     #[test]
@@ -4500,8 +4460,7 @@ hint = "a symbol"
     }
 
     #[test]
-    fn lines_name_desk_records_and_every_skill_file() {
-        const RECORDS: &str = "Keeps records for each desk in its own folder. Deleting a desk deletes them; a desk snapshot does not carry them.";
+    fn every_skill_file_is_shown_whole_and_moves_the_digest() {
         let (main, levels) = (
             skill("tiny", "Use tiny/say.\n"),
             "Levels are strikes.\n".repeat(80),
@@ -4513,7 +4472,6 @@ hint = "a symbol"
         let m = two_skills("desk_records = true\n");
         assert_eq!(shown(&m), ["SKILL.md", "refs/levels.md"]);
         let got = lines(&m, "Acme", &texts);
-        assert!(got.contains(&RECORDS.to_string()), "{got:#?}");
         let kib = (main.len() + levels.len()).div_ceil(1024);
         assert_eq!(kib, 2);
         let at = (got.iter())
@@ -4528,22 +4486,7 @@ hint = "a symbol"
                 format!("Instructs your agent, in the taji skill (refs/levels.md):\n{levels}"),
             ]
         );
-        let bare = lines(&two_skills(""), "Acme", &texts);
-        assert!(!bare.contains(&RECORDS.to_string()), "{bare:#?}");
-    }
 
-    #[test]
-    fn lines_name_notices() {
-        const NOTICES: &str = "Can show notices in Taji's window, at most one every 30 s.";
-        let texts = BTreeMap::new();
-        let got = lines(&two_skills("notices = true\n"), "Acme", &texts);
-        assert!(got.contains(&NOTICES.to_string()), "{got:#?}");
-        let bare = lines(&two_skills(""), "Acme", &texts);
-        assert!(!bare.contains(&NOTICES.to_string()), "{bare:#?}");
-    }
-
-    #[test]
-    fn a_skill_file_moves_the_digest() {
         let m = two_skills("");
         let sha = sha256(b"artifact");
         let [one, two] = [
@@ -4564,24 +4507,54 @@ hint = "a symbol"
     }
 
     #[test]
-    fn a_page_pane_adds_its_line_and_changes_the_digest() {
+    fn desk_records_notices_and_a_page_each_add_one_line_and_move_the_digest() {
         let pane = "\n[[ui.panes]]\nkind = \"tiny.levels\"\nlabel = \"Levels\"\n";
+        let paned = |panes: &str| Manifest::parse(&tiny("0.1.0", panes));
+        let none = BTreeMap::new();
+        let skills = BTreeMap::from([
+            ("SKILL.md".to_string(), skill("tiny", "Use tiny/say.\n")),
+            (
+                "refs/levels.md".to_string(),
+                "Levels are strikes.\n".repeat(80),
+            ),
+        ]);
         let sha = sha256(b"artifact");
-        let [plain, paged] = [pane.to_string(), format!("{pane}page = true\n")].map(|panes| {
-            lines(
-                &Manifest::parse(&tiny("0.1.0", &panes)),
-                "Acme",
-                &BTreeMap::new(),
-            )
-        });
-        let line = "Adds “Levels” to Taji's left bar as a page.".to_string();
-        let at = paged
-            .iter()
-            .position(|l| *l == line)
-            .expect("the page's line");
-        assert_eq!(paged[at - 1], "Adds the pane “Levels” (tiny.levels).");
-        assert_eq!(paged.len(), plain.len() + 1, "{paged:#?}");
-        assert_ne!(digest(&plain, &sha), digest(&paged, &sha));
+        for (key, with, without, texts, line) in [
+            (
+                "desk_records",
+                two_skills("desk_records = true\n"),
+                two_skills(""),
+                &skills,
+                "Keeps records for each desk in its own folder. Deleting a desk deletes them; a desk snapshot does not carry them.",
+            ),
+            (
+                "notices",
+                two_skills("notices = true\n"),
+                two_skills(""),
+                &none,
+                "Can show notices in Taji's window, at most one every 30 s.",
+            ),
+            (
+                "page",
+                paned(&format!("{pane}page = true\n")),
+                paned(pane),
+                &none,
+                "Adds “Levels” to Taji's left bar as a page.",
+            ),
+        ] {
+            let got = lines(&with, "Acme", texts);
+            let plain = lines(&without, "Acme", texts);
+            let at = (got.iter().position(|l| l == line))
+                .unwrap_or_else(|| panic!("{key} adds no line: {got:#?}"));
+            assert!(!plain.iter().any(|l| l == line), "{key}: {plain:#?}");
+            let mut rest = got.clone();
+            rest.remove(at);
+            assert_eq!(rest, plain, "{key} adds its line alone");
+            if key == "page" {
+                assert_eq!(got[at - 1], "Adds the pane “Levels” (tiny.levels).");
+            }
+            assert_ne!(digest(&plain, &sha), digest(&got, &sha), "{key}");
+        }
     }
 
     #[test]
@@ -4649,21 +4622,6 @@ hint = "a symbol"
     }
 
     #[test]
-    fn heavy_no_installed_plugin_holds_an_arm_or_a_source() {
-        let rig = Rig::new();
-        let counts = || {
-            let (sources, arms) = rig.registry.vendors().seat();
-            (sources.len(), arms.len())
-        };
-        let before = counts();
-        rig.packed(&tiny("0.1.0", ""));
-        rig.install("tiny", "0.1.0").expect("installed");
-        assert_eq!(counts(), before);
-        assert!(rig.registry.vendors().venue("tiny").is_none());
-        assert_eq!(taji_brokerage::ProviderId::from_wire("tiny"), None);
-    }
-
-    #[test]
     fn a_plugin_this_kernel_will_not_seat_is_never_started() {
         let rig = Rig::with(|registry, wake| {
             let held =
@@ -4690,37 +4648,12 @@ hint = "a symbol"
     }
 
     #[test]
-    fn an_offer_carries_its_refusal() {
-        let rig = Rig::new();
-        let alpaca = tiny("0.1.0", "")
-            .replace("\"tiny\"", "\"alpaca\"")
-            .replace("tiny/say", "alpaca/say");
-        let no_process = tiny("0.1.0", "").replace("[process]\nrun = [\"bin\"]\n", "");
-        let a = rig.dir("alpaca", &alpaca, &[]);
-        let t = rig.dir("tiny", &no_process, &[]);
-        rig.pack(&[a, t]);
-        assert_eq!(rig.offer("alpaca")["refused"]["error"], json!("claim"));
-        let refused = rig.offer("tiny")["refused"].clone();
-        assert_eq!(refused["error"], json!("unsupported"));
-        assert!(
-            refused["reason"]
-                .as_str()
-                .unwrap()
-                .contains("needs a [process]")
-        );
-        assert_eq!(
-            error(rig.install("tiny", "0.1.0")),
-            (409, "unsupported".into())
-        );
-        assert!(rig.bare("tiny"));
-    }
-
-    #[test]
-    fn heavy_the_same_artifact_again_is_installed() {
+    fn heavy_the_same_artifact_again_is_installed_to_its_install_and_its_offer() {
         let rig = Rig::new();
         rig.packed(&tiny("0.1.0", ""));
         rig.install("tiny", "0.1.0").expect("installed");
         let records = std::fs::read(rig.state().join(RECORDS)).unwrap();
+        let offer = rig.offer("tiny");
         let (status, body) = said(rig.install("tiny", "0.1.0"));
         assert_eq!(
             (status, &body["error"], &body["reason"]),
@@ -4728,19 +4661,10 @@ hint = "a symbol"
         );
         assert_eq!(std::fs::read(rig.state().join(RECORDS)).unwrap(), records);
         assert_eq!(rig.call("tiny/say"), Some((200, json!({"said": "hi"}))));
-    }
-
-    #[test]
-    fn heavy_the_installed_artifacts_offer_is_refused_as_its_install_is() {
-        let rig = Rig::new();
-        rig.packed(&tiny("0.1.0", ""));
-        rig.install("tiny", "0.1.0").expect("installed");
-        let offer = rig.offer("tiny");
+        assert_eq!(offer["refused"], body, "its offer said so");
         let m = Manifest::parse(&tiny("0.1.0", ""));
         assert_eq!(offer["lines"], json!(lines(&m, "Acme", &BTreeMap::new())));
         assert_eq!(offer["added"], json!([]));
-        let (status, body) = said(rig.install("tiny", "0.1.0"));
-        assert_eq!((status, &offer["refused"]), (409, &body));
     }
 
     #[test]
@@ -4878,36 +4802,40 @@ shader = "ui/walls.wgsl"
 
     /// The manifest's `run[0]` packs 0755 and every other file 0644, whatever
     /// mode the host's filesystem gave them (Windows has none): one tree, one digest.
+    /// A `[process.bun]` plugin's `run[0]` is a script Taji's Bun runs, not a program: 0644.
     #[test]
     fn pack_takes_a_files_mode_from_the_manifest_not_the_host() {
         let rig = Rig::new();
-        let dir = rig.dir("tiny", &tiny("0.1.0", ""), &[("lib/tool", "x")]);
-        let packed = |registry: &Path| {
+        let packed = |dir: &PathBuf, registry: &str| {
+            let registry = rig.root.path().join(registry);
             pack::pack(
-                registry,
+                &registry,
                 &rig.root.path().join("key"),
                 "Acme",
-                std::slice::from_ref(&dir),
+                std::slice::from_ref(dir),
             )
             .unwrap();
             std::fs::read(registry.join("artifacts/tiny-0.1.0.tar.gz")).unwrap()
         };
-        let unix = packed(&rig.root.path().join("unix"));
+        let modes = |gz: &[u8]| -> Vec<(String, u32)> {
+            let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(gz));
+            (archive.entries().unwrap())
+                .map(|e| {
+                    let e = e.unwrap();
+                    let name = e.path().unwrap().to_string_lossy().into_owned();
+                    (name, e.header().mode().unwrap())
+                })
+                .collect()
+        };
+        let dir = rig.dir("tiny", &tiny("0.1.0", ""), &[("lib/tool", "x")]);
+        let unix = packed(&dir, "unix");
         for (file, mode) in [("bin", 0o644), ("lib/tool", 0o755)] {
             std::fs::set_permissions(dir.join(file), std::fs::Permissions::from_mode(mode))
                 .unwrap();
         }
-        let other = packed(&rig.root.path().join("other"));
-        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(other.as_slice()));
-        let modes: Vec<(String, u32)> = (archive.entries().unwrap())
-            .map(|e| {
-                let e = e.unwrap();
-                let name = e.path().unwrap().to_string_lossy().into_owned();
-                (name, e.header().mode().unwrap())
-            })
-            .collect();
+        let other = packed(&dir, "other");
         assert_eq!(
-            modes,
+            modes(&other),
             [
                 ("bin".to_string(), 0o755),
                 ("lib/tool".to_string(), 0o644),
@@ -4915,25 +4843,14 @@ shader = "ui/walls.wgsl"
             ]
         );
         assert_eq!(unix, other, "the host's modes are not in the digest");
-    }
 
-    /// A `[process.bun]` plugin's `run[0]` is a script Taji's Bun runs, not a program: it packs 0644.
-    #[test]
-    fn pack_gives_a_bun_script_no_exec_bit() {
-        let rig = Rig::new();
         let toml =
             tiny("0.1.0", "").replace("run = [\"bin\"]", "run = [\"main.ts\"]\n[process.bun]");
-        let dir = rig.dir("tiny", &toml, &[("main.ts", "x")]);
-        std::fs::set_permissions(dir.join("main.ts"), std::fs::Permissions::from_mode(0o755))
+        let bun = rig.dir("bun", &toml, &[("main.ts", "x")]);
+        std::fs::set_permissions(bun.join("main.ts"), std::fs::Permissions::from_mode(0o755))
             .unwrap();
-        rig.pack(&[dir]);
-        let packed = std::fs::read(rig.reg().join("artifacts/tiny-0.1.0.tar.gz")).unwrap();
-        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(packed.as_slice()));
-        let main = (archive.entries().unwrap())
-            .map(Result::unwrap)
-            .find(|e| e.path().unwrap() == Path::new("main.ts"))
-            .unwrap();
-        assert_eq!(main.header().mode().unwrap(), 0o644);
+        let bun = modes(&packed(&bun, "bun"));
+        assert!(bun.contains(&("main.ts".to_string(), 0o644)), "{bun:?}");
     }
 
     /// `name` and `description` frontmatter, then `body`.
@@ -5163,7 +5080,7 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
     }
 
     #[test]
-    fn heavy_an_installed_two_file_skill_is_laid_under_its_folder() {
+    fn heavy_an_uninstalled_plugins_skill_folder_is_removed() {
         let rig = Rig::new();
         let laid = two_skills_installed(&rig);
         let folder = laid.join("references/plugins/tiny");
@@ -5179,15 +5096,10 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
             std::fs::read_to_string(laid.join("SKILL.md")).unwrap(),
             "# taji\n"
         );
-    }
 
-    #[test]
-    fn heavy_an_uninstalled_plugins_skill_folder_is_removed() {
-        let rig = Rig::new();
-        let laid = two_skills_installed(&rig);
         rig.life("uninstall", "tiny").expect("uninstalled");
         crate::resources::lay_plugins_into(&laid, &rig.registry);
-        assert!(!laid.join("references/plugins/tiny").exists());
+        assert!(!folder.exists());
         let index = std::fs::read_to_string(laid.join("references/plugins.md")).unwrap();
         assert!(!index.contains("tiny"), "{index}");
     }
@@ -5309,7 +5221,11 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
                 &json!("tiny: [[kernel.verbs]] needs a [process]")
             )
         );
-        assert_eq!(rig.offer("tiny")["refused"]["error"], json!("unsupported"));
+        assert_eq!(
+            rig.offer("tiny")["refused"],
+            body,
+            "its offer says the same"
+        );
         assert!(rig.bare("tiny"));
     }
 
@@ -5486,7 +5402,11 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
     }
 
     #[test]
-    fn a_skill_without_frontmatter_is_refused() {
+    fn a_skill_without_its_frontmatter_or_of_500_lines_is_refused() {
+        let wordy = format!(
+            "---\nname: tiny\ndescription: {}\n---\n\nUse tiny/say.\n",
+            "a".repeat(1025)
+        );
         for (text, why) in [
             ("Use tiny/say.\n".to_string(), "opens with no frontmatter"),
             (skill("other", "Use tiny/say.\n"), "`name` is not `tiny`"),
@@ -5494,32 +5414,42 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
                 "---\nname: tiny\n---\n\nUse tiny/say.\n".to_string(),
                 "holds no `description`",
             ),
+            (wordy, "over 1,024 characters"),
+            (
+                skill("tiny", &"Use tiny/say.\n".repeat(500)),
+                "500 lines or more",
+            ),
         ] {
             let (packed, admitted) = refusals(&text);
             assert!(packed.contains(why), "{packed}");
             let said = said_by(&admitted);
-            assert_eq!((admitted.status, &said["error"]), (409, &json!("manifest")));
+            assert_eq!(
+                (admitted.status, &said["error"]),
+                (409, &json!("manifest")),
+                "{why}"
+            );
             assert!(said["reason"].as_str().unwrap().contains(why), "{said}");
         }
-    }
-
-    #[test]
-    fn a_long_skill_is_refused() {
-        let long = skill("tiny", &"Use tiny/say.\n".repeat(500));
-        let wordy = format!(
-            "---\nname: tiny\ndescription: {}\n---\n\nUse tiny/say.\n",
-            "a".repeat(1025)
-        );
-        for (text, why) in [
-            (long, "500 lines or more"),
-            (wordy, "over 1,024 characters"),
-        ] {
-            let (packed, admitted) = refusals(&text);
-            assert!(packed.contains(why), "{packed}");
-            assert_eq!(said_by(&admitted)["error"], json!("manifest"));
-        }
         let fits = skill("tiny", &"Use tiny/say.\n".repeat(400));
-        assert_eq!(skilled("tiny", &fits), Ok(()));
+        // The repo's process plugins install from a registry, so their skills
+        // carry the frontmatter install asks.
+        for (id, text) in [
+            ("tiny", fits.as_str()),
+            (
+                "taji-gex",
+                include_str!("../../../../plugins/taji-gex/SKILL.md"),
+            ),
+            (
+                "taji-orderflow",
+                include_str!("../../../../plugins/taji-orderflow/SKILL.md"),
+            ),
+            (
+                "taji-darkpool",
+                include_str!("../../../../plugins/taji-darkpool/SKILL.md"),
+            ),
+        ] {
+            assert_eq!(skilled(id, text), Ok(()));
+        }
     }
 
     #[test]
@@ -5558,28 +5488,6 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
                 "tiny's skill files hold {both} bytes; at most 65536 (64 KiB)"
             ))
         );
-    }
-
-    /// The repo's process plugins install from a registry, so their skills
-    /// carry the frontmatter install asks.
-    #[test]
-    fn the_feature_plugins_skills_install() {
-        for (id, text) in [
-            (
-                "taji-gex",
-                include_str!("../../../../plugins/taji-gex/SKILL.md"),
-            ),
-            (
-                "taji-orderflow",
-                include_str!("../../../../plugins/taji-orderflow/SKILL.md"),
-            ),
-            (
-                "taji-darkpool",
-                include_str!("../../../../plugins/taji-darkpool/SKILL.md"),
-            ),
-        ] {
-            assert_eq!(skilled(id, text), Ok(()));
-        }
     }
 
     #[test]
@@ -5648,18 +5556,23 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         let rig = Rig::new();
         let one = rig.dir("tiny", &tiny("0.1.0", row), &[("rsi.rs", rsi)]);
         let two = rig.dir("tiny2", &tiny("0.2.0", row), &[("rsi.rs", rsi)]);
-        rig.pack(&[one, two]);
+        let dropping = rig.dir("tiny3", &tiny("0.3.0", ""), &[]);
+        rig.pack(&[one, two, dropping]);
         rig.install("tiny", "0.1.0").expect("installed");
         let read = rig.offer_at("tiny", "0.2.0")["digest"].clone();
 
         rig.desks.borrow_mut().push(Desk {
             named: "“Swing”".into(),
-            watches: vec![
-                rsi_alert("RSI high", "tiny_rsi@0.1.0"),
-                rsi_alert("RSI bare", "tiny_rsi"),
-            ],
+            watches: vec![rsi_alert("RSI high", "tiny_rsi@0.1.0")],
             customs: Vec::new(),
         });
+        let lines = strings(&rig.offer_at("tiny", "0.3.0")["lines"]);
+        assert_eq!(
+            lines[1],
+            "Stops the alert “RSI high” on SPY: it runs tiny_rsi@0.1.0, which Tiny 0.3.0 no longer has."
+        );
+
+        (rig.desks.borrow_mut()[0].watches).push(rsi_alert("RSI bare", "tiny_rsi"));
         let lines = strings(&rig.offer_at("tiny", "0.2.0")["lines"]);
         let stop = "Stops the alert “RSI high” on SPY: it runs tiny_rsi@0.1.0; set it again on tiny_rsi@0.2.0 to keep it.";
         assert_eq!(lines[..2], ["Updates Tiny from 0.1.0 to 0.2.0.", stop]);
@@ -5671,27 +5584,6 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         );
         rig.install("tiny", "0.2.0").expect("updated");
         assert!(!strings(&rig.records().unwrap()["tiny"]["lines"]).contains(&stop.to_string()));
-    }
-
-    #[test]
-    fn heavy_an_update_dropping_a_script_says_so_for_its_pinned_alert() {
-        let rsi = include_str!("../../../../plugins/hello/indicators/hello_rsi.rs");
-        let row = "\n[[kernel.indicators]]\nname = \"tiny_rsi\"\nsource = \"rsi.rs\"\n";
-        let rig = Rig::new();
-        let one = rig.dir("tiny", &tiny("0.1.0", row), &[("rsi.rs", rsi)]);
-        let two = rig.dir("tiny2", &tiny("0.2.0", ""), &[]);
-        rig.pack(&[one, two]);
-        rig.install("tiny", "0.1.0").expect("installed");
-        rig.desks.borrow_mut().push(Desk {
-            named: "“Swing”".into(),
-            watches: vec![rsi_alert("RSI high", "tiny_rsi@0.1.0")],
-            customs: Vec::new(),
-        });
-        let lines = strings(&rig.offer_at("tiny", "0.2.0")["lines"]);
-        assert_eq!(
-            lines[1],
-            "Stops the alert “RSI high” on SPY: it runs tiny_rsi@0.1.0, which Tiny 0.2.0 no longer has."
-        );
     }
 
     #[test]
@@ -6073,14 +5965,29 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
     }
 
     #[test]
-    fn a_source_manifest_names_where_it_joins_automatic_reads_and_one_without_does_not() {
-        let with_sources = tiny(
-            "0.1.0",
+    fn a_sources_lines_state_each_reads_delay_and_where_it_joins_automatic_reads() {
+        let of = |id: &str, extra: &str| {
+            let manifest = tiny("0.1.0", extra)
+                .replace("\"tiny\"", &format!("\"{id}\""))
+                .replace("tiny/say", &format!("{id}/say"));
+            lines(&Manifest::parse(&manifest), "Acme", &BTreeMap::new())
+        };
+        let got = of(
+            "toy-l13-43",
+            "\n[[sources]]\nid = \"toy-l13-43\"\nreads = [\n  { class = \"index\", product = \"quotes\", span = \"live\", delay_s = 0 },\n  { class = \"equity\", product = \"quotes\", span = \"live\", delay_s = 900 },\n  { class = \"equity\", product = \"bars\", span = \"history\" },\n]\n",
+        );
+        for want in [
+            "Serves quotes for index (live, declared live) as the data source toy-l13-43.",
+            "Serves quotes for equity (live, declared 15 min delayed) as the data source toy-l13-43.",
+            "Serves bars for equity (history) as the data source toy-l13-43.",
+        ] {
+            assert!(got.iter().any(|line| line == want), "{want}: {got:?}");
+        }
+
+        let got = of(
+            "toy-l13-41",
             "\n[[sources]]\nid = \"toy-l13-41\"\nreads = [\n  { class = \"index\", product = \"bars\", span = \"history\" },\n  { class = \"index\", product = \"quotes\", span = \"live\", delay_s = 0 },\n  { class = \"equity\", product = \"quotes\", span = \"live\", delay_s = 0 },\n]\n",
-        )
-        .replace("\"tiny\"", "\"toy-l13-41\"")
-        .replace("tiny/say", "toy-l13-41/say");
-        let got = lines(&Manifest::parse(&with_sources), "Acme", &BTreeMap::new());
+        );
         let expected = "Serves bars, quotes of index, equity. It joins your automatic reads after every source you have: it answers when none of them serves or lists what is asked, or while those above it are off or down. Its rows can then price what you see and anything that acts on those reads. You can move it up or switch it off in Link.";
         let last_read = got
             .iter()
@@ -6094,33 +6001,13 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
             1
         );
 
-        let without_sources = tiny("0.1.0", "")
-            .replace("\"tiny\"", "\"toy-l13-42\"")
-            .replace("tiny/say", "toy-l13-42/say");
-        let got_without = lines(&Manifest::parse(&without_sources), "Acme", &BTreeMap::new());
+        let without = of("toy-l13-42", "");
         assert!(
-            !got_without
+            !without
                 .iter()
-                .any(|line| line.starts_with("Serves ") || line.contains("automatic reads"))
+                .any(|line| line.starts_with("Serves ") || line.contains("automatic reads")),
+            "{without:?}"
         );
-    }
-
-    #[test]
-    fn a_live_read_states_its_declared_delay_in_its_consent_line() {
-        let manifest = tiny(
-            "0.1.0",
-            "\n[[sources]]\nid = \"toy-l13-43\"\nreads = [\n  { class = \"index\", product = \"quotes\", span = \"live\", delay_s = 0 },\n  { class = \"equity\", product = \"quotes\", span = \"live\", delay_s = 900 },\n  { class = \"equity\", product = \"bars\", span = \"history\" },\n]\n",
-        )
-        .replace("\"tiny\"", "\"toy-l13-43\"")
-        .replace("tiny/say", "toy-l13-43/say");
-        let got = lines(&Manifest::parse(&manifest), "Acme", &BTreeMap::new());
-        for want in [
-            "Serves quotes for index (live, declared live) as the data source toy-l13-43.",
-            "Serves quotes for equity (live, declared 15 min delayed) as the data source toy-l13-43.",
-            "Serves bars for equity (history) as the data source toy-l13-43.",
-        ] {
-            assert!(got.iter().any(|line| line == want), "{want}: {got:?}");
-        }
     }
 
     /// An update of a plugin whose armed child runs holds the child's row

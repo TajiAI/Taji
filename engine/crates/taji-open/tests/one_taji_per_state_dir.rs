@@ -106,9 +106,11 @@ fn ran(root: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
     (out.status.code(), text(out.stdout), text(out.stderr))
 }
 
-/// A one-shot command that fails says why once, whichever stream it says it on.
+/// `--help` and `--version` answer on stdout and exit 0, whatever state dir
+/// is there; a command that fails says why once, whichever stream it says it on,
+/// and a usage error on stderr.
 #[test]
-fn heavy_a_failed_one_shot_command_says_why_once() {
+fn heavy_a_one_shot_command_answers_on_stdout_or_says_why_it_failed_once() {
     let root = tempfile::tempdir().unwrap();
     let bare = root.path().join("bare");
     std::fs::create_dir(&bare).unwrap();
@@ -130,13 +132,7 @@ fn heavy_a_failed_one_shot_command_says_why_once() {
         let told = said.matches(why).count() + erred.matches(why).count();
         assert_eq!(told, 1, "{args:?}: {said}{erred}");
     }
-}
 
-/// `--help` and `--version` answer on stdout and exit 0, whatever state dir
-/// is there; a usage error is told once, on stderr.
-#[test]
-fn heavy_help_and_version_answer_on_stdout_and_a_usage_error_is_told_once() {
-    let root = tempfile::tempdir().unwrap();
     let ran = |word: &str| ran(root.path(), &[word]);
     for word in ["--help", "-h", "help"] {
         let (code, said, erred) = ran(word);

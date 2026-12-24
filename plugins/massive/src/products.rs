@@ -1091,7 +1091,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_point_quote_reads_each_class_off_its_snapshot() {
+    async fn a_point_quote_reads_each_class_off_its_snapshot_and_a_rows_error_as_its_refusal() {
         let server = MockServer::start().await;
         Mock::given(path("/v2/last/nbbo/AAPL"))
             .respond_with(ok(json!({"results": {"t": OPEN * NS, "p": 1.0, "P": 1.1}})))
@@ -1131,6 +1131,11 @@ mod tests {
             ))
             .mount(&server)
             .await;
+        Mock::given(path("/v3/snapshot/indices"))
+            .and(query_param("ticker.any_of", "I:NOPE"))
+            .respond_with(ok(json!({"results": [{"ticker": "I:NOPE", "error": "NOT_FOUND", "message": "Ticker not found."}]})))
+            .mount(&server)
+            .await;
         let client = client(&server);
         for symbol in [
             "equity:AAPL",
@@ -1144,19 +1149,13 @@ mod tests {
             assert_eq!(quote["ts_utc"], OPEN, "{symbol}: {quote}");
             assert_eq!(quote["symbol"], it(symbol).key());
         }
-    }
-
-    #[tokio::test]
-    async fn a_snapshot_rows_error_is_its_refusal() {
-        let server = MockServer::start().await;
-        Mock::given(path("/v3/snapshot/indices"))
-            .respond_with(ok(json!({"results": [{"ticker": "I:NOPE", "error": "NOT_FOUND", "message": "Ticker not found."}]})))
-            .mount(&server)
-            .await;
-        assert!(matches!(
-            client(&server).quote(&it("index:$NOPE")).await,
-            Err(BrokerageError::NotFound(words)) if words.contains("NOT_FOUND")
-        ));
+        assert!(
+            matches!(
+                client.quote(&it("index:$NOPE")).await,
+                Err(BrokerageError::NotFound(words)) if words.contains("NOT_FOUND")
+            ),
+            "a row's own error is its refusal"
+        );
     }
 
     #[tokio::test]
@@ -1608,67 +1607,55 @@ mod tests {
         assert_eq!(stamps(CALL_B), [OPEN - 100, OPEN + 5], "the seed leads");
     }
 
-    #[tokio::test]
-    async fn a_quotes_plan_refusal_is_a_quoteless_read() {
+    /// Reads SPY's flow: `trades` answers A's, B's and C's, `quotes` every
+    /// contract's.
+    async fn flow_answering(
+        trades: [ResponseTemplate; 3],
+        quotes: Option<ResponseTemplate>,
+    ) -> Result<FlowPages, BrokerageError> {
         let server = MockServer::start().await;
         contracts_abc(&server).await;
-        Mock::given(wiremock::matchers::path_regex("^/v3/trades/"))
-            .respond_with(ok(
-                json!({"results": [{"sip_timestamp": (OPEN + 1) * NS, "price": 1.5}]}),
-            ))
-            .mount(&server)
-            .await;
-        Mock::given(wiremock::matchers::path_regex("^/v3/quotes/"))
-            .respond_with(ResponseTemplate::new(403).set_body_json(json!({
-                "status": "NOT_AUTHORIZED", "message": "You are not entitled to this data."
-            })))
-            .mount(&server)
-            .await;
-        let pages = client(&server)
-            .option_flow("SPY", OPEN, OPEN + 60)
+        for (at, answer) in [CALL_A, CALL_B, CALL_C].into_iter().zip(trades) {
+            Mock::given(path(format!("/v3/trades/{at}")))
+                .respond_with(answer)
+                .mount(&server)
+                .await;
+        }
+        if let Some(answer) = quotes {
+            Mock::given(wiremock::matchers::path_regex("^/v3/quotes/"))
+                .respond_with(answer)
+                .mount(&server)
+                .await;
+        }
+        client(&server).option_flow("SPY", OPEN, OPEN + 60).await
+    }
+
+    #[tokio::test]
+    async fn a_flow_stands_without_the_quotes_its_plan_refuses_and_fails_on_any_other_refusal() {
+        let printed = || ok(json!({"results": [{"sip_timestamp": (OPEN + 1) * NS, "price": 1.5}]}));
+        let unprinted = || ok(json!({"results": []}));
+
+        let refused = ResponseTemplate::new(403).set_body_json(json!({
+            "status": "NOT_AUTHORIZED", "message": "You are not entitled to this data."
+        }));
+        let pages = flow_answering([printed(), printed(), printed()], Some(refused))
             .await
             .expect("the read stands without quotes");
         assert!(pages.quotes.is_none());
         assert_eq!(pages.trades.len(), 3);
-    }
 
-    #[tokio::test]
-    async fn a_429_on_one_trades_call_fails_the_read() {
-        let server = MockServer::start().await;
-        contracts_abc(&server).await;
-        for at in [CALL_A, CALL_C] {
-            Mock::given(path(format!("/v3/trades/{at}")))
-                .respond_with(ok(json!({"results": []})))
-                .mount(&server)
-                .await;
-        }
-        Mock::given(path(format!("/v3/trades/{CALL_B}")))
-            .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "7"))
-            .mount(&server)
-            .await;
-        assert!(matches!(
-            client(&server).option_flow("SPY", OPEN, OPEN + 60).await,
-            Err(BrokerageError::RateLimited { .. })
-        ));
-    }
+        let boom = ResponseTemplate::new(500).set_body_string("boom");
+        let failed = flow_answering([printed(), printed(), printed()], Some(boom)).await;
+        assert!(
+            matches!(failed, Err(BrokerageError::Provider(_))),
+            "a 500 on the quotes: {failed:?}"
+        );
 
-    #[tokio::test]
-    async fn any_other_quotes_error_fails_the_read() {
-        let server = MockServer::start().await;
-        contracts_abc(&server).await;
-        Mock::given(wiremock::matchers::path_regex("^/v3/trades/"))
-            .respond_with(ok(
-                json!({"results": [{"sip_timestamp": (OPEN + 1) * NS, "price": 1.5}]}),
-            ))
-            .mount(&server)
-            .await;
-        Mock::given(wiremock::matchers::path_regex("^/v3/quotes/"))
-            .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
-            .mount(&server)
-            .await;
-        assert!(matches!(
-            client(&server).option_flow("SPY", OPEN, OPEN + 60).await,
-            Err(BrokerageError::Provider(_))
-        ));
+        let limited = ResponseTemplate::new(429).insert_header("retry-after", "7");
+        let failed = flow_answering([unprinted(), limited, unprinted()], None).await;
+        assert!(
+            matches!(failed, Err(BrokerageError::RateLimited { .. })),
+            "a 429 on one trades call: {failed:?}"
+        );
     }
 }

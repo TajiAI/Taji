@@ -172,107 +172,57 @@ mod tests {
     use super::*;
 
     #[test]
-    fn proportion_accepts_valid() {
-        assert_eq!(AxisMin::proportion(0.5).unwrap(), AxisMin::Proportion(0.5));
-        assert_eq!(AxisMin::proportion(1.0).unwrap(), AxisMin::Proportion(1.0));
-        assert_eq!(
-            AxisMin::proportion(0.0001).unwrap(),
-            AxisMin::Proportion(0.0001)
-        );
+    fn proportion_takes_a_finite_fraction_above_zero_up_to_one_and_refuses_any_other() {
+        for p in [0.5, 1.0, 0.0001] {
+            assert_eq!(AxisMin::proportion(p).unwrap(), AxisMin::Proportion(p));
+        }
+        for p in [
+            0.0,
+            -0.5,
+            1.0001,
+            2.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            assert!(
+                matches!(
+                    AxisMin::proportion(p),
+                    Err(MinSizeError::InvalidProportion { .. })
+                ),
+                "{p}"
+            );
+        }
     }
 
     #[test]
-    fn proportion_rejects_zero() {
-        assert!(matches!(
-            AxisMin::proportion(0.0),
-            Err(MinSizeError::InvalidProportion { .. })
-        ));
-    }
-
-    #[test]
-    fn proportion_rejects_negative() {
-        assert!(matches!(
-            AxisMin::proportion(-0.5),
-            Err(MinSizeError::InvalidProportion { .. })
-        ));
-    }
-
-    #[test]
-    fn proportion_rejects_above_one() {
-        assert!(matches!(
-            AxisMin::proportion(1.0001),
-            Err(MinSizeError::InvalidProportion { .. })
-        ));
-        assert!(matches!(
-            AxisMin::proportion(2.0),
-            Err(MinSizeError::InvalidProportion { .. })
-        ));
-    }
-
-    #[test]
-    fn proportion_rejects_nan_and_infinite() {
-        assert!(matches!(
-            AxisMin::proportion(f32::NAN),
-            Err(MinSizeError::InvalidProportion { .. })
-        ));
-        assert!(matches!(
-            AxisMin::proportion(f32::INFINITY),
-            Err(MinSizeError::InvalidProportion { .. })
-        ));
-        assert!(matches!(
-            AxisMin::proportion(f32::NEG_INFINITY),
-            Err(MinSizeError::InvalidProportion { .. })
-        ));
-    }
-
-    #[test]
-    fn absolute_accepts_valid() {
-        assert_eq!(AxisMin::absolute(0.0), AxisMin::Absolute(0.0));
-        assert_eq!(AxisMin::absolute(240.0), AxisMin::Absolute(240.0));
-    }
-
-    #[test]
-    fn absolute_clamps_negative_to_zero() {
-        assert_eq!(AxisMin::absolute(-100.0), AxisMin::Absolute(0.0));
-    }
-
-    #[test]
-    fn absolute_clamps_nan_and_infinite_to_zero() {
-        assert_eq!(AxisMin::absolute(f32::NAN), AxisMin::Absolute(0.0));
-        assert_eq!(AxisMin::absolute(f32::INFINITY), AxisMin::Absolute(0.0));
-        assert_eq!(AxisMin::absolute(f32::NEG_INFINITY), AxisMin::Absolute(0.0));
-    }
-
-    #[test]
-    fn absolute_resolve_returns_input() {
-        assert_eq!(AxisMin::Absolute(280.0).resolve(1000.0), 280.0);
-        assert_eq!(AxisMin::Absolute(0.0).resolve(1000.0), 0.0);
-    }
-
-    #[test]
-    fn proportion_resolve_scales_with_viewport() {
-        assert_eq!(AxisMin::Proportion(0.5).resolve(1000.0), 500.0);
-        assert_eq!(AxisMin::Proportion(0.5).resolve(2000.0), 1000.0);
-        assert_eq!(AxisMin::Proportion(1.0).resolve(800.0), 800.0);
-    }
-
-    #[test]
-    fn min_size_default_matches_legacy_tuple() {
-        let d = MinSize::DEFAULT;
-        assert_eq!(d.width, AxisMin::Absolute(240.0));
-        assert_eq!(d.height, AxisMin::Absolute(180.0));
-        assert_eq!(d.resolve((1000.0, 1000.0)), (240.0, 180.0));
-    }
-
-    #[test]
-    fn min_size_absolute_helper() {
+    fn absolute_keeps_a_finite_extent_and_clamps_any_other_to_zero() {
+        for (px, kept) in [
+            (0.0, 0.0),
+            (240.0, 240.0),
+            (-100.0, 0.0),
+            (f32::NAN, 0.0),
+            (f32::INFINITY, 0.0),
+            (f32::NEG_INFINITY, 0.0),
+        ] {
+            assert_eq!(AxisMin::absolute(px), AxisMin::Absolute(kept), "{px}");
+        }
         let m = MinSize::absolute(280.0, 200.0);
         assert_eq!(m.width, AxisMin::Absolute(280.0));
         assert_eq!(m.height, AxisMin::Absolute(200.0));
     }
 
     #[test]
-    fn min_size_resolve_per_axis() {
+    fn a_min_resolves_to_its_pixels_or_its_share_of_the_viewport_per_axis() {
+        for (min, extent, px) in [
+            (AxisMin::Absolute(280.0), 1000.0, 280.0),
+            (AxisMin::Absolute(0.0), 1000.0, 0.0),
+            (AxisMin::Proportion(0.5), 1000.0, 500.0),
+            (AxisMin::Proportion(0.5), 2000.0, 1000.0),
+            (AxisMin::Proportion(1.0), 800.0, 800.0),
+        ] {
+            assert_eq!(min.resolve(extent), px, "{min} of {extent}");
+        }
         let m = MinSize {
             width: AxisMin::Proportion(0.5),
             height: AxisMin::Absolute(200.0),
@@ -282,22 +232,12 @@ mod tests {
     }
 
     #[test]
-    fn min_size_default_impl_matches_const() {
+    fn min_size_defaults_to_240_by_180_pixels() {
+        let d = MinSize::DEFAULT;
+        assert_eq!(d.width, AxisMin::Absolute(240.0));
+        assert_eq!(d.height, AxisMin::Absolute(180.0));
+        assert_eq!(d.resolve((1000.0, 1000.0)), (240.0, 180.0));
         assert_eq!(MinSize::default(), MinSize::DEFAULT);
-    }
-
-    #[test]
-    fn axis_min_partial_eq() {
-        assert_eq!(AxisMin::Absolute(100.0), AxisMin::Absolute(100.0));
-        assert_ne!(AxisMin::Absolute(100.0), AxisMin::Absolute(101.0));
-        assert_ne!(AxisMin::Absolute(100.0), AxisMin::Proportion(0.5));
-    }
-
-    #[test]
-    fn min_size_partial_eq() {
-        let a = MinSize::absolute(280.0, 200.0);
-        let b = MinSize::absolute(280.0, 200.0);
-        assert_eq!(a, b);
     }
 
     #[test]

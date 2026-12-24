@@ -2238,72 +2238,52 @@ mod tests {
         assert_eq!(hub.newest_before(&ask(lensed, None), &other, 1_000), None);
     }
 
-    /// A second gap's different why for the same unlinked provider is kept
-    /// beside the first's, each said once.
+    /// A miss an unlinked provider would serve is unpriced and says why: a
+    /// second gap's different why for the same provider beside the first's,
+    /// each once. A provider linked but switched off is said off, never asked
+    /// to be linked.
     #[test]
-    fn an_unlinked_provider_keeps_each_distinct_why() {
-        let mut unlinked = Vec::new();
+    fn a_miss_says_each_unlinked_providers_whys_once_and_an_off_one_off() {
+        let (alpaca, massive) = (taji_alpaca::provider(), taji_massive::provider());
+        let mut noted = Vec::new();
         let (depth, other) = ("schwab: serves 1-minute bars for 48 days", "ibkr: other");
-        note_unlinked(
-            &mut unlinked,
-            taji_alpaca::provider(),
-            Some(vec![depth.into()]),
-        );
-        note_unlinked(&mut unlinked, taji_alpaca::provider(), None);
-        note_unlinked(
-            &mut unlinked,
-            taji_alpaca::provider(),
-            Some(vec![other.into(), depth.into()]),
-        );
+        note_unlinked(&mut noted, alpaca, Some(vec![depth.into()]));
+        note_unlinked(&mut noted, alpaca, None);
+        note_unlinked(&mut noted, alpaca, Some(vec![other.into(), depth.into()]));
         assert_eq!(
-            unlinked,
-            [(
-                taji_alpaca::provider(),
-                vec![depth.to_string(), other.to_string()]
-            )]
+            noted,
+            [(alpaca, vec![depth.to_string(), other.to_string()])]
         );
-        let miss = Miss {
-            gaps: Vec::new(),
-            quote_usd: Some(Decimal::ONE),
-            reason: None,
-        };
-        let miss = unpriced_if(miss, &unlinked, &[]);
-        assert_eq!(miss.quote_usd, None);
-        assert_eq!(
-            miss.reason.as_deref(),
-            Some(
-                "schwab: serves 1-minute bars for 48 days; ibkr: other; alpaca serves this read and is not linked: taji link it, then fetch the span"
-            )
-        );
-    }
 
-    /// A provider linked but switched off is said off, never asked to be
-    /// linked.
-    #[test]
-    fn an_off_provider_is_said_off_not_unlinked() {
-        let miss = |unlinked: &[(ProviderId, Vec<String>)], off: &[ProviderId]| {
+        for (case, unlinked, off, want) in [
+            (
+                "two whys",
+                noted,
+                &[][..],
+                "schwab: serves 1-minute bars for 48 days; ibkr: other; alpaca serves this read and is not linked: taji link it, then fetch the span",
+            ),
+            (
+                "one off",
+                vec![(alpaca, Vec::new())],
+                &[alpaca][..],
+                "alpaca data is off: turn it on in Connections, then fetch the span",
+            ),
+            (
+                "one off, one unlinked",
+                vec![(alpaca, Vec::new()), (massive, Vec::new())],
+                &[alpaca][..],
+                "alpaca data is off: turn it on in Connections; massive serves this read and is not linked: taji link it, then fetch the span",
+            ),
+        ] {
             let miss = Miss {
                 gaps: Vec::new(),
                 quote_usd: Some(Decimal::ONE),
                 reason: None,
             };
-            unpriced_if(miss, unlinked, off).reason
-        };
-        let alpaca = (taji_alpaca::provider(), Vec::new());
-        assert_eq!(
-            miss(std::slice::from_ref(&alpaca), &[taji_alpaca::provider()]).as_deref(),
-            Some("alpaca data is off: turn it on in Connections, then fetch the span")
-        );
-        assert_eq!(
-            miss(
-                &[alpaca, (taji_massive::provider(), Vec::new())],
-                &[taji_alpaca::provider()]
-            )
-            .as_deref(),
-            Some(
-                "alpaca data is off: turn it on in Connections; massive serves this read and is not linked: taji link it, then fetch the span"
-            )
-        );
+            let miss = unpriced_if(miss, &unlinked, off);
+            assert_eq!(miss.quote_usd, None, "{case}");
+            assert_eq!(miss.reason.as_deref(), Some(want), "{case}");
+        }
     }
 
     /// A chain row is dated only off a provider known to date its book;
@@ -2333,91 +2313,70 @@ mod tests {
         assert_eq!(book_ts(None, &row), None);
     }
 
-    /// An unpinned chain span is stitched per New York day off whoever holds
-    /// each; pinned, a day only another provider holds is its gap.
+    /// A chain span is stitched per New York day off whoever holds each, a day
+    /// the market is shut lacking nothing; pinned, a day only another provider
+    /// holds is its gap.
     #[test]
-    fn an_unpinned_chain_span_is_stitched_per_day() {
+    fn a_chain_span_is_stitched_per_day_and_lacks_no_shut_day() {
         use crate::hub::tests::{Block, hold_snapshot_of, store as temp_store};
         const OCT_8_1430: i64 = 1_791_469_800;
-        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-        let (_tmp, store) = temp_store();
-        hold_snapshot_of(&store, taji_alpaca::provider(), OCT_8_1430 * 1_000_000);
-        hold_snapshot_of(
-            &store,
-            taji_databento::provider(),
-            (OCT_8_1430 + 86_400) * 1_000_000,
-        );
-        let hub = Hub::stored(Vec::new(), runtime.handle().clone(), store.clone());
-        let g = |provider| Get {
-            provider,
-            from: Some(OCT_8_1430 - 10),
-            ..Get::new(
-                DataProduct::Chains,
-                vec!["equity:SPY".parse().unwrap()],
-                OCT_8_1430 + 86_400 + 60,
-            )
-        };
-        let held = |provider| Policy {
-            store_only: true,
-            provider,
-            ..Policy::default()
-        };
-        let now = OCT_8_1430 + 7 * 86_400;
-        let stitched = hub
-            .get(&g(None), &held(None), now)
-            .block()
-            .expect("an answer")
-            .expect("both days held");
-        let providers: Vec<_> = stitched.parts.iter().map(|p| p.provider).collect();
-        assert_eq!(
-            providers,
-            [
-                Some(taji_alpaca::provider()),
-                Some(taji_databento::provider())
-            ]
-        );
-        let alpaca = Some(taji_alpaca::provider());
-        let miss = hub
-            .get(&g(alpaca), &held(alpaca), now)
-            .block()
-            .expect("an answer")
-            .expect_err("Oct 9 is Alpaca's gap");
-        let oct_9 = store::layout::ny_day(jiff::civil::date(2026, 10, 9)).expect("a day");
-        let spans: Vec<(i64, i64)> = miss.gaps.iter().map(|gap| (gap.from, gap.to)).collect();
-        assert_eq!(spans, [oct_9], "{miss:?}");
-    }
-
-    /// A chain span over a weekend lacks no day the market is shut: Friday's
-    /// and Monday's snapshots answer it whole.
-    #[test]
-    fn a_chain_span_over_a_weekend_lacks_no_shut_day() {
-        use crate::hub::tests::{Block, hold_snapshot_of, store as temp_store};
-        const OCT_9_1430: i64 = 1_791_556_200;
+        const OCT_9_1430: i64 = OCT_8_1430 + 86_400;
         const MONDAY: i64 = OCT_9_1430 + 3 * 86_400;
         let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-        let (_tmp, store) = temp_store();
-        for at in [OCT_9_1430, MONDAY] {
-            hold_snapshot_of(&store, taji_alpaca::provider(), at * 1_000_000);
+        let (alpaca, databento) = (taji_alpaca::provider(), taji_databento::provider());
+        let oct_9 = store::layout::ny_day(jiff::civil::date(2026, 10, 9)).expect("a day");
+        let split = [(alpaca, OCT_8_1430), (databento, OCT_9_1430)];
+        let weekend = [(alpaca, OCT_9_1430), (alpaca, MONDAY)];
+        for (case, snapshots, provider, now, want) in [
+            (
+                "a day each, unpinned",
+                split,
+                None,
+                OCT_8_1430 + 7 * 86_400,
+                Ok(vec![Some(alpaca), Some(databento)]),
+            ),
+            (
+                "a day each, pinned to Alpaca",
+                split,
+                Some(alpaca),
+                OCT_8_1430 + 7 * 86_400,
+                Err(vec![oct_9]),
+            ),
+            (
+                "Friday and Monday",
+                weekend,
+                None,
+                MONDAY + 7 * 86_400,
+                Ok(vec![Some(alpaca), Some(alpaca)]),
+            ),
+        ] {
+            let (_tmp, store) = temp_store();
+            for (holder, at) in snapshots {
+                hold_snapshot_of(&store, holder, at * 1_000_000);
+            }
+            let hub = Hub::stored(Vec::new(), runtime.handle().clone(), store.clone());
+            let [(_, first), (_, last)] = snapshots;
+            let g = Get {
+                provider,
+                from: Some(first - 10),
+                ..Get::new(
+                    DataProduct::Chains,
+                    vec!["equity:SPY".parse().unwrap()],
+                    last + 60,
+                )
+            };
+            let held = Policy {
+                store_only: true,
+                provider,
+                ..Policy::default()
+            };
+            let answer = hub.get(&g, &held, now).block().expect("an answer");
+            let got: Result<Vec<_>, Vec<_>> = match answer {
+                Ok(answer) => Ok(answer.parts.iter().map(|p| p.provider).collect()),
+                Err(miss) => Err(miss.gaps.iter().map(|gap| (gap.from, gap.to)).collect()),
+            };
+            assert_eq!(got, want, "{case}");
         }
-        let hub = Hub::stored(Vec::new(), runtime.handle().clone(), store.clone());
-        let g = Get {
-            from: Some(OCT_9_1430 - 10),
-            ..Get::new(
-                DataProduct::Chains,
-                vec!["equity:SPY".parse().unwrap()],
-                MONDAY + 60,
-            )
-        };
-        let held = Policy {
-            store_only: true,
-            ..Policy::default()
-        };
-        let answer = hub
-            .get(&g, &held, MONDAY + 7 * 86_400)
-            .block()
-            .expect("an answer")
-            .expect("Saturday and Sunday are no gap");
-        assert_eq!(answer.parts.len(), 2);
     }
 
     /// A store-alone chain read through now on a shut day, holding no
@@ -2506,6 +2465,9 @@ mod tests {
     const OPEN: i64 = 1_789_392_600;
     const SESSION: i64 = 390 * 60;
     const NONE: &[&str] = &[];
+    const MSFT: &[&str] = &["MSFT"];
+    const AAPL: &[&str] = &["AAPL"];
+    const BOTH: &[&str] = &["MSFT", "AAPL"];
 
     type Fut<'a, T> = std::pin::Pin<
         Box<
@@ -2600,42 +2562,31 @@ mod tests {
         (parts, took)
     }
 
-    /// Two symbols on a member answering 1 s late answer in 1 s, parts in the
-    /// order asked.
+    /// A composed read's symbols fill at once, its parts in the order asked:
+    /// two on a member answering 1 s late answer in 1 s, and one whose member
+    /// is silent holds the other no longer than the 5 s hedge, which hands it
+    /// to Alpaca.
     #[tokio::test(start_paused = true)]
-    async fn composed_symbols_fill_at_once() {
-        let ts = Tape {
-            delay: Duration::from_secs(1),
-            slow: &["MSFT", "AAPL"],
-            silent: NONE,
-        };
-        let alpaca = Tape {
-            delay: Duration::ZERO,
-            slow: NONE,
-            silent: NONE,
-        };
-        let (parts, took) = timed(ts, alpaca, &["MSFT", "AAPL"]).await;
-        assert_eq!(parts, ["MSFT", "AAPL"]);
-        assert_eq!(took, Duration::from_secs(1));
-    }
-
-    /// The first symbol's member silent: the second symbol's answer waits no
-    /// longer than the 5 s hedge, which hands the first to Alpaca.
-    #[tokio::test(start_paused = true)]
-    async fn a_silent_symbol_holds_no_other_past_the_hedge() {
-        let ts = Tape {
-            delay: Duration::from_secs(1),
-            slow: &["MSFT"],
-            silent: &["AAPL"],
-        };
-        let alpaca = Tape {
-            delay: Duration::ZERO,
-            slow: NONE,
-            silent: NONE,
-        };
-        let (parts, took) = timed(ts, alpaca, &["AAPL", "MSFT"]).await;
-        assert_eq!(parts, ["AAPL", "MSFT"]);
-        assert_eq!(took, Duration::from_secs(5));
+    async fn composed_symbols_fill_at_once_and_a_silent_one_holds_no_other_past_the_hedge() {
+        for (case, slow, silent, symbols, secs) in [
+            ("both late", BOTH, NONE, ["MSFT", "AAPL"], 1),
+            ("the first silent", MSFT, AAPL, ["AAPL", "MSFT"], 5),
+        ] {
+            eprintln!("case: {case}");
+            let ts = Tape {
+                delay: Duration::from_secs(1),
+                slow,
+                silent,
+            };
+            let alpaca = Tape {
+                delay: Duration::ZERO,
+                slow: NONE,
+                silent: NONE,
+            };
+            let (parts, took) = timed(ts, alpaca, &symbols).await;
+            assert_eq!(parts, symbols, "{case}");
+            assert_eq!(took, Duration::from_secs(secs), "{case}");
+        }
     }
 
     /// Every provider asked and none with a bar is the instrument's, not the

@@ -926,80 +926,89 @@ mod tests {
     const NEITHER: (bool, bool) = (false, false);
 
     #[test]
-    fn set_data_moves_both_revs() {
-        assert_eq!(moves_rev(|e| e.set_data(vec![rev_bar(60)])), BOTH);
-        assert_eq!(moves_rev(|e| e.set_data(Vec::new())), BOTH, "a clear");
-    }
-
-    #[test]
-    fn set_timeframe_moves_both_revs() {
-        assert_eq!(moves_rev(|e| e.set_timeframe(vec![rev_bar(60)])), BOTH);
-    }
-
-    #[test]
-    fn merge_historical_moves_both_revs() {
-        assert_eq!(moves_rev(|e| e.merge_historical(vec![rev_bar(0)])), BOTH);
-        assert_eq!(moves_rev(|e| e.merge_historical(Vec::new())), NEITHER);
-        assert_eq!(
-            moves_empty(|e| e.merge_historical(vec![rev_bar(0)])),
-            BOTH,
-            "into an empty engine"
-        );
-    }
-
-    /// A forming tick and a new period write at the tail: `bars_rev` moves,
-    /// `history_rev` holds.
-    #[test]
-    fn update_bar_moves_bars_rev_alone() {
-        assert_eq!(
-            moves_rev(|e| {
-                e.reopen_tail();
-                e.update_bar(rev_bar(120))
-            }),
-            TAIL,
-            "the forming bar moves"
-        );
-        assert_eq!(
-            moves_rev(|e| e.update_bar(rev_bar(180))),
-            TAIL,
-            "a new period"
-        );
-        assert_eq!(
-            moves_rev(|e| e.update_bar(rev_bar(0))),
-            NEITHER,
-            "a stale bar"
-        );
-        assert_eq!(
-            moves_rev(|e| e.update_bar(rev_bar(120))),
-            NEITHER,
-            "a closed tail"
-        );
-        assert_eq!(
-            moves_empty(|e| e.update_bar(rev_bar(60))),
-            TAIL,
-            "the first bar"
-        );
-    }
-
-    /// A late correction and a new closed bar write at the tail.
-    #[test]
-    fn append_bar_moves_bars_rev_alone() {
-        assert_eq!(
-            moves_rev(|e| e.append_bar(rev_bar(120))),
-            TAIL,
-            "a late correction"
-        );
-        assert_eq!(moves_rev(|e| e.append_bar(rev_bar(180))), TAIL, "a new bar");
-        assert_eq!(
-            moves_rev(|e| e.append_bar(rev_bar(0))),
-            NEITHER,
-            "a stale bar"
-        );
-        assert_eq!(
-            moves_empty(|e| e.append_bar(rev_bar(60))),
-            TAIL,
-            "the first bar"
-        );
+    fn a_write_moves_both_revs_one_at_the_tail_bars_rev_alone_and_a_dropped_one_neither() {
+        for (case, moved, want) in [
+            (
+                "set_data",
+                moves_rev(|e| e.set_data(vec![rev_bar(60)])),
+                BOTH,
+            ),
+            (
+                "set_data, a clear",
+                moves_rev(|e| e.set_data(Vec::new())),
+                BOTH,
+            ),
+            (
+                "set_timeframe",
+                moves_rev(|e| e.set_timeframe(vec![rev_bar(60)])),
+                BOTH,
+            ),
+            (
+                "merge_historical, an older bar",
+                moves_rev(|e| e.merge_historical(vec![rev_bar(0)])),
+                BOTH,
+            ),
+            (
+                "merge_historical, no bars",
+                moves_rev(|e| e.merge_historical(Vec::new())),
+                NEITHER,
+            ),
+            (
+                "merge_historical, into an empty engine",
+                moves_empty(|e| e.merge_historical(vec![rev_bar(0)])),
+                BOTH,
+            ),
+            (
+                "update_bar, the forming bar moves",
+                moves_rev(|e| {
+                    e.reopen_tail();
+                    e.update_bar(rev_bar(120))
+                }),
+                TAIL,
+            ),
+            (
+                "update_bar, a new period",
+                moves_rev(|e| e.update_bar(rev_bar(180))),
+                TAIL,
+            ),
+            (
+                "update_bar, a stale bar",
+                moves_rev(|e| e.update_bar(rev_bar(0))),
+                NEITHER,
+            ),
+            (
+                "update_bar, a closed tail",
+                moves_rev(|e| e.update_bar(rev_bar(120))),
+                NEITHER,
+            ),
+            (
+                "update_bar, the first bar",
+                moves_empty(|e| e.update_bar(rev_bar(60))),
+                TAIL,
+            ),
+            (
+                "append_bar, a late correction",
+                moves_rev(|e| e.append_bar(rev_bar(120))),
+                TAIL,
+            ),
+            (
+                "append_bar, a new bar",
+                moves_rev(|e| e.append_bar(rev_bar(180))),
+                TAIL,
+            ),
+            (
+                "append_bar, a stale bar",
+                moves_rev(|e| e.append_bar(rev_bar(0))),
+                NEITHER,
+            ),
+            (
+                "append_bar, the first bar",
+                moves_empty(|e| e.append_bar(rev_bar(60))),
+                TAIL,
+            ),
+        ] {
+            assert_eq!(moved, want, "{case}");
+        }
     }
 
     #[test]
@@ -1057,9 +1066,12 @@ mod tests {
 
     /// A plan leg's stop priced outside the visible bars would pin at the
     /// pane edge with no way to reach it — `set_price_pins` widens
-    /// `auto_fit_price` so it lands on screen.
+    /// `auto_fit_price` so it lands on screen. The caller collects pins from
+    /// a `HashMap`, so their order is not stable — `set_price_pins` must
+    /// normalize before comparing, or a same-set reorder looks like a change
+    /// and re-fits on every call.
     #[test]
-    fn auto_fit_price_includes_the_pinned_prices() {
+    fn price_pins_widen_the_price_fit_and_a_reorder_of_them_does_not_refit() {
         let mut engine = ChartEngine::new(800.0, 600.0);
         let bars: Vec<OHLCV> = (0..5)
             .map(|i| OHLCV {
@@ -1090,27 +1102,7 @@ mod tests {
             (0.0..=height).contains(&y),
             "the pinned price is on screen: {y} vs [0, {height}]"
         );
-    }
 
-    /// The caller collects pins from a `HashMap`, so their order is not
-    /// stable — `set_price_pins` must normalize before comparing, or a
-    /// same-set reorder looks like a change and re-fits on every call.
-    #[test]
-    fn auto_fit_price_pins_ignore_reorder() {
-        let mut engine = ChartEngine::new(800.0, 600.0);
-        let bars: Vec<OHLCV> = (0..5)
-            .map(|i| OHLCV {
-                time: 1735689600 + i * 86_400,
-                open: d(100.0 + i as f64),
-                high: d(100.0 + i as f64 + 1.0),
-                low: d(100.0 + i as f64),
-                close: d(100.0 + i as f64),
-                volume: d(1_000_000.0),
-                vwap: None,
-                ..OHLCV::default()
-            })
-            .collect();
-        engine.set_data(bars);
         engine.set_price_pins(vec![90.0, 95.0]);
         engine.zoom_time(1.0, 0.0);
 
@@ -1120,9 +1112,11 @@ mod tests {
         engine.viewport.y_offset = 6789.0;
 
         engine.set_price_pins(vec![95.0, 90.0]);
-
         assert_eq!(engine.viewport().y_scale, -1234.5, "no re-fit ran");
         assert_eq!(engine.viewport().y_offset, 6789.0, "no re-fit ran");
+
+        engine.set_price_pins(vec![95.0]);
+        assert_ne!(engine.viewport().y_scale, -1234.5, "another set re-fits");
     }
 
     fn sample_bars() -> Vec<OHLCV> {
@@ -1182,132 +1176,114 @@ mod tests {
 
     // ── Incremental update tests ──────────────────────────
 
-    #[test]
-    fn update_bar_overwrites_in_progress_last() {
-        // update_bar overwrites IFF the existing
-        // last bar is in-progress. Here we stage an in-progress bar
-        // by appending a new period via update_bar, then refine it.
+    /// An engine's bars once it held `held`, its last bar closed unless
+    /// `reopened`, and `write` took each of `bars` in turn.
+    fn streamed(
+        held: &[OHLCV],
+        reopened: bool,
+        write: fn(&mut ChartEngine, OHLCV),
+        bars: &[OHLCV],
+    ) -> Vec<OHLCV> {
         let mut engine = ChartEngine::new(800.0, 600.0);
-        engine.set_data(sample_bars());
-        let last_closed_time = engine.bars().last().unwrap().time;
-        let in_progress = OHLCV {
-            time: last_closed_time + 86400,
-            open: d(35.20),
-            high: d(35.50),
-            low: d(34.80),
-            close: d(35.10),
-            volume: d(1_000_000.0),
-            vwap: None,
-            ..OHLCV::default()
-        };
-        engine.update_bar(in_progress);
-        assert_eq!(engine.bars().len(), 6);
-
-        let refined = OHLCV {
-            time: last_closed_time + 86400,
-            open: d(35.20),
-            high: d(37.00), // new high
-            low: d(34.60),
-            close: d(36.80), // new close
-            volume: d(8_000_000.0),
-            vwap: None,
-            ..OHLCV::default()
-        };
-        engine.update_bar(refined);
-
-        assert_eq!(
-            engine.bars().len(),
-            6,
-            "same-time refinement stays in place"
-        );
-        assert_eq!(engine.bars().last().unwrap().close, d(36.80));
-        assert_eq!(engine.bars().last().unwrap().high, d(37.00));
+        engine.set_data(held.to_vec());
+        if reopened {
+            engine.reopen_tail();
+        }
+        for bar in bars {
+            write(&mut engine, *bar);
+        }
+        engine.bars().to_vec()
     }
 
-    /// Spec: once the last bar is closed, a same-time `update_bar` (in-progress) must be
-    /// DROPPED. Preserves the closed-never-regresses invariant at paths that bypass the
-    /// IntradayStore (Daily+, test fakes, future providers).
-    #[test]
-    fn update_bar_drops_in_progress_over_closed_on_time_collision() {
-        let mut engine = ChartEngine::new(800.0, 600.0);
-        engine.set_data(sample_bars());
-        let last_time = engine.bars().last().unwrap().time;
-        let last_close = engine.bars().last().unwrap().close;
-        let last_high = engine.bars().last().unwrap().high;
+    /// `held` and then `bar`.
+    fn then(held: &[OHLCV], bar: OHLCV) -> Vec<OHLCV> {
+        [held, &[bar]].concat()
+    }
 
-        let in_progress = OHLCV {
-            time: last_time,
-            open: d(0.0),
-            high: d(999.0), // wild values to prove no overwrite
-            low: d(0.0),
-            close: d(999.0),
-            volume: d(0.0),
+    /// A tick past the last bar's time must append, not overwrite: today's
+    /// daily candle once clobbered yesterday's close. One at a closed bar's
+    /// time must be dropped: a closed bar never regresses at a path that
+    /// bypasses the IntradayStore (Daily+, test fakes, future providers).
+    #[test]
+    fn update_bar_moves_the_forming_bar_or_starts_a_period_and_drops_any_other() {
+        let held = sample_bars();
+        let last = held[4];
+        let bar = |time: i64, [open, high, low, close, volume]: [f64; 5]| OHLCV {
+            time,
+            open: d(open),
+            high: d(high),
+            low: d(low),
+            close: d(close),
+            volume: d(volume),
             vwap: None,
             ..OHLCV::default()
         };
-        engine.update_bar(in_progress);
-
-        assert_eq!(
-            engine.bars().len(),
-            5,
-            "regression guard preserves bar count"
-        );
-        assert!(
-            engine.bars().last().unwrap().close == last_close,
-            "closed bar's close must survive (guard dropped incoming 999.0)",
-        );
-        assert!(
-            engine.bars().last().unwrap().high == last_high,
-            "closed bar's high must survive (guard dropped incoming 999.0)",
-        );
-    }
-
-    /// A loaded tail still forming, reopened, takes the live update.
-    #[test]
-    fn update_bar_moves_a_reopened_tail() {
-        let mut engine = ChartEngine::new(800.0, 600.0);
-        engine.set_data(sample_bars());
-        engine.reopen_tail();
-        let last = *engine.bars().last().unwrap();
-        engine.update_bar(OHLCV {
+        let first = bar(1736035200, [35.0, 36.0, 34.0, 35.5, 1_000_000.0]);
+        let today = bar(last.time + 86400, [100.0, 101.0, 99.5, 100.5, 500_000.0]);
+        let forming = bar(last.time + 86400, [35.20, 35.50, 34.80, 35.10, 1_000_000.0]);
+        let refined = bar(last.time + 86400, [35.20, 37.00, 34.60, 36.80, 8_000_000.0]);
+        let wild = bar(last.time, [0.0, 999.0, 0.0, 999.0, 0.0]);
+        let stale = bar(held[0].time - 1, [999.0, 999.0, 999.0, 999.0, 0.0]);
+        let moved = OHLCV {
             close: last.close + Decimal::ONE,
             ..last
-        });
-        assert_eq!(engine.bars().len(), 5);
-        assert_eq!(
-            engine.bars().last().unwrap().close,
-            last.close + Decimal::ONE
-        );
-    }
-
-    #[test]
-    fn update_bar_on_empty_pushes() {
-        let mut engine = ChartEngine::new(800.0, 600.0);
-        assert_eq!(engine.bars().len(), 0);
-
-        let bar = OHLCV {
-            time: 1736035200,
-            open: d(35.0),
-            high: d(36.0),
-            low: d(34.0),
-            close: d(35.5),
-            volume: d(1_000_000.0),
-            vwap: None,
-            ..OHLCV::default()
         };
-        engine.update_bar(bar);
-
-        assert_eq!(engine.bars().len(), 1);
-        assert_eq!(engine.bars()[0].close, d(35.5));
+        for (case, held, reopened, ticks, want) in [
+            ("the first bar", &held[..0], false, vec![first], vec![first]),
+            (
+                "a new period after a closed bar",
+                &held[..],
+                false,
+                vec![today],
+                then(&held, today),
+            ),
+            (
+                "a new period, before its refinement",
+                &held[..],
+                false,
+                vec![forming],
+                then(&held, forming),
+            ),
+            (
+                "a refinement of the forming bar",
+                &held[..],
+                false,
+                vec![forming, refined],
+                then(&held, refined),
+            ),
+            (
+                "a loaded tail reopened",
+                &held[..],
+                true,
+                vec![moved],
+                then(&held[..4], moved),
+            ),
+            (
+                "a tick at a closed bar's time",
+                &held[..],
+                false,
+                vec![wild],
+                held.clone(),
+            ),
+            (
+                "a tick older than the oldest bar",
+                &held[..],
+                false,
+                vec![stale],
+                held.clone(),
+            ),
+        ] {
+            let bars = streamed(held, reopened, ChartEngine::update_bar, &ticks);
+            assert_eq!(bars, want, "{case}");
+        }
     }
 
+    /// A closed bar at the last one's time is a late correction: RH resends
+    /// closed bars with adjusted volume up to ~30s post-close.
     #[test]
-    fn append_bar_grows_history() {
-        let mut engine = ChartEngine::new(800.0, 600.0);
-        engine.set_data(sample_bars());
-        assert_eq!(engine.bars().len(), 5);
-
-        let new_bar = OHLCV {
+    fn append_bar_grows_the_history_or_corrects_the_last_bar_and_drops_a_stale_one() {
+        let held = sample_bars();
+        let next = OHLCV {
             time: 1736121600, // next day
             open: d(35.50),
             high: d(36.20),
@@ -1317,94 +1293,8 @@ mod tests {
             vwap: None,
             ..OHLCV::default()
         };
-        engine.append_bar(new_bar);
-
-        assert_eq!(engine.bars().len(), 6);
-        assert_eq!(engine.bars().last().unwrap().time, 1736121600);
-    }
-
-    /// Regression: an in-progress bar update with `time > last.time` must
-    /// APPEND a new bar (period rolled over), not OVERWRITE the previous
-    /// closed bar. This was the bug where today's daily candle clobbered
-    /// yesterday's close.
-    #[test]
-    fn update_bar_with_newer_time_appends() {
-        let mut engine = ChartEngine::new(800.0, 600.0);
-        engine.set_data(sample_bars());
-        let yesterday_close = engine.bars().last().unwrap().close;
-        let yesterday_time = engine.bars().last().unwrap().time;
-
-        // Today's in-progress bar arrives with later time
-        let today = OHLCV {
-            time: yesterday_time + 86400, // next day
-            open: d(100.0),
-            high: d(101.0),
-            low: d(99.5),
-            close: d(100.5),
-            volume: d(500_000.0),
-            vwap: None,
-            ..OHLCV::default()
-        };
-        engine.update_bar(today);
-
-        assert_eq!(
-            engine.bars().len(),
-            6,
-            "should APPEND new period, not overwrite"
-        );
-        // Yesterday's close must be preserved
-        assert_eq!(
-            engine.bars()[4].close,
-            yesterday_close,
-            "yesterday's close preserved"
-        );
-        assert_eq!(engine.bars()[4].time, yesterday_time);
-        // Today's bar appears as new last bar
-        assert_eq!(engine.bars()[5].time, yesterday_time + 86400);
-        assert_eq!(engine.bars()[5].close, d(100.5));
-    }
-
-    /// Stale update (time < last.time) must be silently dropped.
-    #[test]
-    fn update_bar_with_stale_time_dropped() {
-        let mut engine = ChartEngine::new(800.0, 600.0);
-        engine.set_data(sample_bars());
-        let len_before = engine.bars().len();
-        let last_close = engine.bars().last().unwrap().close;
-
-        let stale = OHLCV {
-            time: engine.bars()[0].time - 1, // older than oldest
-            open: d(999.0),
-            high: d(999.0),
-            low: d(999.0),
-            close: d(999.0),
-            volume: d(0.0),
-            vwap: None,
-            ..OHLCV::default()
-        };
-        engine.update_bar(stale);
-
-        assert_eq!(engine.bars().len(), len_before, "stale update dropped");
-        assert_eq!(
-            engine.bars().last().unwrap().close,
-            last_close,
-            "last bar untouched"
-        );
-    }
-
-    /// Late correction on a closed bar (append_bar with same time as last)
-    /// must overwrite, not drop. RH resends closed bars with adjusted volume
-    /// up to ~30s post-close.
-    #[test]
-    fn append_bar_with_same_time_is_late_correction() {
-        let mut engine = ChartEngine::new(800.0, 600.0);
-        engine.set_data(sample_bars());
-        let last_time = engine.bars().last().unwrap().time;
-        let len_before = engine.bars().len();
-
-        // Late correction: same time, adjusted volume
         let corrected = OHLCV {
-            time: last_time,
+            time: held[4].time,
             open: d(35.20),
             high: d(36.50),
             low: d(34.80),
@@ -1413,25 +1303,8 @@ mod tests {
             vwap: None,
             ..OHLCV::default()
         };
-        engine.append_bar(corrected);
-
-        assert_eq!(engine.bars().len(), len_before, "no new bar — overwrote");
-        assert_eq!(
-            engine.bars().last().unwrap().volume,
-            d(9_999_999.0),
-            "late correction applied"
-        );
-    }
-
-    /// append_bar must drop bars older than last (out of order from streaming).
-    #[test]
-    fn append_bar_with_stale_time_dropped() {
-        let mut engine = ChartEngine::new(800.0, 600.0);
-        engine.set_data(sample_bars());
-        let len_before = engine.bars().len();
-
         let stale = OHLCV {
-            time: engine.bars()[0].time - 1,
+            time: held[0].time - 1,
             open: d(999.0),
             high: d(999.0),
             low: d(999.0),
@@ -1440,9 +1313,14 @@ mod tests {
             vwap: None,
             ..OHLCV::default()
         };
-        engine.append_bar(stale);
-
-        assert_eq!(engine.bars().len(), len_before, "stale append dropped");
+        for (case, bar, want) in [
+            ("the next bar", next, then(&held, next)),
+            ("a late correction", corrected, then(&held[..4], corrected)),
+            ("a stale bar", stale, held.clone()),
+        ] {
+            let bars = streamed(&held, false, ChartEngine::append_bar, &[bar]);
+            assert_eq!(bars, want, "{case}");
+        }
     }
 
     #[test]
@@ -1510,10 +1388,12 @@ mod tests {
     }
 
     #[test]
-    fn set_visible_time_window_zooms_to_fit_requested_bars() {
+    fn a_requested_window_is_fit_with_half_a_bar_each_side() {
         let mut engine = ChartEngine::new(800.0, 600.0);
         let bars = daily_bars(60);
         engine.set_data(bars.clone());
+        engine.zoom_to_latest_day();
+        assert!(engine.auto_anchored_to_latest);
 
         // Request bars 10..=19 by their UTC times.
         engine
@@ -1545,13 +1425,6 @@ mod tests {
         );
         // Explicit navigation releases the latest-bar anchor.
         assert!(!engine.auto_anchored_to_latest);
-    }
-
-    #[test]
-    fn set_visible_time_window_accepts_single_bar_and_inverted_bounds() {
-        let mut engine = ChartEngine::new(800.0, 600.0);
-        let bars = daily_bars(60);
-        engine.set_data(bars.clone());
 
         // start == end on a bar time = a legal one-bar window (exactly what
         // a one-bar boundary snapshot holds).
@@ -1577,79 +1450,71 @@ mod tests {
             engine.viewport().screen_to_time(0.0),
             engine.viewport().screen_to_time(chart_width),
         );
-        assert!((v0 - 9.5).abs() < 1e-9 && (v1 - 19.5).abs() < 1e-9);
+        assert!(
+            (v0 - 9.5).abs() < 1e-9 && (v1 - 19.5).abs() < 1e-9,
+            "inverted bounds fit [9.5, 19.5], got [{v0:.3}, {v1:.3}]"
+        );
     }
 
+    /// Refused, never clamped, and the viewport untouched: no stale render.
     #[test]
-    fn set_visible_time_window_rejects_out_of_extent_with_extent_and_leaves_viewport() {
+    fn a_window_the_bars_cannot_show_is_refused_and_leaves_the_viewport() {
+        let n = ChartEngine::MAX_VISIBLE_BARS as i64 + 100;
+        let (few, many) = (daily_bars(60), daily_bars(n));
+        let out_of_extent = VisibleRangeError::OutOfExtent {
+            data_start_utc: few[0].time,
+            data_end_utc: few[59].time,
+        };
+        for (case, bars, (start, end), why) in [
+            ("no bars held", &few[..0], (0, 1), VisibleRangeError::NoData),
+            (
+                "one second past the last bar",
+                &few[..],
+                (few[0].time, few[59].time + 1),
+                out_of_extent,
+            ),
+            (
+                "one second before the first bar",
+                &few[..],
+                (few[0].time - 1, few[5].time),
+                out_of_extent,
+            ),
+            (
+                "between two bars",
+                &few[..],
+                (few[3].time + 100, few[3].time + 200),
+                VisibleRangeError::NoBarsInWindow,
+            ),
+            (
+                "over the ceiling",
+                &many[..],
+                (many[0].time, many[(n - 1) as usize].time),
+                VisibleRangeError::TooManyBars {
+                    bars: n as usize,
+                    max: ChartEngine::MAX_VISIBLE_BARS,
+                },
+            ),
+        ] {
+            let mut engine = ChartEngine::new(800.0, 600.0);
+            engine.set_data(bars.to_vec());
+            engine.zoom_to_latest_day();
+            let before = *engine.viewport();
+            assert_eq!(
+                engine.set_visible_time_window(start, end),
+                Err(why),
+                "{case}"
+            );
+            assert_eq!(engine.viewport(), &before, "{case}: the viewport moved");
+        }
+
         let mut engine = ChartEngine::new(800.0, 600.0);
-        let bars = daily_bars(60);
-        engine.set_data(bars.clone());
+        engine.set_data(many.clone());
         engine.zoom_to_latest_day();
         let before = *engine.viewport();
-
-        // One second past the last bar — rejected, NOT clamped.
-        let err = engine
-            .set_visible_time_window(bars[0].time, bars[59].time + 1)
-            .expect_err("past-extent window rejected");
-        assert_eq!(
-            err,
-            VisibleRangeError::OutOfExtent {
-                data_start_utc: bars[0].time,
-                data_end_utc: bars[59].time,
-            },
-            "the rejection carries the loaded extent"
-        );
-        // Symmetric for a pre-extent start.
-        let err = engine
-            .set_visible_time_window(bars[0].time - 1, bars[5].time)
-            .expect_err("pre-extent window rejected");
-        assert!(matches!(err, VisibleRangeError::OutOfExtent { .. }));
-        assert_eq!(
-            engine.viewport(),
-            &before,
-            "a rejected navigation never touches the viewport (no clamping, no stale render)"
-        );
-    }
-
-    #[test]
-    fn set_visible_time_window_rejects_no_data_and_gap_only_window() {
-        let mut engine = ChartEngine::new(800.0, 600.0);
-        assert_eq!(
-            engine.set_visible_time_window(0, 1),
-            Err(VisibleRangeError::NoData)
-        );
-
-        let bars = daily_bars(60);
-        engine.set_data(bars.clone());
-        // A window strictly between two consecutive bar times: inside the
-        // extent, zero bars.
-        assert_eq!(
-            engine.set_visible_time_window(bars[3].time + 100, bars[3].time + 200),
-            Err(VisibleRangeError::NoBarsInWindow)
-        );
-    }
-
-    #[test]
-    fn set_visible_time_window_rejects_windows_over_the_visible_bar_ceiling() {
-        let mut engine = ChartEngine::new(800.0, 600.0);
-        let n = ChartEngine::MAX_VISIBLE_BARS as i64 + 100;
-        let bars = daily_bars(n);
-        engine.set_data(bars.clone());
-        let err = engine
-            .set_visible_time_window(bars[0].time, bars[(n - 1) as usize].time)
-            .expect_err("over-ceiling window rejected");
-        assert_eq!(
-            err,
-            VisibleRangeError::TooManyBars {
-                bars: n as usize,
-                max: ChartEngine::MAX_VISIBLE_BARS,
-            }
-        );
-        // At the ceiling exactly: applies.
         engine
-            .set_visible_time_window(bars[0].time, bars[ChartEngine::MAX_VISIBLE_BARS - 1].time)
+            .set_visible_time_window(many[0].time, many[ChartEngine::MAX_VISIBLE_BARS - 1].time)
             .expect("ceiling-sized window applies");
+        assert_ne!(engine.viewport(), &before, "an applied window moves it");
     }
 
     // ── Edge-follow doctrine ─────
@@ -1742,66 +1607,49 @@ mod tests {
         );
     }
 
+    /// Each row's batches are appended to a held viewport, an advance after
+    /// each; the hold alone keeps it, so following again moves it.
     #[test]
-    fn edge_follow_held_viewport_never_moves() {
-        let mut engine = held_engine();
-        let vp_before = *engine.viewport();
-
-        for i in 0..3 {
-            let before = engine.bars().len();
-            engine.append_bar(nth_daily_bar(60 + i));
-            engine.edge_follow_advance(before);
-        }
-
-        // Provably no motion: full Viewport equality (x AND y transforms).
-        assert_eq!(
-            *engine.viewport(),
-            vp_before,
-            "held viewport must not move under arriving bars"
-        );
-        assert!(!engine.auto_anchored_to_latest, "still held");
-    }
-
-    #[test]
-    fn edge_follow_held_burst_never_moves() {
-        let mut engine = held_engine();
-        let vp_before = *engine.viewport();
-
-        // One in-place correction of the existing last bar (same time,
-        // refined close — NOT new data) + 4 genuinely new bars.
+    fn a_held_viewport_never_moves_under_arriving_bars() {
+        // An in-place correction of the existing last bar: same time,
+        // refined close — NOT new data.
         let mut corrected_last = nth_daily_bar(59);
         corrected_last.close += d(0.25);
-        let burst = [
-            corrected_last,
-            nth_daily_bar(60),
-            nth_daily_bar(61),
-            nth_daily_bar(62),
-            nth_daily_bar(63),
+        let rows: [(&str, Vec<Vec<OHLCV>>); 3] = [
+            (
+                "a bar at a time",
+                (0..3).map(|i| vec![nth_daily_bar(60 + i)]).collect(),
+            ),
+            (
+                "a burst: a correction and four new bars",
+                vec![vec![
+                    corrected_last,
+                    nth_daily_bar(60),
+                    nth_daily_bar(61),
+                    nth_daily_bar(62),
+                    nth_daily_bar(63),
+                ]],
+            ),
+            ("the last bar resent", vec![vec![nth_daily_bar(59)]]),
         ];
-        let before = engine.bars().len();
-        for bar in burst {
-            engine.append_bar(bar);
+        for (case, batches) in rows {
+            let mut engine = held_engine();
+            let vp_before = *engine.viewport();
+            for batch in batches {
+                let before = engine.bars().len();
+                for bar in batch {
+                    engine.append_bar(bar);
+                }
+                engine.edge_follow_advance(before);
+            }
+            // Provably no motion: full Viewport equality (x AND y transforms).
+            assert_eq!(*engine.viewport(), vp_before, "{case}");
+            assert!(!engine.auto_anchored_to_latest, "{case}: still held");
+
+            engine.auto_anchored_to_latest = true;
+            engine.edge_follow_advance(0);
+            assert_ne!(*engine.viewport(), vp_before, "{case}: following");
         }
-        engine.edge_follow_advance(before);
-
-        assert_eq!(
-            *engine.viewport(),
-            vp_before,
-            "held ⇒ a burst does not move"
-        );
-    }
-
-    #[test]
-    fn edge_follow_advance_is_noop_on_in_place_overwrite() {
-        let mut engine = held_engine();
-        let vp_before = *engine.viewport();
-
-        // Late-correction resend: same time as the current last bar.
-        let before = engine.bars().len();
-        engine.append_bar(nth_daily_bar(59));
-        engine.edge_follow_advance(before);
-
-        assert_eq!(*engine.viewport(), vp_before);
     }
 
     #[test]

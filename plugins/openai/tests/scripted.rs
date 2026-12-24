@@ -121,7 +121,7 @@ async fn recv_output(rx: &mut mpsc::Receiver<Output>) -> Output {
 }
 
 #[test]
-fn metadata_and_default_url() {
+fn the_arm_declares_its_key_format_url_and_voices_marin_first() {
     let arm = OpenAi::default();
     assert_eq!(arm.id(), "openai");
     assert_eq!(arm.name(), "OpenAI");
@@ -137,6 +137,17 @@ fn metadata_and_default_url() {
         arm.url,
         format!("wss://api.openai.com/v1/realtime?model={MODEL}")
     );
+    let voices = arm.voices();
+    let ids: Vec<&str> = voices.iter().map(|v| v.id).collect();
+    assert_eq!(
+        ids,
+        [
+            "marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"
+        ]
+    );
+    assert_eq!(voices[0].tone, Some("Recommended by OpenAI"));
+    assert_eq!(voices[1].tone, Some("Recommended by OpenAI"));
+    assert!(voices[2..].iter().all(|v| v.tone.is_none()));
 }
 
 async fn listen() -> (TcpListener, String) {
@@ -249,77 +260,70 @@ async fn closed(ws: &mut ServerWs) {
 
 #[tokio::test]
 async fn the_open_frame_turns_on_semantic_vad_and_audio_is_always_appended() {
-    let (listener, url) = listen().await;
-    let pcm = spoken_pcm();
-    let pcm_b64 = STANDARD.encode(&pcm);
-    let (heard_tx, heard_rx) = tokio::sync::oneshot::channel();
+    for voice in ["marin", "cedar"] {
+        eprintln!("case: {voice}");
+        let (listener, url) = listen().await;
+        let pcm = spoken_pcm();
+        let pcm_b64 = STANDARD.encode(&pcm);
+        let (heard_tx, heard_rx) = tokio::sync::oneshot::channel();
 
-    let server = tokio::spawn(async move {
-        let mut ws = accept_with_auth(&listener).await;
-        let update = handshake(&mut ws).await;
-        let sess = &update["session"];
-        assert_eq!(sess["type"], "realtime");
-        assert_eq!(
-            sess["instructions"],
-            "Speak briefly and call dispatch tools."
-        );
-        assert_eq!(
-            sess["audio"]["input"]["turn_detection"],
-            json!({ "type": "semantic_vad", "create_response": false, "interrupt_response": false })
-        );
-        assert_eq!(
-            sess["audio"]["input"]["format"],
-            json!({ "type": "audio/pcm", "rate": 24000 })
-        );
-        assert_eq!(
-            sess["audio"]["output"]["format"],
-            json!({ "type": "audio/pcm", "rate": 24000 })
-        );
-        assert!(sess["audio"]["input"]["transcription"]["model"].is_string());
-        assert_eq!(
-            sess["audio"]["input"]["noise_reduction"],
-            json!({ "type": "far_field" })
-        );
-        let tool_names: Vec<&str> = sess["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(tool_names, Tool::ALL.map(Tool::name));
+        let server = tokio::spawn(async move {
+            let mut ws = accept_with_auth(&listener).await;
+            let update = handshake(&mut ws).await;
+            let sess = &update["session"];
+            assert_eq!(sess["type"], "realtime");
+            assert_eq!(sess["audio"]["output"]["voice"], voice);
+            assert_eq!(
+                sess["instructions"],
+                "Speak briefly and call dispatch tools."
+            );
+            assert_eq!(
+                sess["audio"]["input"]["turn_detection"],
+                json!({ "type": "semantic_vad", "create_response": false, "interrupt_response": false })
+            );
+            assert_eq!(
+                sess["audio"]["input"]["format"],
+                json!({ "type": "audio/pcm", "rate": 24000 })
+            );
+            assert_eq!(
+                sess["audio"]["output"]["format"],
+                json!({ "type": "audio/pcm", "rate": 24000 })
+            );
+            assert!(sess["audio"]["input"]["transcription"]["model"].is_string());
+            assert_eq!(
+                sess["audio"]["input"]["noise_reduction"],
+                json!({ "type": "far_field" })
+            );
+            let tool_names: Vec<&str> = sess["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(tool_names, Tool::ALL.map(Tool::name));
 
+            for _ in 0..3 {
+                let append = hear(&mut ws).await;
+                assert_eq!(append["type"], "input_audio_buffer.append");
+                assert_eq!(append["audio"], pcm_b64);
+            }
+            heard_tx.send(()).unwrap();
+            closed(&mut ws).await;
+        });
+
+        let chosen = Setup {
+            voice: voice.into(),
+            ..setup()
+        };
+        let (hears, says, handle) = start_as(url, chosen);
         for _ in 0..3 {
-            let append = hear(&mut ws).await;
-            assert_eq!(append["type"], "input_audio_buffer.append");
-            assert_eq!(append["audio"], pcm_b64);
+            hears.send(Input::Audio(pcm.clone())).await.unwrap();
         }
-        heard_tx.send(()).unwrap();
-        closed(&mut ws).await;
-    });
-
-    let (hears, says, handle) = start(url);
-    for _ in 0..3 {
-        hears.send(Input::Audio(pcm.clone())).await.unwrap();
+        // Input still buffered when the session ends during the handshake is dropped.
+        heard_rx.await.unwrap();
+        finish(hears, says, handle).await;
+        server.await.unwrap();
     }
-    // Input still buffered when the session ends during the handshake is dropped.
-    heard_rx.await.unwrap();
-    finish(hears, says, handle).await;
-    server.await.unwrap();
-}
-
-#[test]
-fn the_voices_list_marin_first_with_no_duplicate() {
-    let voices = OpenAi::default().voices();
-    let ids: Vec<&str> = voices.iter().map(|v| v.id).collect();
-    assert_eq!(
-        ids,
-        [
-            "marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"
-        ]
-    );
-    assert_eq!(voices[0].tone, Some("Recommended by OpenAI"));
-    assert_eq!(voices[1].tone, Some("Recommended by OpenAI"));
-    assert!(voices[2..].iter().all(|v| v.tone.is_none()));
 }
 
 /// A hang-up lets the connection go only once the server's Close answers its own: dropped with the server's frames
@@ -360,30 +364,6 @@ async fn a_hang_up_waits_for_the_servers_close() {
     );
     reply_tx.send(()).unwrap();
     handle.await.unwrap().expect("run returns Ok(())");
-    server.await.unwrap();
-}
-
-#[tokio::test]
-async fn the_session_speaks_in_the_chosen_voice() {
-    let (listener, url) = listen().await;
-    let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
-    let server = tokio::spawn(async move {
-        let mut ws = accept_with_auth(&listener).await;
-        let update = handshake(&mut ws).await;
-        assert_eq!(update["session"]["audio"]["output"]["voice"], "cedar");
-        seen_tx.send(()).unwrap();
-        closed(&mut ws).await;
-    });
-
-    let (hears, says, handle) = start_as(
-        url,
-        Setup {
-            voice: "cedar".into(),
-            ..setup()
-        },
-    );
-    seen_rx.await.unwrap();
-    finish(hears, says, handle).await;
     server.await.unwrap();
 }
 
@@ -658,10 +638,9 @@ async fn speech_while_a_call_waits_ends_its_turn_and_the_late_result_resumes_not
 }
 
 #[tokio::test]
-async fn a_tell_begins_a_told_turn_with_its_text_and_one_response() {
+async fn a_tell_begins_a_told_turn_with_its_text_and_the_next_waits_for_its_done() {
     let (listener, url) = listen().await;
-    let text = "[answer to \"q\"] AAPL is 200.";
-    let expected_text = text.to_string();
+    let tells = ["[answer to \"q\"] AAPL is 200.", "[answer to \"q\"] two"];
 
     let server = tokio::spawn(async move {
         let mut ws = accept_with_auth(&listener).await;
@@ -672,26 +651,34 @@ async fn a_tell_begins_a_told_turn_with_its_text_and_one_response() {
         assert_eq!(item["item"]["type"], "message");
         assert_eq!(item["item"]["role"], "user");
         assert_eq!(item["item"]["content"][0]["type"], "input_text");
-        assert_eq!(item["item"]["content"][0]["text"], expected_text);
+        assert_eq!(item["item"]["content"][0]["text"], tells[0]);
         assert_eq!(hear(&mut ws).await["type"], "response.create");
-
+        // The second Tell, taken with the first, is not sent while the first runs.
+        assert_eq!(hear(&mut ws).await["type"], "input_audio_buffer.append");
         answer(&mut ws, "resp_tell", &[7, 8], "Apple is 200.").await;
+
+        let second = hear(&mut ws).await;
+        assert_eq!(second["item"]["content"][0]["text"], tells[1]);
+        assert_eq!(hear(&mut ws).await["type"], "response.create");
+        answer(&mut ws, "resp_two", &[2], "Two.").await;
         closed(&mut ws).await;
     });
 
     let (hears, mut says, handle) = start(url);
-    hears.send(Input::Tell(text.into())).await.unwrap();
+    for tell in tells {
+        hears.send(Input::Tell(tell.into())).await.unwrap();
+    }
+    hears.send(Input::Audio(spoken_pcm())).await.unwrap();
 
-    assert_eq!(
-        recv_output(&mut says).await,
-        Output::Began { spoken: false }
-    );
-    assert_eq!(recv_output(&mut says).await, Output::Audio(vec![7, 8]));
-    assert_eq!(
-        recv_output(&mut says).await,
-        Output::Spoke("Apple is 200.".into())
-    );
-    assert_eq!(recv_output(&mut says).await, Output::Done);
+    for (pcm, text) in [(vec![7u8, 8], "Apple is 200."), (vec![2u8], "Two.")] {
+        assert_eq!(
+            recv_output(&mut says).await,
+            Output::Began { spoken: false }
+        );
+        assert_eq!(recv_output(&mut says).await, Output::Audio(pcm));
+        assert_eq!(recv_output(&mut says).await, Output::Spoke(text.into()));
+        assert_eq!(recv_output(&mut says).await, Output::Done);
+    }
     finish(hears, says, handle).await;
     server.await.unwrap();
 }
@@ -790,54 +777,6 @@ async fn a_tell_waiting_through_a_drop_begins_on_the_fresh_session() {
 }
 
 #[tokio::test]
-async fn a_tell_during_a_running_turn_waits_for_its_done() {
-    let (listener, url) = listen().await;
-
-    let server = tokio::spawn(async move {
-        let mut ws = accept_with_auth(&listener).await;
-        handshake(&mut ws).await;
-        let first = hear(&mut ws).await;
-        assert_eq!(first["item"]["content"][0]["text"], "[answer to \"q\"] one");
-        assert_eq!(hear(&mut ws).await["type"], "response.create");
-        // The second Tell, taken with the first, is not sent while the first runs.
-        assert_eq!(hear(&mut ws).await["type"], "input_audio_buffer.append");
-        answer(&mut ws, "resp_one", &[1], "One.").await;
-
-        let second = hear(&mut ws).await;
-        assert_eq!(
-            second["item"]["content"][0]["text"],
-            "[answer to \"q\"] two"
-        );
-        assert_eq!(hear(&mut ws).await["type"], "response.create");
-        answer(&mut ws, "resp_two", &[2], "Two.").await;
-        closed(&mut ws).await;
-    });
-
-    let (hears, mut says, handle) = start(url);
-    hears
-        .send(Input::Tell("[answer to \"q\"] one".into()))
-        .await
-        .unwrap();
-    hears
-        .send(Input::Tell("[answer to \"q\"] two".into()))
-        .await
-        .unwrap();
-    hears.send(Input::Audio(spoken_pcm())).await.unwrap();
-
-    for (pcm, text) in [(vec![1u8], "One."), (vec![2u8], "Two.")] {
-        assert_eq!(
-            recv_output(&mut says).await,
-            Output::Began { spoken: false }
-        );
-        assert_eq!(recv_output(&mut says).await, Output::Audio(pcm));
-        assert_eq!(recv_output(&mut says).await, Output::Spoke(text.into()));
-        assert_eq!(recv_output(&mut says).await, Output::Done);
-    }
-    finish(hears, says, handle).await;
-    server.await.unwrap();
-}
-
-#[tokio::test]
 async fn the_kernels_cut_cancels_the_running_turn_with_no_interrupted() {
     let (listener, url) = listen().await;
 
@@ -875,7 +814,7 @@ async fn the_kernels_cut_cancels_the_running_turn_with_no_interrupted() {
 }
 
 #[tokio::test]
-async fn link_maps_401_to_invalid_key_and_quota_to_no_credit() {
+async fn link_maps_a_401_to_invalid_key_and_each_billing_stop_to_no_credit() {
     let ok_server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v1/models"))
@@ -889,72 +828,61 @@ async fn link_maps_401_to_invalid_key_and_quota_to_no_credit() {
         .await
         .expect("200 links");
 
-    let unauth = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/v1/models"))
-        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
-            "error": {
-                "message": format!("Incorrect API key provided: {TEST_KEY}"),
-                "type": "invalid_request_error",
-                "code": "invalid_api_key"
-            }
-        })))
-        .mount(&unauth)
-        .await;
-    match arm(unauth.uri()).link(&secret()).await {
-        Err(Failed::Word(word)) => assert_eq!(word, "invalid_key"),
-        other => panic!("expected invalid_key, got {other:?}"),
-    }
-
-    let quota = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/v1/models"))
-        .respond_with(ResponseTemplate::new(429).set_body_json(json!({
-            "error": {
-                "message": "You exceeded your current quota.",
-                "type": "insufficient_quota",
-                "code": "insufficient_quota"
-            }
-        })))
-        .mount(&quota)
-        .await;
-    match arm(quota.uri()).link(&secret()).await {
-        Err(Failed::Word(word)) => assert_eq!(word, "no_credit"),
-        other => panic!("expected no_credit, got {other:?}"),
-    }
-
-    assert!(matches!(
-        arm(quota.uri()).link(&Secret::new()).await,
-        Err(Failed::Refused(_))
-    ));
-    assert!(matches!(
-        arm("http://127.0.0.1:1".into()).link(&secret()).await,
-        Err(Failed::Unreached(_))
-    ));
-}
-
-#[tokio::test]
-async fn link_maps_each_billing_code_to_no_credit_whatever_its_type() {
-    for code in [
-        "credit_balance_exhausted",
-        "organization_spend_limit_exceeded",
-        "project_spend_limit_exceeded",
-        "api_key_spend_limit_exceeded",
-        "organization_usage_limit_exceeded",
+    let incorrect = format!("Incorrect API key provided: {TEST_KEY}");
+    // A billing code is a billing stop whatever its type.
+    let billing = |code| {
+        (
+            429u16,
+            "Billing stop.",
+            "invalid_request_error",
+            code,
+            "no_credit",
+        )
+    };
+    for (status, message, kind, code, word) in [
+        (
+            401u16,
+            incorrect.as_str(),
+            "invalid_request_error",
+            "invalid_api_key",
+            "invalid_key",
+        ),
+        (
+            429,
+            "You exceeded your current quota.",
+            "insufficient_quota",
+            "insufficient_quota",
+            "no_credit",
+        ),
+        billing("credit_balance_exhausted"),
+        billing("organization_spend_limit_exceeded"),
+        billing("project_spend_limit_exceeded"),
+        billing("api_key_spend_limit_exceeded"),
+        billing("organization_usage_limit_exceeded"),
     ] {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/v1/models"))
-            .respond_with(ResponseTemplate::new(429).set_body_json(json!({
-                "error": { "message": "Billing stop.", "type": "invalid_request_error", "code": code }
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                "error": { "message": message, "type": kind, "code": code }
             })))
             .mount(&server)
             .await;
         match arm(server.uri()).link(&secret()).await {
-            Err(Failed::Word(word)) => assert_eq!(word, "no_credit", "{code}"),
-            other => panic!("expected no_credit for {code}, got {other:?}"),
+            Err(Failed::Word(got)) => assert_eq!(got, word, "{code}"),
+            other => panic!("expected {word} for {code}, got {other:?}"),
         }
+        let no_key = arm(server.uri()).link(&Secret::new()).await;
+        assert!(
+            matches!(no_key, Err(Failed::Refused(_))),
+            "{code}, no key: {no_key:?}"
+        );
     }
+
+    assert!(matches!(
+        arm("http://127.0.0.1:1".into()).link(&secret()).await,
+        Err(Failed::Unreached(_))
+    ));
 }
 
 #[tokio::test]
@@ -1416,17 +1344,13 @@ async fn after_played(pcm_len: usize, ms: u32) -> Option<Value> {
 }
 
 #[tokio::test]
-async fn played_after_a_barge_in_truncates_the_cut_item_at_the_played_ms() {
+async fn played_after_a_barge_in_truncates_the_cut_item_only_short_of_its_end() {
     // 1 s of audio: 48,000 bytes.
     let truncate = after_played(48_000, 500).await.expect("a truncate");
     assert_eq!(truncate["type"], "conversation.item.truncate");
     assert_eq!(truncate["item_id"], "item_resp_1");
     assert_eq!(truncate["content_index"], 0);
     assert_eq!(truncate["audio_end_ms"], 500);
-}
-
-#[tokio::test]
-async fn played_to_the_end_of_the_received_audio_sends_no_truncate() {
     for ms in [1_000, 1_500] {
         assert_eq!(
             after_played(48_000, ms).await,
@@ -1444,7 +1368,7 @@ async fn played_with_nothing_cut_sends_nothing() {
         handshake(&mut ws).await;
         assert_eq!(hear(&mut ws).await["type"], "conversation.item.create");
         assert_eq!(hear(&mut ws).await["type"], "response.create");
-        answer(&mut ws, "resp_0", &[1, 2], "Ready.").await;
+        answer(&mut ws, "resp_0", &[0; 48_000], "Ready.").await;
         closed(&mut ws).await;
     });
 
@@ -1454,9 +1378,10 @@ async fn played_with_nothing_cut_sends_nothing() {
         recv_output(&mut says).await,
         Output::Began { spoken: false }
     );
-    assert_eq!(recv_output(&mut says).await, Output::Audio(vec![1, 2]));
+    assert_eq!(recv_output(&mut says).await, Output::Audio(vec![0; 48_000]));
     assert_eq!(recv_output(&mut says).await, Output::Spoke("Ready.".into()));
     assert_eq!(recv_output(&mut says).await, Output::Done);
+    // Half of the second of audio sent.
     hears.send(Input::Played { ms: 500 }).await.unwrap();
     finish(hears, says, handle).await;
     server.await.unwrap();

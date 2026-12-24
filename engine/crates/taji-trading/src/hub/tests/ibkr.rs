@@ -101,9 +101,10 @@ fn streams(held: &crate::hub::Hub, class: InstrumentClass, product: DataProduct)
 }
 
 /// Delayed data streams quotes, a chain and halt status alone; an unknown
-/// plan dials to learn it; a refused class streams nothing.
+/// plan dials to learn it; a refused class streams nothing, yet still answers
+/// the contract reads IB serves with no data permission, and nothing else.
 #[tokio::test]
-async fn a_delayed_class_streams_quotes_alone() {
+async fn a_class_streams_and_answers_what_its_plan_grants() {
     use DataProduct::{Bars, Chains, Depth, Imbalance, Quotes, Status, Trades};
     let equity = InstrumentClass::Equity;
     for product in [Quotes, Trades, Depth, Bars] {
@@ -137,12 +138,6 @@ async fn a_delayed_class_streams_quotes_alone() {
             ))
         );
     }
-}
-
-/// A refused class still answers the contract reads IB serves with no data
-/// permission, and nothing else.
-#[tokio::test]
-async fn a_refused_class_answers_search_and_the_instrument() {
     let held = planned(&[(InstrumentClass::Index, Some(Access::Refused))]);
     let access = |product| {
         held.grants()
@@ -514,81 +509,9 @@ fn live_chain(strike_min: f64, strike_max: f64) -> TickAsk {
     }
 }
 
-/// One quote stream per contract inside the filter; each change is one
-/// row in the chain quote's keys under its OCC; a refusal on any contract
-/// ends the chain in IB's words.
-#[tokio::test]
-async fn a_live_chain_streams_one_row_per_change_under_its_occ() {
-    use std::sync::Arc;
-    use taji_ibkr::ibapi::contracts::tick_types::TickType;
-    let fake = Arc::new(aapl_calls(&[195.0, 200.0, 205.0, 210.0]));
-    let (tx, mut rx) = crate::hub::tick_channel(16);
-    let tws = fake.clone();
-    let held = crate::hub::Hub::new(Vec::new(), tokio::runtime::Handle::current());
-    let task = tokio::spawn(async move {
-        let cx = held.cx(taji_ibkr::provider());
-        chain_live(tws.as_ref(), &live_chain(200.0, 205.0), &cx, &tx).await
-    });
-    crate::hub::tests::settle("both streams opened", || {
-        fake.streams.lock().unwrap().len() == 2
-    })
-    .await;
-    assert_eq!(
-        *fake.streams.lock().unwrap(),
-        [
-            "market_data AAPL  261218C00200000",
-            "market_data AAPL  261218C00205000"
-        ]
-    );
-    assert!(fake.push_option_tick(
-        "AAPL  261218C00205000",
-        Ok(SubscriptionItem::Data(price(TickType::DelayedBid, 1.5)))
-    ));
-    assert!(fake.push_option_tick(
-        "AAPL  261218C00200000",
-        Ok(SubscriptionItem::Data(price(TickType::DelayedAsk, 3.5)))
-    ));
-    crate::hub::tests::settle("two rows", || rx.len() == 2).await;
-    assert!(fake.push_option_tick(
-        "AAPL  261218C00200000",
-        Err(IbkrError::Notice {
-            code: 354,
-            message: "not subscribed".into(),
-        })
-    ));
-    assert_eq!(
-        task.await.unwrap(),
-        TickEvent::PlanRefused("354: not subscribed".into())
-    );
-    let rows: Vec<ChainRow> = frames(&mut rx)
-        .iter()
-        .flat_map(|frame| {
-            assert_eq!(
-                frame.schema().fields(),
-                taji_brokerage::read::chains_schema().fields()
-            );
-            taji_brokerage::read::chain_rows(frame).expect("chain rows")
-        })
-        .collect();
-    let mut seen: Vec<_> = rows.iter().map(|r| (r.contract.as_str(), r.bid)).collect();
-    seen.sort_by_key(|(symbol, _)| *symbol);
-    assert_eq!(
-        seen,
-        [
-            ("AAPL261218C00200000", None),
-            ("AAPL261218C00205000", Some(Decimal::new(15, 1)))
-        ]
-    );
-}
-
-/// A future's live chain streams one quote stream per built contract
-/// inside the filter; each change is one row under the contract's
-/// spelling, its trading class as the root and the class's multiplier.
-#[tokio::test]
-async fn a_live_future_option_chain_streams_one_row_per_change_under_its_spelling() {
-    use std::sync::Arc;
-    use taji_ibkr::ibapi::contracts::tick_types::TickType;
-    let fake = Arc::new(taji_ibkr::fake::FakeTws::default());
+/// NQZ26 on CME listing its `NQ` class, multiplier 20, on 2026-12-18.
+fn nq_options() -> taji_ibkr::fake::FakeTws {
+    let fake = taji_ibkr::fake::FakeTws::default();
     let mut nq = ContractDetails {
         contract: taji_ibkr::contract::contract_of(
             &"future:NQZ26".parse().unwrap(),
@@ -607,58 +530,132 @@ async fn a_live_future_option_chain_streams_one_row_per_change_under_its_spellin
         expirations: vec!["20261218".into()],
         strikes: vec![28_500.0, 28_750.0, 29_000.0, 29_250.0],
     }];
-    let (tx, mut rx) = crate::hub::tick_channel(16);
-    let ask = TickAsk {
-        class: InstrumentClass::FutureOption,
-        asked: "future:NQZ26".parse().unwrap(),
-        ..live_chain(28_750.0, 29_000.0)
-    };
-    let tws = fake.clone();
-    let held = crate::hub::Hub::new(Vec::new(), tokio::runtime::Handle::current());
-    let task = tokio::spawn(async move {
-        chain_live(tws.as_ref(), &ask, &held.cx(taji_ibkr::provider()), &tx).await
-    });
-    crate::hub::tests::settle("both streams opened", || {
-        fake.streams.lock().unwrap().len() == 2
-    })
-    .await;
-    assert_eq!(
-        *fake.streams.lock().unwrap(),
-        ["market_data NQZ26 C28750", "market_data NQZ26 C29000"]
-    );
-    assert!(fake.push_option_tick(
-        "NQZ26 C29000",
-        Ok(SubscriptionItem::Data(price(TickType::DelayedBid, 410.5)))
-    ));
-    crate::hub::tests::settle("a row", || rx.len() == 1).await;
-    assert!(fake.push_option_tick(
-        "NQZ26 C28750",
-        Err(IbkrError::Notice {
-            code: 354,
-            message: "not subscribed".into(),
+    fake
+}
+
+/// A live chain: what IB lists, the ask, the contracts its two quote streams
+/// open on, the ticks then pushed, each at one of them, and the rows they make:
+/// contract, underlying, root and bid.
+struct LiveChain {
+    fake: taji_ibkr::fake::FakeTws,
+    ask: TickAsk,
+    streams: [&'static str; 2],
+    ticks: Vec<(usize, TickType, f64)>,
+    rows: Vec<(&'static str, &'static str, &'static str, Option<Decimal>)>,
+}
+
+/// One quote stream per contract inside the filter; each change is one row in
+/// the chain quote's keys, an equity option's under its OCC, a future option's
+/// under the contract's spelling, its trading class as the root and the class's
+/// multiplier; a refusal on any contract ends the chain in IB's words.
+#[tokio::test]
+async fn a_live_chain_streams_one_row_per_change_under_its_contract() {
+    for case in [
+        LiveChain {
+            fake: aapl_calls(&[195.0, 200.0, 205.0, 210.0]),
+            ask: live_chain(200.0, 205.0),
+            streams: ["AAPL  261218C00200000", "AAPL  261218C00205000"],
+            ticks: vec![
+                (1, TickType::DelayedBid, 1.5),
+                (0, TickType::DelayedAsk, 3.5),
+            ],
+            rows: vec![
+                ("AAPL261218C00200000", "AAPL", "AAPL", None),
+                (
+                    "AAPL261218C00205000",
+                    "AAPL",
+                    "AAPL",
+                    Some(Decimal::new(15, 1)),
+                ),
+            ],
+        },
+        LiveChain {
+            fake: nq_options(),
+            ask: TickAsk {
+                class: InstrumentClass::FutureOption,
+                asked: "future:NQZ26".parse().unwrap(),
+                ..live_chain(28_750.0, 29_000.0)
+            },
+            streams: ["NQZ26 C28750", "NQZ26 C29000"],
+            ticks: vec![(1, TickType::DelayedBid, 410.5)],
+            rows: vec![("NQZ26 C29000", "NQZ26", "NQ", px::from_f64(410.5))],
+        },
+    ] {
+        let (class, asked) = (case.ask.class, case.ask.asked.to_string());
+        eprintln!("case: {asked}");
+        let fake = Arc::new(case.fake);
+        let (tx, mut rx) = crate::hub::tick_channel(16);
+        let (tws, ask) = (fake.clone(), case.ask);
+        let held = crate::hub::Hub::new(Vec::new(), tokio::runtime::Handle::current());
+        let task = tokio::spawn(async move {
+            chain_live(tws.as_ref(), &ask, &held.cx(taji_ibkr::provider()), &tx).await
+        });
+        crate::hub::tests::settle("both streams opened", || {
+            fake.streams.lock().unwrap().len() == 2
         })
-    ));
-    assert_eq!(
-        task.await.unwrap(),
-        TickEvent::PlanRefused("354: not subscribed".into())
-    );
-    let rows: Vec<ChainRow> = frames(&mut rx)
-        .iter()
-        .flat_map(|frame| taji_brokerage::read::chain_rows(frame).expect("chain rows"))
-        .collect();
-    assert_eq!(rows.len(), 1);
-    let row = &rows[0];
-    assert_eq!(
-        (
-            row.contract.as_str(),
-            row.underlying.as_str(),
-            row.root.as_str()
-        ),
-        ("NQZ26 C29000", "NQZ26", "NQ")
-    );
-    assert_eq!(row.expiry, jiff::civil::date(2026, 12, 18));
-    assert_eq!(row.bid, px::from_f64(410.5));
-    assert_eq!(row.facts.multiplier, Some(Decimal::from(20)));
+        .await;
+        assert_eq!(
+            *fake.streams.lock().unwrap(),
+            case.streams.map(|on| format!("market_data {on}")),
+            "{asked}"
+        );
+        let pushed = case.ticks.len();
+        for (on, tick, value) in case.ticks {
+            assert!(
+                fake.push_option_tick(
+                    case.streams[on],
+                    Ok(SubscriptionItem::Data(price(tick, value)))
+                ),
+                "{asked}"
+            );
+        }
+        crate::hub::tests::settle("a row per change", || rx.len() == pushed).await;
+        assert!(
+            fake.push_option_tick(
+                case.streams[0],
+                Err(IbkrError::Notice {
+                    code: 354,
+                    message: "not subscribed".into(),
+                })
+            ),
+            "{asked}"
+        );
+        assert_eq!(
+            task.await.unwrap(),
+            TickEvent::PlanRefused("354: not subscribed".into()),
+            "{asked}"
+        );
+        let mut rows: Vec<ChainRow> = frames(&mut rx)
+            .iter()
+            .flat_map(|frame| {
+                assert_eq!(
+                    frame.schema().fields(),
+                    taji_brokerage::read::chains_schema().fields(),
+                    "{asked}"
+                );
+                taji_brokerage::read::chain_rows(frame).expect("chain rows")
+            })
+            .collect();
+        rows.sort_by(|a, b| a.contract.cmp(&b.contract));
+        let seen: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r.contract.as_str(),
+                    r.underlying.as_str(),
+                    r.root.as_str(),
+                    r.bid,
+                )
+            })
+            .collect();
+        assert_eq!(seen, case.rows, "{asked}");
+        for row in &rows {
+            assert_eq!(row.expiry, jiff::civil::date(2026, 12, 18), "{asked}");
+            if class == InstrumentClass::FutureOption {
+                assert_eq!(row.facts.multiplier, Some(Decimal::from(20)), "{asked}");
+            }
+        }
+    }
 }
 
 /// More contracts than the line budget, none inside the filter, or an

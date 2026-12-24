@@ -268,8 +268,8 @@ mod tests {
     }
 
     /// Runs [`child`] in a fresh test process with `induce`, logging to a file,
-    /// and answers that file once the child is gone.
-    fn induced(induce: &str) -> String {
+    /// and answers its exit code and that file once the child is gone.
+    fn induced(induce: &str) -> (Option<i32>, String) {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("taji.log");
         let status = std::process::Command::new(std::env::current_exe().unwrap())
@@ -284,70 +284,48 @@ mod tests {
             .status()
             .unwrap();
         assert!(!status.success(), "{induce}: the child must not exit clean");
-        std::fs::read_to_string(&log).unwrap()
+        (status.code(), std::fs::read_to_string(&log).unwrap())
     }
 
+    /// A panic leaves its line; one on a thread that holds
+    /// [`super::EndsOnPanic`] ends the process.
     #[test]
-    fn a_panic_leaves_its_line() {
-        let log = induced("panic");
+    fn a_panic_leaves_its_line_and_on_a_thread_the_kernel_needs_ends_the_process() {
+        let (_, log) = induced("panic");
         assert!(
             log.contains("taji-test pid=")
                 && log.contains("panic on thread doomed: panicked at")
                 && log.contains("the induced panic"),
             "{log}"
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_sigterm_leaves_its_line() {
-        let log = induced("sigterm");
-        assert!(log.contains("exiting: SIGTERM"), "{log}");
-    }
-
-    /// A first signal runs the loop's quit and leaves the process up; a second
-    /// ends it with the shell's `128 + n`.
-    #[cfg(unix)]
-    #[test]
-    fn a_first_signal_asks_the_loop_to_quit_and_a_second_ends_the_process() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("taji.log");
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "exit_trace::tests::child",
-                "--exact",
-                "--ignored",
-                "--nocapture",
-            ])
-            .env("TAJI_EXIT_TRACE_INDUCE", "quits")
-            .env("TAJI_EXIT_TRACE_LOG", &log)
-            .status()
-            .unwrap();
-        assert_eq!(status.code(), Some(128 + 15), "the second signal's code");
-        let log = std::fs::read_to_string(&log).unwrap();
-        assert!(log.contains("the loop was asked to quit"), "{log}");
-        assert!(
-            log.contains("still up after the first"),
-            "the process outlived the first signal: {log}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_signal_runs_the_stop_at_signal_set_before_it_leaves() {
-        let log = induced("at_signal");
-        let stopped = log.find("the stop ran");
-        assert!(
-            stopped.is_some_and(|at| log[at..].contains("exiting: SIGTERM")),
-            "{log}"
-        );
-    }
-
-    /// A panic on a thread that holds [`super::EndsOnPanic`] ends the process.
-    #[test]
-    fn a_panic_on_a_thread_the_kernel_needs_ends_the_process() {
-        let log = induced("needed");
+        let (_, log) = induced("needed");
         assert!(log.contains("exiting: the pipeline panicked"), "{log}");
+    }
+
+    /// A stop signal ends the process with its line and the shell's `128 + n`,
+    /// after the stop set for it; where the loop takes a quit, the first runs
+    /// that and leaves the process up, and a second ends it.
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_ends_the_process_after_its_stop_and_a_first_only_asks_a_loop_to_quit() {
+        for (induce, said) in [
+            ("sigterm", &["exiting: SIGTERM"][..]),
+            ("at_signal", &["the stop ran", "exiting: SIGTERM"][..]),
+            (
+                "quits",
+                &["the loop was asked to quit", "still up after the first"][..],
+            ),
+        ] {
+            let (code, log) = induced(induce);
+            assert_eq!(code, Some(128 + 15), "{induce}: SIGTERM's code: {log}");
+            let mut rest = log.as_str();
+            for line in said {
+                let at = rest
+                    .find(line)
+                    .unwrap_or_else(|| panic!("{induce}: no {line:?} in its place: {log}"));
+                rest = &rest[at..];
+            }
+        }
     }
 
     /// A task that never yields does not hold a quit: the runtime's drop returns.
@@ -388,21 +366,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_leave_runs_no_destructors() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("taji.log");
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "exit_trace::tests::child",
-                "--exact",
-                "--ignored",
-                "--nocapture",
-            ])
-            .env("TAJI_EXIT_TRACE_INDUCE", "leave")
-            .env("TAJI_EXIT_TRACE_LOG", &log)
-            .status()
-            .unwrap();
-        assert_eq!(status.code(), Some(7), "the code it was given");
-        let log = std::fs::read_to_string(&log).unwrap();
+        let (code, log) = induced("leave");
+        assert_eq!(code, Some(7), "the code it was given");
         assert!(log.contains("before the leave"), "the log flushed: {log}");
         assert!(!log.contains("a destructor ran"), "{log}");
     }

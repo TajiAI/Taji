@@ -90,54 +90,53 @@ mod tests {
     const BASE: &str = "https://api.tradestation.com";
 
     #[test]
-    fn tickbars_is_one_tick_one_bar_back() {
-        assert_eq!(
-            tickbars_url(BASE, "AAPL"),
-            format!("{BASE}{}AAPL/1/1", V2_PREFIXES[2])
-        );
-    }
-
-    #[test]
-    fn a_lists_members_url_escapes_its_id() {
-        assert_eq!(symbollists_url(BASE), format!("{BASE}{}", V2_PREFIXES[3]));
-        assert_eq!(
-            symbollist_members_url(BASE, "NDQ/100"),
-            format!("{BASE}{}NDQ%2F100/symbols", V2_PREFIXES[3])
-        );
+    fn a_v2_url_is_its_allow_listed_prefix_and_its_words_escaped() {
+        let [search, suggest, tickbars, lists] = V2_PREFIXES else {
+            panic!("four prefixes: {V2_PREFIXES:?}")
+        };
+        for (case, url, path) in [
+            (
+                "one tick, one bar back",
+                tickbars_url(BASE, "AAPL"),
+                format!("{tickbars}AAPL/1/1"),
+            ),
+            ("the lists", symbollists_url(BASE), (*lists).to_string()),
+            (
+                "a list's members, a slash in its id",
+                symbollist_members_url(BASE, "NDQ/100"),
+                format!("{lists}NDQ%2F100/symbols"),
+            ),
+            (
+                "a search keeps its criteria's separators",
+                search_url(BASE, "N=AAPL&C=Stock"),
+                format!("{search}N=AAPL&C=Stock"),
+            ),
+            (
+                "a search escapes a space",
+                search_url(BASE, "N=A B"),
+                format!("{search}N=A%20B"),
+            ),
+            (
+                "a suggest with top and filter",
+                suggest_url(BASE, "APP", Some(25), Some("Category eq 'Stock'")),
+                format!("{suggest}APP?$top=25&$filter=Category%20eq%20%27Stock%27"),
+            ),
+            (
+                "a suggest alone, an ampersand in its text",
+                suggest_url(BASE, "A&B", None, None),
+                format!("{suggest}A%26B"),
+            ),
+            (
+                "a suggest with a filter alone",
+                suggest_url(BASE, "100%", None, Some("x")),
+                format!("{suggest}100%25?$filter=x"),
+            ),
+        ] {
+            assert_eq!(url, format!("{BASE}{path}"), "{case}");
+        }
         assert_eq!(
             op(&symbollist_members_url(BASE, "SP500")),
             Some("symbollists")
-        );
-    }
-
-    #[test]
-    fn search_keeps_the_criteria_separators() {
-        assert_eq!(
-            search_url(BASE, "N=AAPL&C=Stock"),
-            format!("{BASE}{}N=AAPL&C=Stock", V2_PREFIXES[0])
-        );
-        assert_eq!(
-            search_url(BASE, "N=A B"),
-            format!("{BASE}{}N=A%20B", V2_PREFIXES[0])
-        );
-    }
-
-    #[test]
-    fn suggest_carries_top_and_filter_when_given() {
-        assert_eq!(
-            suggest_url(BASE, "APP", Some(25), Some("Category eq 'Stock'")),
-            format!(
-                "{BASE}{}APP?$top=25&$filter=Category%20eq%20%27Stock%27",
-                V2_PREFIXES[1]
-            )
-        );
-        assert_eq!(
-            suggest_url(BASE, "A&B", None, None),
-            format!("{BASE}{}A%26B", V2_PREFIXES[1])
-        );
-        assert_eq!(
-            suggest_url(BASE, "100%", None, Some("x")),
-            format!("{BASE}{}100%25?$filter=x", V2_PREFIXES[1])
         );
     }
 

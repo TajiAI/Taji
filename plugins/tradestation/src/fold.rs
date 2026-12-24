@@ -239,7 +239,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_snapshot_then_a_delta_yields_a_whole_book() {
+    fn a_field_a_delta_omits_is_carried_forward_and_counted_stale() {
         let mut s = FoldState::new();
         s.fold("SPXW", &json!({"Symbol":"SPXW","Bid":1.2,"BidSize":10,"Ask":1.4,"AskSize":8,"MarketFlags":{"IsDelayed":false}}));
         let b = s.fold("SPXW", &json!({"Ask":1.45}));
@@ -250,17 +250,31 @@ mod tests {
             "unchanged fields survive the fold"
         );
         assert!(b.get("MarketFlags").is_some(), "MarketFlags is sticky");
-    }
 
-    #[test]
-    fn market_flags_survive_deltas_that_omit_them() {
+        // A field the book never held joins it. The carried bid cannot be distinguished
+        // from a withdrawn one under an absent-means-unchanged encoding; its staleness is
+        // at least visible.
+        let mut s = FoldState::new();
+        s.fold("W", &json!({"Bid":0.05,"BidSize":3}));
+        let b = s.fold("W", &json!({"Ask":0.10}));
+        assert_eq!(b.get("Bid"), Some(&json!(0.05)));
+        assert_eq!(b.stale_fields().get("Bid"), Some(&1));
+
+        let mut s = FoldState::new();
+        s.fold("W", &json!({"Bid":1.0,"Ask":2.0}));
+        s.fold("W", &json!({"Ask":2.1}));
+        s.fold("W", &json!({"Ask":2.2}));
+        let b = s.book("W").unwrap();
+        assert_eq!(b.stale_fields().get("Bid"), Some(&2));
+        assert!(!b.stale_fields().contains_key("Ask"));
+
+        // Clearing the flags on every delta would drop a delayed-data indicator and
+        // reinstate it once per reconnect -- visible only in hindsight.
         let mut s = FoldState::new();
         s.fold("SPXW", &json!({"Bid":1.0,"MarketFlags":{"IsDelayed":true}}));
         for _ in 0..20 {
             s.fold("SPXW", &json!({"Bid":1.1}));
         }
-        // Clearing this on every delta would drop a delayed-data indicator and
-        // reinstate it once per reconnect -- visible only in hindsight.
         assert_eq!(
             s.book("SPXW").unwrap().get("MarketFlags"),
             Some(&json!({"IsDelayed":true}))
@@ -279,30 +293,9 @@ mod tests {
         assert!(!b.has_never_priced());
     }
 
-    #[test]
-    fn an_explicit_null_is_kept_because_it_is_the_only_shape_a_withdrawal_could_take() {
-        let mut s = FoldState::new();
-        s.fold("W", &json!({"Bid":0.05,"BidSize":3}));
-        let b = s.fold("W", &json!({"Bid":null}));
-        assert_eq!(b.get("Bid"), Some(&Value::Null));
-        // Folding it away would leave 0.05 live and destroy the evidence that the
-        // vendor said anything at all.
-    }
-
-    #[test]
-    fn an_absent_field_is_carried_forward_and_that_is_exactly_the_unresolved_hazard() {
-        let mut s = FoldState::new();
-        s.fold("W", &json!({"Bid":0.05,"BidSize":3}));
-        let b = s.fold("W", &json!({"Ask":0.10}));
-        assert_eq!(b.get("Bid"), Some(&json!(0.05)));
-        // This IS carry-forward. It cannot be distinguished from a withdrawal under
-        // an absent-means-unchanged encoding. The staleness is at least visible:
-        assert_eq!(b.stale_fields().get("Bid"), Some(&1));
-    }
-
     /// The folded snapshot pairs a fresh size with a stale price.
     #[test]
-    fn a_price_less_frame_produces_a_detectable_price_size_skew() {
+    fn a_price_less_frame_skews_the_pair_and_a_coherent_update_does_not() {
         let mut s = FoldState::new();
         s.fold(
             "W",
@@ -315,22 +308,28 @@ mod tests {
 
         // The representative observed late frame: sizes, no prices.
         let b = s.fold("W", &json!({"BidSize":25,"AskSize":40}));
-        let skew = b.price_size_skew();
-        assert_eq!(skew.len(), 2);
-        assert!(
-            skew.iter()
-                .any(|(p, sz, d)| *p == "Bid" && *sz == "BidSize" && *d == 1)
+        assert_eq!(
+            b.price_size_skew(),
+            [("Bid", "BidSize", 1), ("Ask", "AskSize", 1)]
         );
         // The book now says "bid 1.20 x 25" -- a pairing that never existed.
         assert_eq!(b.get("Bid"), Some(&json!(1.20)));
         assert_eq!(b.get("BidSize"), Some(&json!(25)));
+
+        let mut s = FoldState::new();
+        s.fold("W", &json!({"Bid":1.20,"BidSize":10}));
+        let b = s.fold("W", &json!({"Bid":1.25,"BidSize":11}));
+        assert!(
+            b.price_size_skew().is_empty(),
+            "both halves updated together"
+        );
     }
 
     /// The provenance folding destroys: after a size-only delta the book still
     /// reads `Bid 1.20`, and only `observed_now` can say the venue did not
     /// restate it.
     #[test]
-    fn observed_now_separates_a_restated_price_from_a_carried_forward_one() {
+    fn observed_now_is_what_the_last_frame_stated_a_null_included() {
         let mut s = FoldState::new();
         let b = s.fold(
             "W",
@@ -359,13 +358,9 @@ mod tests {
         let b = s.fold("W", &json!({"Bid":1.22}));
         assert!(b.observed_now("Bid"));
         assert!(!b.observed_now("Ask"));
-    }
 
-    /// A field the book has never carried must not read as observed. This is the
-    /// failure mode the `stale_fields`-by-absence formulation has and this
-    /// predicate does not: a never-seen field is absent from the stale set too.
-    #[test]
-    fn a_field_never_seen_is_not_observed_now_even_though_it_is_also_never_stale() {
+        // A field the book never carried is absent from the stale set too, so reading
+        // that set by absence would call it fresh.
         let mut s = FoldState::new();
         let b = s.fold("W", &json!({"BidSize":10}));
         assert!(!b.observed_now("Bid"));
@@ -374,25 +369,14 @@ mod tests {
             None,
             "and it is not in the stale set either"
         );
-    }
 
-    /// An explicit null IS a statement -- the one shape a withdrawal could take
-    /// (see the sibling test above). It must read as observed, or the frame that
-    /// carries the only withdrawal evidence would be the one treated as silent.
-    #[test]
-    fn an_explicit_null_counts_as_observed_because_the_venue_did_say_something() {
+        // An explicit null is a statement, the only shape a withdrawal could take: folding
+        // it away would leave 0.05 live and destroy the evidence.
         let mut s = FoldState::new();
         s.fold("W", &json!({"Bid":0.05,"BidSize":3}));
         let b = s.fold("W", &json!({"Bid":null}));
+        assert_eq!(b.get("Bid"), Some(&Value::Null));
         assert!(b.observed_now("Bid"));
-    }
-
-    #[test]
-    fn a_coherent_update_of_both_halves_shows_no_skew() {
-        let mut s = FoldState::new();
-        s.fold("W", &json!({"Bid":1.20,"BidSize":10}));
-        let b = s.fold("W", &json!({"Bid":1.25,"BidSize":11}));
-        assert!(b.price_size_skew().is_empty());
     }
 
     #[test]
@@ -431,16 +415,5 @@ mod tests {
         assert_eq!(s.book("A").unwrap().get("Bid"), Some(&json!(1.5)));
         assert_eq!(s.book("B").unwrap().get("Bid"), Some(&json!(2.0)));
         assert_eq!(s.symbols(), vec!["A", "B"]);
-    }
-
-    #[test]
-    fn staleness_is_reported_in_folds_since_last_observation() {
-        let mut s = FoldState::new();
-        s.fold("W", &json!({"Bid":1.0,"Ask":2.0}));
-        s.fold("W", &json!({"Ask":2.1}));
-        s.fold("W", &json!({"Ask":2.2}));
-        let b = s.book("W").unwrap();
-        assert_eq!(b.stale_fields().get("Bid"), Some(&2));
-        assert!(!b.stale_fields().contains_key("Ask"));
     }
 }

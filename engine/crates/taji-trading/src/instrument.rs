@@ -145,13 +145,25 @@ mod tests {
     }
 
     #[test]
-    fn a_symbols_tick_is_its_ladders_or_none() {
-        assert_eq!(tick_at(&it("equity:AAPL"), d("200")), Some(d("0.01")));
-        assert_eq!(tick_at(&it("equity:AAPL"), d("0.5")), Some(d("0.0001")));
-        assert_eq!(tick_at(&it("future:ESZ26"), d("5000")), Some(d("0.25")));
-        assert_eq!(tick_at(&it("crypto:BTC/USD"), d("60000")), None);
-        assert_eq!(tick_at(&it("forex:EUR/USD"), d("1.1")), None);
-        assert_eq!(tick_at(&it("series:GDP"), d("1")), None);
+    fn the_tick_at_a_price_is_the_ladders_rung_the_one_increment_or_none() {
+        for (item, price, tick) in [
+            ("equity:AAPL", "0.5", Some("0.0001")),
+            ("equity:AAPL", "1", Some("0.01")),
+            ("equity:AAPL", "100.5", Some("0.01")),
+            ("equity:AAPL", "200", Some("0.01")),
+            ("option:AAPL261218C00200000", "2.95", Some("0.01")),
+            ("option:AAPL261218C00200000", "3", Some("0.05")),
+            ("future:ESZ26", "5000", Some("0.25")),
+            ("crypto:BTC/USD", "60000", None),
+            ("forex:EUR/USD", "1.1", None),
+            ("series:GDP", "1", None),
+        ] {
+            assert_eq!(
+                tick_at(&it(item), d(price)),
+                tick.map(d),
+                "{item} at {price}"
+            );
+        }
     }
 
     /// A listed future keeps its own tick (6E's 0.00005, ZN's 1/64); a share
@@ -168,18 +180,6 @@ mod tests {
         assert_eq!(snap(&it("crypto:BTC/USD"), coin), coin);
     }
 
-    #[test]
-    fn the_tick_at_a_price_is_the_ladders_rung() {
-        let equity = spec("equity:AAPL");
-        assert_eq!(equity.tick_at(d("0.5")), Some(d("0.0001")));
-        assert_eq!(equity.tick_at(d("1")), Some(d("0.01")));
-        assert_eq!(equity.tick_at(d("100.5")), Some(d("0.01")));
-        let option = spec("option:AAPL261218C00200000");
-        assert_eq!(option.tick_at(d("2.95")), Some(d("0.01")));
-        assert_eq!(option.tick_at(d("3")), Some(d("0.05")));
-        assert_eq!(spec("future:ESZ26").tick_at(d("5000")), Some(d("0.25")));
-    }
-
     /// A price off the contract's tick is said so: the venue refuses it.
     #[test]
     fn a_price_off_the_tick_is_named() {
@@ -190,17 +190,13 @@ mod tests {
         assert_eq!(off("2.12"), None);
     }
 
-    #[test]
-    fn a_micro_is_named_by_its_root() {
-        assert!(spec("future:MESZ26").micro);
-        assert!(!spec("future:ESZ26").micro);
-        assert!(spec("continuous:@MNQ").micro);
-    }
-
     /// A venue routes a future option (IBKR's `FOP`), so one is orderable; a
     /// roll and a spread are not.
     #[test]
-    fn a_future_option_is_orderable() {
+    fn a_spec_names_a_micro_by_its_root_and_what_an_order_can_name() {
+        assert!(spec("future:MESZ26").micro);
+        assert!(!spec("future:ESZ26").micro);
+        assert!(spec("continuous:@MNQ").micro);
         assert!(spec("future_option:NQZ26 C30750").orderable);
         assert!(!spec("continuous:@ES").orderable);
         assert!(!spec("spread:buy:1:AAPL261218C00200000,sell:1:AAPL261218C00210000").orderable);

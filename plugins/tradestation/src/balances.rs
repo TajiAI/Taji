@@ -191,56 +191,65 @@ mod tests {
     }
 
     #[test]
-    fn two_rows_for_one_account_are_refused_rather_than_arbitrated() {
-        let dup = r#"{"Balances":[{"AccountID":"A","Equity":"1"},
-                                  {"AccountID":"A","Equity":"2"}],"Errors":[]}"#;
-        let e = parse_money(&body(dup), "A").expect_err("must refuse");
-        assert!(
-            e.to_string().contains("MORE THAN ONE row"),
-            "unexpected error: {e}"
-        );
-    }
-
-    #[test]
-    fn a_populated_errors_array_is_a_failed_read_even_beside_a_decodable_row() {
-        let with_errors = r#"{"Balances":[{"AccountID":"A","Equity":"1"}],
-                              "Errors":[{"AccountID":"A","Error":"Forbidden","Message":"nope"}]}"#;
-        let e = parse_money(&body(with_errors), "A").expect_err("must refuse");
-        assert!(e.to_string().contains("Errors[]"), "unexpected error: {e}");
-    }
-
-    #[test]
-    fn a_missing_envelope_array_is_refused_rather_than_read_as_empty() {
-        for missing in [
-            r#"{"Balances":[{"AccountID":"A","Equity":"1"}]}"#,
-            r#"{"Errors":[]}"#,
+    fn money_is_one_accounts_stated_equity_or_a_refusal_that_reports_no_value() {
+        for (case, answer, words) in [
+            (
+                "two rows for one account",
+                r#"{"Balances":[{"AccountID":"A","Equity":"1"},
+                                {"AccountID":"A","Equity":"2"}],"Errors":[]}"#,
+                "MORE THAN ONE row",
+            ),
+            (
+                "a populated Errors[] beside a decodable row",
+                r#"{"Balances":[{"AccountID":"A","Equity":"1"}],
+                    "Errors":[{"AccountID":"A","Error":"Forbidden","Message":"nope"}]}"#,
+                "entries in Errors[]",
+            ),
+            (
+                "no Errors[]",
+                r#"{"Balances":[{"AccountID":"A","Equity":"1"}]}"#,
+                "missing an Errors[] array",
+            ),
+            (
+                "no Balances[]",
+                r#"{"Errors":[]}"#,
+                "missing a Balances[] array",
+            ),
+            (
+                "an empty equity",
+                r#"{"Balances":[{"AccountID":"A","Equity":""}],"Errors":[]}"#,
+                "unparseable Equity",
+            ),
+            (
+                "a grouped equity",
+                r#"{"Balances":[{"AccountID":"A","Equity":"1,234.00"}],"Errors":[]}"#,
+                "unparseable Equity",
+            ),
+            (
+                "an equity sent as a number",
+                r#"{"Balances":[{"AccountID":"A","Equity":100000}],"Errors":[]}"#,
+                "no string Equity field",
+            ),
+            (
+                "no equity",
+                r#"{"Balances":[{"AccountID":"A","CashBalance":"1"}],"Errors":[]}"#,
+                "no string Equity field",
+            ),
         ] {
+            let Err(e) = parse_money(&body(answer), "A") else {
+                panic!("{case}: must refuse");
+            };
             assert!(
-                parse_money(&body(missing), "A").is_err(),
-                "{missing} must be refused"
+                e.to_string().contains(words),
+                "{case}: unexpected error: {e}"
             );
-        }
-    }
-
-    #[test]
-    fn an_unparseable_or_absent_equity_never_becomes_zero() {
-        for row in [
-            r#"{"Balances":[{"AccountID":"A","Equity":""}],"Errors":[]}"#,
-            r#"{"Balances":[{"AccountID":"A","Equity":"1,234.00"}],"Errors":[]}"#,
-            r#"{"Balances":[{"AccountID":"A","Equity":100000}],"Errors":[]}"#,
-            r#"{"Balances":[{"AccountID":"A","CashBalance":"1"}],"Errors":[]}"#,
-        ] {
-            let e = parse_money(&body(row), "A").expect_err("must refuse");
             assert!(
                 !e.to_string().contains("0.0"),
-                "the refusal must not report a value: {e}"
+                "{case}: the refusal must not report a value: {e}"
             );
         }
-    }
 
-    /// A negative equity is a real account state (a margin account can owe), so it decodes.
-    #[test]
-    fn a_negative_equity_decodes_rather_than_being_treated_as_impossible() {
+        // A negative equity is a real account state (a margin account can owe), so it decodes.
         let owed = r#"{"Balances":[{"AccountID":"A","Equity":"-1234.56"}],"Errors":[]}"#;
         assert_eq!(
             parse_money(&body(owed), "A")

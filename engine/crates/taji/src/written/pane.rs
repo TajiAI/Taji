@@ -392,35 +392,65 @@ mod tests {
         format!("Error: no place\n{}", frames.join("\n"))
     }
 
-    /// `table.js` and its map as the transform before D4 kept them: a
-    /// throw at its line 3, column 9, from `ui/table.tsx`'s line 2, column 9.
+    /// `table.js` and its map as the transform before D4 kept them: a throw
+    /// at its line 3, column 9, from `ui/table.tsx`'s line 2, column 9. And a
+    /// bundle whose line 1 is a package's and line 2 `ui/table.tsx`'s line 3,
+    /// column 5.
     #[test]
-    fn a_stored_per_file_version_still_places_its_fault() {
-        let map = r#"{"version":3,"sources":["__pane__/ui/table.tsx"],"mappings":";AAAO,SAAS,GAAG,GAAG;AAAA,EACpB,MAAM,IAAI,MAAM,GAAG;AAAA;"}"#;
-        let dir = version(&[("table.js", ""), ("table.js.map", map)]);
-        let at = |_| dir.path().to_path_buf();
-        assert_eq!(
-            frame("mine", &stack(&["table.js:3:9"]), at),
-            Some((3, Some(("ui/table.tsx".to_string(), 2, 9))))
-        );
-        assert_eq!(
-            frame("mine", &stack(&["other.js:3:9"]), at),
-            Some((3, None))
-        );
-        assert_eq!(frame("yours", &stack(&["table.js:3:9"]), at), None);
-    }
-
-    /// A bundle whose line 1 is a package's and line 2 `ui/table.tsx`'s line 3, column 5.
-    #[test]
-    fn a_frame_in_a_package_is_skipped_for_the_innermost_own_one() {
-        let map = r#"{"version":3,"sources":["node_modules/.bun/x@1.0.0/node_modules/x/index.js","ui/table.tsx"],"mappings":"AAAA;ACEI"}"#;
-        let dir = version(&[("plugin.js", ""), ("plugin.js.map", map)]);
-        let at = |_| dir.path().to_path_buf();
-        let placed = |frames: &[&str]| frame("mine", &stack(frames), at).and_then(|(_, p)| p);
-        let own = Some(("ui/table.tsx".to_string(), 3, 5));
-        assert_eq!(placed(&["plugin.js:1:2", "plugin.js:2:2"]), own);
-        assert_eq!(placed(&["plugin.js:2:2", "plugin.js:1:2"]), own);
-        assert_eq!(placed(&["plugin.js:1:2"]), None);
+    fn a_fault_lands_at_the_innermost_frame_its_versions_map_places_in_an_own_source() {
+        let per_file = r#"{"version":3,"sources":["__pane__/ui/table.tsx"],"mappings":";AAAO,SAAS,GAAG,GAAG;AAAA,EACpB,MAAM,IAAI,MAAM,GAAG;AAAA;"}"#;
+        let bundled = r#"{"version":3,"sources":["node_modules/.bun/x@1.0.0/node_modules/x/index.js","ui/table.tsx"],"mappings":"AAAA;ACEI"}"#;
+        let per_file = version(&[("table.js", ""), ("table.js.map", per_file)]);
+        let bundled = version(&[("plugin.js", ""), ("plugin.js.map", bundled)]);
+        let own =
+            |line: u32, column: u32| Some((3, Some(("ui/table.tsx".to_string(), line, column))));
+        for (case, dir, id, frames, want) in [
+            (
+                "a version stored per file",
+                &per_file,
+                "mine",
+                &["table.js:3:9"][..],
+                own(2, 9),
+            ),
+            (
+                "a module the version does not hold",
+                &per_file,
+                "mine",
+                &["other.js:3:9"],
+                Some((3, None)),
+            ),
+            (
+                "another plugin's stack",
+                &per_file,
+                "yours",
+                &["table.js:3:9"],
+                None,
+            ),
+            (
+                "a package's frame innermost",
+                &bundled,
+                "mine",
+                &["plugin.js:1:2", "plugin.js:2:2"],
+                own(3, 5),
+            ),
+            (
+                "an own frame innermost",
+                &bundled,
+                "mine",
+                &["plugin.js:2:2", "plugin.js:1:2"],
+                own(3, 5),
+            ),
+            (
+                "a package's frame alone",
+                &bundled,
+                "mine",
+                &["plugin.js:1:2"],
+                Some((3, None)),
+            ),
+        ] {
+            let at = |_| dir.path().to_path_buf();
+            assert_eq!(frame(id, &stack(frames), at), want, "{case}");
+        }
     }
 }
 
@@ -596,13 +626,16 @@ pub(crate) mod heavy_tests {
         )
     }
 
-    /// Decisions 1 and 16: a throw in `ui/table.tsx`'s line 3, reported at
-    /// its position in the bundle, lands at its source through its map; the
-    /// plugin's message is kept cut; a pane-only plugin reads `live`, its
-    /// one row `window`.
+    /// Decisions 1 and 16. A pane-only plugin reads `live`, its one row
+    /// `window`. A stack naming another nonce, `../x.js` or no pane module is
+    /// kept unplaced; one naming a version not seated is dropped; the 33rd
+    /// kept drops the first; each kept frames `changed plugins/mine/health`.
+    /// A throw in `ui/table.tsx`'s line 3, reported at its position in the
+    /// bundle, lands at its source through its map; the plugin's message is
+    /// kept cut.
     #[test]
     #[ignore = "lays from a registry: needs the network"]
-    fn a_pane_fault_lands_at_its_source_line() {
+    fn a_pane_fault_is_kept_at_its_source_or_unplaced_and_an_unseated_versions_dropped() {
         let rig = rig();
         let n = seated(&rig);
         let read = health(&rig);
@@ -612,49 +645,7 @@ pub(crate) mod heavy_tests {
             .collect();
         assert_eq!(names, ["window"], "{read}");
         assert_eq!(read["processes"][0]["log_tail"], serde_json::json!([]));
-        let code =
-            std::fs::read_to_string(rig.state().join("plugins/mine/1/.pane/plugin.js")).unwrap();
-        let (line, column) = (code.lines().enumerate())
-            .find_map(|(i, text)| Some((i + 1, text.find("Error(\"no place\")")? + 1)))
-            .expect("the throw bundled");
-        let at = format!("{}/{n}/plugin.js:{line}:{column}", super::nonce());
-        let long = "x".repeat(300);
-        rig.installed
-            .pane_fault("mine", &long, &stack(&at))
-            .unwrap();
-        assert_eq!(rig.framed(), ["plugins/mine/health"]);
-        let faults = window(&rig);
-        let fault = &faults[0];
-        assert_eq!(
-            (
-                &fault["kind"],
-                &fault["where"],
-                &fault["line"],
-                &fault["column"],
-                &fault["version"]
-            ),
-            (
-                &serde_json::json!("throw"),
-                &serde_json::json!("ui/table.tsx"),
-                &serde_json::json!(3),
-                &serde_json::json!(15),
-                &serde_json::json!(n)
-            ),
-            "{fault} from {at}"
-        );
-        assert_eq!(fault["message"].as_str().unwrap().chars().count(), 200);
-        let refused = rig.installed.pane_fault("nobody", "x", "").unwrap_err();
-        assert_eq!(refused.status, 404);
-    }
 
-    /// A stack naming another nonce, `../x.js` or no pane module is kept
-    /// unplaced; one naming a version not seated is dropped; the 33rd kept
-    /// drops the first; each kept frames `changed plugins/mine/health`.
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
-    fn a_pane_fault_unplaced_is_kept_and_an_unseated_ones_dropped() {
-        let rig = rig();
-        let n = seated(&rig);
         let nonce = super::nonce();
         let other: String = nonce
             .chars()
@@ -706,5 +697,38 @@ pub(crate) mod heavy_tests {
         assert_eq!(faults.len(), 32);
         assert_eq!(faults[0]["message"], "unplaced 1");
         assert_eq!(faults[31]["message"], "29");
+
+        let code =
+            std::fs::read_to_string(rig.state().join("plugins/mine/1/.pane/plugin.js")).unwrap();
+        let (line, column) = (code.lines().enumerate())
+            .find_map(|(i, text)| Some((i + 1, text.find("Error(\"no place\")")? + 1)))
+            .expect("the throw bundled");
+        let at = format!("{nonce}/{n}/plugin.js:{line}:{column}");
+        let long = "x".repeat(300);
+        rig.installed
+            .pane_fault("mine", &long, &stack(&at))
+            .unwrap();
+        assert_eq!(rig.framed(), ["plugins/mine/health"]);
+        let fault = window(&rig).pop().unwrap();
+        assert_eq!(
+            (
+                &fault["kind"],
+                &fault["where"],
+                &fault["line"],
+                &fault["column"],
+                &fault["version"]
+            ),
+            (
+                &serde_json::json!("throw"),
+                &serde_json::json!("ui/table.tsx"),
+                &serde_json::json!(3),
+                &serde_json::json!(15),
+                &serde_json::json!(n)
+            ),
+            "{fault} from {at}"
+        );
+        assert_eq!(fault["message"].as_str().unwrap().chars().count(), 200);
+        let refused = rig.installed.pane_fault("nobody", "x", "").unwrap_err();
+        assert_eq!(refused.status, 404);
     }
 }

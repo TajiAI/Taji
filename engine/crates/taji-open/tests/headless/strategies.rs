@@ -21,11 +21,26 @@ use super::kernel::{self, Kernel};
 use super::{boot, boot_with, example};
 
 pub const COVERS: &[(&str, fn())] = &[
-    ("/read/strategies", none_listed),
-    ("strategies/{desk}/{id}/{name}/arm", no_proposal),
-    ("strategies/{desk}/{id}/{name}/disarm", none_armed),
-    ("strategies/{desk}/{id}/{name}/halt", none_armed),
-    ("strategies/{desk}/{id}/{name}/resume", none_armed),
+    (
+        "/read/strategies",
+        nothing_proposed_or_armed_lists_none_and_refuses_each_verb,
+    ),
+    (
+        "strategies/{desk}/{id}/{name}/arm",
+        nothing_proposed_or_armed_lists_none_and_refuses_each_verb,
+    ),
+    (
+        "strategies/{desk}/{id}/{name}/disarm",
+        nothing_proposed_or_armed_lists_none_and_refuses_each_verb,
+    ),
+    (
+        "strategies/{desk}/{id}/{name}/halt",
+        nothing_proposed_or_armed_lists_none_and_refuses_each_verb,
+    ),
+    (
+        "strategies/{desk}/{id}/{name}/resume",
+        nothing_proposed_or_armed_lists_none_and_refuses_each_verb,
+    ),
     ("plugins/live", no_live_opt_in),
 ];
 
@@ -51,98 +66,49 @@ fn refused(said: (u16, Value), want: (u16, &str), what: &str) {
     );
 }
 
-/// With nothing proposed or armed, the list is empty to the person and the
-/// agent alike, and each `link` account lists none and sets nothing aside.
+/// With nothing proposed or armed, the list is empty and each `link` account
+/// lists none and sets nothing aside. `hello`'s `trend` on the active Desk has
+/// no form and no arm (404 `proposal`), whatever the digest, and nothing to
+/// halt, disarm or resume (404 `not_found`); the agent, which may do each, reads
+/// and hears the same. A name off the pattern is 400 `bad_ask` before anything
+/// is looked up.
 #[test]
-fn none_listed() {
+fn nothing_proposed_or_armed_lists_none_and_refuses_each_verb() {
     let mut kernel = boot();
-    let read = |kernel: &Kernel| {
+    let desk = desk(&kernel);
+    let asks = [
+        ("GET", "read", "arm", "", (404, "proposal")),
+        ("POST", "verb", "arm", DIGEST, (404, "proposal")),
+        ("POST", "verb", "halt", "{}", (404, "not_found")),
+        ("POST", "verb", "disarm", "{}", (404, "not_found")),
+        ("POST", "verb", "resume", "{}", (404, "not_found")),
+    ];
+    let hears = |kernel: &Kernel, who: &str| {
         let (code, listed) = kernel.json("GET", "/read/strategies", "");
-        assert_eq!((code, &listed), (200, &serde_json::json!({"rows": []})));
+        assert_eq!((code, &listed), (200, &json!({"rows": []})), "{who}");
+        for (method, how, verb, body, want) in asks {
+            let path = format!("/{how}/strategies/{desk}/hello/trend/{verb}");
+            let what = format!("{who}: {method} {path}");
+            refused(kernel.json(method, &path, body), want, &what);
+        }
     };
-    read(&kernel);
+    hears(&kernel, "the person");
+    for (method, how, verb, body, _) in asks {
+        let path = format!("/{how}/strategies/{desk}/hello/Trend/{verb}");
+        let what = format!("off the pattern: {method} {path}");
+        refused(kernel.json(method, &path, body), (400, "bad_ask"), &what);
+    }
     let agent = kernel.rest_agent_token();
-    kernel.rest_holding(&agent, |kernel| read(kernel));
+    kernel.rest_holding(&agent, |kernel| hears(kernel, "the agent"));
+
     let (code, link) = kernel.json("GET", "/read/link", "");
     assert_eq!(code, 200, "{link}");
     let accounts = link["accounts"].as_array().unwrap();
     assert!(!accounts.is_empty(), "{link}");
     for account in accounts {
-        assert_eq!(account["strategies"], serde_json::json!([]), "{account}");
+        assert_eq!(account["strategies"], json!([]), "{account}");
         assert_eq!(account["allocated_usd"], "0", "{account}");
     }
-}
-
-/// With nothing proposed, `hello`'s `trend` on the active Desk has no form
-/// and no arm (404 `proposal`), whatever the digest; a name off the pattern
-/// is 400 `bad_ask` before anything is looked up; the agent, which may arm,
-/// hears the same 404 on the form and the arm.
-#[test]
-fn no_proposal() {
-    let mut kernel = boot();
-    let desk = desk(&kernel);
-    let at = |name: &str| format!("strategies/{desk}/hello/{name}/arm");
-    let (form, arm) = (
-        format!("/read/{}", at("trend")),
-        format!("/verb/{}", at("trend")),
-    );
-    refused(kernel.json("GET", &form, ""), (404, "proposal"), "form");
-    refused(kernel.json("POST", &arm, DIGEST), (404, "proposal"), "arm");
-    refused(
-        kernel.json("GET", &format!("/read/{}", at("Trend")), ""),
-        (400, "bad_ask"),
-        "form off the pattern",
-    );
-    refused(
-        kernel.json("POST", &format!("/verb/{}", at("Trend")), DIGEST),
-        (400, "bad_ask"),
-        "arm off the pattern",
-    );
-    let agent = kernel.rest_agent_token();
-    kernel.rest_holding(&agent, |kernel| {
-        refused(
-            kernel.json("GET", &form, ""),
-            (404, "proposal"),
-            "agent's form",
-        );
-        refused(
-            kernel.json("POST", &arm, DIGEST),
-            (404, "proposal"),
-            "agent's arm",
-        );
-    });
-}
-
-/// With nothing armed, `hello`'s `trend` on the active Desk has nothing to
-/// halt, disarm or resume (404 `not_found`); a name off the pattern is 400
-/// `bad_ask`; the agent may halt, disarm and resume, so hears that 404.
-#[test]
-fn none_armed() {
-    let mut kernel = boot();
-    let desk = desk(&kernel);
-    let at = |name: &str, verb: &str| format!("/verb/strategies/{desk}/hello/{name}/{verb}");
-    for verb in ["halt", "disarm", "resume"] {
-        refused(
-            kernel.json("POST", &at("trend", verb), "{}"),
-            (404, "not_found"),
-            verb,
-        );
-        refused(
-            kernel.json("POST", &at("Trend", verb), "{}"),
-            (400, "bad_ask"),
-            &format!("{verb} off the pattern"),
-        );
-    }
-    let agent = kernel.rest_agent_token();
-    kernel.rest_holding(&agent, |kernel| {
-        for verb in ["halt", "disarm", "resume"] {
-            refused(
-                kernel.json("POST", &at("trend", verb), "{}"),
-                (404, "not_found"),
-                &format!("agent's {verb}"),
-            );
-        }
-    });
 }
 
 /// No plugin here is installed from Taji's registry, so none is opted in to
@@ -640,9 +606,11 @@ impl Rig {
 }
 
 /// The gate's copy proposes both rows: each answers its key and digest, and
-/// the list reads them `proposed`, armed nowhere.
+/// the list reads them `proposed`, armed nowhere. `local` reads a row's form and
+/// arms on its digest: the row reads `armed` (`held` on Windows), and another
+/// digest is 409 `consent`, arming nothing.
 #[test]
-fn propose() {
+fn arm_local() {
     let rig = Rig::new();
     let proposed = rig.proposed();
     for name in ["scheduled_buy", "on_call"] {
@@ -653,14 +621,7 @@ fn propose() {
         let key = format!("seat:{}/strategy/{name}", rig.desk);
         assert_eq!(row["key"], key, "{row}");
     }
-}
 
-/// `local` reads the form and arms on its digest: the row reads `armed` (`held` on Windows),
-/// and another digest is 409 `consent`, arming nothing.
-#[test]
-fn arm_local() {
-    let rig = Rig::new();
-    rig.proposed();
     let (code, form) = rig
         .kernel
         .json("GET", &rig.at("read", "on_call", "arm"), "");

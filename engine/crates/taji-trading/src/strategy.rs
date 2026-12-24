@@ -1047,22 +1047,45 @@ mod tests {
         }
     }
 
-    /// A held row's cancel is refused while held, though its order works; once
-    /// released it cancels.
+    /// A held row's cancel and reprice are refused while held, though its order
+    /// works; once released each succeeds.
     #[tokio::test]
-    async fn a_held_strategy_cannot_cancel() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = rows_root(dir.path(), vec![breakout()]).await;
-        let row = armed();
-        let id = rests(&root, &row).await;
-        // The hold alone, its entries not yet cancelled.
-        let _ = root.halts().hold(SEAT, Holder::Person, "stop").await;
-        let refused = root.door(&row).cancel(id).await;
-        assert_eq!(word(&refused), Some(DoorWord::Held), "{refused:?}");
-        assert!(!(rows_naming(&root, id).await).contains(&"CancelRequested"));
-        assert!(root.release_as_person(SEAT).await);
-        let cancelled = root.door(&row).cancel(id).await;
-        assert_eq!(cancelled.ok(), Some(CancelOutcome::Canceled));
+    async fn a_held_strategy_cannot_cancel_or_reprice() {
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = rows_root(dir.path(), vec![breakout()]).await;
+            let row = armed();
+            let id = rests(&root, &row).await;
+            // The hold alone, its entries not yet cancelled.
+            let _ = root.halts().hold(SEAT, Holder::Person, "stop").await;
+            let refused = root.door(&row).cancel(id).await;
+            assert_eq!(word(&refused), Some(DoorWord::Held), "cancel: {refused:?}");
+            assert!(!(rows_naming(&root, id).await).contains(&"CancelRequested"));
+            assert!(root.release_as_person(SEAT).await);
+            let cancelled = root.door(&row).cancel(id).await;
+            assert_eq!(cancelled.ok(), Some(CancelOutcome::Canceled));
+        }
+
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = rows_root(dir.path(), vec![breakout()]).await;
+            let row = armed();
+            let id = rests(&root, &row).await;
+            let _ = root.halts().hold(SEAT, Holder::Agent, "stop").await;
+            let refused = (root.door(&row))
+                .reprice(id, None, Decimal::new(99, 0))
+                .await;
+            assert_eq!(word(&refused), Some(DoorWord::Held), "reprice: {refused:?}");
+            assert!(!(rows_naming(&root, id).await).contains(&"ReplaceRequested"));
+            assert!(root.release_as_agent(SEAT).await);
+            let moved = (root.door(&row))
+                .reprice(id, None, Decimal::new(99, 0))
+                .await;
+            assert!(
+                matches!(moved, Ok(ReplaceOutcome::Replaced { .. })),
+                "{moved:?}"
+            );
+        }
     }
 
     /// The door holds as its row's source and releases that hold alone:
@@ -1088,29 +1111,6 @@ mod tests {
             );
             assert!(root.release(SEAT, other).await);
         }
-    }
-
-    /// A held row's reprice is refused while held; once released it reprices.
-    #[tokio::test]
-    async fn a_held_strategy_cannot_reprice() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = rows_root(dir.path(), vec![breakout()]).await;
-        let row = armed();
-        let id = rests(&root, &row).await;
-        let _ = root.halts().hold(SEAT, Holder::Agent, "stop").await;
-        let refused = (root.door(&row))
-            .reprice(id, None, Decimal::new(99, 0))
-            .await;
-        assert_eq!(word(&refused), Some(DoorWord::Held), "{refused:?}");
-        assert!(!(rows_naming(&root, id).await).contains(&"ReplaceRequested"));
-        assert!(root.release_as_agent(SEAT).await);
-        let moved = (root.door(&row))
-            .reprice(id, None, Decimal::new(99, 0))
-            .await;
-        assert!(
-            matches!(moved, Ok(ReplaceOutcome::Replaced { .. })),
-            "{moved:?}"
-        );
     }
 
     /// A bracket whose entry filled is refused `protective`: its exits stand
@@ -1597,34 +1597,36 @@ mod tests {
             .collect()
     }
 
-    /// A store held through the read's own instant, as a fetch leaves it,
-    /// lacks nothing a closed bar could be in: every bar, and no `missing`.
+    /// Stored bars warm from `from` up to the first missing span: a store held
+    /// through now emits every bar with no `missing`, an empty store emits
+    /// `missing` alone, and a store stopping short emits only whole bars before
+    /// `missing`.
     #[tokio::test]
-    async fn a_store_held_through_now_gives_its_bars_and_lacks_nothing() {
+    async fn stored_bars_warm_up_to_the_first_missing_span() {
         let alpaca = taji_brokerage::ProviderId::register("alpaca").expect("an id");
         let lines = warmed(|store| hold_over(store, alpaca, 100.0, 0..5, 5 * 60)).await;
         let (bars, rest) = lines.split_at(5.min(lines.len()));
         assert_eq!(told(bars), [0, 1, 2, 3, 4].map(Ok), "{lines:?}");
         assert!(!told(rest).contains(&Err("missing".into())), "{lines:?}");
-    }
 
-    /// A store holding none of the span gives `missing` alone, once.
-    #[tokio::test]
-    async fn a_store_lacking_the_start_gives_no_stored_bar() {
-        let lines = warmed(|_| {}).await;
-        assert_eq!(told(&lines), [Err("missing".into())], "{lines:?}");
-    }
-
-    /// A store that stops short of now gives the bars it holds whole, then
-    /// says the rest is missing: the bar its span ends inside is not read.
-    #[tokio::test]
-    async fn a_store_short_of_now_gives_its_bars_then_says_missing() {
-        let alpaca = taji_brokerage::ProviderId::register("alpaca").expect("an id");
-        for (through, rows, held) in [(5 * 60 - 30, 5, 4), (3 * 60, 3, 3)] {
-            let lines = warmed(|store| hold_over(store, alpaca, 100.0, 0..rows, through)).await;
+        for (case, through, rows, held) in [
+            ("empty store", 0, 0, 0),
+            ("cut mid-bar", 5 * 60 - 30, 5, 4),
+            ("cut at bar edge", 3 * 60, 3, 3),
+        ] {
+            let lines = warmed(|store| {
+                if rows > 0 {
+                    hold_over(store, alpaca, 100.0, 0..rows, through);
+                }
+            })
+            .await;
             let mut want: Vec<_> = (0..held).map(Ok).collect();
             want.push(Err("missing".into()));
-            assert_eq!(told(&lines), want, "held through {through}: {lines:?}");
+            assert_eq!(
+                told(&lines),
+                want,
+                "{case} (held through {through}): {lines:?}"
+            );
         }
     }
 }
