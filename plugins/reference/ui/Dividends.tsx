@@ -54,11 +54,11 @@ const columns = (today: string): Columns<Dividend> => [
 // A regular and a special dividend may share a day: a row's place tells them apart.
 const placed = (row: Dividend, i: number) => `${row.date}|${i}`;
 
-/** `item`'s dividends, the oldest first; `error` where the past ones were refused, none read before. */
-export function useDividends(item: string): { rows: Dividend[]; pending: boolean; error: Error | null } {
+/** `item`'s dividends, the oldest first; `error` where the past ones were refused, `aheadError` those declared ahead, none read before. */
+export function useDividends(item: string): { rows: Dividend[]; pending: boolean; error: Error | null; aheadError: Error | null } {
   const [paid, ahead] = [useRows("corporate_actions", paidAsk(item)), useRows("corporate_actions", aheadAsk(item))];
   const rows = useMemo(() => [paid.data, ahead.data].flatMap((one) => dividendsOf(one) ?? []).sort((a, b) => a.date.localeCompare(b.date)), [paid.data, ahead.data]);
-  return { rows, pending: paid.pending || ahead.pending, error: paid.data === undefined ? paid.error : null };
+  return { rows, pending: paid.pending || ahead.pending, error: paid.data === undefined ? paid.error : null, aheadError: ahead.data === undefined ? ahead.error : null };
 }
 
 /** The dividends as bars, the last `shown` at a time. */
@@ -77,17 +77,25 @@ export const PastUnread = ({ error }: { error: Error }) => <Unserved label="The 
 
 export default function Dividends({ item }: { item: string }) {
   const { today } = fiveYears();
-  const { rows, pending, error } = useDividends(item);
+  const { rows, pending, error, aheadError } = useDividends(item);
   const latest = useMemo(() => [...rows].reverse(), [rows]);
   const heads = useMemo(() => columns(today), [today]);
   if (error && !rows.length) return <Empty item={item} label="Dividends" product="corporate_actions" error={error} eid="financials.unserved" />;
-  if (!pending && !rows.length) return <NoDividends item={item} eid="financials.dividends.none" />;
+  const aheadUnread = !pending && aheadError && <Unserved label="Dividends declared ahead" product="corporate_actions" error={aheadError} />;
+  if (!pending && !rows.length)
+    return (
+      <>
+        <NoDividends item={item} eid="financials.dividends.none" />
+        {aheadUnread}
+      </>
+    );
   return (
     <div className="fn-stack">
       <Block title="Dividends per share" eid="financials.dividends.amounts" pending={pending}>
         {pending ? <div className="fn-plot-empty" /> : error ? <PastUnread error={error} /> : <Amounts rows={rows} />}
       </Block>
       <Block title="Payments" eid="financials.dividends.payments" pending={pending}>
+        {aheadUnread}
         <Table columns={heads} rows={pending ? [] : latest} rowKey={placed} empty={<Reading what="the dividends" />} label="Dividends" />
       </Block>
     </div>

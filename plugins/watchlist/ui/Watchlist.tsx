@@ -694,13 +694,9 @@ export default function Watchlist({
   useEffect(() => {
     if (deskId && list) use(deskId, list.name);
   }, [deskId, list?.name]);
-  const names = useRowsEach(
-    list && (compact || list.show === "name")
-      ? list.rows
-          .filter((row): row is WatchRow => !isSection(row))
-          .map((row) => ({ product: "details", query: symbolsWord(row.symbol) }))
-      : [],
-  );
+  const asked = list && (compact || list.show === "name") ? list.rows.filter((row): row is WatchRow => !isSection(row)) : [];
+  const details = useRowsEach(asked.map((row) => ({ product: "details", query: symbolsWord(row.symbol) })));
+  const names = new Map(asked.map((row, i) => [row.symbol, detailsOf(details[i]?.data)?.name ?? null]));
 
   const order = useMemo(
     () => (hot ? arranged(hotList ?? [], sort, list?.columns) : list ? arranged(list.rows, sort, list.columns) : []),
@@ -911,7 +907,7 @@ export default function Watchlist({
   };
   // A figure's sort reads the days here; a row is still handed its plain row and reads its own.
   const plainOf = list === plain ? null : new Map(plain!.rows.map((row) => [row.symbol, row]));
-  const nameOf = (row: WatchRow) => detailsOf(names[symbols.findIndex((one) => one.symbol === row.symbol)]?.data)?.name ?? null;
+  const nameOf = (row: WatchRow) => names.get(row.symbol) ?? null;
 
   // The Watchlist keys (its shortcuts dialog): ↓/Space and ↑/⇧Space step, ⇧↓/⇧↑ widen, ⌘A all, Esc none,
   // ⌥↵ flag, ⇧W the Watchlists dialog.

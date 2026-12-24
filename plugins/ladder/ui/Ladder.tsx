@@ -434,7 +434,7 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
           )}
         </div>
         <div className="dm-source">
-          <SourceMark eid="ladder.source" product="depth" item={item} by={[depth.provider]} delay={late ?? depth.delay} />
+          <SourceMark eid="ladder.source" product="depth" item={item} by={[depth.provider ?? quote.delay?.provider ?? quote.provider]} delay={late ?? depth.delay} />
         </div>
         <div className="dm-status">
           <dl className="dm-pnl">

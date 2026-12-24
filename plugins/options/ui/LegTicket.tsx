@@ -8,7 +8,7 @@
 // On the phone (`sheet`) the same body is the kit `PhoneSheet`'s, titled by the structure and the stage, Submit its one commit, held while it is out.
 import { ChevronDown, ChevronUp, GripHorizontal, X } from "lucide-react";
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { invalidate, SourceMark, TAJI, useNode, useOverlay, verb, type AccountRow, type ChainRow, type Stage } from "@taji/plugin";
+import { invalidate, PaneSource, SourceMark, TAJI, useNode, useOverlay, verb, type AccountRow, type ChainRow, type Stage } from "@taji/plugin";
 import { BookStrip, heldAsk as heldOf, inflight, sendDraft, Stats, Track, trackKey, type HeldAsk } from "@taji/plugin/window";
 import { decimalsOf, stepOn } from "@taji/kit/chart/instrument";
 import { HeldConfirm, useConfirmGo } from "@taji/kit/trade/Confirm";
@@ -287,13 +287,16 @@ export default function LegTicket({
           <Stepper eid="options.ticket.limit" label="Limit price" value={limit} prefix="$" ticks={ticks} track={following} commit={commitLimit} />
         </label>
         {!single && preview && (
-          <SourceMark
-            eid="options.ticket.source"
-            product="chains"
-            item={draft.symbol}
-            by={[greeks?.provider, greeks?.legs.some((leg) => workedOut(leg, MODELLED)) ? TAJI : null]}
-            delay={preview.feed === "delayed" ? { provider: greeks?.provider ?? null, delay_s: null } : null}
-          />
+          // The kernel prices a ticket with no pin, whatever its pane's.
+          <PaneSource value={null}>
+            <SourceMark
+              eid="options.ticket.source"
+              product="chains"
+              item={draft.symbol}
+              by={[greeks?.provider, greeks?.legs.some((leg) => workedOut(leg, MODELLED)) ? TAJI : null]}
+              delay={preview.feed === "delayed" ? { provider: greeks?.provider ?? null, delay_s: null } : null}
+            />
+          </PaneSource>
         )}
         <Track chips={chips} held={ticket?.track?.held ?? null} edit={edit} eid="options.ticket.track" />
       </div>

@@ -90,15 +90,18 @@ async function mounted(orders: unknown[] = []) {
   };
 }
 
-test("the head names who serves a delayed quote and how late; a live quote none", async () => {
+test("with no book the head names who serves the quote, live or late, and how late; a book, its own provider alone", async () => {
   await mounted();
   const head = () => document.querySelector<HTMLElement>('[data-eid="ladder.head"] [data-eid="ladder.source"]');
-  await act(async () => quote("95.00"));
   expect(head()).toBeNull();
+  await act(async () => (refuseBook("one: streams no equity depth"), quote("95.00")));
+  expect(head()?.textContent).toBe("alpaca");
   await act(async () => delayed());
   expect([head()?.textContent, head()?.querySelector(".chip")?.getAttribute("data-tip")]).toEqual(["massiveD· Delayed 15m", "Delayed data: massive is 15 min delayed"]);
   await act(async () => live().frame({ type: "status", id: streamId("quotes"), symbol: "AAPL", provider: "massive", liveness: "live", delay_s: null }));
-  expect(head()).toBeNull();
+  expect(head()?.textContent).toBe("alpaca");
+  await act(async () => (live().frame({ type: "status", id: streamId("depth"), symbol: "AAPL", provider: "deep", liveness: "live", delay_s: null }), bookOf(streamId("depth"), "11")));
+  expect(head()?.textContent).toBe("deep");
 });
 
 test("past the close the head's live last reads beside its own move since that close, not the regular session's", async () => {

@@ -1,8 +1,10 @@
-// A pane pinned to a provider reads every figure from it: the kernel's `options/*` reads name the pin, as its chain's do.
+// A pane pinned to a provider reads every figure from it: the kernel's `options/*` reads name the pin, as its chain's do;
+// the ticket alone, which the kernel prices with no pin, is read as Auto's.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { ReactNode } from "react";
 import { mountIn, press, registerDom, until } from "@taji/kit/test/dom";
-import type { SpreadLeg } from "@taji/kit/trade/ticket";
+import type { DraftNode, SpreadLeg } from "@taji/kit/trade/ticket";
+import type { AccountRow } from "@taji/plugin";
 
 registerDom("http://localhost/app/");
 globalThis.ResizeObserver = class {
@@ -12,9 +14,14 @@ globalThis.ResizeObserver = class {
 } as unknown as typeof ResizeObserver;
 
 const fetched: string[] = [];
+const posted: { path: string; body: unknown }[] = [];
 /** What a route answers, by its path without the query; one with none stays asked. */
 const answers: Record<string, () => Response> = {};
-globalThis.fetch = ((url: string) => {
+globalThis.fetch = ((url: string, init?: RequestInit) => {
+  if (init?.method === "POST") {
+    posted.push({ path: String(url).replace(/^.*?\/verb\//, ""), body: JSON.parse(String(init.body)) });
+    return Promise.resolve(Response.json({}));
+  }
   const path = String(url).replace(/^.*?\/read\//, "");
   fetched.push(path);
   const answer = answers[path.split("?")[0]!];
@@ -26,6 +33,7 @@ const { install, queryClient, sent } = await import("@taji/plugin/test");
 const { PaneSource } = await import("@taji/plugin");
 const { default: Builder } = await import("./Builder");
 const { default: BuilderEditor } = await import("./BuilderEditor");
+const { default: LegTicket } = await import("./LegTicket");
 const { default: FinderMode } = await import("./FinderMode");
 const { default: Volatility } = await import("./Volatility");
 const { default: Volume } = await import("./Volume");
@@ -41,7 +49,7 @@ const FOUND = { underlying: ITEM, provider: "one", feed: null, spot: "100", from
 
 beforeEach(() => {
   install();
-  fetched.length = sent.length = 0;
+  fetched.length = posted.length = sent.length = 0;
   for (const route of Object.keys(answers)) delete answers[route];
   answers["options/finder"] = () => Response.json(FOUND);
 });
@@ -101,4 +109,24 @@ test("a pinned figure's refusal is told to the pane once, and an unpinned one's 
   };
   expect(await drawn("one")).toEqual(["Refused"]);
   expect(await drawn(null)).toEqual([]);
+});
+
+test("a spread ticket's mark in a pinned pane is Auto's, who priced it: a pick there leads the ranking and pins no pane", async () => {
+  const legs: SpreadLeg[] = [LEG, { ...LEG, instrument: optionItem({ root: "XYZ", expiry: "2026-12-18", strike: "105", right: "Call" }), side: "Sell" }];
+  const draft = { rev: "r1", symbol: ITEM, price: "1.00", spot: "100", qty: "1", side: "Buy", tif: "DAY", legs, net: { Debit: "1.00" } } as unknown as DraftNode;
+  const preview = { venue: null, fill: null, net: { mid: "1.00" }, natural: "1.20", payoff: null, contract: null, warnings: [], feed: null, greeks: { provider: "one", legs: [], net: {} } };
+  const serves = (provider: string) => ({ provider, class: "option", linked: true, with_option: {}, reads: { history: [], live: ["chains"], realtime: [] } });
+  answers["trading/a/ticket"] = () => Response.json({ staged: true, rev: "r1", can_send: true, route: { error: "", reason: "" }, preview });
+  answers["data/coverage"] = () => Response.json({ data: ["one", "two", "three"].map(serves), economic: null });
+  answers.link = () => Response.json({ accounts: [], data: {}, prefer: { products: {} } });
+  await inPane("two", <LegTicket row={{ id: "a", brokerage: "sim", alias: "Paper", tail: "1", live: false } as unknown as AccountRow} stage="paper" draft={draft} legs={legs} rowOf={() => undefined} onDrop={() => {}} />);
+  await until(() => $("options.ticket.source") !== null);
+  expect($("options.ticket.source")!.textContent).toBe("one");
+  await press($("options.ticket.source")!);
+  await until(() => $("options.ticket.source.pick.three") !== null);
+  const ticked = () => [...document.querySelectorAll('[data-eid="options.ticket.source.list"] [aria-checked="true"]')].map((one) => one.getAttribute("data-eid"));
+  expect(ticked()).toEqual(["options.ticket.source.auto"]);
+  await press($("options.ticket.source.pick.three")!);
+  await until(() => posted.length > 0);
+  expect(posted).toEqual([{ path: "link/prefer", body: { kind: "data", product: "chains", value: ["three"] } }]);
 });
