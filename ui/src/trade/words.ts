@@ -1,14 +1,25 @@
 // The ticket's words as a person reads them, composed from the kernel's
 // `ticket` and `draft` nodes.
-import { EQUITY, groupText, named } from "@taji/kit/chart/instrument";
+import { EQUITY, fmtPrice, groupText, named, precision, type Cls } from "@taji/kit/chart/instrument";
 import { named as providerName } from "@taji/kit/link/forms";
-import { textOf } from "@taji/kit/state/item";
+import { classOf, textOf } from "@taji/kit/state/item";
+import type { Quoted } from "@taji/kit/trade/rules";
 import type { DraftNode, Figure, Fill, Greeks, Net, Preview, TicketNode } from "@taji/kit/trade/ticket";
 
 /** The symbol as a person reads it: an option's `AAPL 17 Oct 25 190 C`, else as the kernel spells it. */
 export function symbolName(ticket: TicketNode, draft: DraftNode): string {
   const text = textOf(draft.symbol);
   return (ticket.class === "Option" && named(text, { ...EQUITY, class: "option" })) || text;
+}
+
+/** What `item` trades at, `Now 185.05 · Bid 185.04 · Ask 185.06`, each price only where the quote has one; null with none.
+ *  A stale quote says `Last`. */
+export function nowLine(item: string, quote: Quoted & { stale?: true }): string | null {
+  const prices = ([[quote.stale ? "Last" : "Now", quote.trade?.price ?? null], ["Bid", quote.bid], ["Ask", quote.ask]] as const).flatMap(([word, px]) => (px === null ? [] : [{ word, px }]));
+  if (prices.length === 0) return null;
+  const spec = { ...EQUITY, class: classOf(item) as Cls };
+  const digits = precision(prices.map(({ px }) => ({ o: px, h: px, l: px, c: px })), spec);
+  return prices.map(({ word, px }) => `${word} ${fmtPrice(px, spec, digits)}`).join(" · ");
 }
 
 /** The Confirm's fill line: `would fill at 185.10`, a spread's `would fill at 0.50 credit`, `rests`, `would expire`. */
@@ -80,7 +91,7 @@ export function factLines(greeks: Greeks | null): { leg: string[]; odds: (string
   return { leg, odds, net, by };
 }
 
-/** The Confirm's preview lines: the fill, a spread's net and payoff, one contract's dollars a point (a share's $1 left out), then every sentence the preview says. */
+/** The Confirm's preview lines: the fill, a spread's net and payoff, one contract's dollars a point (a share's $1 left out), then what the venue refused and every warning; a venue that serves no preview says nothing. */
 export function previewLines(p: Preview): string[] {
   const lines: string[] = [];
   if (p.fill) lines.push(fillLine(p.fill));
@@ -92,7 +103,6 @@ export function previewLines(p: Preview): string[] {
   }
   const multiplier = p.contract?.multiplier;
   if (!p.net && multiplier && Number(multiplier) !== 1) lines.push(`$${groupText(multiplier)} a point`);
-  if (p.venue?.unsupported) lines.push(p.venue.unsupported);
   if (p.venue?.error) lines.push(p.venue.error);
   return [...lines, ...(p.warnings ?? [])];
 }

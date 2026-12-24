@@ -90,20 +90,81 @@ test("live: the Live tag and the live level, one press approves", async () => {
   expect(calls).toEqual(["approve"]);
 });
 
-test("on every surface the primary takes no press in the card's first 500 ms and looks no different, then takes one; Decline works at once", async () => {
-  for (const surface of ["card", "row", "sheet"] as const) {
-    calls = [];
-    const host = await draw({ surface });
-    const approve = q(host, "approvals.approve")!;
-    const drawn = approve.outerHTML;
-    await press(q(host, "approvals.decline")!);
+test("on every surface no button takes a press in its first 500 ms, looking no different, then each does", async () => {
+  for (const surface of ["card", "row", "sheet"] as const)
+    for (const [eid, call, ended] of [["approvals.approve", "approve", null], ["approvals.decline", "decline", null], ["approvals.done", "done", "Declined"]] as const) {
+      calls = [];
+      const host = await draw({ surface, ended });
+      const button = q(host, eid)!;
+      const drawn = button.outerHTML;
+      clock += 499;
+      await press(button);
+      expect([surface, eid, calls]).toEqual([surface, eid, []]);
+      clock += 1;
+      expect(button.outerHTML).toBe(drawn);
+      await press(button);
+      expect([surface, eid, calls]).toEqual([surface, eid, [call]]);
+    }
+});
+
+test("a card that changes height moves its foot, which waits its 500 ms again", async () => {
+  const real = globalThis.ResizeObserver;
+  let resized = () => {};
+  globalThis.ResizeObserver = class {
+    constructor(private told: () => void) {}
+    observe() {
+      resized = this.told;
+    }
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+  try {
+    const host = await draw();
+    clock += 500;
+    resized();
     clock += 499;
-    await press(approve);
-    expect(calls).toEqual(["decline"]);
+    await press(q(host, "approvals.approve")!);
+    expect(calls).toEqual([]);
     clock += 1;
-    expect([approve.outerHTML, calls]).toEqual([drawn, ["decline"]]);
-    await press(approve);
-    expect(calls).toEqual(["decline", "approve"]);
+    await press(q(host, "approvals.approve")!);
+    expect(calls).toEqual(["approve"]);
+  } finally {
+    globalThis.ResizeObserver = real;
+  }
+});
+
+test("a card reads who asks, the act, the sentence, the stage, then what it does to the position before its other rows", async () => {
+  const details = [
+    { label: "Order", value: "AAPL · SELL · 150 shares", warn: false },
+    { label: "Position", value: "Closes your position and opens a short of 50", warn: true },
+    { label: "Stop", value: "None", warn: true },
+  ];
+  const host = await draw({}, { side: "live", sentence: "Sell 150 AAPL at market", details });
+  const read = [...host.querySelectorAll(".ask-by > *, .ask-sentence, .ask-acct, .ask-rows > div")].map((one) => one.textContent);
+  expect(read).toEqual([
+    "Claude Code",
+    "Place order",
+    "Sell 150 AAPL at market",
+    "Live",
+    "PositionCloses your position and opens a short of 50",
+    "OrderAAPL · SELL · 150 shares",
+    "StopNone",
+  ]);
+});
+
+test("the account stands beside the stage on a live card, and elsewhere only where the sentence does not name it", async () => {
+  const account = { id: "acme_1", brokerage: "acme", alias: "Acme one", tail: "0001", live: false } as unknown as Props["account"];
+  for (const [side, sentence, row, drawn] of [
+    ["live", "Buy 1 AAPL on Acme one ····0001", account, true],
+    ["paper", "Buy 1 AAPL on Acme one ····0001", account, false],
+    ["paper", "Arm the AAPL plan", account, true],
+    ["paper", "Arm the AAPL plan", "acme_gone", true],
+    ["sim", "Buy 1 AAPL", account, false],
+    ["live", "Buy 1 AAPL", null, false],
+  ] as const) {
+    const host = await draw({ account: row }, { side, sentence });
+    const stage = { live: "Live", paper: "Paper", sim: "Sim" }[side];
+    expect([side, sentence, host.querySelector(".ask-acct")!.textContent !== stage]).toEqual([side, sentence, drawn]);
   }
 });
 
@@ -142,6 +203,7 @@ test("standing: the first press asks again, Back restores, the second press appr
   expect(calls).toEqual([]);
   expect(host.querySelector('[data-eid="approvals.confirm"]')?.textContent).toContain("This lets it place orders with real money without asking you again.");
   expect(q(host, "approvals.decline")).toBeNull();
+  clock += 500;
   await press(q(host, "approvals.back")!);
   expect(host.querySelector('[data-eid="approvals.confirm"]')).toBeNull();
   expect(q(host, "approvals.decline")).not.toBeNull();
@@ -202,13 +264,11 @@ test("no rationale draws no caption", async () => {
   expect(host.textContent).not.toContain("reason");
 });
 
-test("the sheet's end draws its line and Done, and no primary", async () => {
-  const host = await draw({ surface: "sheet", ended: "Declined", minutesLeft: null });
-  expect(host.querySelector('[data-eid="approvals.ended"]')?.textContent).toBe("Declined");
-  expect(q(host, "approvals.approve")).toBeNull();
-  expect(q(host, "approvals.decline")).toBeNull();
-  await press(q(host, "approvals.done")!);
-  expect(calls).toEqual(["done"]);
+test("an ended act draws its line and Done, and neither its buttons nor its minutes left", async () => {
+  for (const surface of ["card", "sheet"] as const) {
+    const host = await draw({ surface, ended: "Declined" });
+    expect([...host.querySelectorAll(".ask-foot > *")].map((one) => one.textContent)).toEqual(["Declined", "Done"]);
+  }
 });
 
 test("the sheet's primary comes over Decline", async () => {

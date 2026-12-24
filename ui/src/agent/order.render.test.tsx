@@ -135,6 +135,7 @@ test("its primary sends the request's allow_once option, Decline its reject_once
   await press(approve.mount.querySelector('[data-eid="approvals.approve"]')!);
   expect(approve.answered).toEqual([{ optionId: "once" }]);
   const decline = await call({ acts: ACTS, approval: { id: "r1", options: OPTIONS } });
+  clock += 500;
   await press(decline.mount.querySelector('[data-eid="approvals.decline"]')!);
   expect(decline.answered).toEqual([{ optionId: "no" }]);
 });

@@ -641,20 +641,36 @@ const shown = (label: string, value: string, warn = false) => ({ label, value, w
 /** The live AAPL buy's order line, as the ticket words it. */
 const AAPL_BUY = "AAPL · BUY · LIMIT 185.00 · 10 shares · DAY";
 /** 10 AAPL at 185.00 against the Alpaca rows' 163,580.00 equity buying power. */
-const AAPL_STAKES = staked("Place order", "Buy 10 AAPL at 185.00 limit · $1,850.00 · 1.13% of buying power · no stop", "live", {
+const AAPL_STAKES = staked("Place order", "Buy 10 AAPL at 185.00 limit on Alpaca live ····00009 · $1,850.00 · 1.13% of buying power · no stop", "live", {
   notional: "1850.00",
   buying_power_pct: "1.13",
   details: [shown("Order", AAPL_BUY), shown("Cost", "$1,850.00"), shown("Buying power", "1.13%"), shown("Stop", "None", true)],
 });
 /** The same buy with a stop at 182.10 under it: (185.00 − 182.10) × 10 at risk. */
 const AAPL_BRACKET = (side: Stakes["side"]) =>
-  staked("Place order", "Buy 10 AAPL at 185.00 limit · $1,850.00 · 1.13% of buying power · stop 182.10 · risk $29.00", side, {
+  staked("Place order", `Buy 10 AAPL at 185.00 limit on ${side === "live" ? "Alpaca live ····00009" : "Alpaca paper ····0000"} · $1,850.00 · 1.13% of buying power · stop 182.10 · risk $29.00`, side, {
     notional: "1850.00",
     buying_power_pct: "1.13",
     stops: ["182.10"],
     risk: "29.00",
     details: [shown("Order", `${AAPL_BUY} · take 195.00 · stop 182.10`), shown("Cost", "$1,850.00"), shown("Buying power", "1.13%"), shown("Stop", "182.10"), shown("Risk to stop", "$29.00")],
   });
+/** 150 AAPL sold at 185.00 against the 100 held: it closes the position and opens a short of 50. */
+const AAPL_FLIP = staked("Place order", "Sell 150 AAPL at 185.00 limit on Alpaca live ····00009 · closes your position and opens a short of 50 · $27,750.00 · no stop", "live", {
+  notional: "27750.00",
+  details: [
+    shown("Order", "AAPL · SELL · LIMIT 185.00 · 150 shares · DAY"),
+    shown("Position", "Closes your position and opens a short of 50", true),
+    shown("Proceeds", "$27,750.00"),
+    shown("Stop", "None", true),
+    shown("Estimated fee", "$0.00"),
+  ],
+});
+/** 5 SPY at market on the paper account. */
+const SPY_STAKES = staked("Place order", "Buy 5 SPY at market on Alpaca paper ····0000 · about $3,325.00 · no stop", "paper", {
+  notional: "3325.00",
+  details: [shown("Order", "SPY · BUY · MARKET · 5 shares · DAY"), shown("Cost", "$3,325.00"), shown("Stop", "None", true)],
+});
 /** 100 MSFT at 410.00 on an account whose buying power the card does not know. */
 const MSFT_STAKES = staked("Place order", "Buy 100 MSFT at 410.00 limit · $41,000.00 · no stop", "live", {
   notional: "41000.00",
@@ -691,7 +707,9 @@ const parked = (id: string, route: string, body: unknown, account: string | null
   by: null,
   result: null,
   agent,
-  pane: null,
+  client: null as components["schemas"]["ClientRef"] | null,
+  pane: null as components["schemas"]["PaneRef"] | null,
+  item: null as string | null,
   why,
   origin: [],
   stakes,
@@ -701,6 +719,9 @@ const parked = (id: string, route: string, body: unknown, account: string | null
 const aaplAwaiting = (approval: string, stops: string[], takes: string[]) => ({
   rows: [{ approval, draft_rev: null, order_type: "limit", price: "185.00", qty: "10", side: "buy", stops, takes, symbol: "equity:AAPL" }],
 });
+
+/** `parked` for an order on `symbol`, an equity. */
+const parkedOrder = (symbol: string, ...at: Parameters<typeof parked>) => ({ ...parked(...at), item: `equity:${symbol}` });
 
 const AAPL_PREVIEW = { venue: null, fill: { model: "last", verdict: "fills", price: "185.22", bar_utc: NOW }, net: null, natural: null, payoff: null, contract: null, warnings: [] };
 
@@ -712,8 +733,10 @@ function approvalsScene(): Tree {
     ...tree,
     link: { ...link, accounts: link.accounts.map((row) => (row.id === LIVE ? { ...row, approvals: true } : row)) },
     [`trading/${LIVE}/awaiting`]: aaplAwaiting(APPROVED, [], []),
+    ...AAPL_QUOTE,
     approvals: [
-      parked(
+      parkedOrder(
+        "AAPL",
         APPROVED,
         "orders/equity/place",
         { account: LIVE, symbol: "AAPL", side: "buy", qty: "10", type: "limit", limit: "185.00" },
@@ -775,7 +798,8 @@ function approvalsPaper(): Tree {
   return {
     ...tree,
     link: { ...link, accounts: link.accounts.map((row) => (row.id === PAPER ? { ...row, approvals: true } : row)) },
-    approvals: [parked("01a1d1b3-aa55-76d7-a9a4-0000000000c1", "orders/equity/place", body, PAPER, AAPL_BUY, AAPL_PREVIEW, CHAT, "Approvals are on for this account.", AAPL_BRACKET("paper"))],
+    ...AAPL_QUOTE,
+    approvals: [parkedOrder("AAPL", "01a1d1b3-aa55-76d7-a9a4-0000000000c1", "orders/equity/place", body, PAPER, AAPL_BUY, AAPL_PREVIEW, CHAT, "Approvals are on for this account.", AAPL_BRACKET("paper"))],
   };
 }
 
@@ -795,7 +819,8 @@ function approvalsReason(): Tree {
   return {
     ...tree,
     approvals: [
-      parked(
+      parkedOrder(
+        "AAPL",
         "01a1d1b3-aa55-76d7-a9a4-0000000000a3",
         `trading/${LIVE}/draft/place`,
         { rev: "0193f1c2-7a00-7000-8000-000000000004" },
@@ -809,6 +834,31 @@ function approvalsReason(): Tree {
     ],
   };
 }
+
+/** The outside agent's sell past the position in `approvalsAgents`. */
+const FLIPPED = "01a1d1b3-aa55-76d7-a9a4-0000000000e1";
+
+/** Three who ask at once: an outside agent's AAPL sell past the position, parked 42 minutes, the chat's live buy, and
+ *  another outside agent's paper buy with 6 minutes left. */
+function approvalsAgents(): Tree {
+  const tree = approvalsScene();
+  const [buy] = tree.approvals as ReturnType<typeof parked>[];
+  const outside = (name: string, session: string) => ({ name, title: null, version: "2.1.0", mark: null, session });
+  const why = "Approvals are on for this live account.";
+  const flip = parkedOrder("AAPL", FLIPPED, `trading/${LIVE}/draft/place`, {}, LIVE, "AAPL · SELL · LIMIT 185.00 · 150 shares · DAY", AAPL_PREVIEW, null, why, AAPL_FLIP);
+  const spy = parkedOrder("SPY", "01a1d1b3-aa55-76d7-a9a4-0000000000e2", `trading/${PAPER}/draft/place`, {}, PAPER, "SPY · BUY · MARKET · 5 shares · DAY", null, null, "Approvals are on for this account.", SPY_STAKES);
+  return {
+    ...tree,
+    approvals: [
+      { ...flip, client: outside("claude-code", "m1"), parked_at: NOW - 42 * 60, expires_at: NOW + 18 * 60 },
+      buy,
+      { ...spy, client: outside("codex-cli", "m2"), expires_at: NOW + 6 * 60 },
+    ],
+  };
+}
+
+/** `approvalsAgents`, the first one's session over. */
+const agentsEnded = () => (approvalsAgents().approvals as ReturnType<typeof parked>[]).map((one) => (one.id === FLIPPED ? { ...one, state: "expired", expires_at: NOW - 1 } : one));
 
 /** `approvalsScene` with the live buy alone, the AAPL chart left and a narrow `agent` pane right. */
 function approvalsPane(): Tree {
@@ -6268,13 +6318,58 @@ export const SCENES: Scene[] = [
   },
   {
     id: "phone-approve",
-    title: "The approval's deep link (?approve=<id>): the sheet hugging the live AAPL buy's card, Claude Code and Live, Place order and its stakes sentence, Alpaca live, its rows with Stop None in red, its fill line and why, Place order over Decline",
+    title: "The approval's deep link (?approve=<id>): the sheet hugging the live AAPL buy's card, Claude Code and Live, Place order and its stakes sentence, Alpaca live, its rows with Stop None in red, its price now and estimate, why, 58 min left, Place order over Decline",
     url: `?view=desk&approve=${APPROVED}`,
     get tree() { return { ...approvalsScene(), "agent/adapters": AGENT_ON }; },
     width: 390,
     height: 844,
     touch: true,
     phone: { booted: true },
+  },
+  {
+    id: "phone-approve-late",
+    title: "The deep link to an outside agent's sell past the position on a late quote: claude-code, outside agent, Live, the position row first and in red, the price now marked D, Estimated 42 min ago, no fill line, 18 min left over Place order",
+    url: `?view=desk&approve=${FLIPPED}`,
+    get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
+    quoteLate: { AAPL: { provider: "yahoo", delay_s: 900 } },
+    width: 390,
+    height: 844,
+    touch: true,
+    phone: { booted: true },
+  },
+  {
+    id: "phone-approve-expired",
+    title: "The deep link to an approval whose session ended: the same card, Not sent: its session ended and Done",
+    url: `?view=desk&approve=${FLIPPED}`,
+    get tree() { return { ...approvalsAgents(), approvals: agentsEnded(), "agent/adapters": AGENT_ON }; },
+    width: 390,
+    height: 844,
+    touch: true,
+    phone: { booted: true },
+  },
+  {
+    id: "phone-needs-agents",
+    title: "Three approvals pending, their chip tapped: the column over the chart in the chip's place, one card open and two folded, each its agent, minutes left and sentence",
+    url: "?view=desk",
+    get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
+    width: 390,
+    height: 844,
+    touch: true,
+    phone: { booted: true },
+    press: ["Not now"],
+    click: { at: '[data-eid="ph.chip"]' },
+  },
+  {
+    id: "phone-side-needs-agents",
+    title: "The same on the phone's side: the open card's buttons in view, the folded rows scrolling under it",
+    url: "?view=desk",
+    get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
+    width: 844,
+    height: 390,
+    touch: true,
+    phone: { booted: true },
+    press: ["Not now"],
+    click: { at: '[data-eid="ph.chip"]' },
   },
   {
     id: "phone-approve-done",
@@ -6578,14 +6673,14 @@ export const SCENES: Scene[] = [
   },
   {
     id: "approvals",
-    title: "Two parked acts at the canvas's top centre: Claude Code's live AAPL buy open on Taji glass, Live, Place order, Buy 10 AAPL at 185.00 limit · $1,850.00 · 1.13% of buying power · no stop, its rows, Decline and Place order; the IBKR paper link folded to one line under it; the chip reads Needs approval",
+    title: "Two parked acts at the canvas's top centre: Claude Code's live AAPL buy open on Taji glass, Buy 10 AAPL at 185.00 limit on Alpaca live ····00009 · $1,850.00 · 1.13% of buying power · no stop, Live and the account, its rows, Now 185.22 · Bid 185.21 · Ask 185.23 over its estimate, Decline and Place order; the IBKR paper link folded under it; the chip reads Needs approval",
     url: "?view=desk",
     get tree() { return { ...approvalsScene(), "agent/adapters": AGENT_ON }; },
     hands: [discordHand({ flow: null, state: "asking", why: `AAPL · BUY · LIMIT 185.00 · 10 shares · DAY on ${LIVE}`, last: null })],
   },
   {
     id: "approvals-paper",
-    title: "A paper bracket parked on the paper account: Paper, Place order, Buy 10 AAPL at 185.00 limit · $1,850.00 · 1.13% of buying power · stop 182.10 · risk $29.00, its stop and risk rows",
+    title: "A paper bracket parked on the paper account: Buy 10 AAPL at 185.00 limit on Alpaca paper ····0000 · $1,850.00 · 1.13% of buying power · stop 182.10 · risk $29.00, Paper, its stop and risk rows",
     url: "?view=desk",
     get tree() { return { ...approvalsPaper(), "agent/adapters": AGENT_ON }; },
     book: PAPER,
@@ -6603,6 +6698,19 @@ export const SCENES: Scene[] = [
     url: "?view=desk",
     get tree() { return { ...approvalsMany(), "agent/adapters": AGENT_ON }; },
     hands: [discordHand({ flow: null, state: "asking", why: `arm orb on ${LIVE}`, last: null })],
+  },
+  {
+    id: "approvals-agents",
+    title: "Three who ask at once: claude-code, tagged an outside agent, its AAPL sell open with Live, the position row first and in red, Estimated 42 min ago and no fill line, 18 min left; under it Claude Code's buy and codex-cli's paper SPY buy with 6 min left, each folded to its stage, its name, its minutes left and its sentence",
+    url: "?view=desk",
+    get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
+  },
+  {
+    id: "approvals-ended",
+    title: "The open card's session over while it is on screen: it keeps its place, Not sent: its session ended and Done where the buttons were, 2 requests awaiting approval folded under it",
+    url: "?view=desk",
+    get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
+    get frames() { return [{ event: "changed" as const, path: "approvals", set: { approvals: agentsEnded() } }]; },
   },
   {
     id: "agent-order-reason",

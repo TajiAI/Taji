@@ -27,6 +27,7 @@ register([
 
 const { default: Canvas } = await import("./Canvas");
 const { attention, Chats, Chip, frontOf, Header, holdsScreen, Strip, Theatre, useTheatre } = await import("./Phone");
+const { askApprovals } = await import("./Approvals");
 const { useWakeLock } = await import("./wakeLock");
 
 const PATH = "desk/d/layout";
@@ -99,6 +100,16 @@ test("the chip says the first that holds: unreachable, then needs you, then work
     await act(async () => root.render(<Chip said={attention(state)} onConversation={() => {}} />));
     expect(host.querySelector('[data-eid="ph.chip"]')?.textContent ?? null).toBe(words);
   }
+});
+
+test("a tap on Needs you opens the approvals in the chip's place; once they go it is back", async () => {
+  const said = attention({ down: null, needs: 1, working: undefined, busy: false });
+  await act(async () => root.render(<Chip said={said} onConversation={() => {}} />));
+  const chip = () => host.querySelector<HTMLElement>('[data-eid="ph.chip"]');
+  await act(async () => chip()!.click());
+  expect(chip()).toBeNull();
+  await act(async () => askApprovals(false));
+  expect(chip()?.textContent).toBe("Needs you · 1");
 });
 
 test("a chart in front on Desk holds the screen on; Positions or a hidden page lets it go; seen again it holds it again", async () => {
