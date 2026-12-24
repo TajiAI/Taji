@@ -217,7 +217,7 @@ rm -rf "${PY:?}"/{include,share} "${PY:?}"/lib/{tcl,tk,itcl,thread,libtcl,libtk}
     "${STDLIB:?}"/lib-dynload/_tkinter*
 find "$PY" -type d \( -name test -o -name tests -o -name __pycache__ \) -prune -exec rm -rf {} +
 find "$PY" -name '*.a' -delete
-[[ -z "$(find "$PY" -type l)" ]] || { echo "python.sh: $PY holds a symlink, which Forge's copy would make absolute" >&2; exit 1; }
+[[ -z "$(find "$PY" -type l)" ]] || { echo "python.sh: $PY holds a symlink, which packager's copy would make absolute" >&2; exit 1; }
 # Unchecked-hash bytecode imports yfinance in 0.44 s where its sources take 1.6 s, and never asks to write into the
 # signed bundle. Names relative to the stripped dir, so no builder's path ships; linecache finds them on sys.path.
 for TOP in ${STDLIB:+"$STDLIB"} "$ENV"; do

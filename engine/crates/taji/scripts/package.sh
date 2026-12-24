@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The installers: Electron Forge packages the window (`window/forge.config.ts`) over `stage.sh <os>`'s tree, at
-# taji-open's version (the root package.json must agree). A caller's TAJI_COMMIT reaches stage.sh as the package's commit.
+# The installers: `window/packager.ts` packages the window over `stage.sh <os>`'s tree, at taji-open's version (the root
+# package.json must agree). A caller's TAJI_COMMIT reaches stage.sh as the package's commit.
 #   bash engine/crates/taji/scripts/package.sh mac [build|sign]      → target/Taji.app and target/Taji.dmg, which opens on the drag
 #   bash engine/crates/taji/scripts/package.sh windows [build|sign]  → target/Taji-Setup.exe
 #   bash engine/crates/taji/scripts/package.sh linux [build]         → target/Taji-linux-x64.deb
@@ -15,12 +15,12 @@ set -euo pipefail
 # which runs on this Mac and which Gatekeeper rejects elsewhere. Either way every Mach-O carries the hardened runtime
 # and only the entitlements its binary runs on (`entitlements_for`).
 # windows, on a Mac or Linux, never on Windows: the kernel through cargo-xwin (as stage.sh says), the package through
-# Forge (`resedit` writes the exe's resources, so no Wine), and an NSIS installer (`window/taji.nsi`, makensis 3:
+# packager (`resedit` writes the exe's resources, so no Wine), and an NSIS installer (`window/taji.nsi`, makensis 3:
 # `brew install makensis`, `apt install nsis`) that lays it for the current user at %LOCALAPPDATA%\Programs\Taji.
 # TAJI_SIGN_ALIAS=<account>/<profile> signs every PE through Azure Trusted Signing (jsign, after `az login`).
-# linux, on Linux x64 or an Apple Silicon Mac (stage.sh cross-builds through cargo-zigbuild; `brew install dpkg`): Forge's
-# package laid under /opt/Taji by `dpkg-deb` (not maker-deb: it sets chrome-sandbox setuid), with the window's AppArmor
-# profile (`window/linux/`). Nothing signs it: the release attests it.
+# linux, on Linux x64 or an Apple Silicon Mac (stage.sh cross-builds through cargo-zigbuild; `brew install dpkg`): packager's
+# package laid under /opt/Taji by `dpkg-deb` (not electron-installer-debian: it sets chrome-sandbox setuid), with the
+# window's AppArmor profile (`window/linux/`). Nothing signs it: the release attests it.
 # target/stage/<os> stays beside the output.
 
 cd "$(dirname "$0")/../../../.."
@@ -37,6 +37,8 @@ VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 export TAJI_VERSION="$VERSION"
 # Not the commit's time: cc-rs rebuilds every C and C++ crate when this changes, DuckDB among them.
 export SOURCE_DATE_EPOCH=0
+# packager's download of Electron goes through the caller's HTTPS_PROXY, if any.
+export ELECTRON_GET_USE_PROXY=1
 APP=target/Taji.app
 SETUP="$PWD/target/Taji-Setup.exe"
 PACKAGE="$PWD/target/Taji-win32-x64"
@@ -63,7 +65,7 @@ if [[ $OS == windows ]]; then
 fi
 
 if [[ $STEP != sign ]]; then
-    # The package carries dist/ alone (forge.config.ts's `ignore`), so a runtime dependency would be missing from it.
+    # The package carries dist/ alone (packager.ts's `ignore`), so a runtime dependency would be missing from it.
     node -e 'process.exit(Object.keys(require(process.argv[1]).dependencies ?? {}).length)' "$PWD/window/package.json" ||
         { echo "window/package.json has dependencies: the packaged app ships no node_modules; bundle them into dist/main.js" >&2; exit 1; }
 
@@ -71,15 +73,15 @@ if [[ $STEP != sign ]]; then
     rm -rf window/out "target/stage/$OS"
     bash engine/crates/taji/scripts/stage.sh "$OS" "target/stage/$OS"
     if [[ $OS == mac ]]; then
-        # Electron's licences sit beside Taji.app in Forge's out dir, which the app leaves behind; staged, they ride in Resources/.
+        # Electron's licences sit beside Taji.app in packager's out dir, which the app leaves behind; staged, they ride in Resources/.
         cp window/node_modules/electron/dist/LICENSE target/stage/mac/LICENSE-ELECTRON
         cp window/node_modules/electron/dist/LICENSES.chromium.html target/stage/mac/
-        pnpm --filter @taji/window exec electron-forge package --arch arm64
+        node window/packager.ts --arch arm64
         rm -rf "$APP"
         mv window/out/Taji-darwin-arm64/Taji.app "$APP"
         echo "package: $APP (unsigned)"
     elif [[ $OS == linux ]]; then
-        TAJI_STAGE_OS=linux pnpm --filter @taji/window exec electron-forge package --platform linux --arch x64
+        TAJI_STAGE_OS=linux node window/packager.ts --platform linux --arch x64
         rm -rf "$PACKAGE"
         mv window/out/Taji-linux-x64 "$PACKAGE"
         for f in Taji chrome-sandbox LICENSE LICENSES.chromium.html resources/app.asar resources/bin/taji resources/python/bin/python3.15 \
@@ -88,7 +90,7 @@ if [[ $STEP != sign ]]; then
         done
         echo "package: $PACKAGE"
     else
-        TAJI_STAGE_OS=windows pnpm --filter @taji/window exec electron-forge package --platform win32 --arch x64
+        TAJI_STAGE_OS=windows node window/packager.ts --platform win32 --arch x64
         rm -rf "$PACKAGE"
         mv window/out/Taji-win32-x64 "$PACKAGE"
         for f in Taji.exe LICENSE LICENSES.chromium.html resources/app.asar resources/bin/taji.exe resources/python/python.exe \
@@ -121,7 +123,7 @@ if [[ $OS == linux ]]; then
     cp window/linux/apparmor "$ROOT/etc/apparmor.d/taji-window"
     cp window/linux/postinst window/linux/prerm "$ROOT/DEBIAN/"
     echo /etc/apparmor.d/taji-window > "$ROOT/DEBIAN/conffiles"
-    # Modes fixed, dirs 0755 and files 0644 unless Forge's output made them executable; dpkg-deb clamps every mtime to
+    # Modes fixed, dirs 0755 and files 0644 unless packager's output made them executable; dpkg-deb clamps every mtime to
     # the commit's time.
     find "$ROOT" -type d -exec chmod 755 {} +
     find "$ROOT" -type f -perm -u+x -exec chmod 755 {} + -o -type f -exec chmod 644 {} +

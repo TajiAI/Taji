@@ -329,7 +329,7 @@ lay_bun() {
     cp "$META/$BUN_PKG/package/bin/bun$EXE" "$DIR/bin/bun$EXE"
     chmod 0755 "$DIR/bin/bun$EXE"
     # The TypeScript checkers: the lock's packages with no `os`, and those for this OS but musl's, each checked against the
-    # lock's sha512 and laid flat, as Bun's isolated layout is links, which Forge's copy makes absolute.
+    # lock's sha512 and laid flat, as Bun's isolated layout is links, which packager's copy makes absolute.
     case $OS in
         mac) NODE=darwin/arm64 ;;
         linux) NODE=linux/x64 ;;
