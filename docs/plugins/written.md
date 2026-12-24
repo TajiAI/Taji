@@ -113,6 +113,20 @@ Every checker is a native binary run in the sandbox with no network, reading onl
 
 A checker that cannot run answers `500 checker` naming why, as does a lay on a host whose sandbox refuses a process with a proxy, with the sandbox's sentence. Neither answer stores anything.
 
+## How is a version held to an answer you know?
+
+The steps above say a plugin is well behaved, not that it computes what you meant. So a version may carry expected answers: `expected/<case>/answer.json` names a product, an item, a span and the rows somebody knows. Beside it, a source keeps what its vendor answered (`bodies/`, handed to the handler as `ask["bodies"]`, since the check has no network), and a backend keeps its own `fixtures/` ([the form](../../agent/skills/taji/references/written.md#expected-answers)). A case shows that a source reads and computes its vendor's answer rightly, not that its fetch works.
+
+Every new version runs its cases before it is stored, and one that answers otherwise is `422 check` and stores nothing, its `reason` naming the case, the instant, both figures and who gave the answer:
+
+```text
+expected: two-prints: `short_interest` at 2026-01-30 expected 1500, got 3000 (the trader said so: 1,500 short on 30 January)
+```
+
+An edit and a fork carry the cases; a write is the whole version, so one that leaves them out drops them. Your agent can also change an answer together with the code, and that version passes, so Taji tells you, in its own words and never the agent's: a notice names each case the write changed or dropped and stays until you close it, and the version menu keeps the same lines under that version's note.
+
+An answer is worth who gave it (`by`). One you gave (`the trader said so`) shows the plugin does what you meant. One your agent worked out (`worked by hand`) shares its reading of your words, and one taken from the version before (`only what the last version answered`) shows only that nothing moved. Taji cannot know what you said; it shows you the claim.
+
 ## What does a write look like at work?
 
 Here the agent writes `place`, a backend that scores where each one-minute bar closed in its range, 0 at its low and 1 at its high, then writes it again in TypeScript. Its manifest declares the product, reads `bars`, which the product's `needs` names as every granted read must be, and declares `polars` to decode the hub's Arrow answers:
