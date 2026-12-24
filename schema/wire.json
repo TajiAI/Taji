@@ -67375,7 +67375,15 @@
                   "act": "SPY · BUY · MARKET · 1 shares · DAY",
                   "agent": null,
                   "body": {
-                    "rev": "01a241ad-34c0-7053-986f-9c8e00000001"
+                    "draft": {
+                      "order_type": "market",
+                      "price": 142.62,
+                      "qty": 1,
+                      "side": "buy",
+                      "spot": 142.62,
+                      "symbol": "equity:SPY"
+                    },
+                    "intent_id": "01a241ad-34c0-7000-8000-000000000001"
                   },
                   "by": null,
                   "client": null,
