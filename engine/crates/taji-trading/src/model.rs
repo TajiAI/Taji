@@ -12476,7 +12476,7 @@ impl TradingModel {
             let entry = matches!(plan.plan.anchor, PlanAnchor::Order { .. });
             let died = entry
                 && !orders.is_empty()
-                && (orders.iter()).all(|id| self.dead(*id) || self.never_found(*id));
+                && (orders.iter()).all(|id| self.dead(*id) || self.cannot_tell(*id));
             let concluded = plan.armed
                 && self.held(&symbol).is_zero()
                 && !orders.iter().any(|id| self.venue_live(*id));
@@ -12488,8 +12488,8 @@ impl TradingModel {
             }
             self.write().plans.remove(&symbol);
             self.release_held(&symbol);
-            if died && let Some(id) = orders.iter().find(|id| self.never_found(**id)) {
-                self.say_never_found(plan, *id);
+            if died && let Some(id) = orders.iter().find(|id| self.cannot_tell(**id)) {
+                self.say_cannot_tell(plan, *id);
             }
             self.plan_changed(&plan.symbol);
         }
@@ -12716,17 +12716,18 @@ impl TradingModel {
             })
     }
 
-    /// Reconcile ended `id` as one the venue never listed: `Unknown` and never
-    /// acked, so no fill is ever tied to it.
-    fn never_found(&self, id: Uuid) -> bool {
+    /// Taji can't tell whether the venue has `id`: its answer never came and
+    /// reconcile ended it `Unknown`, as nothing the venue lists names our ref.
+    /// No fill is ever tied to it.
+    fn cannot_tell(&self, id: Uuid) -> bool {
         self.order_view(id).is_some_and(|view| {
             view.lifecycle.state == OrderState::Unknown && view.lifecycle.order_id().is_none()
         })
     }
 
-    /// `plan` ended with its entry `id` [`Self::never_found`], which may still
+    /// `plan` ended with its entry `id` [`Self::cannot_tell`], which may still
     /// be working: said on the plan, with the exits that ended with it.
-    fn say_never_found(&self, plan: &Plan, id: Uuid) {
+    fn say_cannot_tell(&self, plan: &Plan, id: Uuid) {
         let entry = (self.order_view(id))
             .and_then(|view| kind_line(&view.intent.kind))
             .unwrap_or_else(|| format!("order {id}"));
@@ -12741,11 +12742,11 @@ impl TradingModel {
             format!("its exits ({}) are off", held.join(", "))
         };
         let words = format!(
-            "the venue never answered for {entry} and does not list it: {exits}. Check {}'s orders at the venue before sending again",
+            "the venue never answered for {entry} and Taji can't tell whether it has it: {exits}. Check {}'s orders at the venue before sending again",
             self.account
         );
         self.framed(&Plan::tail(&plan.symbol), &words);
-        self.say_refused(&format!("orders/{id}"), &words, "refused", "not found");
+        self.say_refused(&format!("orders/{id}"), &words, "refused", "unconfirmed");
     }
 
     /// The venue still works something of `id`: the order itself, not yet
@@ -24690,12 +24691,12 @@ mod tests {
                 "its exits (TP1, SL1) are off"
             };
             let lost = format!(
-                "the venue never answered for BUY LMT 3 AMD 205.00 and does not list it: {exits}. Check {ACCOUNT}'s orders at the venue before sending again"
+                "the venue never answered for BUY LMT 3 AMD 205.00 and Taji can't tell whether it has it: {exits}. Check {ACCOUNT}'s orders at the venue before sending again"
             );
             let (framed, said) = match book {
                 Book::NeverLists => (
                     vec![(model.node_path("plans/equity:AMD"), lost.clone())],
-                    ("refused", "Limit order not found on AMD", lost),
+                    ("refused", "Limit order unconfirmed on AMD", lost),
                 ),
                 Book::NeverPlaced => (
                     vec![],
