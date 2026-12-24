@@ -724,8 +724,11 @@ impl Channels {
                         content: None,
                     })
                 });
-                if pick.is_none_or(|body| (self.seams.pick)(body).status != 200) {
-                    self.say(id, NO_SUCH);
+                match pick.map(|body| (self.seams.pick)(body)) {
+                    Some(answered) if answered.status == 200 => {}
+                    // Its order's session has ended.
+                    Some(late) if late.status == 409 => self.say(id, &said(&late)),
+                    _ => self.say(id, NO_SUCH),
                 }
             }
             Job::Command(command) => {
@@ -2052,8 +2055,12 @@ mod tests {
         let pick = Arc::new(move |body: crate::agent::CardAnswer| {
             let body =
                 json!({ "session": body.session, "request": body.request, "option": body.option });
+            let late = body["request"] == "late";
             picked_tx.lock().unwrap().send(body).unwrap();
-            Reply::json(200, &json!({}))
+            match late {
+                true => Reply::refusal(Code::State, "Regular hours ended"),
+                false => Reply::json(200, &json!({})),
+            }
         });
         let (fresh_tx, fresh) = mpsc::channel();
         let fresh_tx = Mutex::new(fresh_tx);
@@ -2934,6 +2941,25 @@ mod tests {
             rig.picked.recv_timeout(HANG).unwrap(),
             json!({ "session": "s1", "request": "r2", "option": "allow_once-id" })
         );
+        // Allowed once its order's session has ended, it says so.
+        rig.open.lock().unwrap()[0]
+            .send(Said::Card {
+                session: "s1".into(),
+                request: "late".into(),
+                title: "order".into(),
+                input: json!({}),
+                acts: Value::Null,
+                picks: vec![pick("allow_once"), pick("reject_once")],
+            })
+            .unwrap();
+        let t3 = token(&rig.sent.recv_timeout(HANG).unwrap().2);
+        rig.channels
+            .heard("chat", inbound("8", "me", &format!("yes {t3}")));
+        assert_eq!(
+            rig.sent.recv_timeout(HANG).unwrap().2,
+            "Regular hours ended"
+        );
+        rig.picked.recv_timeout(HANG).unwrap();
         assert!(rig.asked.try_recv().is_err());
         assert!(rig.picked.try_recv().is_err());
     }

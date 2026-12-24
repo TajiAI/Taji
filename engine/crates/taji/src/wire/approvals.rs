@@ -17,6 +17,7 @@ use taji_trading::{Known, ModelEvent, PaneRef};
 use uuid::Uuid;
 
 use super::Reply;
+use super::events::ClientRef;
 use super::routes::Gate;
 use super::ws::Stamper;
 use crate::agent::ChatRef;
@@ -170,7 +171,7 @@ pub struct Approval {
     act: String,
     /// The act in the ticket's words then ` on <account>` for an order, a link verb's act and its venue or provider and env, `<act> on <account>` for any other verb, a withdrawal's then `: withdraws <exit>; …; leaves <n> <symbol> shares bare`.
     summary: String,
-    /// An `orders/<class>/place`'s `preview` answer, any verb's answer; a strategy's `arm` its whole arm form (`StrategyForm`, whose `lines` are what you approve), its `resume` its row (`Strategy`); `null` for any other verb.
+    /// The `preview` answer of the order it places, `null` where that was refused; a strategy's `arm` its whole arm form (`StrategyForm`, whose `lines` are what you approve), its `resume` its row (`Strategy`); `null` for any other verb.
     preview: Value,
     state: State,
     /// The Unix second it parked.
@@ -188,8 +189,12 @@ pub struct Approval {
     stakes: Stakes,
     /// The chat that parked it, else `null`; `null` for a pane's.
     agent: Option<ChatRef>,
+    /// The outside agent that parked it, by what it calls itself: a label, never a grant. `null` for a chat's, a pane's or one that told no name.
+    client: Option<ClientRef>,
     /// The pane that asked it, a pane's `draft/place`; else `null`.
     pane: Option<PaneRef>,
+    /// The item the order it places trades, a spread's its `spread:` one, for a live quote beside it; `null` for any act that places none.
+    item: Option<String>,
     /// Why the act waits for the user, one sentence: for a live account,
     /// a gated act, or a pane's place, which always waits.
     why: String,
@@ -353,8 +358,12 @@ pub struct Parked<'a> {
     pub stakes: Stakes,
     /// The chat that parked it ([`crate::agent::Agent::tagged`]), else `None`.
     pub agent: Option<ChatRef>,
+    /// The outside client that parked it ([`ClientRef::told`]), else `None`.
+    pub client: Option<ClientRef>,
     /// The pane that asked it, else `None`.
     pub pane: Option<PaneRef>,
+    /// The item of the order it places, else `None`.
+    pub item: Option<String>,
     pub why: String,
     /// What the agent read before it, [`Approval`]'s `origin`: called only as the approval is added, so a repeat or a refusal takes none of it.
     pub origin: &'a dyn Fn() -> Vec<Sourced>,
@@ -575,8 +584,10 @@ impl Approvals {
             ends,
             by: None,
             result: None,
+            client: parked.client.filter(|_| parked.pane.is_none()),
             agent: parked.agent.filter(|_| parked.pane.is_none()),
             pane: parked.pane,
+            item: parked.item,
             why: parked.why,
             origin: (parked.origin)(),
             ended_at: None,
@@ -919,7 +930,9 @@ mod tests {
             preview: Value::Null,
             stakes: stakes::of_act("trading/taji_sim/draft/place", &Value::Null, None, ""),
             agent: None,
+            client: None,
             pane: None,
+            item: None,
             why: "Approvals are on for this account.".into(),
             origin: &Vec::new,
             scope: Scope::Agent,
@@ -951,7 +964,9 @@ mod tests {
             preview: Value::Null,
             stakes: stakes::of_act("link/venue/link", &asked, None, ""),
             agent: None,
+            client: None,
             pane: None,
+            item: None,
             why: "Links and their settings are yours to approve.".into(),
             origin: &Vec::new,
             scope: Scope::Agent,
@@ -1032,7 +1047,9 @@ mod tests {
                 preview: Value::Null,
                 stakes: stakes::of_act(route, &Value::Null, None, ""),
                 agent: None,
+                client: None,
                 pane: None,
+                item: None,
                 why: "Approvals are on for this account.".into(),
                 origin: &Vec::new,
                 scope: Scope::Agent,

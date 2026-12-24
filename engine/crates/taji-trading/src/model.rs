@@ -3576,6 +3576,33 @@ fn trades(kind: &OrderKind) -> Option<Vec<(String, Side, Decimal)>> {
     }
 }
 
+/// Whether `kind` alone sells calls and does not say it closes them.
+#[must_use]
+pub fn sells_calls(kind: &OrderKind) -> bool {
+    matches!(
+        kind,
+        OrderKind::Order {
+            instrument: Instrument::Option {
+                right: intent::OptionRight::Call,
+                ..
+            },
+            side: Side::Sell,
+            effect,
+            ..
+        } if *effect != Some(intent::PositionIntentEffect::Close)
+    )
+}
+
+/// [`Draft::queues_for_open`] of an order as it is sent.
+#[must_use]
+pub fn waits_for_open(kind: &OrderKind, clock: EquitySession) -> bool {
+    let exec = match kind.entry() {
+        Some(entry) => entry_exec(entry).map(|(exec, _)| exec),
+        None => (!kind.legs().is_empty()).then_some(Exec::Lmt),
+    };
+    exec.is_some_and(|exec| queues_for_open(Some(kind.class()), exec, kind.session(), clock))
+}
+
 /// The next regular equity open after `now` as a person reads it, `Mon 09:30
 /// ET`, the date beside the weekday when it is more than six days away (`Mon
 /// Dec 28 09:30 ET`).
@@ -5276,7 +5303,7 @@ impl TradingModel {
     /// becomes of the order reads at `orders/<id>`, a refusal before the gate
     /// as [`Self::unsent`]. `asked` names its terms, for [`Self::known`], and
     /// `reduces` the symbols whose position it was shown to reduce
-    /// ([`Self::reduces`]), which it still must.
+    /// ([`Moved::reduces`]), which it still must.
     pub async fn place_built(
         &self,
         draft: Draft,
@@ -5380,12 +5407,14 @@ impl TradingModel {
             self.chaseable(&kind)?;
             self.net_sign_of(&kind).await?;
             self.chase_tick(&kind).await?;
-            self.still_reduces(&kind, reduces, &cleared)?;
+            self.still_reduces(&kind, None, reduces, &cleared)?;
             self.spend(&draft, from);
             return self
                 .place_order(kind, None, actor, live, None, minted)
                 .await;
         }
+        // Before the order it replaces is moved or cancelled.
+        self.still_reduces(&kind, draft.replaces, reduces, &cleared)?;
         // A reprice in place judges its stop itself.
         if let Some(id) = draft.replaces
             && self.repriced_in_place(id, &draft)
@@ -5442,7 +5471,7 @@ impl TradingModel {
         let intent_id = intent.intent_id();
         let kind = intent.intent().kind.clone();
         self.chase_tick(&kind).await?;
-        self.still_reduces(&kind, reduces, &cleared)?;
+        self.still_reduces(&kind, None, reduces, &cleared)?;
         self.spend(&draft, from);
         self.drop_orphaned_plans();
         let word = format!(
@@ -5908,18 +5937,8 @@ impl TradingModel {
         ours.chain(theirs).filter(|qty| !qty.is_zero()).collect()
     }
 
-    /// The symbols whose position `kind` reduces, as its card says.
-    #[must_use]
-    pub fn reduces(&self, kind: &OrderKind) -> Vec<String> {
-        let moves = self.moves(kind, None).unwrap_or_default();
-        (trades(kind).into_iter().flatten().zip(moves))
-            .filter(|(_, moved)| moved.reduces())
-            .map(|((symbol, ..), _)| symbol)
-            .collect()
-    }
-
     /// `kind` refused where it no longer reduces the position in one of
-    /// `reduces`, the symbols it was shown to. What was cleared before it and is
+    /// `reduces`, the symbols it was shown to, `replaces` as in [`Self::moves`]. What was cleared before it and is
     /// not in the book yet counts as working, so of two sent at once the later
     /// counts the first.
     ///
@@ -5928,6 +5947,7 @@ impl TradingModel {
     fn still_reduces(
         &self,
         kind: &OrderKind,
+        replaces: Option<Uuid>,
         reduces: &[String],
         cleared: &Clearance,
     ) -> Result<(), TradingError> {
@@ -5948,7 +5968,7 @@ impl TradingModel {
             word: Word::Moved,
             detail,
         };
-        let Some(moves) = self.moves(kind, None) else {
+        let Some(moves) = self.moves(kind, replaces) else {
             return Err(moved(format!(
                 "what {} holds of {} is not known now, so this may not reduce your position; nothing was sent",
                 self.account,
@@ -5966,6 +5986,47 @@ impl TradingModel {
             }
         }
         Ok(())
+    }
+
+    /// Whether `kind` sells calls to open past what the account holds to cover
+    /// them, so its loss has no bound: each short call on the underlying takes
+    /// a contract's shares or a long call that ends no sooner than `kind`'s.
+    /// `None` where what is held is unknown; `replaces` as in [`Self::moves`].
+    #[must_use]
+    pub fn naked_call(&self, kind: &OrderKind, replaces: Option<Uuid>) -> Option<bool> {
+        if !sells_calls(kind) {
+            return Some(false);
+        }
+        let on = kind.instrument();
+        let short = -(self.moves(kind, replaces)?.first()?.after());
+        self.held_net(on.underlying()).ok()?;
+        if short <= Decimal::ZERO {
+            return Some(false);
+        }
+        let per = self.per_point(&Subject::Instrument(on.clone()));
+        let ends = |instrument: &Instrument| match instrument {
+            Instrument::Option {
+                expiry,
+                right: intent::OptionRight::Call,
+                ..
+            } => Some(*expiry),
+            _ => None,
+        };
+        let spare: Decimal = (self.book().iter())
+            .filter(|row| {
+                row.instrument.underlying() == on.underlying() && row.instrument.id() != on.id()
+            })
+            .map(|row| match (&row.instrument, ends(&row.instrument)) {
+                (Instrument::Equity { .. }, _) => per
+                    .and_then(|per| row.net.checked_div(per))
+                    .unwrap_or_default()
+                    .floor(),
+                (_, Some(_)) if row.net < Decimal::ZERO => row.net,
+                (_, held) if held.is_some() && held >= ends(on) => row.net,
+                _ => Decimal::ZERO,
+            })
+            .sum();
+        Some(short > spare)
     }
 
     /// On the sim a price only the caller states would be the fill itself, so
@@ -15029,11 +15090,13 @@ fn held_by(view: &AccountView, room: &crate::exits::Room) -> Option<String> {
         .filter_map(|order| {
             let kind = &order.intent.kind;
             let line = kind_line(kind)?;
-            let (exec, _) = entry_exec(kind.entry()?)?;
-            let queued = queues_for_open(Some(kind.class()), exec, kind.session(), clock);
             Some(format!(
                 "{} {line}",
-                if queued { "queued" } else { "working" }
+                if waits_for_open(kind, clock) {
+                    "queued"
+                } else {
+                    "working"
+                }
             ))
         })
         .collect();
@@ -27760,6 +27823,7 @@ mod tests {
         };
         let judged = |qty, cleared: &Clearance| match model.still_reduces(
             &sell(qty),
+            None,
             &["AMD".to_string()],
             cleared,
         ) {
@@ -27779,15 +27843,12 @@ mod tests {
             judged(100, &clear(&sell(100))),
             refused("0", "open a short of 100")
         );
+        let reduces = |qty| (model.moves(&sell(qty), None)).is_some_and(|moves| moves[0].reduces());
         let amd = item("equity:AMD");
         // An OTO's stop for all of it rests at the venue.
         (model.seed_filled_oto(&amd, d(100, 0), d(210, 0), d(200, 0))).await;
-        assert_eq!(
-            model.reduces(&sell(100)),
-            ["AMD"],
-            "its stop is not counted"
-        );
-        assert_eq!(model.reduces(&sell(101)), Vec::<String>::new());
+        assert!(reduces(100), "its stop is not counted");
+        assert!(!reduces(101));
         assert_eq!(judged(100, &clear(&sell(100))), None);
         assert_eq!(
             judged(140, &clear(&sell(140))),
@@ -27795,7 +27856,7 @@ mod tests {
         );
         assert_eq!(
             model
-                .still_reduces(&sell(140), &[], &clear(&sell(140)))
+                .still_reduces(&sell(140), None, &[], &clear(&sell(140)))
                 .map_err(|e| e.to_string()),
             Ok(()),
             "its card never said it reduces"
@@ -27852,6 +27913,35 @@ mod tests {
             ),
             "beside one placed outside Taji"
         );
+        // An order that takes its place does not count it, and is judged before it is
+        // moved or cancelled.
+        let mut instead = built(vec![]);
+        (instead.inferred.side, instead.price) = (Side::Sell, d(90000, 2));
+        instead.replaces = Some(resting);
+        for (qty, refused) in [
+            (
+                140,
+                refused(
+                    "100, and a sell of 5 is already working",
+                    "sell 95 and open a short of 45",
+                ),
+            ),
+            (95, None),
+        ] {
+            instead.qty = d(qty, 0);
+            let id = taji_types::ids::mint("intent");
+            let reduces = ["AMD".to_string()];
+            let placed =
+                (model.place_built(instead.clone(), false, Actor::Human, id, None, &reduces)).await;
+            model.settle().await;
+            let working: Decimal = model.entries("AMD", Side::Sell, None).iter().sum();
+            let left = d(if refused.is_some() { 35 } else { 100 }, 0);
+            assert_eq!(
+                (placed.err().map(|err| err.why()), working),
+                (refused, left),
+                "{qty} in place of 30"
+            );
+        }
         model.seed_break("AMD", d(100, 0), d(90, 0)).await;
         assert_eq!(
             judged(10, &clear(&sell(10))),
@@ -33387,6 +33477,226 @@ mod tests {
                 fixed: None,
             }),
             why: None,
+        }
+    }
+
+    /// What an order does to the position counts what every other entry on its
+    /// side still has to trade, the venue's own among them, and no exit: a
+    /// second sell of shares the first still has to sell opens a short. Over an
+    /// open break it is not known.
+    #[tokio::test]
+    async fn what_an_order_does_to_the_position_counts_the_other_entries() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let model = model(dir.path()).await;
+        let order = |side, qty| {
+            let mut kind =
+                market_kind(Instrument::of_symbol("AMD").unwrap(), side, d(qty, 0), None);
+            if let OrderKind::Order { entry, .. } = &mut kind {
+                *entry = Some(intent::Exec::Limit(d(900, 0)));
+            }
+            kind
+        };
+        let does = |side, qty, replaces| {
+            let moves = model
+                .moves(&order(side, qty), replaces)
+                .expect("a known holding");
+            let [moved] = moves.as_slice() else {
+                panic!("one instrument: {moves:?}");
+            };
+            (moved.after(), moved.working.clone(), moved.reduces())
+        };
+        let none = Vec::new;
+        let unread = model.moves(&order(Side::Sell, 50), None);
+        assert_eq!(unread, None, "no pass has listed the venue");
+        model.root.sighted(ACCOUNT).await.expect("a pass");
+        assert_eq!(
+            does(Side::Sell, 50, None),
+            (d(-50, 0), none(), false),
+            "from flat"
+        );
+
+        let amd = item("equity:AMD");
+        (model.seed_filled_oto(&amd, d(100, 0), d(210, 0), d(200, 0))).await;
+        for (side, qty, after, reduces) in [
+            (Side::Sell, 60, 40, true),
+            (Side::Sell, 100, 0, true),
+            (Side::Sell, 150, -50, false),
+            (Side::Buy, 10, 110, false),
+        ] {
+            assert_eq!(
+                does(side, qty, None),
+                (d(after, 0), none(), reduces),
+                "{side:?} {qty} over 100 whose stop rests at the venue"
+            );
+        }
+
+        let first = taji_types::ids::mint("intent");
+        model.mark("AMD", d(210, 0), taji_types::clock::now());
+        (model.place_order(
+            order(Side::Sell, 30),
+            None,
+            Actor::Human,
+            false,
+            None,
+            first,
+        ))
+        .await
+        .expect("a resting sell");
+        model.settle().await;
+        for (qty, after, reduces) in [(60, 10, true), (70, 0, true), (100, -30, false)] {
+            assert_eq!(
+                does(Side::Sell, qty, None),
+                (d(after, 0), vec![d(30, 0)], reduces),
+                "a sell of {qty} beside one of 30"
+            );
+        }
+        assert_eq!(
+            does(Side::Buy, 10, None),
+            (d(110, 0), none(), false),
+            "the other side"
+        );
+        assert_eq!(
+            does(Side::Sell, 100, Some(first)),
+            (d(0, 0), none(), true),
+            "in its place"
+        );
+
+        let mut foreign = foreign_order();
+        foreign.asked.as_mut().expect("its ask").side = Side::Sell;
+        foreign.legs[0].side = Side::Sell;
+        (model.root.sim(ACCOUNT).expect("a sim-armed account")).inject_foreign(foreign);
+        model.root.sighted(ACCOUNT).await.expect("a pass");
+        assert_eq!(
+            does(Side::Sell, 70, None),
+            (d(-5, 0), vec![d(30, 0), d(5, 0)], false),
+            "beside one placed outside Taji"
+        );
+
+        model.seed_break("AMD", d(100, 0), d(90, 0)).await;
+        assert_eq!(
+            model.moves(&order(Side::Sell, 60), None),
+            None,
+            "a break is open"
+        );
+    }
+
+    /// An exit waiting at the venue, a plan's over the position or a stop Taji
+    /// moved, goes with the position and is not counted; a close Taji sent is.
+    #[tokio::test]
+    async fn an_exit_that_waits_is_not_counted_and_a_close_sent_is() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let model = model(dir.path()).await;
+        let basis = hundred_held(&model).await;
+        let far = (basis + d(500, 2)).round_dp(2);
+        let sell = |qty, entry| {
+            let mut kind = market_kind(
+                Instrument::of_symbol("AMD").unwrap(),
+                Side::Sell,
+                d(qty, 0),
+                None,
+            );
+            if let OrderKind::Order { entry: at, .. } = &mut kind {
+                *at = Some(entry);
+            }
+            kind
+        };
+        let working = || {
+            let moves = model.moves(&sell(60, intent::Exec::Limit(far)), None);
+            moves.expect("a known holding")[0].working.clone()
+        };
+        (model.create_leg(&item("equity:AMD"), Some(far), None, None)).expect("a plan's take");
+        (model.arm_plan("AMD", false, false).await).expect("the plan arms");
+        model.settle().await;
+        assert_eq!(
+            model.read_state().tranches("AMD").len(),
+            1,
+            "its seat rests"
+        );
+        assert_eq!(working(), [], "the plan's take");
+        for (what, entry, counted) in [
+            ("a stop Taji moved", intent::Exec::Stop(d(1, 0)), vec![]),
+            (
+                "a close Taji sent",
+                intent::Exec::Limit(far),
+                vec![d(30, 0)],
+            ),
+        ] {
+            let order = HumanOrder {
+                hedge_ref: None,
+                account: ACCOUNT.into(),
+                ref_price: basis,
+                ref_price_asof: taji_types::clock::now(),
+                kind: sell(30, entry),
+            };
+            let (exit, id) = (
+                OrderSource::Exit(Box::new(OrderSource::Human)),
+                taji_types::ids::mint("intent"),
+            );
+            (model.root)
+                .place_as(
+                    exit,
+                    id,
+                    order,
+                    crate::commands::Track::Ack,
+                    &Clearance::exempt(),
+                )
+                .await
+                .expect("it rests");
+            model.settle().await;
+            assert_eq!(working(), counted, "{what}");
+        }
+    }
+
+    /// Calls sold to open are naked past what covers them: a contract's shares
+    /// each, or a long call that ends no sooner, less the calls already short;
+    /// never a put or another underlying. Not known before the venue is listed.
+    #[tokio::test]
+    async fn calls_sold_past_what_covers_them_are_naked() {
+        let (later, sooner) = ("AMD301220C00110000", "AMD200117C00110000");
+        for (held, sold, naked) in [
+            (&[][..], 1, true),
+            (&[("AMD", 100)], 1, false),
+            (&[("AMD", 99)], 1, true),
+            (&[("AMD", 100)], 2, true),
+            (&[(later, 1)], 1, false),
+            (&[(later, 1)], 2, true),
+            (&[(sooner, 1)], 1, true),
+            (&[("AMD", 100), (later, -1)], 1, true),
+            (&[("AMD", 200), (later, -1)], 1, false),
+            (&[("AMD301220P00110000", 1)], 1, true),
+            (&[("MSFT", 100)], 1, true),
+        ] {
+            let dir = tempfile::tempdir().expect("a temp state dir");
+            let (sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
+            sim.set_positions(
+                ACCOUNT,
+                (held.iter())
+                    .map(
+                        |(symbol, qty)| taji_brokerage::execution::InstrumentPosition {
+                            instrument_id: (*symbol).to_string(),
+                            side_quantity: d(*qty, 0),
+                            avg_entry_price: Some(d(1, 0)),
+                            current_price: Some(d(1, 0)),
+                        },
+                    )
+                    .collect(),
+            );
+            let model = launch(dir.path(), &ops).await;
+            let call = |side, effect| call_order(side, sold, intent::Exec::Limit(d(5, 0)), effect);
+            let to_open = call(Side::Sell, None);
+            assert_eq!(model.naked_call(&to_open, None), None, "not listed yet");
+            model.root.sighted(ACCOUNT).await.expect("a pass");
+            assert_eq!(
+                model.naked_call(&to_open, None),
+                Some(naked),
+                "{sold} over {held:?}"
+            );
+            for other in [
+                call(Side::Buy, None),
+                call(Side::Sell, Some(intent::PositionIntentEffect::Close)),
+            ] {
+                assert_eq!(model.naked_call(&other, None), Some(false), "{other:?}");
+            }
         }
     }
 

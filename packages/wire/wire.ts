@@ -1452,10 +1452,14 @@ export interface components {
             body: unknown;
             /** The scope that approved or declined it. */
             by: (components["schemas"]["Scope"] | null);
+            /** The outside agent that parked it, by what it calls itself: a label, never a grant. `null` for a chat's, a pane's or one that told no name. */
+            client: (components["schemas"]["ClientRef"] | null);
             /** The Unix second from which it can no longer be approved: an hour after it parked, or sooner the end of its order's session. */
             expires_at: number;
             /** The approval's id, a UUID. */
             id: string;
+            /** The item the order it places trades, a spread's its `spread:` one, for a live quote beside it; `null` for any act that places none. */
+            item: (string | null);
             /**
              * Each Desk custom, with its badge as of the park, and each written
              * plugin version, with the hosts it reaches, the agent's token read
@@ -1467,7 +1471,7 @@ export interface components {
             pane: (components["schemas"]["PaneRef"] | null);
             /** The Unix second it parked. */
             parked_at: number;
-            /** An `orders/<class>/place`'s `preview` answer, any verb's answer; a strategy's `arm` its whole arm form (`StrategyForm`, whose `lines` are what you approve), its `resume` its row (`Strategy`); `null` for any other verb. */
+            /** The `preview` answer of the order it places, `null` where that was refused; a strategy's `arm` its whole arm form (`StrategyForm`, whose `lines` are what you approve), its `resume` its row (`Strategy`); `null` for any other verb. */
             preview: unknown;
             /** The sent verb's answer, a refusal at the last moment included; an expired one's, why nothing was sent. */
             result: (components["schemas"]["ApprovalResult"] | null);
@@ -13548,7 +13552,7 @@ export interface components {
             rationale: (string | null);
             /** Dollars lost if every stop fills at its price; with no stop a spread's bounded max loss; else `null`. */
             risk: (string | null);
-            /** The stakes in one sentence (`Buy 10 AAPL at 185.00 limit · $1,850.00 · 1.8% of buying power · no stop`); never a handle, route or id. */
+            /** The stakes in one sentence (`Buy 10 AAPL at 185.00 limit on Alpaca (live) · $1,850.00 · 1.8% of buying power · no stop`); never a handle, route or id. */
             sentence: string;
             /** The side of the account it acts on; `null` for an act on no account (a link, a setting, an agent). */
             side: (components["schemas"]["StrategySide"] | null);
