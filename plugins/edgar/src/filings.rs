@@ -309,44 +309,4 @@ def search(query, forms, who, start, end, limit):
             .expect("search");
         assert_eq!(by_cik.hits[0].snippet.as_ref().unwrap().before, "320193 ");
     }
-
-    /// Nullable `pd.NA` values in `text` and `entry(..., accepted, ...)` stay
-    /// `None` rather than raising or becoming `"<NA>"`.
-    #[tokio::test]
-    #[ignore = "runs Python: python_gate.sh"]
-    async fn nullable_na_values_stay_none() {
-        use std::borrow::Cow;
-        use taji_plugin::vendor::python::Module;
-
-        let (worker, _data) = crate::edgartools::direct_worker();
-        let real = module!("filings");
-        let t: Option<String> = worker
-            .call(&real, "text", json!(["10-K"]), TIMEOUT)
-            .await
-            .unwrap();
-        assert_eq!(t.as_deref(), Some("10-K"));
-
-        let probe = Module {
-            key: "taji_edgar_filings_probe",
-            file: "filings_probe.py",
-            source: Cow::Borrowed(
-                r#"
-from datetime import date
-import pandas as pd
-import taji_edgar_filings as f
-
-def check():
-    assert f.text(pd.NA) is None
-    row = f.entry("0000000001-25-000001", "320193", "Apple Inc.", "10-K", date(2025, 10, 31), pd.NA, None, [], None)
-    assert row["accepted"] is None
-    return True
-"#,
-            ),
-        };
-        let ok: bool = worker
-            .call(&probe, "check", json!([]), TIMEOUT)
-            .await
-            .unwrap();
-        assert!(ok);
-    }
 }

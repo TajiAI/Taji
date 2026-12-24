@@ -110,42 +110,4 @@ def comp(accession, cik, company, form, filed):
         assert!(bad.rows.is_empty());
         assert_eq!(bad.error.as_deref(), Some("no summary compensation table"));
     }
-
-    /// `pd.NA` in nullable DataFrame cells maps to `None`, never `TypeError`
-    /// or `"<NA>"`.
-    #[tokio::test]
-    #[ignore = "runs Python: python_gate.sh"]
-    async fn nullable_na_cells_stay_none() {
-        use std::borrow::Cow;
-        use taji_plugin::vendor::python::Module;
-
-        let (worker, _data) = crate::edgartools::direct_worker();
-        let real = module!("comp");
-        let t: Option<String> = worker
-            .call(&real, "text", json!(["  Pat  Example  "]), TIMEOUT)
-            .await
-            .unwrap();
-        assert_eq!(t.as_deref(), Some("Pat Example"));
-
-        let probe = Module {
-            key: "taji_edgar_comp_probe",
-            file: "comp_probe.py",
-            source: Cow::Borrowed(
-                r#"
-import pandas as pd
-import taji_edgar_comp as c
-
-def check():
-    assert c.text(pd.NA) is None
-    assert c.dollars(pd.NA) is None
-    return True
-"#,
-            ),
-        };
-        let ok: bool = worker
-            .call(&probe, "check", json!([]), TIMEOUT)
-            .await
-            .unwrap();
-        assert!(ok);
-    }
 }

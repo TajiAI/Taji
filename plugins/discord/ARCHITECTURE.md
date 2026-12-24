@@ -211,7 +211,7 @@ An alert with no body and no replies posts `{"content": "Time alert: 09:35 ET"}`
 
 **A picture** (`send_with_a_picture_is_a_multipart_with_the_png`): one `multipart/form-data` body with a part `payload_json`, `{"content": "AAPL", "attachments": [{"id": 0, "filename": "taji.png"}]}`, and a part `files[0]` of type `image/png`.
 
-**No shared server** (`send_to_an_owner_who_shares_no_server_is_no_dm`): Create DM answers 400 `{"code": 50007, "message": "Cannot send messages to this user"}`, and `send` fails with `Failed::Word("no_dm")`.
+**No shared server** (`a_dm_discord_will_not_open_is_no_dm_with_no_shared_server_else_refused`): Create DM answers 400 `{"code": 50007, "message": "Cannot send messages to this user"}`, and `send` fails with `Failed::Word("no_dm")`.
 
 **The Gateway** (`plugins/discord/src/gateway.rs`, `identifies_hears_only_a_users_dm_and_resumes_after_a_drop`). The server says Hello, and the arm identifies:
 
@@ -252,7 +252,7 @@ The arm posts `POST /interactions/p8/p10/callback` with `{"type": 7, "data": {"c
 
 ## Testing
 
-**Offline, no key.** `cargo test -p taji-discord` runs the eighteen tests in `plugins/discord/src/lib.rs` and `plugins/discord/src/gateway.rs`: `wiremock` stands in for REST, and a local `tokio-tungstenite` server plays the Gateway (Hello, Identify, Ready, dispatches, a drop, a Resume, close 4004, op 9, an interaction and its callback). `a_rerun_after_a_failed_identify_waits_before_identifying_again`, `no_session_starts_left_waits_out_reset_after_without_identifying` and `no_session_starts_left_and_no_reset_named_says_so_without_identifying` hold the Identify gate; `a_429_refuses_every_call_unsent_until_its_retry_after` and `the_dm_opens_once_per_owner_until_a_new_link` hold REST pacing.
+**Offline, no key.** `cargo test -p taji-discord` runs the fifteen tests in `plugins/discord/src/lib.rs` and `plugins/discord/src/gateway.rs`: `wiremock` stands in for REST, and a local `tokio-tungstenite` server plays the Gateway (Hello, Identify, Ready, dispatches, a drop, a Resume, close 4004, op 9, an interaction and its callback). `a_rerun_after_a_failed_identify_waits_before_identifying_again` and `no_session_starts_left_says_when_it_connects_again_without_identifying` hold the Identify gate; `a_429_refuses_every_call_unsent_until_its_retry_after` and `the_dm_opens_once_per_owner_until_a_new_link` hold REST pacing.
 
 The kernel's side runs against fake arms:
 

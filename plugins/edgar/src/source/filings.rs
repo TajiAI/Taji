@@ -833,29 +833,46 @@ mod tests {
             "primary_doc_description": null, "url": null, "fiscal_year_end": "0926" })
     }
 
-    type Event = (String, Option<String>, Option<String>, Vec<String>);
+    /// A row's event: its kind, title and id.
+    type Placed = (Option<String>, Option<String>, Option<String>);
 
-    fn events(body: &Value) -> Vec<Event> {
+    fn events(body: &Value) -> Vec<(String, Placed, Vec<String>)> {
         filings_rows(body, SEEN)
             .into_iter()
-            .map(|r| (r.accession, r.event_kind, r.event_title, r.flags))
+            .map(|r| {
+                let placed = (r.event_kind, r.event_title, r.event_id);
+                (r.accession, placed, r.flags)
+            })
             .collect()
     }
 
-    fn placed(kind: &str, title: &str) -> (Option<String>, Option<String>) {
-        (Some(kind.into()), Some(title.into()))
+    fn earnings(quarter: &str) -> Placed {
+        let title = format!("Earnings, {quarter}");
+        let id = format!("320193:{title}");
+        (Some("earnings".into()), Some(title), Some(id))
+    }
+
+    fn corporate(accession: &str, title: &str) -> Placed {
+        (
+            Some("corporate".into()),
+            Some(title.into()),
+            Some(accession.into()),
+        )
     }
 
     /// AAPL's year ends late in September (`0926`, 52/53-week): each 10-Q
-    /// and 10-K and the 2.02 8-K after it share an earnings title, a 10-K is
+    /// and 10-K and the 2.02 8-K after it are one earnings event, a 10-K is
     /// Q4, the first quarter of a fiscal year is in the calendar year before
-    /// it ends; every other 8-K is its own corporate event, flagged by 4.02
-    /// and 5.02; other forms have none.
+    /// it ends; every other 8-K is its own corporate event, three 5.02 ones
+    /// of one title too, flagged by 4.02 and 5.02; other forms have none.
     #[test]
-    fn a_report_and_its_earnings_release_share_an_event() {
+    fn a_report_and_its_release_are_one_event_and_every_other_8k_its_own() {
+        const DEPARTURE: &str = "Departure of Directors or Certain Officers; Election of Directors; \
+             Appointment of Certain Officers; Compensatory Arrangements of Certain Officers";
         let body = json!({ "symbol": "AAPL", "rows": [
             filing("q1", "10-Q", "2026-01-30", Some("2025-12-27"), &[]),
             filing("q1-8k", "8-K", "2026-01-29", None, &["2.02", "9.01"]),
+            filing("q1-alone", "8-K", "2026-01-29", None, &["2.02"]),
             filing("fy", "10-K", "2025-10-31", Some("2025-09-27"), &[]),
             filing("fy-8k", "8-K", "2025-10-30", None, &["2.02", "9.01"]),
             filing("officer", "8-K", "2025-09-10", None, &["9.01", "5.02"]),
@@ -865,95 +882,46 @@ mod tests {
             filing("q3-8k", "8-K", "2025-07-31", None, &["2.02", "9.01"]),
             filing("insider", "4", "2025-07-30", None, &[]),
             filing("amended", "10-K/A", "2025-07-29", Some("2024-09-28"), &[]),
+            filing("o3", "8-K", "2025-09-10", None, &["5.02"]),
+            filing("o2", "8-K", "2024-09-10", None, &["5.02"]),
+            filing("o1", "8-K", "2023-09-10", None, &["5.02"]),
         ]});
-        let got: Vec<_> = events(&body)
-            .into_iter()
-            .map(|(accession, kind, title, flags)| (accession, (kind, title), flags))
-            .collect();
-        let none = (None, None);
+        let got = events(&body);
+        let none = (None, None, None);
+        let flag = |item: &str| vec![item.to_string()];
         let want = [
-            ("q1", placed("earnings", "Earnings, Q1 FY2026"), vec![]),
-            ("q1-8k", placed("earnings", "Earnings, Q1 FY2026"), vec![]),
-            ("fy", placed("earnings", "Earnings, Q4 FY2025"), vec![]),
-            ("fy-8k", placed("earnings", "Earnings, Q4 FY2025"), vec![]),
-            (
-                "officer",
-                placed(
-                    "corporate",
-                    "Departure of Directors or Certain Officers; Election of Directors; \
-                     Appointment of Certain Officers; Compensatory Arrangements of Certain Officers",
-                ),
-                vec!["5.02".to_string()],
-            ),
+            ("q1", earnings("Q1 FY2026"), vec![]),
+            ("q1-8k", earnings("Q1 FY2026"), vec![]),
+            ("q1-alone", earnings("Q1 FY2026"), vec![]),
+            ("fy", earnings("Q4 FY2025"), vec![]),
+            ("fy-8k", earnings("Q4 FY2025"), vec![]),
+            ("officer", corporate("officer", DEPARTURE), flag("5.02")),
             (
                 "restated",
-                placed(
-                    "corporate",
+                corporate(
+                    "restated",
                     "Non-Reliance on Previously Issued Financial Statements or a Related Audit \
                      Report or Completed Interim Review",
                 ),
-                vec!["4.02".to_string()],
+                flag("4.02"),
             ),
             (
                 "exhibits",
-                placed("corporate", "Financial Statements and Exhibits"),
+                corporate("exhibits", "Financial Statements and Exhibits"),
                 vec![],
             ),
-            ("q3", placed("earnings", "Earnings, Q3 FY2025"), vec![]),
-            ("q3-8k", placed("earnings", "Earnings, Q3 FY2025"), vec![]),
+            ("q3", earnings("Q3 FY2025"), vec![]),
+            ("q3-8k", earnings("Q3 FY2025"), vec![]),
             ("insider", none.clone(), vec![]),
             ("amended", none, vec![]),
+            ("o3", corporate("o3", DEPARTURE), flag("5.02")),
+            ("o2", corporate("o2", DEPARTURE), flag("5.02")),
+            ("o1", corporate("o1", DEPARTURE), flag("5.02")),
         ];
         for ((accession, event, flags), (a, e, f)) in got.iter().zip(&want) {
             assert_eq!((accession.as_str(), event, flags), (*a, e, f));
         }
         assert_eq!(got.len(), want.len());
-    }
-
-    /// Three 5.02 8-Ks share a title but are three corporate events; a
-    /// report and its 2.02 release are one earnings event.
-    #[test]
-    fn same_titled_filings_are_distinct_events_and_a_quarter_is_one() {
-        let body = json!({ "symbol": "AAPL", "rows": [
-            filing("o3", "8-K", "2025-09-10", None, &["5.02"]),
-            filing("o2", "8-K", "2024-09-10", None, &["5.02"]),
-            filing("o1", "8-K", "2023-09-10", None, &["5.02"]),
-            filing("q1", "10-Q", "2026-01-30", Some("2025-12-27"), &[]),
-            filing("q1-8k", "8-K", "2026-01-29", None, &["2.02"]),
-            filing("insider", "4", "2025-07-30", None, &[]),
-        ]});
-        let ids: Vec<_> = filings_rows(&body, SEEN)
-            .into_iter()
-            .map(|r| (r.event_title, r.event_id))
-            .collect();
-        assert_eq!(ids[0].0, ids[1].0);
-        assert_eq!(ids[1].0, ids[2].0);
-        let corporate: Vec<_> = ids[..3].iter().map(|(_, id)| id.clone()).collect();
-        assert_eq!(
-            corporate,
-            ["o3", "o2", "o1"].map(|a| Some(a.to_string())).to_vec()
-        );
-        assert_eq!(ids[3].1, ids[4].1);
-        assert!(ids[3].1.is_some());
-        assert_ne!(ids[3].1, ids[0].1);
-        assert_eq!(ids[5].1, None);
-    }
-
-    /// No fiscal year end: a report is titled by its period's month, an 8-K
-    /// by its filing month. A February 29 year end closes a common year on
-    /// the 28th.
-    #[test]
-    fn without_a_year_end_an_event_is_titled_by_its_month() {
-        let mut q = filing("q", "10-Q", "2025-08-01", Some("2025-06-28"), &[]);
-        let mut eight = filing("e", "8-K", "2025-07-31", None, &["2.02"]);
-        q["fiscal_year_end"] = Value::Null;
-        eight["fiscal_year_end"] = Value::Null;
-        let mut leap = filing("l", "10-K", "2025-04-20", Some("2025-02-28"), &[]);
-        leap["fiscal_year_end"] = "0229".into();
-        let got = events(&json!({ "symbol": "X", "rows": [q, eight, leap] }));
-        assert_eq!(got[0].2.as_deref(), Some("Earnings, 2025-06"));
-        assert_eq!(got[1].2.as_deref(), Some("Earnings, 2025-07"));
-        assert_eq!(got[2].2.as_deref(), Some("Earnings, Q4 FY2025"));
     }
 
     /// COST's FY2026 as SEC states it (`fiscalYearEnd` 0830): quarters of
@@ -991,52 +959,69 @@ mod tests {
             .collect()
     }
 
-    fn titles(rows: Vec<Value>) -> Vec<(String, Option<String>)> {
-        events(&json!({ "symbol": "COST", "rows": rows }))
-            .into_iter()
-            .map(|(accession, _, title, _)| (accession, title))
-            .collect()
-    }
-
     /// A report is the quarter nearest its period within 31 days and a 2.02
     /// 8-K the quarter of the report that follows it, so COST's 16-week Q4
-    /// leaves Q3 whole.
+    /// leaves Q3 whole; a release whose report is not filed yet is the quarter
+    /// after the latest report. With no fiscal year end a report is titled by
+    /// its period's month and an 8-K by its filing month; a February 29 year
+    /// end closes a common year on the 28th.
     #[test]
-    fn a_filers_own_quarters_title_its_reports_and_releases() {
-        let want = [
-            ("k26", "Q4 FY2026"),
-            ("k26-8k", "Q4 FY2026"),
-            ("q3", "Q3 FY2026"),
-            ("q3-8k", "Q3 FY2026"),
-            ("q2", "Q2 FY2026"),
-            ("q2-8k", "Q2 FY2026"),
-            ("q1", "Q1 FY2026"),
-            ("q1-8k", "Q1 FY2026"),
-            ("k25", "Q4 FY2025"),
-            ("k25-8k", "Q4 FY2025"),
-        ];
-        let got = titles(costco(|_| true));
-        for (accession, quarter) in want {
-            let title = got.iter().find(|(a, _)| a == accession).unwrap().1.clone();
-            assert_eq!(title, Some(format!("Earnings, {quarter}")), "{accession}");
-        }
-    }
-
-    /// A release whose report is not filed yet is the quarter after the
-    /// latest report; one in a filtered page is placed by the whole index.
-    #[test]
-    fn a_release_is_placed_by_reports_filed_or_not_yet() {
-        let got = titles(costco(|a| a != "q3"));
-        let release = got.iter().find(|(a, _)| a == "q3-8k").unwrap();
-        assert_eq!(release.1.as_deref(), Some("Earnings, Q3 FY2026"));
+    fn an_earnings_event_is_titled_by_its_filers_quarter_else_its_month() {
         let reports: Vec<Value> = costco(|_| true)
             .iter()
             .filter(|r| r["form"] != "8-K")
             .map(|r| json!({ "period": r["period"], "filed": r["filed"] }))
             .collect();
-        let body =
-            json!({ "symbol": "COST", "rows": costco(|a| a == "q3-8k"), "anchors": reports });
-        assert_eq!(events(&body)[0].2.as_deref(), Some("Earnings, Q3 FY2026"));
+        let mut q = filing("q", "10-Q", "2025-08-01", Some("2025-06-28"), &[]);
+        let mut eight = filing("e", "8-K", "2025-07-31", None, &["2.02"]);
+        q["fiscal_year_end"] = Value::Null;
+        eight["fiscal_year_end"] = Value::Null;
+        let mut leap = filing("l", "10-K", "2025-04-20", Some("2025-02-28"), &[]);
+        leap["fiscal_year_end"] = "0229".into();
+        let cases: [(&str, Value, &[(&str, &str)]); 4] = [
+            (
+                "the whole index",
+                json!({ "symbol": "COST", "rows": costco(|_| true) }),
+                &[
+                    ("k26", "Q4 FY2026"),
+                    ("k26-8k", "Q4 FY2026"),
+                    ("q3", "Q3 FY2026"),
+                    ("q3-8k", "Q3 FY2026"),
+                    ("q2", "Q2 FY2026"),
+                    ("q2-8k", "Q2 FY2026"),
+                    ("q1", "Q1 FY2026"),
+                    ("q1-8k", "Q1 FY2026"),
+                    ("k25", "Q4 FY2025"),
+                    ("k25-8k", "Q4 FY2025"),
+                ],
+            ),
+            (
+                "Q3's report not filed yet",
+                json!({ "symbol": "COST", "rows": costco(|a| a != "q3") }),
+                &[("q3-8k", "Q3 FY2026")],
+            ),
+            (
+                "a filtered page, placed by the whole index",
+                json!({ "symbol": "COST", "rows": costco(|a| a == "q3-8k"), "anchors": reports }),
+                &[("q3-8k", "Q3 FY2026")],
+            ),
+            (
+                "no year end, and one of February 29",
+                json!({ "symbol": "X", "rows": [q, eight, leap] }),
+                &[("q", "2025-06"), ("e", "2025-07"), ("l", "Q4 FY2025")],
+            ),
+        ];
+        for (case, body, want) in cases {
+            let got = events(&body);
+            for (accession, when) in want {
+                let (_, (_, title, _), _) = got.iter().find(|(a, ..)| a == accession).expect(case);
+                assert_eq!(
+                    *title,
+                    Some(format!("Earnings, {when}")),
+                    "{case}: {accession}"
+                );
+            }
+        }
     }
 
     /// A filing row of AAPL's, as `filings.py` answers one.
