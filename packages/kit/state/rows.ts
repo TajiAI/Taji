@@ -1,4 +1,6 @@
 // The plain rows the kernel's row products serve (`get/details`, `get/fundamentals` and the Arrow row products), as the window reads them.
+import { itemsIn } from "./item";
+
 
 /** One row by column name, as `rowsFromArrow` reads it. */
 export type ArrowRow = Record<string, unknown>;
@@ -21,7 +23,7 @@ export const moves = ({ product, words }: { product?: string | null; words?: Rec
 
 /** The items whose price moves `read`'s answer: those whose quotes a sum in it read and, where the product itself `moves`, those asked for. */
 export const followed = (read: { product: string; words?: Record<string, string> }, follows: string[] = []): string[] => [
-  ...new Set([...follows, ...(read.product !== "calc" && moves(read) ? (read.words?.symbols?.split(",") ?? []) : [])]),
+  ...new Set([...follows, ...(read.product !== "calc" && moves(read) ? itemsIn(read.words?.symbols ?? "") : [])]),
 ];
 
 /** Whether a sum is among `body`'s columns. */

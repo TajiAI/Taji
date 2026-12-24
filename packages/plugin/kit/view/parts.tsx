@@ -3,7 +3,7 @@
 import { createContext, Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useProviders } from "@taji/kit/link/forms";
 import type { SurfaceAnswer } from "@taji/kit/options/surface";
-import { rowItem } from "@taji/kit/state/item";
+import { itemsIn, rowItem } from "@taji/kit/state/item";
 import { extendedWords, type Delay } from "@taji/kit/state/quote";
 import { followed, summed, type DetailsRow } from "@taji/kit/state/rows";
 import { clockIn, useNow } from "@taji/kit/state/time";
@@ -450,7 +450,7 @@ const grainOf = (product: string) => /(?:^|[._])(sessions|days|weeks|months|bars
 
 /** An empty answer's words: the `what` that was asked, and of which symbols. */
 export function emptyOf({ product, words }: Source, what = grainOf(product)) {
-  const symbols = words?.symbols?.split(",").map(textOf).join(", ");
+  const symbols = itemsIn(words?.symbols ?? "").map(textOf).join(", ");
   return `No ${what} ${symbols ? `for ${symbols}` : `in ${product}`}`;
 }
 

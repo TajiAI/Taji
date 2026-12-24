@@ -1,5 +1,6 @@
 // One symbol's bars as candles, with named prices as lines across them.
 import { useMemo } from "react";
+import { itemsIn } from "@taji/kit/state/item";
 import { OffChip } from "@taji/kit/ui/DelayedChip";
 import Tipped from "@taji/kit/ui/Tipped";
 import { Stack } from "@taji/kit/ui/view/index";
@@ -84,7 +85,8 @@ function Key({ levels, item }: { levels: (Named & { figure: ReturnType<typeof us
 export function Candles({ of, levels = [] }: { of: Source; levels?: Named[] }) {
   const zone = useDisplayTz();
   const item = of.words?.symbols ?? "";
-  const several = item.includes(",");
+  const asked = itemsIn(item);
+  const several = asked.length > 1;
   const { data, error, pending, held } = useSource(several ? null : of);
   const drawn = useMemo(() => {
     const all = (data?.rows ?? []).flatMap((row) => {
@@ -102,7 +104,7 @@ export function Candles({ of, levels = [] }: { of: Source; levels?: Named[] }) {
       text: { Date: times.map((at, i) => (days ? xText(i) : (printed(at, "date", zone) ?? xText(i)))), Open: text("open"), High: text("high"), Low: text("low"), Close: text("close") },
     };
   }, [data, zone, item]);
-  if (several) return <Waiting label="The chart" of={of} error={null} pending={false} empty={`Candles draw one symbol, not ${item.split(",").map(textOf).join(", ")}`} />;
+  if (several) return <Waiting label="The chart" of={of} error={null} pending={false} empty={`Candles draw one symbol, not ${asked.map(textOf).join(", ")}`} />;
   if (!pending && drawn.bars.length === 0) return <Waiting label="The chart" of={of} error={error} pending={false} />;
   const caption = [[textOf(item), drawn.over].filter(Boolean).join(", "), drawn.of > drawn.bars.length && `The last ${drawn.bars.length} of ${drawn.of} bars`].filter(Boolean).join(" · ");
   return (

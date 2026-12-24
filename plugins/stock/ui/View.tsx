@@ -4,10 +4,10 @@
 // written (`onParam`) its controls work and what acts past it waits. Eject (`eject.ts`) opens
 // the same view as a written pane's TSX.
 import { Act, act, IconAct, say, sayRefused, setPaneProps, setSymbol, refusalLine, useNode, useRows, verb, type PaneProps } from "@taji/plugin";
-import { AskAgent, Card, Choice, Do, DraftOrder, Each, Figure, Grid, Histogram, Levels, Lines, Listing, Live, NumberInput, Payoff, Profile, Said, Section, Show, Slider, Smile, Stack, Switch, useSaid, type Binding, type Column, type Source } from "@taji/plugin/kit";
+import { AskAgent, Candles, Card, Choice, Do, DraftOrder, Each, Figure, Grid, Histogram, Levels, Lines, Listing, Live, NumberInput, Payoff, Profile, Said, Section, Show, Slider, Smile, Stack, Switch, SymbolInput, useSaid, Words, type Binding, type Column, type Source } from "@taji/plugin/kit";
 import { CodeXml } from "lucide-react";
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import { filled, stepOf, viewOf, type ParamValue, type ViewAction, type ViewBinding, type ViewColumn, type ViewNode, type ViewParam, type ViewProps, type ViewSource, type ViewSymbol } from "./spec";
+import { filled, spoken, stepOf, viewOf, type ParamValue, type ViewAction, type ViewBinding, type ViewColumn, type ViewNode, type ViewParam, type ViewProps, type ViewSource, type ViewSymbol } from "./spec";
 import { useTape } from "./Table";
 import "./view.css";
 
@@ -47,6 +47,8 @@ function Control({ node, scope }: { node: Extract<ViewNode, { param: string }>; 
   };
   const at = held?.value ?? param.default;
   if (param.type === "select") return <Choice label={label} options={param.options.map((option) => ({ value: option.value, label: option.label ?? option.value }))} value={at as string} onChange={set} />;
+  // Never the value sent: the figures beside it are the param's own symbol's.
+  if (param.type === "symbol") return <SymbolInput label={label} value={param.default} eid={eid} onValueChange={set} />;
   if (param.type === "toggle") return <Switch eid={eid} label={label} caption on={at as boolean} onValueChange={set} />;
   const bounds = { min: param.min ?? undefined, max: param.max ?? undefined };
   return node.type === "slider" ? (
@@ -119,7 +121,15 @@ function Part({ node, scope }: { node: ViewNode; scope: Scope }): ReactNode {
     case "number_input":
     case "segmented":
     case "switch":
+    case "symbol_input":
       return <Control node={node} scope={scope} />;
+    case "text":
+      return (
+        <Words
+          text={spoken(node.text, paramsOf(scope))}
+          figures={Object.fromEntries(Object.entries(node.figures ?? {}).map(([name, { value, format }]) => [name, { value: bindingOf(value, scope), format: format ?? undefined }]))}
+        />
+      );
     case "stat":
       return acting(
         <Figure label={node.label} value={bindingOf(node.value, scope)} format={node.format ?? undefined} delta={node.delta ? bindingOf(node.delta, scope) : undefined} deltaFormat={node.delta_format ?? undefined} />,
@@ -145,6 +155,8 @@ function Part({ node, scope }: { node: ViewNode; scope: Scope }): ReactNode {
     }
     case "levels":
       return <Levels price={bindingOf(node.price, scope)} levels={node.levels.map((level) => ({ ...level, value: bindingOf(level.value, scope) }))} />;
+    case "candles":
+      return <Candles of={sourceOf(node.source, scope)} levels={node.levels?.map(({ label, tone, value }) => ({ label, ...(tone && { tone }), value: bindingOf(value, scope) }))} />;
     case "repeat":
       return <Each of={sourceOf(node.source, scope)}>{(row) => <Part node={node.template} scope={{ ...scope, row }} />}</Each>;
   }

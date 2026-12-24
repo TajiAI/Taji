@@ -26,7 +26,9 @@
 # back equal, a dry run names who is asked and who would serve and builds nothing, a pane nobody holds builds and reads
 # `not_built`, every shipped `## Desk` plans with nothing unbuilt, the earnings-season desk computes its tools, a saved
 # playbook is listed, carried and built, and five six-pane builds answer in a median 500 ms beside a running study (ignored in a plain run: a duration).
-# Row `m6`: a Rust RSI written answers `<name>@1` and draws the built-in's rows bit for bit; a `&str` and an integer
+# Row `m6`: a Rust RSI written answers `<name>@1` and draws the built-in's rows bit for bit; a write that alters an
+# expected answer is refused with what was expected and what it got, and one that changes the answer too is told by the
+# write, the versions and the events log; a `&str` and an integer
 # division where a plot takes an `f64` are refused at rustc's line and column, storing nothing; `extern crate std;` and
 # `unsafe` are refused at theirs, and `include_str!` by the floor before rustc runs; an endless loop (out of fuel) and
 # an allocation that never stops are refused at the write, and past the check's last bar are stored, fault where bound,
@@ -45,7 +47,8 @@
 # staged after the agent read it lists `<id>@N` on its approval, the next one nothing. A written source reaching a
 # stand-in vendor on loopback (`tests/headless/vendor.rs`, which records each connection's request) is seated by the write alone,
 # names its host on `read/plugins` and on the next order's approval, says a host a new version adds, and is stopped by
-# the `local` token's disable, which the agent's token is refused; its `history` fetches the stand-in through its
+# the `local` token's disable, which the agent's token is refused; one with an expected answer off the vendor's recorded
+# body is held to it as `m6`'s indicator is, a live read still asking the vendor; its `history` fetches the stand-in through its
 # proxy, and a second port it did not declare records nothing. A keyed source's key, typed through the sheet (the
 # agent's post of it 403 `secret`), reaches the stand-in on its `GET`s alone, its hello holding a marker; toward an
 # undeclared host, on a `POST` or on a websocket the relay sends nothing. `read/link/forms` names its host. A
@@ -112,8 +115,8 @@ case "$1" in
   m3) TESTS="breakout_swing value_screen earnings_season premium table_cancel" ;;
   m4) TESTS="index_day_trade call_wall_study product_alert tool_alert watch_columns badge origin" ;;
   m5) TESTS="catalog desk desk_dry desk_not_built shipped_desks earnings_desk playbook_write desk_budget" ;;
-  m6) TESTS="written refused escape runaway memory assemblyscript_custom plugin_script" ;;
-  m7) TESTS="backend_write backend_refused health_throw untested_then_tested origin_on_order source_seated source_proxy source_keyed a_written_source_streams_a_keyed_http_answer manifest_refused sheet_hosts stated_times ts_backend ts_refused ts_source pane_python" ;;
+  m6) TESTS="written expected_indicator refused escape runaway memory assemblyscript_custom plugin_script" ;;
+  m7) TESTS="backend_write backend_refused health_throw untested_then_tested origin_on_order expected_source source_seated source_proxy source_keyed a_written_source_streams_a_keyed_http_answer manifest_refused sheet_hosts stated_times ts_backend ts_refused ts_source pane_python" ;;
   m8) TESTS="repair" ;;
   m9) TESTS="pane_write pane_refused pane_serves pane_package pane_write_budget pane_fault" ;;
   m14) TESTS="every_shipped_playbook_runs untrusted_stamp recorder_bytes" ;;

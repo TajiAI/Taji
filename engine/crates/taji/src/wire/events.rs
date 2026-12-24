@@ -725,7 +725,7 @@ impl Events {
         client: Option<ClientRef>,
     ) {
         let mut ev = row((self.now)(), EventKind::Acted);
-        ev.deed.title = Some(act_title(target));
+        ev.deed.title = Some(act_title(target, answer));
         ev.deed.words = expected_changed(target, answer);
         ev.deed.who = Some("agent".into());
         ev.agent = agent;
@@ -883,15 +883,22 @@ fn expected_changed(target: &str, answer: &Value) -> Option<String> {
 }
 
 /// An act's title in words: a chart tool's name with spaces, an add's object,
-/// else the route's last two literal segments.
-fn act_title(target: &str) -> String {
+/// a written indicator's name off the answer's `definition`, else the route's
+/// last two literal segments.
+fn act_title(target: &str, answer: &Value) -> String {
     let parts: Vec<&str> = target.split('/').collect();
     let rest: &[&str] = match parts.as_slice() {
         ["desk", _desk, rest @ ..] => rest,
         all => all,
     };
     let words = |s: &str| s.replace('_', " ");
+    let definition = answer["definition"].as_str();
     match rest {
+        ["indicators", "write"]
+            if let Some((name, _)) = definition.and_then(|d| d.split_once('@')) =>
+        {
+            format!("{} write", words(name))
+        }
         ["chart", .., tool] => words(tool),
         ["watches", "add"] => "add alert".into(),
         ["watchlist", "add"] => "add to watchlist".into(),
@@ -1915,8 +1922,10 @@ mod tests {
             ("desk/d1/switch", "desk switch"),
             ("desks/new", "new desk"),
             ("plugins/mine/write", "mine write"),
+            ("desk/d1/indicators/write", "mean write"),
         ] {
-            assert_eq!(act_title(target), title, "{target}");
+            let answer = json!({ "definition": "mean@2" });
+            assert_eq!(act_title(target, &answer), title, "{target}");
         }
         for (target, acts_on) in [
             ("desk/d1/watches/add", true),
@@ -2016,7 +2025,8 @@ mod tests {
             let body: Value = serde_json::from_str(&body).unwrap();
             body["rows"].as_array().unwrap().clone()
         };
-        let changed = |sentences: &[&str]| json!({ "expected_changed": sentences });
+        let changed =
+            |sentences: &[&str]| json!({ "definition": "mean@2", "expected_changed": sentences });
         let start = json!({ "error": "start", "reason": "no start", "expected_changed": [one] });
         let check = json!({ "error": "check", "reason": "expected: two-prints" });
         let mut held = 0;
@@ -2050,14 +2060,14 @@ mod tests {
                 AGENT,
                 200,
                 changed(&[one]),
-                Some(("indicators write", json!(one))),
+                Some(("mean write", json!(one))),
             ),
             (
                 "desk/d1/indicators/write",
                 AGENT,
                 200,
                 changed(&[]),
-                Some(("indicators write", Value::Null)),
+                Some(("mean write", Value::Null)),
             ),
             (
                 "desk/d1/watches/add",

@@ -11,7 +11,7 @@ import { useNode } from "../state/store";
 import { verb } from "../state/wire";
 
 /** What `PluginVersions` and `DeskVersions` share: the version that runs and each version, oldest first; `runs` absent runs (a written plugin's). */
-type Listed = { seated: number | null; versions: { version: number; note: string; at_utc: number; from?: string | null; runs?: boolean }[] };
+type Listed = { seated: number | null; versions: { version: number; note: string; at_utc: number; from?: string | null; runs?: boolean; expected_changed?: string[] }[] };
 
 /** `version` seated at `base`; the refusal's line, else null. */
 export const seatAt = async (base: string, version: number): Promise<string | null> => {
@@ -33,7 +33,7 @@ export function runsBefore(listed: Pick<Listed, "seated" | "versions">): number 
 }
 
 /** The trigger (`children`, then the chevron) opens `base`'s versions, newest first, read once opened: `@N`, its note (and the version it was
- *  forked from), its time, the seated one checked; one that did not compile is disabled. A pick seats it, then says what runs (`seated`),
+ *  forked from), a line for each expected answer it changed, its time, the seated one checked; one that did not compile is disabled. A pick seats it, then says what runs (`seated`),
  *  else the refusal. `keys` (`tipKeys`) name the trigger's key. */
 export function Versions({
   base,
@@ -70,9 +70,16 @@ export function Versions({
                   <Check size={16} strokeWidth={1.75} aria-hidden="true" />
                 </Menu.RadioItemIndicator>
                 <span className="pv-n num">@{one.version}</span>
-                <span className="pv-note">
-                  {one.from ? `${one.note}, from ${one.from}` : one.note}
-                  {one.runs === false && <span className="pv-why"> · did not compile</span>}
+                <span className="pv-said">
+                  <span className="pv-note">
+                    {one.from ? `${one.note}, from ${one.from}` : one.note}
+                    {one.runs === false && <span className="pv-why"> · did not compile</span>}
+                  </span>
+                  {one.expected_changed?.map((line) => (
+                    <span key={line} className="pv-moved">
+                      {line}
+                    </span>
+                  ))}
                 </span>
                 <span className="pv-at num">{ago(one.at_utc * 1000, now)}</span>
               </Menu.RadioItem>

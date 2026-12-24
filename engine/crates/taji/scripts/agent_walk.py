@@ -1534,13 +1534,15 @@ def view_reads(wire, props):
         """`row` is the read of the `repeat` the node is in."""
         out, source = [], node.get("source")
         bound = [node[k] for k in ("value", "delta", "price") if isinstance(node.get(k), dict)]
-        for one in bound + [level["value"] for level in node.get("levels") or []]:
+        bound += [part["value"] for part in [*(node.get("levels") or []), *(node.get("figures") or {}).values()]]
+        for one in bound:
             of = one if one.get("product") else row
             if of:
                 out.append(read(of, [one["column"]]))
         if source:
             drawn = [c if isinstance(c, str) else c["column"] for c in node.get("columns") or []]
             drawn += [node["column"]] if node.get("column") else []
+            drawn += ["open", "high", "low", "close"] if node["type"] == "candles" else []
             of_options = node["type"] in ("payoff", "smile", "surface")
             out.append(read(source, drawn, f"read/{source['product']}" if of_options else None))
         out += [read(node[k], cs) for k, cs in marked(node)]

@@ -2,9 +2,9 @@
 // window draws it with, each param a `usePaneState`. The same props give the same text.
 import { moves } from "@taji/kit/state/rows";
 import type * as Kit from "@taji/plugin/kit";
-import { named, stepOf, type ParamValue, type ViewAction, type ViewBinding, type ViewNode, type ViewParam, type ViewProps, type ViewSource, type ViewSymbol } from "./spec";
+import { named, namedIn, stepOf, type ParamValue, type ViewAction, type ViewBinding, type ViewLevel, type ViewNode, type ViewParam, type ViewProps, type ViewSource, type ViewSymbol } from "./spec";
 
-const RESERVED = "break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield await row undefined arguments eval definePlugin usePaneState".split(" ");
+const RESERVED = "break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield await row undefined arguments eval definePlugin usePaneState textOf one".split(" ");
 
 const json = (value: unknown) => JSON.stringify(value);
 /** A name as code: `gap_pct` as `gapPct`, `taji-gex` as `tajiGex`; never a capital first, as every part's name has. */
@@ -16,7 +16,10 @@ const literal = (value: unknown): string =>
     : value !== null && typeof value === "object"
       ? object(Object.entries(value).flatMap(([key, one]) => (one == null ? [] : [[key, literal(one)] as const])))
       : json(value);
-const object = (fields: (readonly [string, string])[]) => (fields.length ? `{ ${fields.map(([key, code]) => (key === code ? key : `${/^[A-Za-z_]\w*$/.test(key) ? key : json(key)}: ${code}`)).join(", ")} }` : "{}");
+const key = (name: string) => (/^[A-Za-z_]\w*$/.test(name) ? name : json(name));
+const object = (fields: (readonly [string, string])[]) => (fields.length ? `{ ${fields.map(([name, code]) => (name === code ? name : `${key(name)}: ${code}`)).join(", ")} }` : "{}");
+/** A select's options, each with what its control calls it. */
+const optionsOf = ({ options }: Extract<ViewParam, { type: "select" }>) => options.map(({ value, label }) => ({ value, label: label ?? value }));
 /** An attribute: `true` by its name alone, a plain string quoted, else in braces. */
 const attribute = (name: string, code: string) => (code === "true" ? name : /^"[^"\\&]*"$/.test(code) ? `${name}=${code}` : `${name}={${code}}`);
 /** Words between tags. */
@@ -32,6 +35,8 @@ class Writer {
   private readonly taken = new Set(RESERVED);
   private readonly names: Record<string, string>;
   private readonly params: Record<string, ViewParam>;
+  /** What it imports of `@taji/plugin`. */
+  readonly plugin = new Set(["definePlugin"]);
   /** The parts written. */
   readonly tags = new Set<keyof typeof Kit>();
   /** Whether what is being written stands on a row of an `Each`, and whether it used it. */
@@ -74,19 +79,29 @@ class Writer {
     return Object.entries(this.params).flatMap(([name, param]) => {
       const [read, set] = [this.read.has(name), this.set.has(name)];
       if (!read && !set) return [];
-      const kind = { number: "number", select: "string", toggle: "boolean" }[param.type];
+      this.plugin.add("usePaneState");
+      const kind = { number: "number", select: "string", toggle: "boolean", symbol: "string" }[param.type];
       return [`const [${read ? this.names[name] : ""}${set ? `, ${setter(this.names[name]!)}` : ""}] = usePaneState<${kind}>(${json(name)}, ${json(param.default)});`];
     });
   }
 
+  /** A param in a sentence, as its control shows it. */
+  private shown(name: string): string {
+    const [param, code] = [this.params[name]!, this.param(name)];
+    if (param.type === "toggle") return `${code} ? "on" : "off"`;
+    if (param.type === "select" && param.options.some((option) => option.label)) return `${literal(optionsOf(param))}.find((one) => one.value === ${code})?.label ?? ${code}`;
+    if (param.type !== "symbol") return code;
+    this.plugin.add("textOf");
+    return `textOf(${code})`;
+  }
+
   /** A word with its params in it: `` `${days}:${iv}` ``. */
-  private word(word: string): string {
-    const declared = named(word, this.params);
+  private word(word: string, declared = named(word, this.params), say = (name: string) => this.param(name)): string {
     if (declared.length === 0) return json(word);
     let [out, at] = ["", 0];
     const plain = (piece: string) => piece.replace(/[\\`]|\$(?=\{)/g, "\\$&");
     for (const found of declared) {
-      out += `${plain(word.slice(at, found.at))}\${${this.param(found.name)}}`;
+      out += `${plain(word.slice(at, found.at))}\${${say(found.name)}}`;
       at = found.end;
     }
     return `\`${out}${plain(word.slice(at))}\``;
@@ -150,7 +165,12 @@ class Writer {
       case "number_input":
       case "segmented":
       case "switch":
+      case "symbol_input":
         return this.control(node.type, node.param, node.label ?? node.param);
+      case "text": {
+        const figures = Object.entries(node.figures ?? {}).map(([name, { value, format: as }]) => `${key(name)}: ${object([["value", this.binding(value)], ...(as ? [["format", json(as)] as const] : [])])},`);
+        return this.tag("Words", [["text", this.word(node.text, namedIn(node.text, this.params), (name) => this.shown(name))], ["figures", figures.length ? `{\n${indent(figures.join("\n"), 4)}\n  }` : null]]);
+      }
       case "stat":
         return this.acting(this.tag("Figure", [["label", json(node.label)], ["value", this.binding(node.value)], ["format", format(node.format)], ["delta", node.delta ? this.binding(node.delta) : null], ["deltaFormat", format(node.delta_format)]]), node.action);
       case "tick":
@@ -176,7 +196,9 @@ class Writer {
         return this.tag("Profile", [["of", this.source(node.source)], ["columns", literal(node.columns)], ["marks", over(node.marks)], ["line", over(node.line)]]);
       }
       case "levels":
-        return this.tag("Levels", [["price", this.binding(node.price)], ["levels", `[\n${indent(node.levels.map((level) => `{ label: ${json(level.label)}, tone: ${json(level.tone)}, value: ${this.binding(level.value)} },`).join("\n"), 4)}\n  ]`]]);
+        return this.tag("Levels", [["price", this.binding(node.price)], ["levels", this.levels(node.levels)]]);
+      case "candles":
+        return this.tag("Candles", [["of", this.source(node.source)], ["levels", node.levels?.length ? this.levels(node.levels) : null]]);
       case "repeat": {
         const [source, outer] = [this.source(node.source), this.row];
         this.row = { in: true, used: false };
@@ -188,10 +210,16 @@ class Writer {
     }
   }
 
-  private control(type: "slider" | "number_input" | "segmented" | "switch", param: string, label: string): string {
+  private levels(levels: ViewLevel[]): string {
+    const each = levels.map(({ label, tone, value }) => object([["label", json(label)], ...(tone ? [["tone", json(tone)] as const] : []), ["value", this.binding(value)]]));
+    return `[\n${indent(each.map((one) => `${one},`).join("\n"), 4)}\n  ]`;
+  }
+
+  private control(type: Extract<ViewNode, { param: string }>["type"], param: string, label: string): string {
     const [spec, value, set] = [this.params[param]!, this.param(param), this.setting(param)];
     const eid = json(`view.param.${param}`);
-    if (spec.type === "select") return this.tag("Choice", [["label", json(label)], ["options", literal(spec.options.map((option) => ({ value: option.value, label: option.label ?? option.value })))], ["value", value], ["onChange", set]]);
+    if (spec.type === "select") return this.tag("Choice", [["label", json(label)], ["options", literal(optionsOf(spec))], ["value", value], ["onChange", set]]);
+    if (spec.type === "symbol") return this.tag("SymbolInput", [["label", json(label)], ["value", value], ["eid", eid], ["onValueChange", set]]);
     if (spec.type === "toggle") return this.tag("Switch", [["eid", eid], ["label", json(label)], ["caption", "true"], ["on", value], ["onValueChange", set]]);
     const bound = (n: number | null | undefined) => (n == null ? null : json(n));
     return this.tag(type === "slider" ? "Slider" : "NumberInput", [["label", json(label)], ["value", value], ["min", bound(spec.min)], ["max", bound(spec.max)], ["step", type === "slider" ? json(stepOf(spec)) : bound(spec.step)], ["eid", eid], ["onCommit", set]]);
@@ -252,7 +280,9 @@ export function readsOf({ root }: ViewProps): string[] {
       ...("value" in node ? [node.value] : []),
       ...(node.type === "stat" ? [node.delta] : []),
       ...(node.type === "profile" ? [node.marks, node.line] : []),
-      ...(node.type === "levels" ? [node.price, ...node.levels.map((level) => level.value)] : []),
+      ...(node.type === "text" ? Object.values(node.figures ?? {}).map((figure) => figure.value) : []),
+      ...(node.type === "levels" ? [node.price] : []),
+      ...("levels" in node ? (node.levels ?? []).map((level) => level.value) : []),
     ];
     const follows = reads.some((read) => read?.words?.symbols && (read.product?.includes("/") || moves(read)));
     return [...reads.flatMap((read) => [read?.product, ...summed(read?.words?.calc)]), ...(follows || drafts(node) ? ["quotes"] : [])];
@@ -267,6 +297,6 @@ export function ejectViewToTsx(props: ViewProps, id = viewId(props)): string {
   const view = `function View() {\n${lines.map((line) => `  ${line}\n`).join("")}  return (\n${indent(tree, 4)}\n  );\n}`;
   const pane = `export default definePlugin({\n  id: ${json(id)},\n  panes: [{ kind: ${json(`${id}.pane`)}, label: ${json(labelOf(props))}, Body: View }],\n});`;
   const from = (names: string[], module: string) => `import { ${names.sort().join(", ")} } from "${module}";`;
-  const imports = [from(["definePlugin", ...(writer.states().length ? ["usePaneState"] : [])], "@taji/plugin"), from([...writer.tags], "@taji/plugin/kit")];
+  const imports = [from([...writer.plugin], "@taji/plugin"), from([...writer.tags], "@taji/plugin/kit")];
   return `${[imports.join("\n"), view, pane].join("\n\n")}\n`;
 }

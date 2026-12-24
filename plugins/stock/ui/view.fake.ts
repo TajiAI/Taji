@@ -105,6 +105,21 @@ export const LIKE_THIS: ViewProps = {
   },
 };
 
+const ofSym = (product: string, column: string) => ({ product, words: { symbols: "$sym" }, column });
+/** The guide's own (`view.md`): a symbol the trader picks, its price in a sentence, its year's candles under its high. */
+export const HIGH: ViewProps = {
+  title: "Against its high",
+  params: { sym: { type: "symbol", default: "equity:NVDA" } },
+  root: {
+    type: "stack",
+    children: [
+      { type: "symbol_input", param: "sym", label: "Symbol" },
+      { type: "text", text: "$sym last traded at {last}. The day's change is {chg}.", figures: { last: { value: ofSym("quotes", "last"), format: "price" }, chg: { value: ofSym("quotes", "change_pct"), format: "percent" } } },
+      { type: "candles", source: { product: "bars", words: { symbols: "$sym", timeframe: "D", limit: "120" } }, levels: [{ label: "52-week high", tone: "accent", value: ofSym("details", "high_52w") }] },
+    ],
+  },
+};
+
 /** One of every part, action and param, where names and words are awkward: a reserved word, a clash, a backtick. */
 export const EVERYTHING: ViewProps = {
   title: 'Smile & "Levels" {all}',
@@ -113,6 +128,8 @@ export const EVERYTHING: ViewProps = {
     row: { type: "toggle", default: true },
     levels: { type: "select", default: "a", options: [{ value: "a", label: null }] },
     idle: { type: "toggle", default: false },
+    one: { type: "select", default: "a", options: [{ value: "a", label: "`A` ${x}" }, { value: "b" }] },
+    text_of: { type: "symbol", default: "equity:SPY" },
   },
   root: {
     type: "stack",
@@ -123,6 +140,9 @@ export const EVERYTHING: ViewProps = {
       { type: "stat", label: "Smile", value: { product: "a.levels", words: { "odd-word": "`$class` \\ ${x} $nope" }, column: "gap-pct" }, action: { type: "stage_draft", symbol: "equity:SPY", side: "sell", price: "12.5" } },
       { type: "tick", value: { product: "b.levels", column: "x" }, action: { type: "set_param", param: "row", value: false } },
       { type: "table", source: { product: "movers" }, columns: [], sort: null },
+      { type: "symbol_input", param: "text_of" },
+      { type: "text", text: "{$one}: `$class`, $row, $levels, $one, $text_of; $nope {odd name}", figures: { $one: { value: { product: "a.levels", column: "x" } }, "odd name": { value: { product: "t.words", column: "x" }, format: "int" } } },
+      { type: "candles", source: { product: "bars", words: { symbols: "$text_of" } }, levels: [{ label: "Last", value: { product: "t.level", column: "x" } }] },
       { type: "profile", source: { product: "p.bars" }, columns: ["puts"], marks: { product: "p.marks", columns: [{ column: "flip", label: "Flip" }], foot: { column: "net", format: "dollars" } }, line: { product: "p.curve", column: "gamma" } },
       { type: "repeat", source: { product: "movers" }, template: { type: "stat", label: "Flow", value: { product: "acme.flow", column: "net" } } },
     ],

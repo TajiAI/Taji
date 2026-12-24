@@ -4,8 +4,8 @@
 // side, quantity and prices are the toast's words; an order's second rejected row, the one with the reason, takes its first's place. Nothing toasts for what stood before the first read (the baseline), but a halt still on (`HaltReason`); when that read failed, the first to answer toasts the rows from this page's start on.
 // The window's note (`ui/undo.ts`: what a pane or a plugin says, ⌘Z's change, an act refused that is no order's) toasts here too, whatever pane has focus:
 // one at a time, plain or marked as refused, shown whatever the trading filter.
-// Rejected, a page act's refusal, trading halted and a phone's new Remote Control session (with Sign out) stay until ✕; the rest leave on
-// their own. Trading settings' Show only rejection
+// Rejected, a page act's refusal, trading halted, a phone's new Remote Control session (with Sign out) and an agent's write that changed an
+// expected answer (each change a line, never folded) stay until ✕; the rest leave on their own. Trading settings' Show only rejection
 // notifications keeps only those, and Sounds' Who filter hides a notice by who acted. Each row plays its sound cue,
 // shown or not, a plugin's only as a notice (`cues.ts`), as does a Taji-held exit that failed (`failed trading/exits`, and each of the exits read's
 // `notices`, what boot could not resume): in a browser this page
@@ -177,6 +177,38 @@ const pluginNotice = (row: Row) => ({
   description: row.words && <span className="nt-words">{row.words}</span>,
 });
 
+/** Who acted: the agent's mark and name. */
+function ActedHead({ agent }: { agent: Row["agent"] }) {
+  const logo = agent && AGENT_LOGOS[agent.agent];
+  return (
+    <span className="nt-head" data-kind="acted">
+      {logo ? <img className="nt-mark" src={logo} alt="" /> : <i className="dot" />}
+      {agent?.name ?? "Your agent"}
+    </span>
+  );
+}
+
+/** A write that changed what its tool is expected to answer: the kernel's sentences, `words`, a line each, kept until ✕. */
+const expectedNotice = (row: Row, words: string) => ({
+  type: "notice",
+  data: { eid: "notice" },
+  timeout: 0,
+  priority: "low" as const,
+  title: <ActedHead agent={row.agent} />,
+  description: (
+    <>
+      <span className="nt-line">{sentence(row.title)} · expected answers changed</span>
+      <span className="nt-told">
+        {words.split("\n").map((line) => (
+          <span key={line} className="nt-words">
+            {line}
+          </span>
+        ))}
+      </span>
+    </>
+  ),
+});
+
 /** What the agent's request `id` changed, and Undo with its count, `onUndone` once nothing is left to take back; `act` its last act, which the kernel may keep no row for (a pane focused). */
 function RequestNotice({ id, act, onUndone }: { id: string; act: string; onUndone: () => void }) {
   const row = useRequest(id);
@@ -282,15 +314,9 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
     const held = folds.current.get(id) ?? [];
     folds.current.set(id, [...held, row]);
     const n = held.length + 1;
-    const logo = row.agent && AGENT_LOGOS[row.agent.agent];
     const undo = row.undo;
     const toast = {
-      title: (
-        <span className="nt-head" data-kind="acted">
-          {logo ? <img className="nt-mark" src={logo} alt="" /> : <i className="dot" />}
-          {row.agent?.name ?? "Your agent"}
-        </span>
-      ),
+      title: <ActedHead agent={row.agent} />,
       description: request ? (
         <RequestNotice id={request} act={row.title} onUndone={() => manager.current.close(id)} />
       ) : (
@@ -405,7 +431,8 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
         // The ticket, chart line or note the place was sent from says it.
         if (row.kind === "rejected" && row.account && row.words && (await placeSaid(row.account.id, row.words))) continue;
         if (by !== null && !heldSounds(setting<unknown>(SOUNDS_KEY, null), own.current).who[by]) continue;
-        if (row.kind === "acted") (working() ? waiting.push(row) : addActed(row));
+        if (row.kind === "acted" && row.words) manager.current.add(expectedNotice(row, row.words));
+        else if (row.kind === "acted") (working() ? waiting.push(row) : addActed(row));
         else if (row.kind === "signed_in") await addSignedIn(row);
         else if (row.kind === "plugin") manager.current.add(pluginNotice(row));
         else add(noticeOf(row), row.kind === "rejected" && row.order ? `rejected:${row.order}` : undefined);

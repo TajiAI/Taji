@@ -263,6 +263,21 @@ class Walk(unittest.TestCase):
         self.assertNotIn("pb", read["serves"])
         self.assertEqual(agent_walk.asked(FakeWire({path: rows[:1]}), "fundamentals", words)["why"], "1 of 2 symbols")
 
+    def test_a_views_reads_are_every_parts_its_sentences_figures_and_its_candles_levels_too(self):
+        class Kernel:
+            def raw(self, _method, _path):
+                return 200, json.dumps([{"symbol": "NVDA", "last": "187.4", "open": "1", "high": "2", "low": "1"}]).encode()
+
+        def of(product, column=None):
+            return {"product": product, "words": {"symbols": "$sym"}, **({"column": column} if column else {})}
+        root = {"type": "stack", "children": [
+            {"type": "symbol_input", "param": "sym"},
+            {"type": "text", "text": "$sym is {last}.", "figures": {"last": {"value": of("quotes", "last")}}},
+            {"type": "candles", "source": of("bars"), "levels": [{"label": "High", "value": of("details", "high_52w")}]}]}
+        reads = agent_walk.view_reads(Kernel(), {"params": {"sym": {"type": "symbol", "default": "equity:NVDA"}}, "root": root})
+        self.assertEqual([(one["product"], one["words"]["symbols"], one["why"]) for one in reads],
+                         [("quotes", "equity:NVDA", None), ("details", "equity:NVDA", "no high_52w"), ("bars", "equity:NVDA", "no close")])
+
     def test_a_study_counts_once_it_has_a_case_and_a_table_column_once_it_has_a_cell(self):
         card = {"pane_id": 8, "kind": "taji.card", "state": "ready", "props": {"study": "s"}}
         spec = {"events": {"product": "statistics", "symbols": ["index:$SIM"]}, "measure": "forward"}

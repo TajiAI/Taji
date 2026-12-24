@@ -70,9 +70,14 @@ button.ph-reach{display:flex;min-height:24px;align-items:center;gap:var(--sp-2);
 .ph-reach-said{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .ph-reach>.glass-ui-select__icon{flex:none;display:flex}
 button.ph-reach:is(:hover,[data-popup-open]){color:var(--ink)}
-.pv-menu{max-width:420px}
+.pv-menu{max-width:420px;max-height:var(--available-height)}
+.pv-menu>.glass-pane__content{overflow-y:auto}
 .pv{white-space:nowrap}
-.pv-note{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--ink-2)}
+.pv:has(.pv-moved){align-items:flex-start;padding-block:var(--sp-6)}
+.pv-said{flex:1 1 auto;min-width:0}
+.pv-said>span{display:block;color:var(--ink-2)}
+.pv-note{overflow:hidden;text-overflow:ellipsis}
+.pv-moved{white-space:normal;overflow-wrap:anywhere}
 .pv-at{flex:none;color:var(--ink-2);font-size:var(--fs-dense)}
 /* A version that did not compile dims by its ink, not opacity, so its reason stays at secondary ink. */
 .tb-item.pv[data-disabled]{opacity:1;color:var(--ink-3)}

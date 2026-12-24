@@ -56,7 +56,7 @@ export async function ch3() {
     [3.4, () => turn(say.plan(LEVELS_PLAN.slice(0, 2)))],
     [3.5, () => layers("taji-orderflow.liquidity")],
     // The script written as the card that shows it enters, then the kernel checks it.
-    [3.6, () => Promise.all([act("indicators write"), turn(...say.called("l0", "commit", { route: `verb/${layout}/set_props`, body: { pane: CARD, props: CARD_PROPS } }, { node: layout, pane_ids: [] }))])],
+    [3.6, () => Promise.all([act("session zones write"), turn(...say.called("l0", "commit", { route: `verb/${layout}/set_props`, body: { pane: CARD, props: CARD_PROPS } }, { node: layout, pane_ids: [] }))])],
     [4.3, () => Promise.all([turn(say.plan(LEVELS_PLAN)), act("indicators check")])],
     [4.4, () => layers("taji-orderflow")],
     [4.6, () => framed({ [`${chart}/objects`]: built.tree[`${chart}/objects`] })],

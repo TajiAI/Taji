@@ -32,7 +32,8 @@
 .toast-text:has(>.nt-line){display:flex;flex-wrap:wrap;align-items:center;column-gap:var(--sp-12)}
 .nt-line{flex:1}
 .nt-line~.nt-do{margin-top:0}
-.nt-line~.nt-words{flex:0 0 100%}
+.nt-line~:is(.nt-words,.nt-told){flex:0 0 100%}
+.nt-told{display:block;max-height:40vh;overflow-y:auto}
 .nt-line,.nt-cap,.nt-words,.af-name,.af-said{display:block}
 .nt-chip,.nt-plugin,.af-tick{padding:0 var(--sp-4);border-radius:var(--r-chip);background:var(--wash)}
 .nt-words,.nt-note{overflow-wrap:anywhere}
