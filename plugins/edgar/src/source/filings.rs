@@ -978,7 +978,8 @@ mod tests {
         eight["fiscal_year_end"] = Value::Null;
         let mut leap = filing("l", "10-K", "2025-04-20", Some("2025-02-28"), &[]);
         leap["fiscal_year_end"] = "0229".into();
-        let cases: [(&str, Value, &[(&str, &str)]); 4] = [
+        type Titles<'a> = &'a [(&'a str, &'a str)];
+        let cases: [(&str, Value, Titles); 4] = [
             (
                 "the whole index",
                 json!({ "symbol": "COST", "rows": costco(|_| true) }),
