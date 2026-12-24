@@ -300,6 +300,7 @@ mod tests {
     use taji_brokerage::side::{SideBy, TradeSide};
     use taji_brokerage::{EquitySession, InstrumentClass};
     use taji_plugin::vendor::TickEvent;
+    use taji_types::testing::HANG;
 
     fn spy() -> Subject {
         "equity:SPY".parse().unwrap()
@@ -624,7 +625,7 @@ mod tests {
                     .expect("held");
             }
             tx.send(ending).expect("held");
-            tokio::time::timeout(Duration::from_secs(5), task)
+            tokio::time::timeout(HANG, task)
                 .await
                 .unwrap_or_else(|_| panic!("{case}: not ended"))
                 .expect("ran");

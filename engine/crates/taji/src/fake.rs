@@ -3,6 +3,7 @@
 use std::sync::Mutex;
 
 use taji_trading::TradingModel;
+use taji_types::testing::HANG;
 
 pub use crate::kernel::app_fixture::{Rig, app, ask, got, serve_through};
 pub use crate::trading::rig::Trading;
@@ -253,12 +254,10 @@ pub fn events(frames: LiveFrames) -> Events {
     events
 }
 
-/// The next frame as [`heard`] reads it, within the socket's read timeout: a
-/// missing frame fails rather than hanging the test.
+/// The next frame as [`heard`] reads it, within [`HANG`]: a missing frame
+/// fails rather than hanging the test.
 pub fn event(events: &mut Events) -> (String, serde_json::Value) {
-    events
-        .within(std::time::Duration::from_secs(5))
-        .expect("a frame")
+    events.within(HANG).expect("a frame")
 }
 
 impl Events {

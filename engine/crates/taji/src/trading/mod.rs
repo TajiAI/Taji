@@ -4804,7 +4804,10 @@ mod tests {
             "no model, no fresh answer — and nothing re-posted"
         );
 
-        app.echoed = Some(echoed);
+        app.echoed = Some(VenueEcho {
+            at: Instant::now() + HANG,
+            ..echoed
+        });
         let desk_id = DeskId(taji_types::ids::mint("desk"));
         app.rebuild("AMD", desk_id, Some(213.10));
         assert!(app.echoed.is_some(), "still inside the linger");

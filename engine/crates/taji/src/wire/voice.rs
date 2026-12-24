@@ -2127,11 +2127,11 @@ impl Voices {
         self: Arc<Self>,
         mut ws: Socket,
         tokens: Arc<Tokens>,
-        door: Door,
+        (door, within): (Door, Duration),
         agent: Arc<Agent>,
         app: Answer,
     ) {
-        match ws::authed(&mut ws, &tokens, &door, ws::AUTH_WITHIN).await {
+        match ws::authed(&mut ws, &tokens, &door, within).await {
             Some((scope, _)) if super::routes::get_scopes("ws/voice").contains(&scope) => {}
             Some(_) => return ws::close(&mut ws, 4403, "scope").await,
             None => return,
@@ -4961,7 +4961,13 @@ mod tests {
                     &handle,
                     None,
                     move |socket| {
-                        Box::pin(voices.serve(socket, Arc::new(tokens()), Door::Local, agent, app))
+                        Box::pin(voices.serve(
+                            socket,
+                            Arc::new(tokens()),
+                            (Door::Local, HANG),
+                            agent,
+                            app,
+                        ))
                     },
                 );
             }
