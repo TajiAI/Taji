@@ -539,6 +539,15 @@ fn paths_resolve() {
             }
         }
     }
+    // A release cannot be tagged while its heading has no link, and nothing else reads that before the tag.
+    let changelog = read("CHANGELOG.md");
+    for heading in changelog.lines().filter(|line| line.starts_with("## [")) {
+        let version = heading[4..].split(']').next().unwrap_or_default();
+        let link = format!("[{version}]: https://github.com/TajiAI/Taji/releases/tag/v{version}");
+        if !changelog.lines().any(|line| line == link) {
+            broken.push(format!("CHANGELOG.md: no line `{link}`"));
+        }
+    }
     assert!(
         broken.is_empty(),
         "paths that do not resolve:\n{}",
