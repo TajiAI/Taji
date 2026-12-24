@@ -3353,12 +3353,13 @@ pub fn serve(
         views,
         runtime,
         Arc::new(taji_types::clock::now),
+        Reads::default(),
     )
 }
 
 /// [`serve`] judging an act's `expires_ms` and an approval's end, and stamping
 /// the agent's first request, against `clock`, which a test moves where the
-/// process-wide pin cannot be.
+/// process-wide pin cannot be, and waiting `reads` on each request.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn serve_at(
     listener: TcpListener,
@@ -3376,6 +3377,7 @@ pub(crate) fn serve_at(
     views: Arc<crate::views::Host>,
     runtime: tokio::runtime::Handle,
     clock: Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,
+    reads: Reads,
 ) -> Arc<Wire> {
     let carry = carry::Carry::new(plugins.clone(), changes.clone(), state.clone());
     let live = ws::Live::new(changes.clone(), small).limits(views.plane().clone());
@@ -3512,6 +3514,7 @@ pub(crate) fn serve_at(
         state,
         carry,
         reading: Arc::default(),
+        reads,
     });
     if let Some(control) = &wire.remote {
         control.resume(&wire);
@@ -3577,6 +3580,7 @@ pub struct Wire {
     carry: carry::Carry,
     /// The local door's connections read at once: each holds a clone.
     reading: Arc<()>,
+    reads: Reads,
 }
 
 impl Wire {
@@ -3710,13 +3714,28 @@ fn end(open: &Mutex<Vec<Weak<Conn>>>, revoked: bool, which: impl Fn(&Conn) -> bo
     }
 }
 
-/// How long the phone's door waits on each read of a request's head and body.
-const REMOTE_READ: std::time::Duration =
-    std::time::Duration::from_secs(if cfg!(test) { 1 } else { 30 });
-/// How long the local door waits on a request's head and body in all, so a
-/// client dribbling its bytes holds no connection past it ([`Until`]).
-const LOCAL_READ: std::time::Duration =
-    std::time::Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+/// How long a door waits on a request's head and body, and a socket's first message.
+#[derive(Clone, Copy)]
+pub(crate) struct Reads {
+    /// The phone's, on each read.
+    pub(crate) remote: std::time::Duration,
+    /// The local one's, in all, so a client dribbling its bytes holds no
+    /// connection past it ([`Until`]).
+    pub(crate) local: std::time::Duration,
+    /// Either's, on a socket's [`ws::Auth`].
+    pub(crate) auth: std::time::Duration,
+}
+
+impl Default for Reads {
+    fn default() -> Self {
+        Self {
+            remote: std::time::Duration::from_secs(30),
+            local: std::time::Duration::from_secs(5),
+            auth: ws::AUTH_WITHIN,
+        }
+    }
+}
+
 /// How long a replied connection waits for its client to close before it closes.
 const LINGER: std::time::Duration = std::time::Duration::from_secs(1);
 /// How long an accept that failed waits before the next.
@@ -3899,7 +3918,7 @@ fn accept(
         };
         let remote = matches!(door, Door::Remote { .. });
         if Arc::strong_count(open) > CONNECTIONS
-            || remote && stream.set_read_timeout(Some(REMOTE_READ)).is_err()
+            || remote && stream.set_read_timeout(Some(wire.reads.remote)).is_err()
         {
             continue;
         }
@@ -3993,9 +4012,10 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
         state,
         carry,
         reading: _,
+        reads,
     } = &**wire;
     let port = *port;
-    let until = matches!(door, Door::Local).then(|| std::time::Instant::now() + LOCAL_READ);
+    let until = matches!(door, Door::Local).then(|| std::time::Instant::now() + reads.local);
     let mut reader = BufReader::new(Until { stream, until });
     let heard = |given: &str| door.scope(tokens, given).is_some();
     let (mut request, host, pane) = match read_hosted(&mut reader, door, heard) {
@@ -4119,7 +4139,7 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
                 None,
                 String::new(),
             ),
-            None => match app::logo(path, &app::logo_url(), runtime) {
+            None => match app::logo(path, &app::logo_url(), runtime, app::LOGO_TIMEOUT) {
                 Some((reply, cache)) => (reply, cache, String::new()),
                 None => match app::packed(path, request.accept_encoding.as_deref()) {
                     Some((reply, coding)) => {
@@ -4209,6 +4229,7 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
             return;
         };
         let (tokens, ending, door) = (tokens.clone(), door.ending(), door.clone());
+        let auth = reads.auth;
         match request.path.as_str() {
             "/ws/live" => {
                 // A closed window's previews revert: told to the app as `ui/gone`,
@@ -4238,20 +4259,20 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
                     });
                 });
                 ws::upgrade(owned, key, runtime, ending, move |socket| {
-                    Box::pin(ws::live(socket, tokens, door, live, gone))
+                    Box::pin(ws::live(socket, tokens, (door, auth), live, gone))
                 });
             }
             "/ws/agent" => {
                 let agent = agent.clone();
                 ws::upgrade(owned, key, runtime, ending, move |socket| {
-                    Box::pin(ws::agent(socket, tokens, door, agent))
+                    Box::pin(ws::agent(socket, tokens, (door, auth), agent))
                 });
             }
             "/ws/voice" => {
                 let (voice, agent) = (voice.clone(), agent.clone());
                 let answer = with_approvals(answer.clone(), approvals.clone(), clock.clone());
                 ws::upgrade(owned, key, runtime, ending, move |socket| {
-                    Box::pin(voice.serve(socket, tokens, door, agent, answer))
+                    Box::pin(voice.serve(socket, tokens, (door, auth), agent, answer))
                 });
             }
             _ => {
@@ -4264,7 +4285,7 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
                 ws::upgrade(owned, key, runtime, ending, move |socket| {
                     Box::pin(ws::market(
                         socket,
-                        (tokens, door, by_header),
+                        (tokens, (door, auth), by_header),
                         market,
                         views,
                         plugins,
@@ -14423,7 +14444,7 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
             ws::Stamper::booted(),
             tests::runtime(),
         );
-        serve(
+        serve_at(
             listener,
             tests::tokens(),
             state,
@@ -14438,6 +14459,8 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
             crate::data::Subscriber::none(),
             views,
             tests::runtime(),
+            Arc::new(taji_types::clock::now),
+            tests::PATIENT,
         );
         (addr, seen)
     }

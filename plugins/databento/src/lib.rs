@@ -2491,7 +2491,7 @@ mod tests {
 
     /// A 1h ask is bought as its dataset's `ohlcv-1h` and cut to its session: an equity's extended
     /// one starts at 04:00 ET and ends at 20:00 ET (the vendor's tape holds the hours outside), and
-    /// a future's has no 17:00 ET hour, inside the Globex halt.
+    /// a future's has no 17:00 ET hour, inside the Globex halt, and none on a Saturday.
     #[tokio::test]
     async fn a_native_hour_is_cut_to_its_session() {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
@@ -2515,12 +2515,13 @@ mod tests {
                 "future:ESZ26",
                 "dataset=GLBX.MDP3",
                 &[regular, extended][..],
-                (TUESDAY - 7_200, TUESDAY + 86_400),
+                (TUESDAY - 7_200, TUESDAY + 5 * 86_400),
                 &[
                     hour(-2, 100.0),
                     hour(20, 110.0),
                     hour(21, 999.0),
                     hour(22, 120.0),
+                    hour(4 * 24 + 14, 999.0),
                 ][..],
                 [hour(-2, 100.0), hour(20, 110.0), hour(22, 120.0)],
             ),
@@ -2905,7 +2906,7 @@ mod tests {
         Mock::given(matchers::path("/v0/metadata.list_datasets"))
             .respond_with(
                 ResponseTemplate::new(200)
-                    .set_delay(Duration::from_millis(500))
+                    .set_delay(Duration::from_secs(60))
                     .set_body_json(serde_json::json!(["EQUS.MINI"])),
             )
             .mount(&server)
@@ -2913,7 +2914,7 @@ mod tests {
         Mock::given(matchers::path("/v0/timeseries.get_range"))
             .respond_with(
                 ResponseTemplate::new(200)
-                    .set_delay(Duration::from_millis(500))
+                    .set_delay(Duration::from_secs(60))
                     .set_body_bytes(Vec::<u8>::new()),
             )
             .mount(&server)

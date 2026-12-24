@@ -459,7 +459,8 @@ const MODERN: ClientOptions = { versionNegotiation: { mode: { pin: "2026-07-28" 
 /** A bridge over stdio, on the bridge env plus `extra`. The launch words are the boot's to add. */
 async function connectBridge(extra: Record<string, string>): Promise<Client> {
   // A Taji home that is not there: the bridge's start never lays this machine's skill again.
-  const env: Record<string, string> = { TAJI_BIN: FAKE_TAJI, TAJI_HOME: join(tmpdir(), "taji-no-home"), ...extra };
+  // An outcome is waited for as long as any event here, unless the test wants its bound to run out.
+  const env: Record<string, string> = { TAJI_BIN: FAKE_TAJI, TAJI_HOME: join(tmpdir(), "taji-no-home"), TAJI_OUTCOME_WAIT_MS: String(GUARD_MS), ...extra };
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined && key !== "TAJI_HEADLESS") env[key] ??= value;
   }
@@ -774,13 +775,7 @@ beforeAll(async () => {
     })),
   });
 
-  // The bound the bridge waits for an outcome under: short, so the suite's
-  // own 202s answer `pending` in milliseconds rather than in fifteen seconds.
-  client = await connectBridge({
-    TAJI_WIRE: String(fake.port),
-    TAJI_STATE_DIR: STATE,
-    TAJI_OUTCOME_WAIT_MS: "200",
-  });
+  client = await connectBridge({ TAJI_WIRE: String(fake.port), TAJI_STATE_DIR: STATE });
   // The first request Taji answers opens `/ws/live`.
   await client.callTool(reading(`${TRADING}/account`));
   await streaming;
@@ -1612,6 +1607,8 @@ process.exit(1);
   );
   const env = { TAJI_WIRE: String(fake.port), TAJI_STATE_DIR: STATE, TAJI_BIN: taji };
   const dead = await connectBridge(env);
+  // A kernel that counts its windows: a launch it never counts is waited on until `taji ui` ends, however slowly.
+  uiClients = 0;
   try {
     const refused = await dead.callTool({ name: "ui_open", arguments: { form: "schwab" } });
     expect(refused.isError).toBe(true);
@@ -1622,6 +1619,7 @@ process.exit(1);
     // The log stays in the state dir for the user to read.
     expect(readFileSync(join(STATE, "window.log"), "utf8")).toContain("warming up");
   } finally {
+    uiClients = null;
     await dead.close();
   }
   // A window that stays up is the first window: the answer waits it out, then says it is open.
@@ -1901,12 +1899,11 @@ describe("a write whose answer was lost is never sent again", () => {
     { tool: "call", route: `verb/desk/${DESK}/watches/add`, body: { symbol: "AAPL" } },
   ];
   const sentTo = (route: string) => posts.filter((one) => one.path === `/${route}`);
-  // An in-process bridge re-reads its token from the suite's state dir. No test here is about a wait that ends, so a busy
-  // machine never ends one.
+  // An in-process bridge re-reads its token from the suite's state dir.
   const env = { state: process.env.TAJI_STATE_DIR, wait: process.env.TAJI_OUTCOME_WAIT_MS };
   beforeAll(() => {
     process.env.TAJI_STATE_DIR = STATE;
-    process.env.TAJI_OUTCOME_WAIT_MS = "60000";
+    process.env.TAJI_OUTCOME_WAIT_MS = String(GUARD_MS);
     waveFrames = true;
     NODES[`desk/${DESK}/hello`] = { waved: true };
   });
@@ -2327,7 +2324,12 @@ test("the catalog is read once a bridge, and again only for a route it does not 
   const before = routesRead;
   await client.callTool({ name: "describe", arguments: {} });
   await client.callTool(reading("link"));
-  await client.callTool({ name: "commit", arguments: { route: `verb/desk/${DESK}/hello/wave` } });
+  waveFrames = true;
+  try {
+    await client.callTool({ name: "commit", arguments: { route: `verb/desk/${DESK}/hello/wave` } });
+  } finally {
+    waveFrames = false;
+  }
   expect(routesRead).toBe(before);
   // A plugin installed while the bridge runs: its route is found by one read more.
   ROUTES.push({ ...ROUTES[1]!, route: "/verb/desk/<id>/hello/hop", summary: "Hop", doc: "Hop." });
@@ -2354,7 +2356,8 @@ test("a rate_limited refusal is a tool error naming rest_after, asked once", asy
 });
 
 test("a plugin verb's 202 says pending after the bound", async () => {
-  const answer = await client.callTool({ name: "commit", arguments: { route: `verb/desk/${DESK}/hello/wave` } });
+  const hasty = await connectBridge({ TAJI_WIRE: String(fake.port), TAJI_STATE_DIR: STATE, TAJI_OUTCOME_WAIT_MS: "200" });
+  const answer = await hasty.callTool({ name: "commit", arguments: { route: `verb/desk/${DESK}/hello/wave` } }).finally(() => hasty.close());
   expect(answer.isError).toBeFalsy();
   const [body] = answer.content as { text?: string }[];
   const [pending, words] = String(body?.text).split("\n");

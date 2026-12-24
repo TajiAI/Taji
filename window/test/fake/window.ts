@@ -105,8 +105,10 @@ mock.module("electron", () => ({
   WebContentsView: class {},
 }));
 
+/** A wait never met is a hang, whatever the machine. */
+const HANG_MS = 60_000;
 const until = async (what: () => unknown) => {
-  for (const deadline = Date.now() + 20_000; !what(); await Bun.sleep(20)) if (Date.now() > deadline) throw new Error(`never: ${what}; ${JSON.stringify({ urls: windows.map((w) => w.urls.map((url) => decodeURIComponent(url).slice(0, 400))), boxes, quits })}`);
+  for (const deadline = Date.now() + HANG_MS; !what(); await Bun.sleep(20)) if (Date.now() > deadline) throw new Error(`never: ${what}; ${JSON.stringify({ urls: windows.map((w) => w.urls.map((url) => decodeURIComponent(url).slice(0, 400))), boxes, quits })}`);
 };
 /** The last page the newest window was sent to, its words where it is one the window wrote. */
 const shown = () => decodeURIComponent(windows.at(-1)?.urls.at(-1) ?? "");

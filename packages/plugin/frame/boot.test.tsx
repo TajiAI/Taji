@@ -2,7 +2,7 @@
 // still answers the host, having said no `hello`, and the fault is reported instead, marked `render`. A body that throws, and an unhandled
 // rejection, are reported once per message too, the body's marked `render` once nothing of it is drawn. The frame takes the pane's declared state at boot, and `mount` answers once drawn.
 // A body reads `usePaneShown` false while the host says the pane is hidden, and is first drawn with the last props heard before it was.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, jest, test } from "bun:test";
 import type { Plugin } from "../plugin";
 import { registerDom, until } from "@taji/kit/test/dom";
 
@@ -11,7 +11,7 @@ const { act, useState } = await import("react");
 const { frame, served } = await import("./boot");
 const { connect } = await import("./channel");
 const { setTransport } = await import("../state/transport");
-const { usePaneState } = await import("../state/paneState");
+const { STATE_MS, usePaneState } = await import("../state/paneState");
 const { useNode } = await import("../state/store");
 const { Refused } = await import("../state/wire");
 const { usePaneShown } = await import("../ui/shown");
@@ -61,10 +61,15 @@ test("a data-tip in the frame's body shows one kit tip in the frame, across a re
   const { host } = await up({ id: "t3", panes: [{ kind: "other", Body: Other }, { kind: "tipped", Body: Tipped }] } as unknown as Plugin);
   await mounted(host, "other");
   await mounted(host, "tipped");
-  await act(async () => {
-    document.querySelector("[data-tip]")!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
-  });
-  await until(() => document.querySelector(".tip") !== null);
+  jest.useFakeTimers();
+  try {
+    await act(async () => {
+      document.querySelector("[data-tip]")!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+    });
+    await act(async () => void jest.advanceTimersByTime(500));
+  } finally {
+    jest.useRealTimers();
+  }
   expect([...document.querySelectorAll(".tip")].map((tip) => tip.textContent)).toEqual(["pane tip"]);
   host.close();
 });
@@ -177,24 +182,22 @@ test("a body reading handed state draws it on its first commit", async () => {
 
 test("mount does not answer while a read is out, and does once RENDERED_WAIT_MS is up", async () => {
   const Reads = () => <p>{String(useNode("held").data ?? "pending")}</p>;
-  const { host } = await up({ id: "s3", panes: [{ kind: "reads", Body: Reads }] } as unknown as Plugin, { ...holding(null).serve, read: (path: string) => (path === "held" ? new Promise(() => {}) : {}) });
-  const real = globalThis.setTimeout;
-  // The wait's own timer, held until the test runs it: no real 2 s, so a stalled machine changes nothing.
-  let expire: (() => void) | undefined;
-  globalThis.setTimeout = ((run: () => void, ms?: number) => (ms === RENDERED_WAIT_MS ? ((expire = run), 0) : real(run, ms))) as typeof setTimeout;
+  let reading = false;
+  const { host } = await up({ id: "s3", panes: [{ kind: "reads", Body: Reads }] } as unknown as Plugin, { ...holding(null).serve, read: (path: string) => (path === "held" ? ((reading = true), new Promise(() => {})) : {}) });
+  /** `ms` on, then a call whose answer comes after any the frame gave by then. */
+  const on = (ms: number) => act(async () => (jest.advanceTimersByTime(ms), void (await host.call("closeTopmost"))));
+  jest.useFakeTimers();
   try {
     let answered = false;
-    const mounting = host.call("mount", "panes", "reads", {}).then(() => void (answered = true));
-    await until(() => expire !== undefined);
-    // A mount that did not wait has its painted frame alone left, a 100 ms timer at most: this later, longer one fires after it.
-    await new Promise((later) => real(later, 200));
-    await host.call("closeTopmost");
+    void host.call("mount", "panes", "reads", {}).then(() => void (answered = true));
+    while (!reading) await act(() => new Promise((turn) => setImmediate(turn)));
+    // A mount that did not wait has a timer turn and then its painted frame left, 100 ms at most: each step is past one.
+    for (const ms of [1, 100, RENDERED_WAIT_MS - 102]) await on(ms);
     expect(answered).toBe(false);
-    expire!();
-    await until(() => answered);
-    await mounting;
+    for (const ms of [1, 1, 100]) await on(ms);
+    expect(answered).toBe(true);
   } finally {
-    globalThis.setTimeout = real;
+    jest.useRealTimers();
   }
   expect(document.getElementById("root")!.textContent).toBe("pending");
   host.close();
@@ -210,10 +213,15 @@ test("a body that throws on handed state is drawn again without it, with one fau
   const { host, faults } = await up({ id: "s4", panes: [{ kind: "shaped", Body: Shaped }] } as unknown as Plugin, held.serve);
   const quiet = console.error;
   console.error = () => {};
+  jest.useFakeTimers();
   try {
-    await mounted(host, "shaped");
-    await until(() => faults.length > 0 && held.pushes.at(-1) === '{"state":{"v":{"ok":true}},"scroll":{}}');
+    let answered = false;
+    void host.call("mount", "panes", "shaped", {}).then(() => void (answered = true));
+    // Its timers are the mount's own turns and the push of its state, one per `STATE_MS`.
+    while (!answered || faults.length === 0 || held.pushes.length === 0)
+      await act(async () => (jest.advanceTimersByTime(STATE_MS), void (await new Promise((turn) => setImmediate(turn)))));
   } finally {
+    jest.useRealTimers();
     console.error = quiet;
   }
   expect(faults.map((f) => [f.message, f.render])).toEqual([["the old shape", false]]);
@@ -230,10 +238,15 @@ test("a body that throws on handed state and again without it is reported twice,
   const { host, faults } = await up({ id: "s5", panes: [{ kind: "bad", Body: Bad }] } as unknown as Plugin, holding('{"state":{"v":1},"scroll":{}}').serve);
   const quiet = console.error;
   console.error = () => {};
+  jest.useFakeTimers();
   try {
-    await mounted(host, "bad");
-    await until(() => faults.length > 1);
+    let answered = false;
+    void host.call("mount", "panes", "bad", {}).then(() => void (answered = true));
+    // As above: the mount's own turns.
+    while (!answered || faults.length < 2)
+      await act(async () => (jest.advanceTimersByTime(STATE_MS), void (await new Promise((turn) => setImmediate(turn)))));
   } finally {
+    jest.useRealTimers();
     console.error = quiet;
   }
   expect(faults.map((f) => [f.message, f.render])).toEqual([["always", false], ["always", true]]);

@@ -1156,8 +1156,8 @@ mod tests {
                 }
             }
             match serve {
-                // Held open and silent, bounded only so the task terminates.
-                Serve::Silence => tokio::time::sleep(Duration::from_secs(30)).await,
+                // Held open and silent.
+                Serve::Silence => std::future::pending().await,
             }
         });
         (format!("http://{addr}/"), handle)
@@ -1180,11 +1180,11 @@ mod tests {
     async fn a_silent_stream_stalls_rather_than_reporting_a_flat_account() {
         let (resp, server) = open(Serve::Silence).await;
         let e = tokio::time::timeout(
-            Duration::from_secs(5),
+            crate::HANG,
             SnapshotPhase::positions(resp, Duration::from_millis(80)).snapshot(),
         )
         .await
-        .expect("the read deadline must fire well inside 5s")
+        .expect("the read deadline must fire")
         .unwrap_err();
         assert!(matches!(e, TsError::StreamStalled { .. }), "{e:?}");
         server.abort();

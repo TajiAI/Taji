@@ -14500,7 +14500,7 @@ mod lane_tests {
         let addr = listener.local_addr().expect("the port it took");
         let state = std::path::PathBuf::from("/nonexistent/taji-lane-tests");
         let (wake, runtime) = (rig.app.wake.clone(), rig.app.tokio_handle.clone());
-        crate::wire::serve(
+        crate::wire::serve_at(
             listener,
             crate::wire::Tokens::fixed("lane-token", "lane-agent", "lane-page", "lane-sheet"),
             state.clone(),
@@ -14520,6 +14520,8 @@ mod lane_tests {
                 runtime.clone(),
             ),
             runtime,
+            std::sync::Arc::new(taji_types::clock::now),
+            crate::wire::tests::PATIENT,
         );
         let (status, heard) = mpsc::channel();
         std::thread::spawn(move || {

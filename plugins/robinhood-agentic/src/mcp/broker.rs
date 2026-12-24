@@ -2604,7 +2604,7 @@ mod tests {
         let ended = session.last_order_end().expect("a place ended");
         let quiet_until = ended + std::time::Duration::from_secs(2);
         assert_eq!(placed.order_id, "ours");
-        tokio::time::timeout(std::time::Duration::from_secs(10), writer)
+        tokio::time::timeout(crate::mcp::session::tests::HANG, writer)
             .await
             .expect("all twenty go")
             .expect("the writer ran");
@@ -2636,6 +2636,7 @@ mod tests {
     /// budget, whatever each request's own timeout.
     #[tokio::test]
     async fn a_place_is_refused_adopted_or_unconfirmed_by_its_answer_and_the_book() {
+        use crate::mcp::session::tests::{MS, hold_clock};
         use Ends::{Adopted, Rejected, Unconfirmed};
         use Reply::{Never, Rpc, Tool};
         use std::time::Duration;
@@ -2711,11 +2712,26 @@ mod tests {
             let server =
                 venue(&[("get_equity_orders", serde_json::json!({"orders": orders}))]).await;
             answers(&server, "place_equity_order", answered).await;
-            let mut broker = broker_at(&server);
-            if matches!(reply, Never) {
-                broker.call_budget = Duration::from_millis(200);
+            let broker = broker_at(&server);
+            let intent = aapl_limit();
+            let mut place = std::pin::pin!(broker.place_impl(&intent, thursday("10:00")));
+            let held = matches!(reply, Never).then(hold_clock);
+            let began = tokio::time::Instant::now();
+            if held.is_some() {
+                // The budget runs out only once the venue has the place.
+                while !(calls(&server).await.iter()).any(|(tool, _)| tool == "place_equity_order") {
+                    tokio::select! {
+                        biased;
+                        placed = &mut place => panic!("{placed:?}"),
+                        () = tokio::task::yield_now() => {}
+                    }
+                }
+                tokio::time::advance(CALL_BUDGET + MS).await;
             }
-            let placed = broker.place_impl(&aapl_limit(), thursday("10:00")).await;
+            let placed = place.await;
+            if held.is_some() {
+                assert_eq!(began.elapsed(), CALL_BUDGET + MS, "ended by its budget");
+            }
             match (&placed, ends) {
                 (Ok(adopted), Adopted) => assert_eq!(adopted.order_id, "landed-1", "{says}"),
                 (Err(BrokerageError::AckedUnconfirmed(why)), Unconfirmed)
@@ -3031,7 +3047,7 @@ mod tests {
         use wiremock::ResponseTemplate;
         let unreached = broker_on(crate::mcp::session::tests::session_primed(
             taji_brokerage::egress::harness::REFUSED.to_string(),
-            std::time::Duration::from_secs(5),
+            crate::mcp::session::tests::HANG,
         ));
         let err = unreached
             .place_impl(&aapl_limit(), thursday("10:00"))

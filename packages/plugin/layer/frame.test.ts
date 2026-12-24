@@ -1,6 +1,6 @@
 // A custom builder over a real MessageChannel: the host's `frameBuilder` and the frame's `serveLayer` in one realm, the
 // iframe and its window faked: its `postMessage` dispatches on this realm as the frame's window would hear it.
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { stopped } from "../frame/hung";
 import { frameBuilder } from "./frame";
 import type { Input, Shapes } from "./index";
@@ -231,29 +231,20 @@ test("panes drawing one layer share its frame; the last dispose removes it", asy
   expect(frames).toHaveLength(2);
 });
 
-const busy = (ms: number) => {
-  const until = performance.now() + ms;
-  while (performance.now() < until);
-};
-
-test("lastMs is the frame's own build time: a build over the cap reports over it", async () => {
-  const b = frameBuilder("/plugin/x/layer/g");
-  serveLayer({ build: (i) => (busy(60), rect(i)) });
-  frames[0]!.load();
-  await b.build(input(1));
-  expect(b.lastMs).toBeGreaterThanOrEqual(50);
-  b.dispose();
-});
-
-test("lastMs leaves out the wait on a busy host: a short build answered late reports its own time", async () => {
-  const b = frameBuilder("/plugin/x/layer/h");
-  serveLayer({ build: (i) => rect(i) });
-  frames[0]!.load();
-  const sent = performance.now();
-  const built = b.build(input(1));
-  busy(60);
-  await built;
-  // The host's 60 busy ms are in the wait and never in the build's own time, however slow the machine.
-  expect(b.lastMs).toBeLessThanOrEqual(performance.now() - sent - 60);
-  b.dispose();
+test("lastMs is the frame's own build time, never the wait on a busy host", async () => {
+  let clock = 0;
+  const now = spyOn(performance, "now").mockImplementation(() => clock);
+  try {
+    const b = frameBuilder("/plugin/x/layer/g");
+    serveLayer({ build: (i) => ((clock += 60), rect(i)) });
+    frames[0]!.load();
+    const built = b.build(input(1));
+    // The host is busy 1 s before the frame hears the ask.
+    clock += 1_000;
+    await built;
+    expect(b.lastMs).toBe(60);
+    b.dispose();
+  } finally {
+    now.mockRestore();
+  }
 });

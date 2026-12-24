@@ -314,7 +314,9 @@ test("the scene's frames go out as one drain, link and ui carried whole, a faile
       ],
     }),
   );
-  const live = await liveSocket();
+  // They go out 600 ms after the socket opens.
+  jest.useFakeTimers();
+  const live = await liveSocket().finally(() => (jest.advanceTimersByTime(600), jest.useRealTimers()));
   await until(() => live.heard.length >= 4);
   const seq = (live.heard[0] as { seq: number }).seq;
   expect(live.heard.slice(1)).toEqual([
@@ -1797,6 +1799,7 @@ describe("a packed stub builder", () => {
     const browser = await chromium.launch({ channel: "chrome", headless: true });
     try {
       const p = await browser.newPage();
+      p.setDefaultTimeout(60_000);
       const cspErrors: string[] = [];
       p.on("console", (m) => {
         if (/Content Security Policy/i.test(m.text())) cspErrors.push(m.text());

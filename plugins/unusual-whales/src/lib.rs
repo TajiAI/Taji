@@ -806,6 +806,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_429_holds_a_second_or_a_spent_daily_cap_to_the_reset_and_the_next_is_unsent() {
+        // Held, so a second's hold never ends before the next call.
+        tokio::time::pause();
+        let (_hold, clock) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || clock.recv_timeout(Duration::from_secs(60)));
         for (case, daily, body) in [
             (
                 "a concurrency limit",
@@ -827,29 +831,28 @@ mod tests {
                     1
                 }
             };
-            // The reset is read again after the answer; a second is exact.
-            let slack = u64::from(daily);
+            // The reset nears as the call runs, so the answer's is between these two.
+            let before = want();
             let Err(UwError::RateLimited { retry_after_s }) = c.check().await else {
                 panic!("{case}: not a rate limit");
             };
+            let wanted = want()..=before;
             assert!(
-                retry_after_s.abs_diff(want()) <= slack,
-                "{case}: {retry_after_s} vs {}",
-                want()
+                wanted.contains(&retry_after_s),
+                "{case}: {retry_after_s} vs {wanted:?}"
             );
             let held =
                 (c.budget.spend().held_until).unwrap_or_else(|| panic!("{case}: the 429 holds it"));
             assert!(
-                held <= Instant::now() + Duration::from_secs(want() + slack),
+                wanted.contains(&(held - Instant::now()).as_secs()),
                 "{case}"
             );
             let Err(UwError::RateLimited { retry_after_s }) = c.check().await else {
                 panic!("{case}: the next is not refused");
             };
             assert!(
-                retry_after_s.abs_diff(want()) <= slack,
-                "{case}, the next: {retry_after_s} vs {}",
-                want()
+                wanted.contains(&retry_after_s),
+                "{case}, the next: {retry_after_s} vs {wanted:?}"
             );
             assert_eq!(
                 sent(&server).await,

@@ -230,9 +230,10 @@ mod tests {
 
     /// Runs a session against a vendor that sends `frames` and idles, until its silence
     /// drops it; what was heard before the quiet, and after.
-    async fn heard_after(frames: Vec<Message>, expect: bool) -> (Option<i64>, Option<i64>) {
+    async fn heard_after(frames: Vec<Message>) -> (Option<i64>, Option<i64>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (taken, told) = tokio::sync::oneshot::channel();
         let vendor = tokio::spawn(async move {
             let (tcp, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
@@ -240,18 +241,17 @@ mod tests {
             for frame in frames {
                 ws.send(frame).await.unwrap();
             }
+            // Answered only once every frame before it is taken.
+            ws.send(Message::Ping("taken".into())).await.unwrap();
+            let pong = ws.next().await.unwrap().unwrap();
+            assert_eq!(pong, Message::Pong("taken".into()));
+            taken.send(()).unwrap();
             while ws.next().await.is_some() {}
         });
         let (tx, rx) = tick_channel(16);
         let session =
             tokio::spawn(async move { session(&url, DataProduct::Depth, "BTC/USD", &tx).await });
-        if expect {
-            while rx.heard().is_none() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        } else {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-        }
+        told.await.unwrap();
         let before = rx.heard();
         tokio::time::pause();
         let end = tokio::time::timeout(SILENCE * 3, session)
@@ -269,7 +269,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_quiet_socket_stops_hearing() {
-        let (before, after) = heard_after(vec![book("snapshot", None), heartbeat()], true).await;
+        let (before, after) = heard_after(vec![book("snapshot", None), heartbeat()]).await;
         assert!(before.is_some());
         assert_eq!(after, before, "no frame, no newer instant");
     }
@@ -277,7 +277,7 @@ mod tests {
     #[tokio::test]
     async fn an_unsynced_book_is_not_heard() {
         // An update before any snapshot, and a heartbeat after it, come unsynced.
-        let (before, after) = heard_after(vec![book("update", None), heartbeat()], false).await;
+        let (before, after) = heard_after(vec![book("update", None), heartbeat()]).await;
         assert_eq!((before, after), (None, None));
     }
 }

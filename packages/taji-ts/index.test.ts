@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -221,8 +221,14 @@ async function now(pin?: string): Promise<{ code: number; reads: number[]; log: 
 }
 
 test("now is the kernel's clock: the real one unpinned, a bare instant frozen, an anchored one flowing, garbage refused", async () => {
-  // The child reads the real clock, which this process's pinned `Date` does not.
-  const wall = () => (performance.timeOrigin + performance.now()) / 1000;
+  /** The clock the child reads, which this process's pinned `Date` is not. */
+  const wall = () => {
+    const held = new Date();
+    setSystemTime();
+    const now = Date.now();
+    setSystemTime(held);
+    return now / 1000;
+  };
   const before = wall();
   const [real] = (await now()).reads;
   expect(real).toBeGreaterThanOrEqual(before);
@@ -233,7 +239,7 @@ test("now is the kernel's clock: the real one unpinned, a bare instant frozen, a
   const anchor = wall() - 30;
   const [read] = (await now(`2026-12-04T15:30:00Z@${anchor}`)).reads;
   expect(read).toBeGreaterThanOrEqual(1796398200 + 30);
-  expect(read).toBeLessThan(1796398200 + 30 + 60);
+  expect(read).toBeLessThanOrEqual(1796398200 + (wall() - anchor));
 
   const garbage = await now("garbage");
   expect(garbage.code).not.toBe(0);

@@ -1783,7 +1783,7 @@ Trade%20OptionSpreads%20Matrix",
             let port = listener.local_addr().expect("an addr").port();
             (listener, port)
         };
-        let deadline = || Instant::now() + Duration::from_secs(10);
+        let deadline = || Instant::now() + HANG;
 
         let (plain, port) = listen();
         std::thread::spawn(move || http_get(port, target));
@@ -2492,7 +2492,7 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
             sign_in.tls.as_ref().expect("a tls callback"),
             &sign_in.state,
             &sign_in.path,
-            Instant::now() + Duration::from_secs(10),
+            Instant::now() + HANG,
             || false,
         );
         assert_eq!(got, Ok("C0.test@".to_string()));
@@ -3108,13 +3108,7 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
             }
             answers
         });
-        let got = wait_for_redirect(
-            &[listener],
-            "S",
-            "/cb",
-            Instant::now() + Duration::from_secs(10),
-            || false,
-        );
+        let got = wait_for_redirect(&[listener], "S", "/cb", Instant::now() + HANG, || false);
         assert_eq!(got, Ok("real".to_string()));
         let answers = sender.join().expect("sender");
         for resp in &answers[..3] {

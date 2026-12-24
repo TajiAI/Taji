@@ -1,6 +1,6 @@
 // What the plot shows while a series loads: a symbol's own rows at once where it was just left, never another's; an
 // interval's old candles until the new land; and the words for a series with no rows once it has waited.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, jest, test } from "bun:test";
 import { registerDom, until } from "@taji/kit/test/dom";
 
 registerDom();
@@ -14,6 +14,7 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { useBarsPick } = await import("@taji/plugin");
 const { install, live, sent, barRows } = await import("@taji/plugin/test");
 const { default: Pane } = await import("./Pane");
+const { LOADING_MS } = await import("./layers");
 
 const real = globalThis.fetch;
 beforeAll(() => {
@@ -47,6 +48,19 @@ async function pane() {
       await new Promise((wake) => setTimeout(wake, 0));
     });
   };
+  /** `turnTo`, `then`, and the wait after which a chart says it is loading. */
+  const slowly = async (symbol: string, timeframe: string, then: () => void) => {
+    jest.useFakeTimers();
+    try {
+      sent.length = 0;
+      // React Query tells a reader on a timer turn.
+      await act(async () => (client.setQueryData(VIEW, view(symbol, timeframe)), void jest.advanceTimersByTime(0)));
+      then();
+      await act(async () => void jest.advanceTimersByTime(LOADING_MS));
+    } finally {
+      jest.useRealTimers();
+    }
+  };
   /** The asked series' whole load, `n` bars. */
   const load = async (symbol: string, timeframe: string, n: number) => {
     const asked = () => sent.findLast((ask) => ask.type === "stream" && ask.symbols?.[0] === symbol && ask.timeframe === timeframe);
@@ -59,15 +73,13 @@ async function pane() {
     });
     await until(() => drawn() === n);
   };
-  return { turnTo, load, done: () => act(async () => root.unmount()) };
+  return { turnTo, slowly, load, done: () => act(async () => root.unmount()) };
 }
 
 test("a symbol never seen draws no bar of the last one and says it is loading once it has waited; back on the last, its bars draw in the pick's own commit", async () => {
-  const { turnTo, load, done } = await pane();
+  const { turnTo, slowly, load, done } = await pane();
   await load("equity:SPY", "5m", 50);
-  await turnTo("equity:QQQ", "5m");
-  expect([named(), drawn(), words()]).toEqual(["QQQ", 0, null]);
-  await until(() => words() !== null);
+  await slowly("equity:QQQ", "5m", () => expect([named(), drawn(), words()]).toEqual(["QQQ", 0, null]));
   expect([words(), drawn()]).toEqual(["Loading QQQ", 0]);
   await load("equity:QQQ", "5m", 30);
   expect(words()).toBeNull();
@@ -77,11 +89,9 @@ test("a symbol never seen draws no bar of the last one and says it is loading on
 });
 
 test("an interval picked keeps the candles drawn until its own land, a slow one saying so over them", async () => {
-  const { turnTo, load, done } = await pane();
+  const { slowly, load, done } = await pane();
   await load("equity:SPY", "5m", 50);
-  await turnTo("equity:SPY", "1h");
-  expect(drawn()).toBe(50);
-  await until(() => words() !== null);
+  await slowly("equity:SPY", "1h", () => expect(drawn()).toBe(50));
   expect([words(), drawn()]).toEqual(["Loading SPY", 50]);
   await load("equity:SPY", "1h", 20);
   expect(words()).toBeNull();

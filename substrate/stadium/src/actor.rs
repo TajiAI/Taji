@@ -3391,13 +3391,10 @@ mod actor_task_died_supervisor {
 
         // The supervisor task is separate from the actor task -- bounded poll,
         // never an instant-fire assumption.
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while !halt.is_halted(&HaltScope::Global) {
-                tokio::task::yield_now().await;
-            }
+        taji_types::testing::until_async("the supervisor's Global halt", || {
+            halt.is_halted(&HaltScope::Global)
         })
-        .await
-        .expect("supervisor did not latch a Global halt within 5s of the actor task panicking");
+        .await;
 
         assert_eq!(
             halt.blocking(&HaltScope::Global)
@@ -3497,14 +3494,10 @@ mod actor_task_died_supervisor {
         // the `while let` exits, and the actor task future resolves `Ok(())`.
         drop(handle);
 
-        // Give the supervisor task a bounded moment to observe the clean exit
-        // (it runs separately from the test's own task) before asserting the
-        // negative -- there is no "done" event to await on this branch, so
-        // this is a fixed, generous bound rather than a polled condition.
-        for _ in 0..200 {
-            tokio::task::yield_now().await;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // The supervisor lets go of its halt controller only once it has seen
+        // the actor's end and done all it does about it.
+        taji_types::testing::until_async("the supervisor's end", || Arc::strong_count(&halt) == 1)
+            .await;
 
         assert!(
             !halt.is_halted(&HaltScope::Global),
@@ -5248,7 +5241,7 @@ mod batch_command {
             tokio::spawn(async move { handle.await_filed(id).await })
         };
         broker.await_in_flight(1).await;
-        tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+        tokio::time::timeout(taji_types::testing::HANG, waiting)
             .await
             .expect("await_filed never woke on the pre-wire IntentReceived")
             .unwrap()

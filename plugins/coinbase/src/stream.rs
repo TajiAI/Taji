@@ -171,8 +171,16 @@ mod tests {
         quiet.abort();
     }
 
-    /// A vendor that sends `messages` after the two subscribes, then idles.
-    async fn vendor_saying(messages: Vec<Value>) -> (String, tokio::task::JoinHandle<()>) {
+    /// A vendor that sends `messages` after the two subscribes, says once the session has
+    /// taken them, then idles.
+    async fn vendor_saying(
+        messages: Vec<Value>,
+    ) -> (
+        String,
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (taken, told) = tokio::sync::oneshot::channel();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let vendor = tokio::spawn(async move {
@@ -183,9 +191,14 @@ mod tests {
             for message in messages {
                 ws.send(Message::text(message.to_string())).await.unwrap();
             }
+            // Answered only once every message before it is taken.
+            ws.send(Message::Ping("taken".into())).await.unwrap();
+            let pong = ws.next().await.unwrap().unwrap();
+            assert_eq!(pong, Message::Pong("taken".into()));
+            taken.send(()).unwrap();
             while ws.next().await.is_some() {}
         });
-        (url, vendor)
+        (url, told, vendor)
     }
 
     fn l2(seq: u64, kind: &str) -> Value {
@@ -203,20 +216,14 @@ mod tests {
 
     /// Runs a session against `messages` until its silence drops it; what it heard, and
     /// what it had heard before the socket went quiet.
-    async fn heard_after(messages: Vec<Value>, expect: bool) -> (Option<i64>, Option<i64>) {
-        let (url, vendor) = vendor_saying(messages).await;
+    async fn heard_after(messages: Vec<Value>) -> (Option<i64>, Option<i64>) {
+        let (url, told, vendor) = vendor_saying(messages).await;
         let (tx, rx) = tick_channel(16);
         let session = tokio::spawn(async move {
             let mut feed = Feed::new(Channel::Level2, "BTC/USD");
             session(&url, &mut feed, &tx).await
         });
-        if expect {
-            while rx.heard().is_none() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        } else {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-        }
+        told.await.unwrap();
         let before = rx.heard();
         tokio::time::pause();
         let end = tokio::time::timeout(SILENT * 3, session)
@@ -230,7 +237,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_quiet_socket_stops_hearing() {
-        let (before, after) = heard_after(vec![l2(1, "snapshot"), beat(2)], true).await;
+        let (before, after) = heard_after(vec![l2(1, "snapshot"), beat(2)]).await;
         assert!(before.is_some());
         assert_eq!(after, before, "no message, no newer instant");
     }
@@ -238,7 +245,7 @@ mod tests {
     #[tokio::test]
     async fn an_unsynced_book_is_not_heard() {
         // An update before any snapshot is dropped; the heartbeat after it comes unsynced.
-        let (before, after) = heard_after(vec![l2(1, "update"), beat(2)], false).await;
+        let (before, after) = heard_after(vec![l2(1, "update"), beat(2)]).await;
         assert_eq!((before, after), (None, None));
     }
 }

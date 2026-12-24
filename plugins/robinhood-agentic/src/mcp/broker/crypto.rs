@@ -566,7 +566,6 @@ mod tests {
     #[tokio::test]
     async fn a_market_orders_only_pair_refuses_non_market_before_preview() {
         use std::sync::Arc;
-        use std::time::Duration;
         use wiremock::matchers::{body_partial_json, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -631,7 +630,7 @@ mod tests {
         let broker = super::super::RhAgenticBroker::new(
             Arc::new(crate::mcp::session::tests::session_primed(
                 server.uri(),
-                Duration::from_secs(5),
+                crate::mcp::session::tests::HANG,
             )),
             crate::mcp::calls::AccountRef::new("RH1EXAMPLE01").expect("fake"),
             Some(RhsAccount::new("999000006").expect("digits")),

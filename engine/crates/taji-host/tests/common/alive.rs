@@ -60,7 +60,7 @@ pub fn exits_within(pid: u32, within: std::time::Duration) -> bool {
         let mut got: libc::kevent = std::mem::zeroed();
         let wait = libc::timespec {
             tv_sec: within.as_secs().try_into().unwrap(),
-            tv_nsec: 0,
+            tv_nsec: within.subsec_nanos().into(),
         };
         let n = libc::kevent(
             queue,

@@ -394,9 +394,8 @@ mod tests {
         };
         let data = tempfile::tempdir().unwrap();
         let worker = Worker::direct(&dev_home(), &[], data.path()).unwrap();
-        let wait = Duration::from_secs(20);
         let version = worker
-            .call::<String>(&NUMPY, "version", json!([]), wait)
+            .call::<String>(&NUMPY, "version", json!([]), LONG)
             .await;
         assert!(version.is_ok(), "{version:?}");
     }
@@ -408,8 +407,7 @@ mod tests {
         key: "taji_bounds",
         file: "bounds.py",
         source: Cow::Borrowed(
-            "import sys, time\n\
-             def sleep(s): time.sleep(s); return s\n\
+            "import sys\n\
              def spin():\n    sys.taji_spinning = 1\n    while not getattr(sys, 'taji_go', 0): pass\n    return 2\n\
              def bump(name): setattr(sys, name, getattr(sys, name, 0) + 1); return getattr(sys, name)\n\
              def count(name): return getattr(sys, name, 0)\n\
@@ -439,15 +437,22 @@ mod tests {
     async fn a_call_past_its_timeout_answers_why_and_the_next_is_served() {
         let (worker, _data) = direct();
         let short = Duration::from_millis(200);
-        let slow = worker
-            .call::<f64>(&BOUNDS, "sleep", json!([1.0]), short)
-            .await;
+        let held =
+            tokio::time::timeout(LONG, worker.call::<i64>(&BOUNDS, "spin", json!([]), short))
+                .await
+                .expect("no answer past the call's timeout");
         assert_eq!(
-            slow,
+            held,
             Err(CallError::Worker(
-                "taji_bounds.sleep did not answer in 0.2 s".into()
+                "taji_bounds.spin did not answer in 0.2 s".into()
             ))
         );
+        let go = background(
+            "other",
+            worker.call::<i64>(&BOUNDS, "bump", json!(["taji_go"]), LONG),
+        )
+        .await;
+        assert_eq!(go, Ok(1));
         let next = worker.call::<i64>(&BOUNDS, "two", json!([]), LONG).await;
         assert_eq!(next, Ok(2));
     }

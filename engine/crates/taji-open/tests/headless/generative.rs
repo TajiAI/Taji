@@ -1020,20 +1020,14 @@ fn kept_pre_open() {
     assert_eq!(first["due"], "pre_open", "{first}");
     let computed = first["computed_utc"].as_i64().unwrap();
     assert!(computed < nine.as_second(), "{first}");
-    std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(
-        table(&kernel)["computed_utc"],
-        computed,
-        "not due before 09:00"
-    );
 
-    let _ = start(&kernel, nine.as_second() - 10);
+    start(&kernel);
     let again = kernel.settled("run again past 09:00", || {
         Some(table(&kernel)).filter(|again| again["computed_utc"] != computed)
     });
     assert!(
         again["computed_utc"].as_i64().unwrap() >= nine.as_second(),
-        "{again}"
+        "not due before 09:00: {again}"
     );
     assert_eq!(again["due"], "pre_open", "{again}");
 }
@@ -2142,13 +2136,10 @@ fn boot_from(at: i64) -> Kernel {
     })
 }
 
-/// Starts `kernel`'s clock, standing at `at`; the kernel's now, give or take
-/// the verb's answer.
-fn start(kernel: &Kernel, at: i64) -> impl Fn() -> i64 {
+/// Starts `kernel`'s clock, standing since [`boot_from`].
+fn start(kernel: &Kernel) {
     let (code, started) = kernel.json("POST", "/verb/clock/start", "");
     assert_eq!(code, 200, "{started}");
-    let started = Instant::now();
-    move || at + started.elapsed().as_secs() as i64
 }
 
 /// The Desk's watch `id` as the Alerts list reads it.
@@ -2167,8 +2158,7 @@ fn watch(kernel: &Kernel, desk: &str, id: &str) -> Value {
 /// note names the operand and its badge.
 #[test]
 fn product_alert() {
-    let at = drift::LIVE_CROSS - LEAD_S;
-    let kernel = boot_from(at);
+    let kernel = boot_from(drift::LIVE_CROSS - LEAD_S);
     let desk = first_desk(&kernel);
     let [first, second] = drift::live_levels();
     let (code, added) = kernel.json(
@@ -2194,15 +2184,10 @@ fn product_alert() {
         );
         std::thread::sleep(Duration::from_millis(250));
     }
-    let now = start(&kernel, at);
-    let row = loop {
-        let row = watch(&kernel, &desk, id);
-        if !row["fires"].as_array().unwrap().is_empty() {
-            break row;
-        }
-        assert!(now() < drift::LIVE_CROSS + 30, "{row}");
-        std::thread::sleep(Duration::from_millis(250));
-    };
+    start(&kernel);
+    let row = kernel.settled("the alert fired", || {
+        Some(watch(&kernel, &desk, id)).filter(|row| !row["fires"].as_array().unwrap().is_empty())
+    });
     assert_eq!(row["state"], "triggered", "{row}");
     let fires = row["fires"].as_array().unwrap();
     assert_eq!(fires.len(), 1, "{row}");
@@ -2244,8 +2229,7 @@ fn table(kernel: &Kernel, desk: &str, id: &str) -> Value {
 /// first compute.
 #[test]
 fn tool_alert() {
-    let at = drift::LIVE_CROSS - LEAD_S;
-    let kernel = boot_from(at);
+    let kernel = boot_from(drift::LIVE_CROSS - LEAD_S);
     let desk = first_desk(&kernel);
     let recipe = json!({"steps": [{"table": {"universe": {"list": ["equity:FAKE"]},
                                              "columns": ["last"], "timeframe": "1m"}}]});
@@ -2299,30 +2283,32 @@ fn tool_alert() {
     assert_eq!(code, 200, "{closed}");
 
     // A poll's first judgement of a watch sets its `spot`.
-    for (desk, id) in [(&desk, &rises), (&desk, &holds), (&built_desk, &seeded)] {
+    let judged = |desk: &str, id: &str| {
         kernel.settled(&format!("{id} judged"), || {
             watch(&kernel, desk, id)["spot"].is_number().then_some(())
         });
-    }
-    let now = start(&kernel, at);
+    };
+    judged(&desk, &rises);
+    judged(&desk, &holds);
+    judged(&built_desk, &seeded);
+    start(&kernel);
 
     let fires = |desk: &str, id: &str| watch(&kernel, desk, id)["fires"].as_array().unwrap().len();
-    while fires(&desk, &rises) == 0 {
-        assert!(
-            now() < drift::LIVE_CROSS + 30,
-            "{}",
-            watch(&kernel, &desk, &rises)
-        );
-        std::thread::sleep(Duration::from_millis(250));
-    }
+    kernel.settled("the table's alert fired", || {
+        (fires(&desk, &rises) > 0).then_some(())
+    });
     let again = table(&kernel, &desk, kept);
     assert!(
         again["computed_utc"].as_i64() > first["computed_utc"].as_i64(),
         "{again}"
     );
     assert!(again["rows"][0]["cells"][0]["value"].as_f64() > Some(last + 0.005));
-    let computed = table(&kernel, &built_desk, &planted);
-    assert!(computed["computed_utc"].as_i64() > Some(0), "{computed}");
+    kernel.settled("the planted table's first compute", || {
+        let planted = table(&kernel, &built_desk, &planted);
+        (planted["computed_utc"].as_i64() > Some(0)).then_some(())
+    });
+    // One poll judges every watch: once it has judged this one, the others on that compute too.
+    judged(&built_desk, &above(&built_desk, &planted, last + 1000.0));
     assert_eq!(fires(&desk, &rises), 1);
     assert_eq!(fires(&desk, &holds), 0);
     assert_eq!(fires(&built_desk, &seeded), 0);

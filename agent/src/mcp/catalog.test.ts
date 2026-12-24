@@ -222,21 +222,26 @@ const fake = Bun.serve({
   },
 });
 
-// Read when the bridge is made: a 202 that hears nothing is `pending` within the test's bound.
 const waitResolvers: (() => void)[] = [];
 const nextWait = () => new Promise<void>((resolve) => waitResolvers.push(resolve));
-const outcomeWait = process.env.TAJI_OUTCOME_WAIT_MS;
-process.env.TAJI_OUTCOME_WAIT_MS = "1000";
-const bridge = tajiTools({
-  port: fake.port as number,
-  token: TOKEN,
-  onWait: () => waitResolvers.shift()?.(),
-});
-if (outcomeWait === undefined) delete process.env.TAJI_OUTCOME_WAIT_MS;
-else process.env.TAJI_OUTCOME_WAIT_MS = outcomeWait;
+/** A bridge whose 202 waits `ms` for its outcome, a bound read when the bridge is made. */
+function bridged(ms: number) {
+  const outcomeWait = process.env.TAJI_OUTCOME_WAIT_MS;
+  process.env.TAJI_OUTCOME_WAIT_MS = String(ms);
+  try {
+    return tajiTools({ port: fake.port as number, token: TOKEN, onWait: () => waitResolvers.shift()?.() });
+  } finally {
+    if (outcomeWait === undefined) delete process.env.TAJI_OUTCOME_WAIT_MS;
+    else process.env.TAJI_OUTCOME_WAIT_MS = outcomeWait;
+  }
+}
+const bridge = bridged(GUARD_MS);
+/** For a 202 that hears no outcome: its bound runs out. */
+const hasty = bridged(1_000);
 
 afterAll(() => {
   bridge.close();
+  hasty.close();
   fake.stop(true);
 });
 
@@ -618,18 +623,18 @@ describe("the 24 KB cut", () => {
 });
 
 /** A tool called through the bridge: its text, and whether it is an MCP error. */
-async function through(name: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
-  const answer: ToolAnswer = await bridge.call(name, args);
+async function through(name: string, args: Record<string, unknown>, by = bridge): Promise<{ text: string; isError: boolean }> {
+  const answer: ToolAnswer = await by.call(name, args);
   return { text: (answer.content[0] as { text: string }).text, isError: answer.isError === true };
 }
 
-/** The bridge's `/ws/live` socket authed, so a frame sent now is heard. */
-async function live(): Promise<void> {
-  await bridge.list();
-  if (sockets.size === 0) {
+/** The `/ws/live` socket of `bridge` and of each of `more` authed, so a frame sent now is heard. */
+async function live(...more: (typeof bridge)[]): Promise<void> {
+  // The first request Taji answers opens a bridge's socket.
+  for (const one of [bridge, ...more]) await one.call("describe", {});
+  while (sockets.size < 1 + more.length) {
     await guarded(new Promise<void>((resolve) => socketWaiters.push(resolve)), "authed /ws/live socket");
   }
-  expect(sockets.size).toBeGreaterThan(0);
 }
 
 describe("call, commit, stage and order", () => {
@@ -713,11 +718,11 @@ describe("call, commit, stage and order", () => {
   });
 
   test("a 202 whose node hears nothing within the bound is pending, naming wait and read", async () => {
-    await live();
+    await live(hasty);
     const frames = FRAMES["/verb/desk/d1/notes/add"];
     FRAMES["/verb/desk/d1/notes/add"] = ["desk/d2/notes"];
     try {
-      const { text, isError } = await through("call", { route: "verb/desk/d1/notes/add" });
+      const { text, isError } = await through("call", { route: "verb/desk/d1/notes/add" }, hasty);
       expect(isError).toBe(false);
       const [json, note] = text.split("\n");
       expect(JSON.parse(String(json))).toEqual({ node: "desk/d1/notes", outcome: "pending", frames: [] });
@@ -747,12 +752,12 @@ describe("an order verb's 202 waits on the order's own outcome", () => {
     },
   ];
   for (const { by, body, node } of FORMS) {
-    const place = (acct: string, intent: string, frames: Frames, row?: unknown) => {
+    const place = (acct: string, intent: string, frames: Frames, row?: unknown, via = bridge) => {
       const path = `/verb/trading/${acct}/draft/place`;
       ANSWERS[path] = { status: 202, body: { node: node(acct, intent), intent_id: intent } };
       FRAMES[path] = frames;
       if (row) ORDERS[`${acct}/${intent}`] = row;
-      return through("order", { route: `verb/trading/${acct}/draft/place`, body });
+      return through("order", { route: `verb/trading/${acct}/draft/place`, body }, via);
     };
 
     test(`by ${by}: a place the venue took answers its row, though the ticket changed first`, async () => {
@@ -777,10 +782,10 @@ describe("an order verb's 202 waits on the order's own outcome", () => {
     });
 
     test(`by ${by}: a place the venue has not answered within the bound, or whose answer it lost, is sent, never placed or refused`, async () => {
-      await live();
+      await live(hasty);
       const lost = { intent_id: "s1", state: "PendingIntent", answer: "UNCONFIRMED · network: operation timed out" };
       for (const [acct, row] of [["silent", undefined], ["lost", lost]] as const) {
-        const { text, isError } = await place(acct, "s1", [`trading/${acct}/draft`, ...(row ? [`trading/${acct}/orders/s1`] : [])], row);
+        const { text, isError } = await place(acct, "s1", [`trading/${acct}/draft`, ...(row ? [`trading/${acct}/orders/s1`] : [])], row, hasty);
         expect(isError, text).toBe(false);
         const [json, note] = text.split("\n");
         expect(JSON.parse(String(json))).toMatchObject({ intent_id: "s1", outcome: "pending" });
@@ -867,13 +872,14 @@ describe("an order verb's 202 waits on the order's own outcome", () => {
     was: Record<string, unknown>,
     then: () => void = () => {},
     frames: (string | { failed: string; err: string })[] = [`trading/${acct}/orders/r1`],
+    by = bridge,
   ) => {
     const node = `trading/${acct}/orders/r1`;
     ANSWERS[`/verb/${node}/reprice`] = { status: 202, body: { node } };
     FRAMES[`/verb/${node}/reprice`] = frames;
     ORDERS[`${acct}/r1`] = { intent_id: "r1", item: "equity:SPY", state: "Acked", successor: null, ...was };
     ONCE_READ[`${acct}/r1`] = then;
-    return through("order", { route: `verb/${node}/reprice`, body });
+    return through("order", { route: `verb/${node}/reprice`, body }, by);
   };
   const moved = (acct: string, to: Record<string, unknown>) => () => {
     ORDERS[`${acct}/r1`] = { ...(ORDERS[`${acct}/r1`] as object), ...to };
@@ -896,8 +902,8 @@ describe("an order verb's 202 waits on the order's own outcome", () => {
   });
 
   test("a reprice not seen within the bound is sent, and states no price", async () => {
-    await live();
-    const { text, isError } = await reprice("slow", { price: 689.5 }, { price_now: "690" });
+    await live(hasty);
+    const { text, isError } = await reprice("slow", { price: 689.5 }, { price_now: "690" }, undefined, undefined, hasty);
     expect(isError).toBe(false);
     const [json, note] = text.split("\n");
     expect(JSON.parse(String(json))).toEqual({ node: "trading/slow/orders/r1", outcome: "pending", frames: [] });
@@ -951,11 +957,11 @@ describe("an order verb's 202 waits on the order's own outcome", () => {
     expect(text).toBe("reprice refused: 720.001 is off the tick 0.01");
   });
 
-  const close = (acct: string, symbol: string, intent: string, frames: (string | { failed: string; err: string })[]) => {
+  const close = (acct: string, symbol: string, intent: string, frames: (string | { failed: string; err: string })[], by = bridge) => {
     const path = `/verb/trading/${acct}/positions/${symbol}/close`;
     ANSWERS[path] = { status: 202, body: { node: `trading/${acct}/positions/${decodeURIComponent(symbol)}`, intent_id: intent } };
     FRAMES[path] = frames;
-    return through("order", { route: `verb/trading/${acct}/positions/${symbol}/close` });
+    return through("order", { route: `verb/trading/${acct}/positions/${symbol}/close` }, by);
   };
 
   test("a close whose order the venue rejected is an error in the venue's words, not an order it withdrew", async () => {
@@ -987,9 +993,9 @@ describe("an order verb's 202 waits on the order's own outcome", () => {
   });
 
   test("a close with no frame of its own order heard is sent, never closed", async () => {
-    await live();
+    await live(hasty);
     ORDERS["quiet/q0"] = { intent_id: "q0", item: "equity:INTC", state: "Canceled" };
-    const { text, isError } = await close("quiet", "INTC", "q1", ["trading/quiet/orders/q0"]);
+    const { text, isError } = await close("quiet", "INTC", "q1", ["trading/quiet/orders/q0"], hasty);
     expect(isError).toBe(false);
     expect(text.split("\n")[1]).toContain("sent; no answer from quiet yet (intent_id q1)");
   });

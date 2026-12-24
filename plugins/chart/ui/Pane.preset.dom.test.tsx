@@ -1,6 +1,6 @@
 // A range preset sets the interval, then the window: the view, the new series, its older bars and the kernel's range each
 // land on their own. Whichever order they come in, the pane ends on the range the kernel holds.
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, jest, test } from "bun:test";
 import { quiet, registerDom, until } from "@taji/kit/test/dom";
 
 registerDom();
@@ -156,7 +156,14 @@ test("a preset picked again after a zoom draws its range, though the kernel held
   for (const step of ["interval", "recent", "older", "range"] as const) await pane.land("1Y", step);
   const before = posted;
   const plot = pane.box.querySelector<HTMLElement>("[data-i0]")!;
-  await act(async () => void plot.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 200, ctrlKey: true, clientX: 300, clientY: 100 })));
+  jest.useFakeTimers();
+  try {
+    await act(async () => void plot.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 200, ctrlKey: true, clientX: 300, clientY: 100 })));
+    // The zoom is posted once it has rested 250 ms.
+    await act(async () => void jest.advanceTimersByTime(250));
+  } finally {
+    jest.useRealTimers();
+  }
   await until(() => posted > before);
   expect(pane.drawn()).not.toEqual(wanted("1Y"));
   await act(async () => pane.api().onRange(200, rangeOf("1Y").start_utc));

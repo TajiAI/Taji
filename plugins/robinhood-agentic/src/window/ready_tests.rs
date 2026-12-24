@@ -69,7 +69,7 @@ async fn sent(server: &MockServer, tool: &str) -> Vec<Value> {
 }
 
 fn session(server: &MockServer) -> McpSession {
-    session_primed(server.uri(), Duration::from_secs(5))
+    session_primed(server.uri(), crate::mcp::session::tests::HANG)
 }
 
 fn stream() -> WindowStream {

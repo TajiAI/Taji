@@ -83,7 +83,7 @@ pub(crate) mod tests {
     /// The window option starts the window once, down as starting with its Reopen until ready; off, it is not down. A
     /// reopen of a down window lets its sidecar start again; one while off does nothing.
     /// No hub: facts are admitted once per id per process.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_window_option_starts_reopens_and_stops_the_window() {
         let launch = std::sync::Arc::new(Unanswered::default());
         let dir = tempfile::tempdir().unwrap();

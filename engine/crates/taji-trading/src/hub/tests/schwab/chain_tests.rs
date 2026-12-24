@@ -15,7 +15,7 @@ use crate::hub::products::{self, Unit};
 use crate::hub::raw;
 use crate::hub::store::{self, Store};
 use crate::hub::tests::rebuilt::{Chain, Seat};
-use crate::hub::tests::{FakeStream, store as a_store};
+use crate::hub::tests::{FakeStream, answering, store as a_store};
 
 const SECRETS: [&str; 6] = [
     "test-access",
@@ -66,9 +66,13 @@ fn expirations_body(now: i64) -> Value {
         "settlementType": "P", "expirationType": "S"}]})
 }
 
-/// A Schwab on loopback behind the token: the chain and its expirations, the
-/// chain answering after `delay`.
-async fn vendor(now: i64, delay: std::time::Duration) -> MockServer {
+/// The chain a Schwab at `now` answers.
+fn chain_reply(now: i64) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(chain_body(now, 1.0))
+}
+
+/// A Schwab on loopback behind the token: `chains` and its expirations.
+async fn vendor(now: i64, chains: impl wiremock::Respond + 'static) -> MockServer {
     let server = MockServer::start().await;
     let get = |at: &str| {
         Mock::given(method("GET"))
@@ -76,11 +80,7 @@ async fn vendor(now: i64, delay: std::time::Duration) -> MockServer {
             .and(header("Authorization", "Bearer test-access"))
     };
     get("/marketdata/v1/chains")
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(chain_body(now, 1.0))
-                .set_delay(delay),
-        )
+        .respond_with(chains)
         .mount(&server)
         .await;
     get("/marketdata/v1/expirationchain")
@@ -143,7 +143,7 @@ fn stamped_at(body: &Value) -> i64 {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chain_pull_keeps_its_call_and_no_token_and_replays_as_the_live_answer() {
     let now = taji_types::clock::now().as_second();
-    let server = vendor(now, std::time::Duration::ZERO).await;
+    let server = vendor(now, chain_reply(now)).await;
     let (_tmp, store) = a_store();
     let hub = Hub::sourced(
         Vec::new(),
@@ -206,13 +206,13 @@ async fn a_chain_pull_keeps_its_call_and_no_token_and_replays_as_the_live_answer
     }
 }
 
-/// A slow vendor: the stamp and the held row's `knowable_us` are past the answer's
-/// arrival, and a body that does not state the instant is refused, never stamped.
+/// The stamp and the held row's `knowable_us` are no earlier than the vendor's
+/// answer, and a body that does not state the instant is refused, never stamped.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chain_is_not_knowable_before_it_answered() {
     let now = taji_types::clock::now().as_second();
-    let delay = std::time::Duration::from_millis(1_200);
-    let server = vendor(now, delay).await;
+    let (reply, answered) = answering(chain_reply(now));
+    let server = vendor(now, reply).await;
     let (_tmp, store) = a_store();
     let hub = Hub::sourced(
         vec![(taji_schwab::provider(), FakeStream::new())],
@@ -225,7 +225,8 @@ async fn a_chain_is_not_knowable_before_it_answered() {
         .await
         .expect("a read");
     store.settled().expect("landed");
-    let answered = asked + i64::try_from(delay.as_micros()).unwrap();
+    let answered = answered.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(answered >= asked, "the vendor was asked");
     let day = jiff::Timestamp::from_microsecond(answered)
         .expect("a time")
         .in_tz("America/New_York")
@@ -280,7 +281,7 @@ pub(crate) fn chain() -> Chain {
     Chain {
         seat: |rt, store| {
             let now = taji_types::clock::now().as_second();
-            let server = rt.block_on(vendor(now, std::time::Duration::ZERO));
+            let server = rt.block_on(vendor(now, chain_reply(now)));
             let hub = Hub::sourced(
                 vec![(taji_schwab::provider(), FakeStream::new())],
                 over(&server.uri()),

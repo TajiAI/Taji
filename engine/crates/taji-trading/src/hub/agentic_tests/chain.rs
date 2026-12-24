@@ -15,7 +15,7 @@ use crate::hub::products::{self, Unit};
 use crate::hub::raw;
 use crate::hub::store::{self, Store};
 use crate::hub::tests::rebuilt::{Chain, Seat};
-use crate::hub::tests::{FakeStream, robinhood_agentic_over, store as a_store};
+use crate::hub::tests::{FakeStream, answering, robinhood_agentic_over, store as a_store};
 
 pub(super) fn robinhood() -> Policy {
     Policy {
@@ -79,7 +79,7 @@ async fn tool(
     name: &str,
     arguments: Value,
     priority: u8,
-    reply: ResponseTemplate,
+    reply: impl wiremock::Respond + 'static,
 ) {
     Mock::given(method("POST"))
         .and(path("/mcp/trading"))
@@ -156,7 +156,25 @@ async fn lists_contracts(server: &MockServer, dates: &[&str]) {
 
 /// A vendor on loopback behind the grant: a spot, the listing of `dates`, each
 /// expiry's contracts (calls over two pages) and one call for the quotes.
-async fn vendor(dates: &[&str], delay: Option<std::time::Duration>) -> MockServer {
+async fn vendor(dates: &[&str]) -> MockServer {
+    vendor_quoting(dates, quotes(dates)).await
+}
+
+/// Each of `dates`' two calls and a put, quoted.
+fn quotes(dates: &[&str]) -> ResponseTemplate {
+    let mut quoted = Vec::new();
+    for date in dates {
+        quoted.extend([
+            quote(date, "call", 270, "2.0000"),
+            quote(date, "call", 275, "1.0000"),
+            quote(date, "put", 270, "3.0000"),
+        ]);
+    }
+    ok(&json!({"results": quoted}))
+}
+
+/// [`vendor`], its quotes call answered `quotes`.
+async fn vendor_quoting(dates: &[&str], quotes: impl wiremock::Respond + 'static) -> MockServer {
     let server = base().await;
     tool(
         &server,
@@ -181,19 +199,6 @@ async fn vendor(dates: &[&str], delay: Option<std::time::Duration>) -> MockServe
         }]})),
     )
     .await;
-    let mut quoted = Vec::new();
-    for date in dates {
-        quoted.extend([
-            quote(date, "call", 270, "2.0000"),
-            quote(date, "call", 275, "1.0000"),
-            quote(date, "put", 270, "3.0000"),
-        ]);
-    }
-    let quotes = ok(&json!({"results": quoted}));
-    let quotes = match delay {
-        Some(delay) => quotes.set_delay(delay),
-        None => quotes,
-    };
     tool(&server, "get_option_quotes", json!({}), 5, quotes).await;
     lists_contracts(&server, dates).await;
     server
@@ -268,7 +273,7 @@ fn replayed(store: &Store, ask: &Unit, live: &Value) -> Value {
 async fn a_chain_pull_keeps_every_call_and_no_grant() {
     let now = taji_types::clock::now().as_second();
     let (near, far) = (expiry(now, 14), expiry(now, 21));
-    let server = vendor(&[&far, &near], None).await;
+    let server = vendor(&[&far, &near]).await;
     let (_tmp, store) = a_store();
     let hub = Hub::sourced(
         Vec::new(),
@@ -330,7 +335,7 @@ async fn a_chain_pull_keeps_every_call_and_no_grant() {
 async fn a_refused_expiry_replays_as_the_live_answer() {
     let now = taji_types::clock::now().as_second();
     let (near, far) = (expiry(now, 14), expiry(now, 21));
-    let server = vendor(&[&near], None).await;
+    let server = vendor(&[&near]).await;
     tool(
         &server,
         "get_option_instruments",
@@ -375,7 +380,7 @@ async fn a_refused_expiry_replays_as_the_live_answer() {
 async fn a_throttled_listing_is_a_rate_limit_not_a_vendor_refusal() {
     let now = taji_types::clock::now().as_second();
     let near = expiry(now, 14);
-    let server = vendor(&[&near], None).await;
+    let server = vendor(&[&near]).await;
     tool(
         &server,
         "get_option_chains",
@@ -447,7 +452,7 @@ async fn a_spent_budget_is_a_rate_limit_with_its_own_wait() {
 async fn a_strikes_cut_replays_as_the_live_answer() {
     let now = taji_types::clock::now().as_second();
     let near = expiry(now, 14);
-    let server = vendor(&[&near], None).await;
+    let server = vendor(&[&near]).await;
     let (_tmp, store) = a_store();
     let hub = Hub::sourced(
         Vec::new(),
@@ -535,15 +540,15 @@ async fn a_listing_replays_as_the_live_answer() {
     assert_eq!(replayed(&store, &ask, &live), live);
 }
 
-/// A slow vendor: the stamp and every held row's `knowable_us` are past the
-/// answer's arrival, and a body that does not state the instant is refused,
+/// The stamp and every held row's `knowable_us` are no earlier than the
+/// vendor's answer, and a body that does not state the instant is refused,
 /// never stamped.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chain_is_not_knowable_before_it_answered() {
     let now = taji_types::clock::now().as_second();
     let near = expiry(now, 14);
-    let delay = std::time::Duration::from_millis(1_200);
-    let server = vendor(&[&near], Some(delay)).await;
+    let (reply, answered) = answering(quotes(&[&near]));
+    let server = vendor_quoting(&[&near], reply).await;
     let (_tmp, store) = a_store();
     let hub = Hub::sourced(
         vec![(taji_robinhood::provider(), FakeStream::new())],
@@ -556,7 +561,8 @@ async fn a_chain_is_not_knowable_before_it_answered() {
         .await
         .expect("a read");
     store.settled().expect("landed");
-    let answered = asked + i64::try_from(delay.as_micros()).unwrap();
+    let answered = answered.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(answered >= asked, "the vendor was asked");
     let day = jiff::Timestamp::from_microsecond(answered)
         .expect("a time")
         .in_tz("America/New_York")
@@ -593,7 +599,7 @@ pub(crate) fn chain() -> Chain {
         seat: |rt, store| {
             let now = taji_types::clock::now().as_second();
             let (near, far) = (expiry(now, 14), expiry(now, 21));
-            let server = rt.block_on(vendor(&[&far, &near], None));
+            let server = rt.block_on(vendor(&[&far, &near]));
             let _inside = rt.enter();
             let hub = Hub::sourced(
                 vec![(taji_robinhood::provider(), FakeStream::new())],

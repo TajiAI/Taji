@@ -92,8 +92,7 @@ pub struct TsClient {
     /// re-resolved. See [`crate::auth::TokenStore::with_signin_base`] for the
     /// same problem on the refresh side.
     api_base_for_test: Option<String>,
-    /// Test-only override for [`TRANSIENT_BACKOFF`]; always `None` in
-    /// production. See [`Self::with_backoff_for_test`] for why it has to exist.
+    /// Test-only override for [`TRANSIENT_BACKOFF`].
     #[cfg(test)]
     backoff_for_test: Option<Duration>,
 }
@@ -202,17 +201,7 @@ impl TsClient {
         base
     }
 
-    /// Shrink the backoff so a test can prove the send loop actually *waits*.
-    ///
-    /// Not a convenience. The wait is invisible to both clocks under
-    /// `#[tokio::test(start_paused = true)]`: `tokio::time::Instant`
-    /// auto-advances while the runtime is parked on the mock server's socket
-    /// (measured — 266s of virtual "elapsed" across a single 504 with
-    /// `sleep(wait)` deleted), and `std::time::Instant` sees ~0 whether the
-    /// sleep is there or not, because a paused sleep returns immediately in real
-    /// time. A retry test on a paused clock therefore cannot fail when the
-    /// backoff is removed. With a millisecond base the tests run on the real clock
-    /// and the wait becomes measurable.
+    /// The backoff a test names.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn with_backoff_for_test(mut self, base: Duration) -> Self {
@@ -1661,19 +1650,13 @@ mod tests {
         );
     }
 
-    /// A backoff short enough to pay for on the real clock, long enough that a
-    /// removed `sleep` is unambiguous against scheduler noise.
-    ///
-    /// The retry tests below run **unpaused** on purpose. See
-    /// [`TsClient::with_backoff_for_test`]: under `start_paused` the wait is
-    /// invisible to both clocks, so those tests could not fail when the backoff
-    /// was deleted — measured, not assumed.
-    const TEST_BACKOFF: Duration = Duration::from_millis(40);
+    const TEST_BACKOFF: Duration = Duration::from_secs(40);
 
-    /// [`client_at`], opted into transient retry as a bulk caller builds it, with a
-    /// millisecond backoff.
+    /// [`client_at`], opted into transient retry as a bulk caller builds it. Its HTTP client sets no timer, so on a
+    /// paused clock, which skips to the next timer while the runtime waits on a socket, only the backoff moves time.
     fn bulk_client_at(server: &MockServer, seed_token: &str) -> TsClient {
-        client_at(server, seed_token)
+        let http = reqwest::Client::builder().pool_max_idle_per_host(0);
+        client_at_with_http(server, seed_token, http.build().unwrap())
             .with_transient_retry()
             .with_backoff_for_test(TEST_BACKOFF)
     }
@@ -1696,7 +1679,7 @@ mod tests {
             .await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_bulk_client_resends_a_504_after_a_doubling_wait_until_the_transient_cap() {
         for (case, timeouts, recovers, sends, waited) in [
             // The rebuild defect, end to end.
@@ -1722,7 +1705,7 @@ mod tests {
                 "{case}: the override is what this test measures"
             );
             let url = format!("{}/v3/resource", server.uri());
-            let began = std::time::Instant::now();
+            let began = tokio::time::Instant::now();
             let got = client.get_json(&url).await;
             let elapsed = began.elapsed();
 
@@ -1887,13 +1870,19 @@ mod tests {
 
         let client = client_at(&server, "tok-1");
         let url = format!("{}/v3/stream", server.uri());
+        let began = tokio::time::Instant::now();
         for _ in 0..2 {
             let err = client.get_stream(&url).await.unwrap_err();
-            assert!(
-                matches!(&err, TsError::RateLimited { budget, retry_after_ms }
-                    if budget == "quote-change-stream" && *retry_after_ms > 29_000),
-                "{err:?}"
-            );
+            let TsError::RateLimited {
+                budget,
+                retry_after_ms,
+            } = &err
+            else {
+                panic!("{err:?}");
+            };
+            assert_eq!(budget, "quote-change-stream");
+            let frees = began.elapsed() + Duration::from_millis(retry_after_ms + 1);
+            assert!(frees >= Duration::from_secs(30), "{retry_after_ms}");
         }
     }
 
@@ -2120,7 +2109,7 @@ mod tests {
                 http().timeout(Duration::from_millis(50)),
                 ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!({"OrderID": "x"}))
-                    .set_delay(Duration::from_millis(300)),
+                    .set_delay(crate::HANG),
                 "Transport",
             ),
         ] {

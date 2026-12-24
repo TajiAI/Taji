@@ -265,7 +265,7 @@ pub(super) fn unframe(bytes: &[u8]) -> Option<(Value, &[u8])> {
 }
 
 /// How long a send waits on a peer that is not reading before the socket ends.
-const SEND_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) async fn close(ws: &mut Socket, code: u16, reason: &str) {
     if code == 4409 {
@@ -1010,8 +1010,14 @@ pub(super) type Gone = Arc<dyn Fn(Scope, String) + Send + Sync>;
 /// socket 4400. However it ends after the `hello`, `gone` hears the client.
 /// A page socket whose auth carries `"hidden":true` hears capture asks but is
 /// no window.
-pub(super) async fn live(mut ws: Socket, tokens: Arc<Tokens>, door: Door, live: Live, gone: Gone) {
-    let Some((scope, auth)) = authed(&mut ws, &tokens, &door, AUTH_WITHIN).await else {
+pub(super) async fn live(
+    mut ws: Socket,
+    tokens: Arc<Tokens>,
+    (door, within): (Door, Duration),
+    live: Live,
+    gone: Gone,
+) {
+    let Some((scope, auth)) = authed(&mut ws, &tokens, &door, within).await else {
         return;
     };
     let client = taji_types::ids::mint("client").to_string();
@@ -1341,8 +1347,13 @@ impl ChatAsk {
 /// each numbered by `seq`, through one writer; a chat that lags closes the
 /// socket 4409. A frame queued for a subscription since replaced or ended is
 /// never sent, its lag included.
-pub(super) async fn agent(mut ws: Socket, tokens: Arc<Tokens>, door: Door, agent: Arc<Agent>) {
-    match authed(&mut ws, &tokens, &door, AUTH_WITHIN).await {
+pub(super) async fn agent(
+    mut ws: Socket,
+    tokens: Arc<Tokens>,
+    (door, within): (Door, Duration),
+    agent: Arc<Agent>,
+) {
+    match authed(&mut ws, &tokens, &door, within).await {
         Some((scope, _)) if super::routes::get_scopes("ws/agent").contains(&scope) => {}
         Some(_) => return close(&mut ws, 4403, "scope").await,
         None => return,
@@ -4339,7 +4350,7 @@ fn unsubscribe(subs: &mut Subs, pending: &Conflated, id: &str) {
 /// ends their listening on its next tick, and every `get` not yet read.
 pub(super) async fn market(
     mut ws: Socket,
-    (tokens, door, by_header): (Arc<Tokens>, Door, Option<Scope>),
+    (tokens, (door, within), by_header): (Arc<Tokens>, (Door, Duration), Option<Scope>),
     pipeline: Subscriber,
     views: Arc<views::Host>,
     plugins: Arc<crate::plugin::Registry>,
@@ -4348,7 +4359,7 @@ pub(super) async fn market(
 ) {
     let scope = match by_header {
         Some(scope) => scope,
-        None => match authed(&mut ws, &tokens, &door, AUTH_WITHIN).await {
+        None => match authed(&mut ws, &tokens, &door, within).await {
             Some((scope, _)) => scope,
             None => return,
         },
@@ -4878,7 +4889,7 @@ mod tests {
                 Box::pin(async move {
                     market(
                         socket,
-                        (Arc::new(tokens()), Door::Local, None),
+                        (Arc::new(tokens()), (Door::Local, HANG), None),
                         pipeline,
                         views,
                         plugins,
@@ -4985,12 +4996,12 @@ mod tests {
                         Box::pin(live(
                             socket,
                             token,
-                            Door::Local,
+                            (Door::Local, HANG),
                             stamped,
                             Arc::new(|_, _| {}),
                         ))
                     } else {
-                        Box::pin(super::agent(socket, token, Door::Local, agent))
+                        Box::pin(super::agent(socket, token, (Door::Local, HANG), agent))
                     }
                 });
             }
@@ -5053,7 +5064,7 @@ mod tests {
                 let token = Arc::new(tokens());
                 let stamped = Live::new(Stamper::booted(), Carried::default());
                 upgrade(stream, &request.ws_key.unwrap(), &rt, None, move |socket| {
-                    Box::pin(live(socket, token, Door::Local, stamped, gone))
+                    Box::pin(live(socket, token, (Door::Local, HANG), stamped, gone))
                 });
             }
         });
@@ -5168,18 +5179,22 @@ mod tests {
         let answer: Arc<dyn Fn(Request) -> Reply + Send + Sync> =
             Arc::new(move |_| Reply::json(200, &json!(chain_day(&root, &spy, &day).is_some())));
         let wired = Wired::default();
-        let plane: Arc<dyn HistoryPlane> = hub;
+        let plane: Arc<dyn HistoryPlane> = hub.clone();
         wired.set((TOKEN.to_string(), answer, plane)).ok().unwrap();
         let get = process_asks(wired, None, Arc::new(Vec::new)).get;
         let (sent, answered) = std::sync::mpsc::channel();
+        let idle = Arc::strong_count(&hub);
         runtime.spawn(async move {
             let _ = sent.send(get("chains".into(), "symbols=equity:SPY".into()).await);
         });
-        // Answered while the writer is held, it read the store before the chain landed.
-        let early = answered.recv_timeout(Duration::from_secs(2)).ok();
+        // The get holds the hub for as long as it waits on the writer.
+        until("the get waits on the writer", || {
+            Arc::strong_count(&hub) > idle
+        });
         release.send(()).unwrap();
-        let (status, _, body) = early
-            .unwrap_or_else(|| (answered.recv_timeout(HANG)).expect("answered once it landed"));
+        let (status, _, body) = answered
+            .recv_timeout(HANG)
+            .expect("answered once it landed");
         assert_eq!(
             (status, serde_json::from_slice::<Value>(&body).unwrap()),
             (200, json!(true))
@@ -5715,6 +5730,8 @@ mod tests {
             dry_run: false,
         };
         let writer = hold_writer(&store);
+        let held = store.window().unwrap();
+        let hold = held.untouched(&[]);
         let (done, answered) = std::sync::mpsc::channel();
         std::thread::scope(|s| {
             s.spawn(|| {
@@ -5726,14 +5743,19 @@ mod tests {
                     taji_types::clock::now().as_second(),
                     hub.as_ref(),
                 );
-                done.send(reply).expect("the test waits");
+                // The newest write queued by now that has not ended.
+                let unlanded = store.window().unwrap().untouched(&[]).err();
+                done.send((reply, unlanded)).expect("the test waits");
             });
-            assert!(
-                answered.recv_timeout(Duration::from_millis(300)).is_err(),
+            until("a write of the buy's queued", || {
+                held.untouched(&[]) != hold
+            });
+            drop(writer);
+            let (reply, unlanded) = answered.recv_timeout(HANG).expect("answered once landed");
+            assert_eq!(
+                unlanded, None,
                 "answered while a store write queued before it was unlanded"
             );
-            drop(writer);
-            let reply = answered.recv_timeout(HANG).expect("answered once landed");
             assert_eq!(
                 reply.status,
                 200,
@@ -6167,7 +6189,7 @@ mod tests {
                     Box::pin(super::live(
                         socket,
                         token,
-                        Door::Local,
+                        (Door::Local, HANG),
                         live,
                         Arc::new(|_, _| {}),
                     ))
@@ -10172,11 +10194,18 @@ mod tests {
             socket.listen(1).unwrap().into_std().unwrap()
         };
         listener.set_nonblocking(false).unwrap();
-        let (addr, ended) = market_wire_at(
+        let addr = listener.local_addr().unwrap();
+        let (pause, ended) = pausing_wire(
             listener,
-            Subscriber::none(),
-            unviewed(),
-            Arc::default(),
+            "/ws/market",
+            |on| {
+                views::Host::new(
+                    Vec::new,
+                    crate::views::tests::unlinked(),
+                    Stamper::booted(),
+                    on,
+                )
+            },
             move |_| Reply {
                 status: 200,
                 content_type: crate::wire::data::ARROW,
@@ -10203,7 +10232,10 @@ mod tests {
             &mut socket,
             &json!({ "type": "get", "id": "g1", "product": "bars", "query": "" }),
         );
-        until("the socket let go", || ended.load(Ordering::SeqCst));
+        // The clock stops once the answer comes, its send waiting on this client.
+        socket.get_ref().peek(&mut [0]).unwrap();
+        pause.send(()).unwrap();
+        ended.recv_timeout(HANG).expect("the socket let go");
         assert_overflow_logged(logged, &socket);
         let stream = socket.get_mut();
         stream.set_read_timeout(Some(HANG)).unwrap();
@@ -10217,144 +10249,81 @@ mod tests {
         }
     }
 
-    /// A hop to `kernel` that reads it at once, as a slow link's buffers do,
-    /// and hands the client `rate` bytes a second (`usize::MAX`: all, at once).
-    struct Slow {
-        addr: SocketAddr,
-        rate: Arc<AtomicUsize>,
-        /// The most bytes the hop has held for the client.
-        peak: Arc<AtomicUsize>,
-        /// The kernel hung up.
-        gone: Arc<std::sync::atomic::AtomicBool>,
-    }
-
-    fn slow(kernel: SocketAddr) -> Slow {
-        use std::io::Read;
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let hop = Slow {
-            addr: listener.local_addr().unwrap(),
-            rate: Arc::new(AtomicUsize::new(usize::MAX)),
-            peak: Arc::new(AtomicUsize::new(0)),
-            gone: Arc::default(),
-        };
-        let (rate, peak, gone) = (hop.rate.clone(), hop.peak.clone(), hop.gone.clone());
-        std::thread::spawn(move || {
-            let (mut client, _) = listener.accept().unwrap();
-            let mut kernel = TcpStream::connect(kernel).unwrap();
-            let mut up = client.try_clone().unwrap();
-            let mut to_kernel = kernel.try_clone().unwrap();
-            std::thread::spawn(move || {
-                let _ = std::io::copy(&mut up, &mut to_kernel);
-            });
-            let held = Arc::new(Mutex::new(VecDeque::<u8>::new()));
-            let (queue, hung_up) = (held.clone(), gone.clone());
-            std::thread::spawn(move || {
-                let mut buffer = vec![0; 1 << 16];
-                while let Ok(n @ 1..) = kernel.read(&mut buffer) {
-                    let mut queue = queue.lock().unwrap();
-                    queue.extend(&buffer[..n]);
-                    peak.fetch_max(queue.len(), Ordering::Relaxed);
-                }
-                hung_up.store(true, Ordering::Relaxed);
-            });
-            loop {
-                std::thread::sleep(Duration::from_millis(10));
-                let over = gone.load(Ordering::Relaxed);
-                let chunk: Vec<u8> = {
-                    let mut held = held.lock().unwrap();
-                    let n = (rate.load(Ordering::Relaxed) / 100).min(held.len());
-                    held.drain(..n).collect()
-                };
-                if client.write_all(&chunk).is_err() || (over && held.lock().unwrap().is_empty()) {
-                    return;
-                }
-            }
-        });
-        hop
-    }
-
-    /// A reader the link serves at a twentieth of what the kernel writes keeps
-    /// no more than a second of frames in the link's buffers: the kernel stops
-    /// draining while its ping is unanswered, and past [`SEND_TIMEOUT`] of it
-    /// closes the socket 4409, though its writes never block.
+    /// A reader that stops keeps no more than a second of frames in the link's
+    /// buffers: the kernel stops draining while its ping is unanswered, and
+    /// past [`SEND_TIMEOUT`] of it closes the socket 4409, though its writes
+    /// never block.
     #[test]
     fn a_slow_reader_holds_no_more_than_a_second_of_frames_then_loses_its_socket() {
-        use std::sync::atomic::AtomicBool;
         use taji_trading::hub::TickEvent;
-        let d = rust_decimal::Decimal::new;
-        let (feed, held) = Feed::fed(
-            DataProduct::Quotes,
-            &crate::it("equity:AAPL"),
-            EquitySession::H24,
-            taji_tradestation::provider(),
+        let provider = taji_tradestation::provider();
+        let (feed, held) = fed_by(DataProduct::Quotes, "equity:AAPL", provider);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (pause, ended) = pausing_wire(
+            listener,
+            "/ws/market",
+            move |on| {
+                // One tick, so one frame, every 20 ms of the socket's own clock.
+                on.spawn(async move {
+                    for n in 1..=i64::MAX {
+                        let book = taji_brokerage::QuoteTick {
+                            volume: None,
+                            day: None,
+                            symbol: "AAPL".into(),
+                            class: InstrumentClass::Equity,
+                            provider,
+                            bid_price: Some(rust_decimal::Decimal::new(n, 2)),
+                            ask_price: None,
+                            bid_size: None,
+                            ask_size: None,
+                            ts_event: None,
+                            ts_init: n,
+                            delayed: Some(false),
+                            halted: Some(false),
+                            session: None,
+                        };
+                        let _ = feed.send(TickEvent::Quote(book));
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                });
+                let plane = Arc::new(Ticking(Mutex::new(vec![held])));
+                views::Host::new(Vec::new, plane, Stamper::booted(), on)
+            },
+            |_| Reply::json(200, &json!({})),
         );
-        let views = views::Host::new(
-            Vec::new,
-            Arc::new(Ticking(Mutex::new(vec![held]))),
-            Stamper::booted(),
-            runtime(),
-        );
-        let hop = slow(market_wire_over(Subscriber::none(), views, |_| {
-            Reply::json(200, &json!({}))
-        }));
-        let mut socket = market_authed(hop.addr);
-        market_ask(
-            &mut socket,
-            &json!({ "type": "stream", "id": "q1", "product": "quotes", "symbols": ["equity:AAPL"], "session": "24h" }),
-        );
-        let stop = Arc::new(AtomicBool::new(false));
-        let pushing = {
-            let stop = stop.clone();
-            std::thread::spawn(move || {
-                let mut n = 0;
-                while !stop.load(Ordering::Relaxed) {
-                    n += 1;
-                    let book = taji_brokerage::QuoteTick {
-                        volume: None,
-                        day: None,
-                        symbol: "AAPL".into(),
-                        class: InstrumentClass::Equity,
-                        provider: taji_tradestation::provider(),
-                        bid_price: Some(d(n, 2)),
-                        ask_price: None,
-                        bid_size: None,
-                        ask_size: None,
-                        ts_event: None,
-                        ts_init: n,
-                        delayed: Some(false),
-                        halted: Some(false),
-                        session: None,
-                    };
-                    let _ = feed.send(TickEvent::Quote(book));
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-            })
-        };
-        let (header, arrow) = loop {
-            let (header, arrow) = next_of(&mut socket, "q1");
+        let mut socket = silenceable(addr, "/ws/market");
+        let quotes = json!({ "type": "stream", "id": "q1", "product": "quotes", "symbols": ["equity:AAPL"], "session": "24h" });
+        market_conforms("client", &quotes);
+        ask(&mut socket, &quotes);
+        loop {
+            let (header, _) = next_with(&mut socket);
+            market_conforms("kernel", &header);
             if header["type"] == "rows" {
-                break (header, arrow);
+                break;
+            }
+        }
+        silence(&mut socket, pause);
+        ended
+            .recv_timeout(HANG)
+            .expect("the kernel closed the slow link");
+        let mut frames = 0;
+        let close = loop {
+            match socket.read() {
+                Ok(Message::Binary(_)) => frames += 1,
+                Ok(Message::Ping(_)) => {}
+                Ok(Message::Close(Some(close))) => break close,
+                other => panic!("a close frame, not {other:?}"),
             }
         };
-        // One tick, so one frame, every 20 ms.
-        let second = (4 + header.to_string().len() + arrow.len()) * 50;
-        hop.rate.store(second / 20, Ordering::Relaxed);
-        until("the kernel closed the slow link", || {
-            hop.gone.load(Ordering::Relaxed)
-        });
-        stop.store(true, Ordering::Relaxed);
-        pushing.join().unwrap();
-        let peak = hop.peak.load(Ordering::Relaxed);
         assert!(
-            peak < second,
-            "the link held {peak} bytes, over a second of frames ({second})"
+            frames < 50,
+            "the link held {frames} frames, a second of them or more"
         );
-        assert!(
-            hop.gone.load(Ordering::Relaxed),
-            "the kernel held the socket"
+        assert_eq!(
+            (u16::from(close.code), close.reason.as_str()),
+            (4409, "overflow")
         );
-        hop.rate.store(usize::MAX, Ordering::Relaxed);
-        assert_eq!(closed(&mut socket), (4409, "overflow".to_string()));
     }
 
     /// A sim book holding AMD and RKLB behind a `/ws/market` socket.
@@ -11034,15 +11003,20 @@ mod tests {
         }
     }
 
-    /// `path`'s socket, past its `hello`, on a runtime whose clock then moves
-    /// only while the socket waits, so its pings and its deadline pass at once;
-    /// the client answers nothing more. The receiver hears the socket end.
-    fn on_a_paused_clock(path: &'static str) -> (WebSocket<Silent>, std::sync::mpsc::Receiver<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
+    /// One socket on `path`, over the views `views` builds on its runtime,
+    /// whose clock moves only while the socket waits once the sender is sent,
+    /// so its pings and its deadlines pass at once. The receiver hears it end.
+    fn pausing_wire(
+        listener: TcpListener,
+        path: &'static str,
+        views: impl FnOnce(tokio::runtime::Handle) -> Arc<views::Host> + Send + 'static,
+        answer: impl Fn(Request) -> Reply + Send + Sync + 'static,
+    ) -> (
+        tokio::sync::oneshot::Sender<()>,
+        std::sync::mpsc::Receiver<()>,
+    ) {
         let (pause, paused) = tokio::sync::oneshot::channel::<()>();
         let (ended, end) = std::sync::mpsc::channel();
-        let handle = runtime();
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let request = read_request(&mut std::io::BufReader::new(&stream), &Door::Local, |_| {
@@ -11055,12 +11029,7 @@ mod tests {
                 .build()
                 .unwrap();
             let token = Arc::new(tokens());
-            let views = views::Host::new(
-                Vec::new,
-                crate::views::tests::unlinked(),
-                Stamper::booted(),
-                handle,
-            );
+            let views = views(rt.handle().clone());
             let (done, served) = tokio::sync::oneshot::channel();
             upgrade(
                 stream,
@@ -11071,19 +11040,23 @@ mod tests {
                     Box::pin(async move {
                         if path == "/ws/live" {
                             let live = Live::new(Stamper::booted(), Carried::default());
-                            super::live(socket, token, Door::Local, live, Arc::new(|_, _| {}))
-                                .await;
+                            super::live(
+                                socket,
+                                token,
+                                (Door::Local, HANG),
+                                live,
+                                Arc::new(|_, _| {}),
+                            )
+                            .await;
                         } else {
-                            let answer: Arc<dyn Fn(Request) -> Reply + Send + Sync> =
-                                Arc::new(|_| Reply::json(200, &json!({})));
-                            let wire = (token, Door::Local, None);
+                            let wire = (token, (Door::Local, HANG), None);
                             market(
                                 socket,
                                 wire,
                                 Subscriber::none(),
                                 views,
                                 Arc::default(),
-                                answer,
+                                Arc::new(answer),
                                 Arc::default(),
                             )
                             .await;
@@ -11101,6 +11074,11 @@ mod tests {
                 let _ = ended.send(());
             }
         });
+        (pause, end)
+    }
+
+    /// `path`'s socket at `addr`, past its `hello`, answering until [`silence`]d.
+    fn silenceable(addr: SocketAddr, path: &str) -> WebSocket<Silent> {
         let stream = TcpStream::connect(addr).unwrap();
         stream.set_read_timeout(Some(HANG)).unwrap();
         let silent = Silent {
@@ -11112,10 +11090,36 @@ mod tests {
         let (mut socket, _) = tungstenite::client(dial, silent).unwrap();
         ask(&mut socket, &json!({ "type": "auth", "token": TOKEN }));
         assert_eq!(next(&mut socket)["type"], "hello");
+        socket
+    }
+
+    /// `socket` answers nothing more, and its wire's clock is paused only now:
+    /// frozen earlier, its auto-advance could pass a wait before the client's part is read.
+    fn silence(socket: &mut WebSocket<Silent>, pause: tokio::sync::oneshot::Sender<()>) {
         let silent = socket.get_mut();
         (silent.gone, silent.written) = (true, 0);
-        // The clock stops only now: frozen earlier, its auto-advance could pass the auth's wait before the auth is read.
         pause.send(()).unwrap();
+    }
+
+    /// A [`silenceable`] socket on `path`, silenced, and what hears it end.
+    fn on_a_paused_clock(path: &'static str) -> (WebSocket<Silent>, std::sync::mpsc::Receiver<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (pause, end) = pausing_wire(
+            listener,
+            path,
+            |on| {
+                views::Host::new(
+                    Vec::new,
+                    crate::views::tests::unlinked(),
+                    Stamper::booted(),
+                    on,
+                )
+            },
+            |_| Reply::json(200, &json!({})),
+        );
+        let mut socket = silenceable(addr, path);
+        silence(&mut socket, pause);
         (socket, end)
     }
 

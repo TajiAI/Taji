@@ -1,11 +1,9 @@
 // A live desk's composer reads the desk's watchlist for `@`'s rows and no node the kernel does not serve; a plugin's mention and ask put
 // chips and a draft on it, and send nothing.
-import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { until } from "@taji/kit/test/dom";
+import { registerDom, until } from "@taji/kit/test/dom";
 import { expect, mock, test } from "bun:test";
 
-GlobalRegistrator.register({ url: "http://localhost/app/" });
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+registerDom("http://localhost/app/");
 
 const host = await import("@taji/plugin/host");
 mock.module("@taji/plugin/host", () => ({ ...host, agentFrames: () => {} }));

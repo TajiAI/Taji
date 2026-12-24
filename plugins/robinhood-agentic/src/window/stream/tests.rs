@@ -8,7 +8,7 @@ use serde_json::json;
 use super::super::Shared;
 use super::*;
 
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = crate::mcp::session::tests::HANG;
 
 fn subject(text: &str) -> Subject {
     text.parse().unwrap()

@@ -374,7 +374,7 @@ async fn a_write_racing_a_mint_is_sent_once_on_a_whole_token() {
         race.mint_heard.notified().await;
         placer.post_json(&url, &body).await
     };
-    let (minted, racing) = tokio::time::timeout(Duration::from_secs(10), async {
+    let (minted, racing) = tokio::time::timeout(Duration::from_secs(60), async {
         tokio::join!(minter.refresh_token(), racing)
     })
     .await

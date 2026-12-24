@@ -9857,8 +9857,8 @@ pub(super) mod tests {
         }
     }
 
-    /// `Searching` with one class answering in 2 s, and, when `only`, every
-    /// other class refusing 501.
+    /// `Searching` with one class answering past the deadline, and, when
+    /// `only`, every other class refusing 501.
     struct Slow {
         under: Searching,
         class: InstrumentClass,
@@ -9886,7 +9886,9 @@ pub(super) mod tests {
         ) -> Result<Answer, ReadError> {
             let class = ask.class.expect("a class");
             if class == self.class {
-                tokio::time::sleep(SLOW).await;
+                // The search's own runtime: its clock moves only once every other class is done.
+                tokio::time::pause();
+                tokio::time::sleep(2 * WITHIN).await;
             } else if self.only {
                 return Err(source::not_served(ask.product, Some(class), Vec::new()));
             }
@@ -9894,27 +9896,18 @@ pub(super) mod tests {
         }
     }
 
-    /// Far past the deadline, so a loaded scheduler cannot carry a call that
-    /// returns at the deadline past it, and a call that waits for the slow class is red.
-    const SLOW: std::time::Duration = std::time::Duration::from_secs(60);
+    /// The deadline [`slow_search`] searches with.
+    const WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
 
-    /// `search=AA` over [`Slow`] with a deadline well inside [`SLOW`] yet
-    /// generous for a loaded machine, and how long the call took.
-    fn slow_search(class: InstrumentClass, only: bool) -> (Reply, std::time::Duration) {
+    /// `search=AA` over [`Slow`].
+    fn slow_search(class: InstrumentClass, only: bool) -> Reply {
         let _vendors = crate::wire::fixture::composed();
         let hub = plane_of(Slow {
             under: Searching(std::sync::Mutex::new(Vec::new())),
             class,
             only,
         });
-        let started = std::time::Instant::now();
-        let reply = search_every_class(
-            "search=AA",
-            hub.as_ref(),
-            NOW,
-            std::time::Duration::from_millis(1500),
-        );
-        (reply, started.elapsed())
+        search_every_class("search=AA", hub.as_ref(), NOW, WITHIN)
     }
 
     /// A class that answers after the deadline is left out of All's answer,
@@ -9922,16 +9915,14 @@ pub(super) mod tests {
     /// being late is a timeout, not the other classes' `not_served`.
     #[test]
     fn a_class_past_the_deadline_is_left_out_and_alone_is_a_504() {
-        let (reply, took) = slow_search(InstrumentClass::Crypto, false);
-        assert!(took < SLOW, "answered in {took:?}");
+        let reply = slow_search(InstrumentClass::Crypto, false);
         assert_eq!(reply.status, 200);
         let mut rows = search_rows(&reply);
         rows.sort();
         let symbols: Vec<&str> = rows.iter().map(|(symbol, _, _)| symbol.as_str()).collect();
         assert_eq!(symbols, ["$SPX", "$VIX", "AAPL", "AAPU"]);
 
-        let (reply, took) = slow_search(InstrumentClass::Equity, true);
-        assert!(took < SLOW, "answered in {took:?}");
+        let reply = slow_search(InstrumentClass::Equity, true);
         assert_eq!(reply.status, 504, "{}", body(&reply));
     }
 

@@ -3162,7 +3162,7 @@ pub(crate) mod tests {
             json!({"eventType": "Trade", "eventSymbol": ".SPY261224C500",
             "price": 4.1, "time": 1_800_000_000_000_i64}),
         ]);
-        let event = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        let event = tokio::time::timeout(crate::mcp::session::tests::HANG, rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -3239,7 +3239,7 @@ pub(crate) mod tests {
             let held = open_ticks(&rh, &cx, &ask, tx).expect("opened");
             assert_eq!(shared.statistics_wanted(), chain, "{item}'s chain want");
             window.deliver_ticks(vec![row]);
-            let event = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            let event = tokio::time::timeout(crate::mcp::session::tests::HANG, rx.recv())
                 .await
                 .expect(item)
                 .unwrap();
@@ -3844,7 +3844,7 @@ pub(crate) mod tests {
         };
         window
             .deliver_book(&[book("/MESH27", "GLBX"), book("BTC/USD:CXBITS", "AGGREGATE")].concat());
-        let wait = std::time::Duration::from_secs(5);
+        let wait = crate::mcp::session::tests::HANG;
         let mut got = Vec::new();
         for (ask, _, rx) in &mut held {
             got.push(

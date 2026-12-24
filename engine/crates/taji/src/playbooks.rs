@@ -2307,7 +2307,7 @@ mod tests {
         ) -> Result<Result<taji_brokerage::Answer, taji_brokerage::Miss>, taji_brokerage::ReadError>
         {
             let gate = self.0.lock().unwrap();
-            let _ = gate.recv_timeout(std::time::Duration::from_secs(10));
+            let _ = gate.recv_timeout(taji_types::testing::HANG);
             Err(taji_brokerage::ReadError::Vendor {
                 tried: Vec::new(),
                 provider: taji_alpaca::provider(),

@@ -2429,6 +2429,7 @@ pub(crate) mod tests {
     use arrow::datatypes::{Float64Type, Int64Type};
     use taji_plugin::SourceRead;
     use taji_plugin::vendor::brokerage::parse_item;
+    use taji_types::testing::HANG;
 
     use super::*;
 
@@ -3776,9 +3777,7 @@ pub(crate) mod tests {
             .build()
             .unwrap();
         let read = within(Lane::Bulk, gate.call(async { Ok::<_, VendorError>(()) }));
-        let read = rt.block_on(async {
-            tokio::time::timeout(std::time::Duration::from_secs(1), read).await
-        });
+        let read = rt.block_on(async { tokio::time::timeout(HANG, read).await });
         assert!(matches!(read, Ok(Ok(()))), "{read:?}");
         assert_eq!(toy.fills, []);
 

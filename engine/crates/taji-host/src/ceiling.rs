@@ -629,7 +629,7 @@ mod tests {
     /// after it in that group, not its descendant, is not its tree.
     #[cfg(unix)]
     #[test]
-    fn a_root_that_leads_no_group_is_its_tree_alone() {
+    fn heavy_a_root_that_leads_no_group_is_its_tree_alone() {
         let sleep = || {
             std::process::Command::new("sleep")
                 .arg("60")
@@ -745,6 +745,8 @@ mod tests {
     #[test]
     fn heavy_children_reaped_between_samples_count() {
         use std::os::unix::process::CommandExt;
+
+        use taji_types::testing::HANG;
         let busy = "while :; do ( i=0; while [ $i -lt 3000 ]; do i=$((i+1)); done ); done";
         let mut child = std::process::Command::new("/bin/sh")
             .args(["-c", busy])
@@ -753,22 +755,19 @@ mod tests {
             .unwrap();
         let (kill, killed) = mpsc::channel();
         let ceiling = Ceiling {
-            cpu: Some(CpuWindow {
-                s: 1,
-                window: Duration::from_secs(10),
-            }),
+            cpu: Some(CpuWindow { s: 1, window: HANG }),
             ..SMALL
         };
         let sampler = Sampler::start(child.id(), ceiling, kill);
-        let breached = killed.recv_timeout(Duration::from_secs(20));
+        let breached = killed.recv_timeout(HANG);
         let group = i32::try_from(child.id()).unwrap();
         // SAFETY: kill(2) on the group this test made, the shell and its subshell.
         unsafe {
             libc::kill(-group, libc::SIGKILL);
         }
         child.wait().unwrap();
-        assert!(breached.is_ok(), "no breach in 20 s");
-        assert_eq!(sampler.breach(), Some("ceiling: 1 s of CPU in 10 s".into()));
+        assert!(breached.is_ok(), "no breach");
+        assert_eq!(sampler.breach(), Some("ceiling: 1 s of CPU in 60 s".into()));
     }
 
     #[test]

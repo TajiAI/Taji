@@ -4541,8 +4541,23 @@ pub(crate) mod static_pipeline_tests {
         }
     }
 
+    /// Pins `hub`'s clock at `now`, where it stays: [`hub::Hub::clock_at`]
+    /// counts on from the instant it is called, here one a day ahead.
+    pub(crate) fn hold(hub: &hub::Hub, now: i64) {
+        let ahead = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        ahead.block_on(async {
+            tokio::time::advance(Duration::from_secs(86_400)).await;
+            hub.clock_at(now);
+        });
+    }
+
     /// A pipeline over a hub streaming off `vendor` (Alpaca) and reading its
-    /// history off a [`Tape`], on a clock at [`T0`] the test moves ([`Rig::at`]).
+    /// history off a [`Tape`], on a clock still at [`T0`] until the test moves
+    /// it ([`Rig::at`]).
     pub(crate) struct Rig {
         pub(crate) vendor: Arc<FakeStream>,
         pub(crate) pipeline: PipelineHandle,
@@ -4593,7 +4608,7 @@ pub(crate) mod static_pipeline_tests {
             };
             let tape = Arc::new(tape);
             hub.seat(provider, tape.clone());
-            hub.clock_at(T0);
+            hold(&hub, T0);
             let now = Arc::new(AtomicI64::new(T0));
             let (read, seated) = (now.clone(), hub.clone());
             let pipeline = spawn_clocked(
@@ -4616,7 +4631,7 @@ pub(crate) mod static_pipeline_tests {
         /// The pipeline's and the hub's clock to `now`.
         pub(crate) fn at(&self, now: i64) {
             self.now.store(now, Ordering::SeqCst);
-            self.hub.clock_at(now);
+            hold(&self.hub, now);
         }
 
         /// Waits until the vendor was asked `n` streams.
@@ -4727,11 +4742,6 @@ pub(crate) mod static_pipeline_tests {
     fn a_redials_lost_minutes_show_as_a_gap_until_filled() {
         // TradeStation's bars reach the hub's now: Alpaca's stop 960 s short of the fill.
         let rig = Rig::on(Tape::default(), None, taji_tradestation::provider());
-        // The hub's clock moves with real time from each pin, and the stream's
-        // span opens at its second, rounded up to the minute: pinned a minute
-        // early, a slow setup still opens it at T0, where the first close is
-        // its first.
-        rig.at(T0 - 59);
         let mut socket = rig.warmed("equity:AAPL", 2);
         socket.until("load", loaded);
         rig.streams(1);
@@ -4886,24 +4896,19 @@ pub(crate) mod static_pipeline_tests {
         rig.at(T0 + 61);
         rig.vendor.publish(FakeStream::closed_bar(T0, 1.0));
         first.until("T0", bar_at(T0));
-        // The minute the feed landed in may come of history too: the next is the stream's alone.
-        let second = T0 + 60;
-        rig.vendor.publish(FakeStream::closed_bar(second, 1.0));
-        first.until("the second", bar_at(second));
         // Listeners are sent to in order: a bar the socket hears, the panes hold.
-        rig.at(T0 + 121);
-        rig.vendor.publish(FakeStream::closed_bar(T0 + 120, 1.0));
-        first.until("the third", bar_at(T0 + 120));
+        rig.vendor.publish(FakeStream::closed_bar(T0 + 60, 1.0));
+        first.until("T0 + 60", bar_at(T0 + 60));
         let heard: Vec<DataMessage> = std::iter::from_fn(|| rig.pipeline.try_recv()).collect();
         let bars = |id: u64| {
             heard
                 .iter()
-                .filter(|m| m.request_id() == Some(id) && bar_at(second)(std::slice::from_ref(*m)))
+                .filter(|m| m.request_id() == Some(id) && bar_at(T0)(std::slice::from_ref(*m)))
                 .count()
         };
         assert_eq!((bars(a.request_id()), bars(b.request_id())), (1, 1));
         let socket_bars = (first.heard.iter())
-            .filter(|m| bar_at(second)(std::slice::from_ref(*m)))
+            .filter(|m| bar_at(T0)(std::slice::from_ref(*m)))
             .count();
         assert_eq!(socket_bars, 1);
         asked_once("two panes and a socket");
@@ -4928,7 +4933,7 @@ pub(crate) mod static_pipeline_tests {
         rig.tape.read(2);
         drop(again.handle.take());
         again.ends();
-        rig.at(T0 + 121 + LINGER_S + 1);
+        rig.at(T0 + 61 + LINGER_S + 1);
         until("the subscription let go", || !rig.vendor.left().is_empty());
         // Further back than the first load's reach, which the store holds now: only a
         // subscription let go reads it, a kept one greeting from memory.

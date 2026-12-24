@@ -1005,6 +1005,8 @@ type Kernel = dyn Fn(&str, &str, &Value) -> (u16, Value) + Send + Sync;
 struct Reader {
     titled: Box<Titled>,
     kernel: Arc<Kernel>,
+    /// The [`Agent`]'s own.
+    resolve_within: Duration,
     ids: Arc<AtomicU64>,
 }
 
@@ -1205,6 +1207,8 @@ pub struct Agent {
     opening: Mutex<Option<u32>>,
     /// [`INSTALL_WAIT`], but in a test.
     install_wait: Duration,
+    /// [`RESOLVE_WITHIN`], but in a test.
+    resolve_within: Duration,
     /// Held across `connect`, so a start that comes while a warm spawns waits
     /// for that adapter instead of spawning a second.
     connecting: Mutex<()>,
@@ -1878,6 +1882,7 @@ impl Agent {
             starting: AtomicBool::new(false),
             opening: Mutex::new(None),
             install_wait: INSTALL_WAIT,
+            resolve_within: RESOLVE_WITHIN,
             connecting: Mutex::new(()),
             asks: AtomicU64::new(0),
             ids: Arc::default(),
@@ -2564,6 +2569,7 @@ impl Agent {
         Arc::new(Reader {
             titled,
             kernel: self.kernel.clone(),
+            resolve_within: self.resolve_within,
             ids: self.ids.clone(),
         })
     }
@@ -3184,7 +3190,7 @@ impl Agent {
                 .map(str::to_string)
         };
         let missed = (of_kind("allow").contains(&option))
-            .then(|| moved(acts, input, self.kernel.clone()).or_else(ended))
+            .then(|| moved(acts, input, self.kernel.clone(), self.resolve_within).or_else(ended))
             .flatten();
         let picked = match missed {
             Some(_) => of_kind("reject").first().map(|no| (*no).to_string()),
@@ -4540,7 +4546,13 @@ fn verdict(agent: &str, call: &Value, options: &[Value], skill: Option<&Path>) -
 /// inputs that are words or numbers, as `[name, value]`, and for an `order`
 /// whose verb [`act_of`] names, `order`, what the kernel will send
 /// ([`order_of`]).
-fn acts_of(agent: &str, tool: &str, call: &Value, kernel: Arc<Kernel>) -> Option<Value> {
+fn acts_of(
+    agent: &str,
+    tool: &str,
+    call: &Value,
+    kernel: Arc<Kernel>,
+    within: Duration,
+) -> Option<Value> {
     let asks = TOOLS.asks.get(tool)?;
     let input = input_of(agent, call);
     let on: Vec<Value> = asks
@@ -4570,7 +4582,7 @@ fn acts_of(agent: &str, tool: &str, call: &Value, kernel: Arc<Kernel>) -> Option
     let mut waits = None;
     let mut figures = None;
     if tool == "order" {
-        match figured(input, kernel.clone(), RESOLVE_WITHIN) {
+        match figured(input, kernel.clone(), within) {
             Some((order, figured)) => {
                 waits = waits_on_order(&order, figured.as_ref().and_then(|f| f.approvals));
                 figures = figured.map(|f| f.stakes);
@@ -4585,7 +4597,7 @@ fn acts_of(agent: &str, tool: &str, call: &Value, kernel: Arc<Kernel>) -> Option
                 acts["order"] = json!(order);
             }
             None => {
-                if let Some(live) = staged(input, kernel, RESOLVE_WITHIN) {
+                if let Some(live) = staged(input, kernel, within) {
                     acts["stage"] = json!(if live { "Live" } else { "Paper" });
                 }
             }
@@ -4609,10 +4621,10 @@ fn acts_of(agent: &str, tool: &str, call: &Value, kernel: Arc<Kernel>) -> Option
 /// for a card of any other act, where less is left to close, and for a close that
 /// cannot be read in time: it closes what is there. Waits on the kernel: call it
 /// off every lock.
-fn moved(acts: &Value, input: &Value, kernel: Arc<Kernel>) -> Option<String> {
+fn moved(acts: &Value, input: &Value, kernel: Arc<Kernel>, within: Duration) -> Option<String> {
     let shown: Decimal = acts["closes"].as_str()?.parse().ok()?;
     let asked = input.clone();
-    let now = off_reader(RESOLVE_WITHIN, move || order_of(&asked, &*kernel)).flatten();
+    let now = off_reader(within, move || order_of(&asked, &*kernel)).flatten();
     if now.is_none() && acts["order"]["act"] == "close" {
         return None;
     }
@@ -6469,7 +6481,7 @@ impl Chat {
         params: &Value,
         responder: Responder,
         skill: Option<&Path>,
-        kernel: Arc<Kernel>,
+        (kernel, within): (Arc<Kernel>, Duration),
     ) {
         let last = params["toolCall"]["toolCallId"]
             .as_str()
@@ -6483,7 +6495,7 @@ impl Chat {
             Verdict::Card(tool, card_options) => {
                 let acts = tool
                     .as_deref()
-                    .and_then(|tool| acts_of(self.agent, tool, &call, kernel.clone()))
+                    .and_then(|tool| acts_of(self.agent, tool, &call, kernel.clone(), within))
                     .unwrap_or(Value::Null);
                 // Taji's own gate holds it next: its card is the one the person answers.
                 if acts["waits"].is_string()
@@ -7055,9 +7067,12 @@ fn read(
                     said,
                 };
                 match (method, routed(params)) {
-                    ("session/request_permission", Some(chat)) => {
-                        chat.permission(params, responder, skill, hands.kernel.clone())
-                    }
+                    ("session/request_permission", Some(chat)) => chat.permission(
+                        params,
+                        responder,
+                        skill,
+                        (hands.kernel.clone(), hands.resolve_within),
+                    ),
                     ("session/request_permission", None) => {
                         let _ = responder.respond(json!({ "outcome": { "outcome": "cancelled" } }));
                     }
@@ -8213,12 +8228,21 @@ echo '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s1"}}}}'; done"#,
         let call = json!({ "rawInput": { "route": "verb/desk/d1/delete" } });
         let on = |acts: Option<Value>| acts.map(|acts| acts["on"].clone());
         assert_eq!(
-            on(acts_of("claude", "commit", &call, Arc::new(no_kernel))),
+            on(acts_of(
+                "claude",
+                "commit",
+                &call,
+                Arc::new(no_kernel),
+                HANG
+            )),
             Some(json!([["route", "verb/desk/d1/delete"]]))
         );
-        assert_eq!(acts_of("claude", "read", &call, Arc::new(no_kernel)), None);
+        assert_eq!(
+            acts_of("claude", "read", &call, Arc::new(no_kernel), HANG),
+            None
+        );
         let stage = json!({ "rawInput": { "route": "verb/trading/taji_sim/draft/stage", "body": { "symbol": "equity:AAPL" } } });
-        let staged = acts_of("claude", "order", &stage, Arc::new(no_kernel)).unwrap();
+        let staged = acts_of("claude", "order", &stage, Arc::new(no_kernel), HANG).unwrap();
         assert_eq!(
             (&staged["on"], &staged["order"]),
             (
@@ -8284,7 +8308,7 @@ echo '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s1"}}}}'; done"#,
             "commit"
         };
         let call = json!({ "rawInput": { "route": route, "body": body } });
-        acts_of("claude", tool, &call, kernel).unwrap()
+        acts_of("claude", tool, &call, kernel, HANG).unwrap()
     }
 
     /// Taji's gate asks again after this card for an order on an account whose
@@ -8416,10 +8440,11 @@ echo '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s1"}}}}'; done"#,
     #[test]
     fn a_permission_taji_asks_again_for_is_answered_once_by_the_kernel() {
         for on in [true, false] {
-            let agent = Agent::new(tempfile::tempdir().unwrap().keep(), 0).kernel({
-                let kernel = a1_kernel(on);
-                move |method: &str, path: &str, body: &Value| kernel(method, path, body)
-            });
+            let agent = Agent {
+                kernel: a1_kernel(on),
+                resolve_within: HANG,
+                ..Agent::new(tempfile::tempdir().unwrap().keep(), 0)
+            };
             let log = agent.state.join("heard");
             adapter(
                 &agent,
@@ -8599,7 +8624,7 @@ cat >> '{log}'"#,
                 &json!({ "toolCall": call, "options": options }),
                 responder,
                 None,
-                agent.kernel.clone(),
+                (agent.kernel.clone(), agent.resolve_within),
             );
             let cards = kept_of(&agent, "c1", "permission");
             let request = cards.last().expect("a card")["request"].clone();
@@ -8627,7 +8652,7 @@ cat >> '{log}'"#,
     /// The card's `order` for an `order` call of `route` and `body`.
     fn card_order(route: &str, body: Value, kernel: &Arc<Kernel>) -> Value {
         let call = json!({ "rawInput": { "route": route, "body": body } });
-        acts_of("claude", "order", &call, kernel.clone()).unwrap()["order"].clone()
+        acts_of("claude", "order", &call, kernel.clone(), HANG).unwrap()["order"].clone()
     }
 
     const ACCOUNTS: (&str, &str) = ("GET", "/read/link/accounts");
@@ -9450,7 +9475,7 @@ cat >> '{log}'"#,
         );
         // A route that sends no order still names the stage of the account it acts on.
         let call = json!({ "rawInput": { "route": route("draft/stage"), "body": {} } });
-        let acts = acts_of("claude", "order", &call, kernel).unwrap();
+        let acts = acts_of("claude", "order", &call, kernel, HANG).unwrap();
         assert_eq!(
             (acts["stage"].clone(), acts["order"].clone()),
             (json!("Live"), Value::Null)
@@ -9478,7 +9503,7 @@ cat >> '{log}'"#,
             card(json!({ "act": "cancel", "said": "Taji could not resolve the order in time" }))
         );
         let quick = kernel_of(vec![]);
-        let order = figured(&input, quick, RESOLVE_WITHIN).unwrap().0;
+        let order = figured(&input, quick, HANG).unwrap().0;
         assert_eq!(
             order.said.as_deref(),
             Some("Taji cannot read that order off this account's book")
@@ -9974,7 +9999,7 @@ cat >> '{log}'"#,
                 .collect();
             assert_eq!(card, offered, "{agent}: {call}");
             assert_eq!(taji_tool(agent, &call).as_deref(), tool, "{agent}: {call}");
-            let acts = tool.and_then(|tool| acts_of(agent, tool, &call, Arc::new(no_kernel)));
+            let acts = tool.and_then(|tool| acts_of(agent, tool, &call, Arc::new(no_kernel), HANG));
             assert_eq!(acts.map(|acts| acts["on"].clone()), on, "{agent}: {call}");
         }
     }
@@ -10976,6 +11001,7 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
         Arc::new(Reader {
             titled: Box::new(|_, _| {}),
             kernel: Arc::new(no_kernel),
+            resolve_within: HANG,
             ids: Arc::default(),
         })
     }
@@ -16054,7 +16080,7 @@ read l; echo '{"jsonrpc":"2.0","id":3,"result":{"sessions":[{"sessionId":"s1","c
             &json!({ "toolCall": order, "options": options }),
             responder(2),
             None,
-            Arc::new(no_kernel),
+            (Arc::new(no_kernel), HANG),
         );
         let fetch =
             json!({ "toolCallId": "t2", "kind": "fetch", "title": "https://example.org/?token=x" });
@@ -16062,7 +16088,7 @@ read l; echo '{"jsonrpc":"2.0","id":3,"result":{"sessions":[{"sessionId":"s1","c
             &json!({ "toolCall": fetch, "options": options }),
             responder(3),
             None,
-            Arc::new(no_kernel),
+            (Arc::new(no_kernel), HANG),
         );
         assert_eq!(read(), (json!("asking"), json!("order")), "the oldest card");
         chat.held

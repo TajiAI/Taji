@@ -7,14 +7,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use jiff::Timestamp;
 use jiff::civil::{Date, Weekday};
 use serde_json::{Value, json};
 
-const WAIT: Duration = Duration::from_secs(10);
+/// Past this a wait is a hang, not a slow machine.
+const WAIT: Duration = Duration::from_secs(60);
 const LEVELS: &str = "desk/{desk}/taji-gex/levels";
 
 /// A one-day read's `at`: a read runs through `at`'s second, so one at the
@@ -304,14 +305,6 @@ impl Kernel {
             .expect("a line from the plugin")
     }
 
-    fn quiet(&self, ms: u64) -> Option<Value> {
-        match self.lines.recv_timeout(Duration::from_millis(ms)) {
-            Ok(line) => Some(line),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => panic!("the plugin closed stdout"),
-        }
-    }
-
     /// Answers each ask `answer` gives an answer, keeping every line, until the call `id` is answered.
     fn until_answered(
         &mut self,
@@ -334,9 +327,11 @@ impl Kernel {
         }
     }
 
-    fn finish(mut self) {
+    /// Its stdin closed and the plugin gone: every line it wrote that no one read.
+    fn finish(mut self) -> Vec<Value> {
         drop(self.stdin.take());
         assert!(self.child.wait().unwrap().success());
+        self.lines.iter().collect()
     }
 }
 
@@ -802,12 +797,15 @@ fn a_desk_whose_records_are_not_kept_is_refused_and_an_earlier_boots_folder_left
             std::fs::write(&watch, list).unwrap();
         }
         let mut k = Kernel::greeted(&home, &["D1"], records);
+        let watching = ("desk/{desk}/taji-gex/watch", json!({ "symbols": symbols }));
         for (route, args) in [
-            ("desk/{desk}/taji-gex/watch", json!({ "symbols": symbols })),
+            watching.clone(),
             (
                 "desk/{desk}/taji-gex/backfill",
                 json!({ "symbol": "equity:SPY", "from": ny(MON) }),
             ),
+            // Its answer is the next line only if the backfill's refusal was the last it said.
+            watching,
         ] {
             let id = k.verb(route, "D1", args);
             let answer = k.next();
@@ -815,8 +813,7 @@ fn a_desk_whose_records_are_not_kept_is_refused_and_an_earlier_boots_folder_left
             assert_eq!(answer["refusal"]["status"], 409, "{boot}: {answer}");
             assert_eq!(answer["refusal"]["error"], "no_records", "{boot}: {answer}");
         }
-        assert_eq!(k.quiet(300), None, "{boot}");
-        k.finish();
+        assert_eq!(k.finish(), Vec::<Value>::new(), "{boot}");
         if !folders.is_empty() {
             assert_eq!(std::fs::read_to_string(&watch).unwrap(), list, "{boot}");
         }
