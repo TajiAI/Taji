@@ -73,7 +73,7 @@ pub fn landed(path: &Path) -> Result<(), String> {
 }
 
 /// Whether the disk has `path`'s write in hand.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn writing(path: &Path) -> bool {
     WRITER.held().writes(path)
 }

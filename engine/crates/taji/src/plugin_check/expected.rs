@@ -216,7 +216,8 @@ fn resolve_source<'a>(
     }
 }
 
-#[cfg(test)]
+// Its one test runs a script under the sandbox Windows has none of.
+#[cfg(all(test, not(windows)))]
 mod tests {
     use std::path::Path;
 
@@ -402,7 +403,6 @@ p.run();
     /// A source is fed its case's bodies and a backend its fixtures, with no
     /// network, and a case that misses says what it wanted, what it got and on
     /// whose word.
-    #[cfg(not(windows))]
     #[test]
     fn heavy_a_case_is_answered_from_its_own_files_and_a_miss_says_what_it_got() {
         const PASSED: (&str, &str) = ("PASS expected: 1 case", "");
