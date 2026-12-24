@@ -1,9 +1,9 @@
-import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { afterAll, expect, setSystemTime, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { boot } from "./boot";
-import { stub, unstub } from "./stub";
+import { stub, unauthorized, unstub } from "./stub";
 
 // A kernel that refuses before it logs: a line on stderr, exit 1.
 const dir = mkdtempSync(join(tmpdir(), "taji-boot-"));
@@ -26,4 +26,45 @@ test("a kernel that refuses to boot reaches the caller as its last stderr line, 
   expect(refused).toContain("Taji exited (1)");
   expect(refused).toContain("taji: store schema 9, this kernel 14: delete it");
   expect(refused).toContain(join(dir, "boot.log"));
+});
+
+/** `boot` of `source` as `taji`, on a port whose listener answers each proof asked with `proves(started)`: whether it holds the token, `started` once the child has said so. */
+async function booted(source: string, proves: (started: boolean) => boolean): Promise<string | null> {
+  let started = false;
+  const kernel = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    fetch: (request, server) => {
+      if (new URL(request.url).pathname !== "/started") return unauthorized(request, server.port!, proves(started) ? ["t"] : []);
+      started = true;
+      return new Promise<Response>(() => {});
+    },
+  });
+  writeFileSync(join(dir, "wire-port"), String(kernel.port));
+  process.env.TAJI_BIN = stub(dir, "taji-booting", source);
+  try {
+    return await boot(() => "t").then(() => null, (error: Error) => error.message);
+  } finally {
+    process.env.TAJI_BIN = taji;
+    await kernel.stop(true);
+  }
+}
+const later = (ms: number) => setSystemTime(Date.now() + ms);
+
+test("a kernel still booting after ten minutes is waited for while it runs", async () => {
+  let asks = 0;
+  // It runs until the listener drops this request.
+  const refused = await booted('import { readFileSync } from "node:fs";\nawait fetch(`http://127.0.0.1:${readFileSync(`${process.env.TAJI_STATE_DIR}/wire-port`, "utf8")}/started`).catch(() => {});\n', (started) => {
+    if (!started) return false;
+    if (++asks === 1) later(600_000);
+    return asks === 3;
+  });
+  expect(refused).toBeNull();
+  expect(asks).toBe(3);
+});
+
+test("a kernel that exits 0 over another Taji's state dir leaves that one 60 s to answer", async () => {
+  const refused = await booted("process.exit(0);\n", () => (later(20_000), false));
+  expect(refused).toMatch(/^Taji did not answer on 127\.0\.0\.1:\d+ within 60 s$/);
 });
