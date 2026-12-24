@@ -371,7 +371,7 @@ pub struct Parked<'a> {
     pub scope: Scope,
     /// The strategy key an arm or resume acts on, else `None`.
     pub key: Option<String>,
-    /// The order it places, whose session may end it ([`Ends::of`]), else `None`.
+    /// The order it places, a close's or a reverse's market order with them, whose session may end it ([`Ends::of`]), else `None`.
     pub order: Option<OrderKind>,
     /// The one instrument it places (`awaiting`), else `None`.
     pub awaiting: Option<AwaitingOrder>,

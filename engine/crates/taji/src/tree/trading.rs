@@ -205,6 +205,8 @@ impl TradingNode {
 
     /// `TradingModel::claim` off the first model, which shares its root with
     /// every seated one; `Ok(None)` with none seated, where nothing is placed.
+    /// An order placed as `id` already is judged by the account it is on
+    /// (`TradingModel::known`), which kept what it was `asked` in.
     ///
     /// # Errors
     /// [`Known`], why nothing is placed under `id`.
@@ -219,11 +221,22 @@ impl TradingNode {
                 taji_brokerage::intent::Side,
             )],
         >,
+        asked: uuid::Uuid,
     ) -> Result<Option<Claim>, Known> {
         let Some(model) = self.models.first() else {
             return Ok(None);
         };
-        model.claim(id, by, account, legs).await.map(Some)
+        let said = match model.claim(id, by, account, legs).await {
+            Ok(claim) => return Ok(Some(claim)),
+            Err(said) => said,
+        };
+        if let Known::Placed { account: on } = &said
+            && let Some(on) = self.models.iter().find(|model| model.account() == on)
+            && let Some(judged) = on.known(id, by, account, legs, Some(asked)).await
+        {
+            return Err(judged);
+        }
+        Err(said)
     }
 
     /// The whole subtree: every bound row's model with its ticket beside it,
