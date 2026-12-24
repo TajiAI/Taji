@@ -168,7 +168,7 @@ async fn read_live(ask: &Unit) -> (Value, store::PullRow, MockServer) {
 /// The replay of that one body is the live answer, pages in order.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chain_pull_keeps_every_call_and_no_key_and_replays_to_its_live_answer() {
-    for (words, rows) in [(vec![], 2), (vec![("strikes", "0")], 0)] {
+    for (words, rows, status) in [(vec![], 2, "ok"), (vec![("strikes", "0")], 0, "empty")] {
         let ask = chain_unit(&words);
         let (live, pull, server) = read_live(&ask).await;
         let body = pull.body.as_deref().expect("a body");
@@ -187,7 +187,7 @@ async fn a_chain_pull_keeps_every_call_and_no_key_and_replays_to_its_live_answer
             Some(crate::CHAINS_FORMAT),
             "{words:?}"
         );
-        assert_eq!(pull.status, "ok", "{words:?}");
+        assert_eq!(pull.status, status, "{words:?}");
         assert_eq!(pull.cost_usd, rust_decimal::Decimal::ZERO, "{words:?}");
         assert!(!products::metered(crate::provider()));
         assert_eq!(
