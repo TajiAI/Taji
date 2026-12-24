@@ -4574,7 +4574,8 @@ fn acts_of(agent: &str, tool: &str, call: &Value, kernel: Arc<Kernel>) -> Option
             Some((order, figured)) => {
                 waits = waits_on_order(&order, figured.as_ref().and_then(|f| f.approvals));
                 figures = figured.map(|f| f.stakes);
-                if let Some(kind) = &order.kind {
+                // A cancel sends nothing into a session.
+                if let Some(kind) = order.kind.as_ref().filter(|_| order.act != "cancel") {
                     let ends = Ends::of(Some(kind), taji_types::clock::now().as_second());
                     acts["ends"] = json!({ "at": ends.at, "missed": ends.missed("allowed") });
                 }
@@ -4654,7 +4655,15 @@ fn moved(acts: &Value, input: &Value, kernel: Arc<Kernel>) -> Option<String> {
                 None => format!("What is held of {gone} on {on} is not known now"),
             }
         }
-        (None, Some(net), Some(shown)) if net == shown => return None,
+        // What is left of the position it showed is closed all the same.
+        (None, Some(net), Some(shown))
+            if net == shown
+                || now.act == "close"
+                    && (net * shown > Decimal::ZERO)
+                    && net.abs() < shown.abs() =>
+        {
+            return None;
+        }
         (None, Some(net), Some(shown)) => {
             let symbol = now.legs.first().map_or("", |leg| leg.symbol.as_str());
             let (net, shown) = (net.normalize(), shown.normalize());
@@ -8604,6 +8613,18 @@ cat >> '{log}'"#,
                 "positions/AAPL/close",
                 (100, None, None),
                 (40, None, None),
+                None,
+            ),
+            (
+                "positions/AAPL/close",
+                (100, None, None),
+                (140, None, None),
+                Some("AAPL on a1 is now 140, not 100 as shown"),
+            ),
+            (
+                "positions/AAPL/reverse",
+                (100, None, None),
+                (40, None, None),
                 Some("AAPL on a1 is now 40, not 100 as shown"),
             ),
             (
@@ -9260,6 +9281,14 @@ cat >> '{log}'"#,
                 "{case}"
             );
         }
+        // A cancel sends nothing, so its card does not end with a session.
+        let kernel = kernel_with(&book_of("taji_sim", &[working(msft)], &[]), vec![]);
+        let cancel = format!("verb/trading/taji_sim/orders/{msft}/cancel");
+        let cancel = acts(&cancel, json!({}), kernel);
+        assert_eq!(
+            (&cancel["order"]["act"], &cancel["ends"]),
+            (&json!("cancel"), &Value::Null)
+        );
         // The book's orders unread: the count is unknown, never zero.
         let close = card_order(
             "verb/trading/taji_sim/positions/SPY/close",
