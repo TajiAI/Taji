@@ -2284,40 +2284,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_studys_base_holds_counts_per_horizon_not_its_bars() {
-        let bars = walk(5_000, None);
-        let spec = listed(&[bars[100].time]);
-        let plan = plan(&spec, bars[4_999].time + 86_400).expect("plans");
-        let host = IndicatorHost::of(defs::DEFS);
-        let read = |_: &SubscriptionKey, _: i64, _: i64| Ok(Vec::new().into());
-        let rows = |_: &Get| Ok(Vec::new());
-        let dir = tempfile::tempdir().unwrap();
-        let cx = Context {
-            desk: DeskId::new(),
-            dir: dir.path(),
-            host: &host,
-            lane: Lane::shared(),
-            bars: &read,
-            hold: &alone,
-            progress: &|_, _, _| true,
-            rows: &rows,
-            assumed: &[],
-            world: &World::default(),
-            store: None,
-            implied: None,
-            now: 0,
-        };
-        for k in 0..50 {
-            let key = plan.key(crate::it(&format!("equity:SIM{k:02}")));
-            let (classified, ends) = crate::indicators::classified_on(&key, &bars);
-            let measured =
-                measure(&spec, &plan, &key, &classified, &ends, None, &[], &cx).expect("measures");
-            let held = std::mem::size_of_val(&*measured.base);
-            assert!(held < 1_000, "{held} bytes for 5,000 bars");
-        }
-    }
-
-    #[test]
     fn overlapping_windows_count_once() {
         let dir = tempfile::tempdir().unwrap();
         let bars = walk(300, None);

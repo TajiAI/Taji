@@ -258,6 +258,8 @@ export declare class Plugin {
     login: Login | null;
     /** Whether the kernel keeps desk record folders on this boot: false on a snapshot or stateless one. */
     records: boolean;
+    /** Whether the feeds are played from fixtures, as fast as they are read (`taji plugin check`): wait for a batch or the feed's end, never a clock. */
+    replay: boolean;
     private readonly declared;
     /** The plugin's directory, its manifest's, real: where its own files are. */
     private readonly dir;

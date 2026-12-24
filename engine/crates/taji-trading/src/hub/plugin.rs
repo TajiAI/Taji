@@ -1118,42 +1118,17 @@ mod tests {
 
     static KEY_LINK: LinkFacts = LinkFacts::of(LinkMethod::Key);
 
-    /// A venue whose facts declare no link has no use for an auth, and an
-    /// id that is no venue's has none to declare one.
+    /// A venue that declares a link registers one auth for it, and one that
+    /// declares none registers none: any other count is refused with the arm,
+    /// as is an auth whose id is no venue's.
     #[test]
-    fn an_auth_whose_venue_declares_no_link_is_refused() {
+    fn a_venue_registers_one_auth_where_it_declares_a_link_and_none_where_not() {
         static PLAIN: VenueFacts = VenueFacts {
             name: "No Link",
             handle: "nolink",
             records: &[(crate::Env::Paper, "nolink")],
             ..VenueFacts::NONE
         };
-        let mut vendors = Vendors::default();
-        let arm = || vec![std::sync::Arc::new(Linking("nolink", &PLAIN)) as _];
-        let auth = || vec![std::sync::Arc::new(Refusing("nolink")) as _];
-        assert_eq!(
-            vendors.add(Vec::new(), arm(), auth()),
-            Err("auth nolink: its venue declares no link".to_string())
-        );
-        assert_eq!(
-            vendors.add(
-                Vec::new(),
-                Vec::new(),
-                vec![std::sync::Arc::new(Refusing("nowhere-venue"))]
-            ),
-            Err("auth nowhere-venue: its venue declares no link".to_string())
-        );
-        assert!(
-            vendors.seat().1.is_empty(),
-            "the refused arm is not registered"
-        );
-        assert_eq!(vendors.add(Vec::new(), arm(), Vec::new()), Ok(()));
-    }
-
-    /// A plugin venue that declares a link and registers no auth could never
-    /// link: it is refused whole.
-    #[test]
-    fn a_declared_link_with_no_auth_is_refused() {
         static TOY: VenueFacts = VenueFacts {
             name: "Toy",
             handle: "toy",
@@ -1161,27 +1136,6 @@ mod tests {
             link: Some(&KEY_LINK),
             ..VenueFacts::NONE
         };
-        let mut vendors = Vendors::default();
-        let arm = || vec![std::sync::Arc::new(Linking("toy", &TOY)) as _];
-        assert_eq!(
-            vendors.add(Vec::new(), arm(), Vec::new()),
-            Err("venue toy: declares a link and registers no auth".to_string())
-        );
-        assert!(vendors.seat().1.is_empty());
-        assert_eq!(
-            vendors.add(
-                Vec::new(),
-                arm(),
-                vec![std::sync::Arc::new(Refusing("toy"))]
-            ),
-            Ok(())
-        );
-        assert!(vendors.auth("toy").is_some());
-    }
-
-    /// The link verbs take the first auth of an id: a second is refused.
-    #[test]
-    fn a_second_auth_of_one_id_is_refused() {
         static SECOND: VenueFacts = VenueFacts {
             name: "Second",
             handle: "second",
@@ -1189,17 +1143,46 @@ mod tests {
             link: Some(&KEY_LINK),
             ..VenueFacts::NONE
         };
-        let mut vendors = Vendors::default();
-        let auth = || std::sync::Arc::new(Refusing("second")) as _;
-        assert_eq!(
+        let add = |vendors: &mut Vendors, facts: &'static VenueFacts, auths: usize| {
+            let id = facts.handle;
+            let auth = |_| std::sync::Arc::new(Refusing(id)) as std::sync::Arc<dyn super::Auth>;
             vendors.add(
                 Vec::new(),
-                vec![std::sync::Arc::new(Linking("second", &SECOND))],
-                vec![auth(), auth()]
+                vec![std::sync::Arc::new(Linking(id, facts))],
+                (0..auths).map(auth).collect(),
+            )
+        };
+        for (facts, refused, why, taken) in [
+            (&PLAIN, 1, "auth nolink: its venue declares no link", 0),
+            (
+                &TOY,
+                0,
+                "venue toy: declares a link and registers no auth",
+                1,
             ),
-            Err("auth second: registered twice".to_string())
+            (&SECOND, 2, "auth second: registered twice", 1),
+        ] {
+            let (id, mut vendors) = (facts.handle, Vendors::default());
+            assert_eq!(
+                add(&mut vendors, facts, refused),
+                Err(why.to_string()),
+                "{id}"
+            );
+            assert!(
+                vendors.seat().1.is_empty() && vendors.auth(id).is_none(),
+                "{id}: a refused arm or auth is registered"
+            );
+            assert_eq!(add(&mut vendors, facts, taken), Ok(()), "{id}");
+            assert_eq!(vendors.auth(id).is_some(), taken == 1, "{id}");
+        }
+        assert_eq!(
+            Vendors::default().add(
+                Vec::new(),
+                Vec::new(),
+                vec![std::sync::Arc::new(Refusing("nowhere-venue"))]
+            ),
+            Err("auth nowhere-venue: its venue declares no link".to_string())
         );
-        assert!(vendors.auth("second").is_none());
     }
 
     #[test]
@@ -1629,9 +1612,10 @@ mod tests {
     }
 
     /// A plugin's own rows written through its door are what its next load
-    /// reads: a pushed row streamed is a row read, never behind the queue.
+    /// reads: a pushed row streamed is a row read, never behind the queue. A
+    /// row written again restates the held one; one extended adds to it.
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_own_products_load_reads_the_rows_written_before_it() {
+    async fn an_own_products_load_reads_the_rows_written_restated_or_extended_before_it() {
         use taji_plugin::vendor::{Host, ProductKey};
 
         let (hub, toy, product) = toy_own_hub(&Opens::default(), &Worded::default());
@@ -1644,41 +1628,25 @@ mod tests {
             session: taji_brokerage::EquitySession::Regular,
             asked: None,
         };
-        for ts in 1..=20_i64 {
+        let row = |ts: i64| {
             let row = serde_json::json!({ "ts_utc": ts, "price": "1", "knowable_utc": ts });
-            door.write("toy-own", &key, &[(ts, row.to_string())], (1, ts + 1), ts)
-                .expect("queued");
-            let loaded = door.load("toy-own", &key, 0, ts + 1).expect("loaded");
-            assert_eq!(loaded.len(), usize::try_from(ts).unwrap(), "after row {ts}");
-        }
-    }
-
-    /// A plugin's door restates a row it writes again and adds one it extends.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_own_products_extend_adds_the_row_a_write_restates() {
-        use taji_plugin::vendor::{Host, ProductKey};
-
-        let (hub, toy, product) = toy_own_hub(&Opens::default(), &Worded::default());
-        let door = super::Door(std::sync::Arc::downgrade(&hub));
-        let key = ProductKey {
-            provider: toy,
-            product,
-            class: super::InstrumentClass::Index,
-            symbol: Some("$TOY".into()),
-            session: taji_brokerage::EquitySession::Regular,
-            asked: None,
+            [(ts, row.to_string())]
         };
-        let row = serde_json::json!({ "ts_utc": 5, "price": "1", "knowable_utc": 5 });
-        let rows = [(5, row.to_string())];
-        let held = || door.load("toy-own", &key, 0, 10).expect("loaded").len();
-        door.write("toy-own", &key, &rows, (5, 6), 5)
+        let held = |to: i64| door.load("toy-own", &key, 0, to).expect("loaded").len();
+        for ts in 1..=20_i64 {
+            door.write("toy-own", &key, &row(ts), (1, ts + 1), ts)
+                .expect("queued");
+            assert_eq!(held(ts + 1), usize::try_from(ts).unwrap(), "after row {ts}");
+        }
+
+        for _ in 0..2 {
+            door.write("toy-own", &key, &row(21), (21, 22), 21)
+                .expect("queued");
+        }
+        assert_eq!(held(22), 21, "written twice, held once");
+        door.extend("toy-own", &key, &row(21), (21, 22), 21)
             .expect("queued");
-        door.write("toy-own", &key, &rows, (5, 6), 5)
-            .expect("queued");
-        assert_eq!(held(), 1);
-        door.extend("toy-own", &key, &rows, (5, 6), 5)
-            .expect("queued");
-        assert_eq!(held(), 2);
+        assert_eq!(held(22), 22, "extended, held beside it");
     }
 
     /// A plugin product's stream takes the words its manifest declares, each

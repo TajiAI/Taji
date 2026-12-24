@@ -2407,97 +2407,68 @@ mod tests {
         assert!(refused.is_err(), "{refused:?}");
     }
 
-    /// An equity's extended 1h is bought as `EQUS.MINI` `ohlcv-1h`; the hours before 04:00 ET and
-    /// from 20:00 ET (the vendor's tape holds them) are no part of the session.
+    /// A 1h ask is bought as its dataset's `ohlcv-1h` and cut to its session: an equity's extended
+    /// one starts at 04:00 ET and ends at 20:00 ET (the vendor's tape holds the hours outside), and
+    /// a future's has no 17:00 ET hour, inside the Globex halt.
     #[tokio::test]
-    async fn an_equitys_extended_hour_is_native_and_cut_to_its_session() {
+    async fn a_native_hour_is_cut_to_its_session() {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
-        let server = MockServer::start().await;
-        Mock::given(matchers::path("/v0/timeseries.get_range"))
-            .and(matchers::body_string_contains("dataset=EQUS.MINI"))
-            .and(matchers::body_string_contains("schema=ohlcv-1h"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(hours_dbn(&[
-                hour(7, 90.0),
-                hour(8, 100.0),
-                hour(13, 101.0),
-                hour(23, 102.0),
-                hour(24, 103.0),
-            ])))
-            .expect(2)
-            .mount(&server)
-            .await;
-        let (client, aapl) = (at(&server, KEY), it("equity:AAPL"));
-        let (from, to) = (TUESDAY, TUESDAY + 86_400 + 3_600);
-        let bars = client
-            .get_bars_session(
-                &aapl,
-                Timeframe::OneHour,
-                from,
-                to,
-                Adjustment::Raw,
-                EquitySession::Extended,
-            )
-            .await
-            .unwrap();
-        let times: Vec<i64> = bars.iter().map(|b| b.time - TUESDAY).collect();
-        assert_eq!(times, [8 * 3_600, 13 * 3_600, 23 * 3_600]);
-        assert_eq!(bars[0], hour(8, 100.0));
-
-        let raw = client
-            .get_bars_session_raw(
-                &aapl,
-                Timeframe::OneHour,
-                from,
-                to,
-                Adjustment::Raw,
-                EquitySession::Extended,
-            )
-            .expect("a raw read")
-            .await
-            .unwrap();
-        assert_eq!(raw.request[0]["params"]["schema"], "ohlcv-1h");
-        assert_eq!(
-            parse_bars(raw.format, &raw.pages, &aapl, Timeframe::OneHour, 0).unwrap(),
-            bars
-        );
-    }
-
-    /// A future's 1h is `GLBX.MDP3` `ohlcv-1h` as given; the 17:00 ET hour, inside the halt,
-    /// and the weekend's hours are outside Globex.
-    #[tokio::test]
-    async fn a_futures_hour_is_native_and_cut_to_globex_hours() {
-        use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
-        let server = MockServer::start().await;
-        Mock::given(matchers::path("/v0/timeseries.get_range"))
-            .and(matchers::body_string_contains("dataset=GLBX.MDP3"))
-            .and(matchers::body_string_contains("schema=ohlcv-1h"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(hours_dbn(&[
-                hour(-2, 100.0),
-                hour(20, 110.0),
-                hour(21, 999.0),
-                hour(22, 120.0),
-            ])))
-            .expect(2)
-            .mount(&server)
-            .await;
-        let (client, es) = (at(&server, KEY), it("future:ESZ26"));
-        for session in [EquitySession::Regular, EquitySession::Extended] {
-            let bars = client
-                .get_bars_session(
-                    &es,
-                    Timeframe::OneHour,
-                    TUESDAY - 7_200,
-                    TUESDAY + 86_400,
-                    Adjustment::Raw,
-                    session,
-                )
-                .await
-                .unwrap();
-            assert_eq!(
-                bars,
+        let (regular, extended) = (EquitySession::Regular, EquitySession::Extended);
+        for (item, dataset, sessions, (from, to), served, kept) in [
+            (
+                "equity:AAPL",
+                "dataset=EQUS.MINI",
+                &[extended][..],
+                (TUESDAY, TUESDAY + 86_400 + 3_600),
+                &[
+                    hour(7, 90.0),
+                    hour(8, 100.0),
+                    hour(13, 101.0),
+                    hour(23, 102.0),
+                    hour(24, 103.0),
+                ][..],
+                [hour(8, 100.0), hour(13, 101.0), hour(23, 102.0)],
+            ),
+            (
+                "future:ESZ26",
+                "dataset=GLBX.MDP3",
+                &[regular, extended][..],
+                (TUESDAY - 7_200, TUESDAY + 86_400),
+                &[
+                    hour(-2, 100.0),
+                    hour(20, 110.0),
+                    hour(21, 999.0),
+                    hour(22, 120.0),
+                ][..],
                 [hour(-2, 100.0), hour(20, 110.0), hour(22, 120.0)],
-                "{session:?}"
-            );
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(matchers::path("/v0/timeseries.get_range"))
+                .and(matchers::body_string_contains(dataset))
+                .and(matchers::body_string_contains("schema=ohlcv-1h"))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(hours_dbn(served)))
+                .expect(2 * sessions.len() as u64)
+                .mount(&server)
+                .await;
+            let (client, subject) = (at(&server, KEY), it(item));
+            for &session in sessions {
+                let (tf, adjust) = (Timeframe::OneHour, Adjustment::Raw);
+                let bars = client.get_bars_session(&subject, tf, from, to, adjust, session);
+                assert_eq!(bars.await.unwrap(), kept, "{item} {session:?}");
+
+                let raw = client
+                    .get_bars_session_raw(&subject, tf, from, to, adjust, session)
+                    .expect("a raw read")
+                    .await
+                    .unwrap();
+                assert_eq!(raw.request[0]["params"]["schema"], "ohlcv-1h", "{item}");
+                assert_eq!(
+                    parse_bars(raw.format, &raw.pages, &subject, tf, 0).unwrap(),
+                    kept,
+                    "{item} {session:?} off its raw pages"
+                );
+            }
         }
     }
 

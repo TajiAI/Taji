@@ -10063,16 +10063,25 @@ taji::export!(Boom);
         u32::try_from(i + 1).expect("a line")
     }
 
+    /// A throw empties the script's rows and names its fault, once and for good; the next pass
+    /// faults and empties what reads its plot.
     #[test]
-    fn heavy_a_throw_at_a_bar_empties_its_rows_and_names_the_fault() {
+    fn heavy_a_throw_at_a_bar_empties_its_rows_and_its_readers_and_names_the_fault() {
         let all = ohlcv(320);
         let source = boom(all[305].time);
         let (mut store, _, _) = scripted(&[("boom", 1, &source)]);
         let (mut engine, ids) = engine(&all[..300], &[RSI]);
         let custom = seat(&mut engine, "boom", json!({}));
+        let reader = seat(
+            &mut engine,
+            "sma",
+            reading(custom, "v", json!({"period": 9})),
+        );
         pass(&mut store, &[(1, &engine)], Instant::now());
         assert_eq!(store.read(custom).unwrap().times.len(), 300);
         assert!(store.read(custom).unwrap().fault.is_none());
+        assert!(store.read(reader).unwrap().fault.is_none());
+        reads_an_ma_over(&store, reader, custom, 0, &all[..300]);
         store.drain_changed();
 
         for o in &all[300..306] {
@@ -10102,6 +10111,14 @@ taji::export!(Boom);
             changed(&mut store).contains(&(custom, i64::MIN)),
             "resent whole"
         );
+
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let read = store.read(reader).unwrap();
+        assert_eq!(
+            read.fault,
+            Some(format!("source: Boom faulted: {fault}").into())
+        );
+        assert!(read.times.is_empty(), "a faulted source's reader");
 
         for o in &all[306..] {
             live(&mut store, &mut engine, tick(o, 90.0), false);
@@ -10437,30 +10454,6 @@ taji::export!(Boom);
         reads_an_ma_over(&store, b, ids[0], 0, &bars);
         let legend = &store.read(b).unwrap().look.legend;
         assert_eq!(legend[1].0, "MACD: Histogram");
-    }
-
-    #[test]
-    fn heavy_a_source_that_throws_faults_its_reader_on_the_next_pass() {
-        let all = ohlcv(320);
-        let (mut store, _, _) = scripted(&[("boom", 1, &boom(all[305].time))]);
-        let (mut engine, _) = engine(&all[..300], &[]);
-        let up = seat(&mut engine, "boom", json!({}));
-        let sma = seat(&mut engine, "sma", reading(up, "v", json!({"period": 9})));
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        assert!(store.read(sma).unwrap().fault.is_none());
-        reads_an_ma_over(&store, sma, up, 0, &all[..300]);
-
-        for o in &all[300..306] {
-            live(&mut store, &mut engine, *o, true);
-        }
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        let thrown = store.read(up).unwrap().fault.clone().expect("it threw");
-        let read = store.read(sma).unwrap();
-        assert_eq!(
-            read.fault,
-            Some(format!("source: Boom faulted: {thrown}").into())
-        );
-        assert!(read.times.is_empty());
     }
 
     /// Params that canonicalize alike share one instance: `14.0` and `14`, a
@@ -11158,36 +11151,73 @@ taji::export!(Boom);
         assert_eq!(read.look.origin, Some(origin));
     }
 
+    /// A session VWAP opens a period at its first bar, its origin's though
+    /// mid-session, and at each trading day's open: on a futures chart the
+    /// Globex open, 18:00 ET the evening before, not midnight or 09:30.
     #[test]
-    fn a_session_vwap_starts_at_a_mid_session_origin() {
-        let bars = eth();
-        let series = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::FifteenMinute);
-        let mut params = (defs::by_name("vwap").unwrap().defaults)();
-        params["origin"] = json!(bars[10].time);
-        let (engine, ids) = engine(&bars, &[("vwap", &params.to_string())]);
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let pane = Pane {
-            id: 1,
-            series,
-            engine: &engine,
-            live: true,
-        };
-        store.pass(&[pane], &[], Instant::now());
-        let read = store.read(ids[0]).unwrap();
-        assert_eq!(read.times[0], bars[10].time);
-        let vwap = read.columns[0];
-        assert!(vwap.iter().all(|v| v.is_finite()));
-        // A bar that opens a period: its VWAP is its own hlc3 × volume over volume.
-        let own = |o: &OHLCV| {
-            let v = px::to_f64(o.volume);
-            (px::to_f64(o.high) + px::to_f64(o.low) + px::to_f64(o.close)) / 3.0 * v / v
-        };
-        assert_eq!(vwap[0].to_bits(), own(&bars[10]).to_bits());
-        assert_eq!(
-            read.times[54], bars[64].time,
-            "the next session's first bar"
-        );
-        assert_eq!(vwap[54].to_bits(), own(&bars[64]).to_bits());
+    fn a_session_vwap_opens_a_period_at_its_origin_and_at_each_trading_days_open() {
+        let equity = eth();
+        let origin = equity[10].time;
+        // `eth` holds 64 bars a session.
+        let sessions: Vec<i64> = std::iter::once(origin)
+            .chain(equity.iter().step_by(64).skip(1).map(|o| o.time))
+            .collect();
+        let globex: Vec<i64> = [19, 20, 21]
+            .into_iter()
+            .map(|day| {
+                let date = jiff::civil::date(2026, 10, day);
+                taji_brokerage::calendar::et_wall_instant(date, 18, 0)
+                    .unwrap()
+                    .as_second()
+            })
+            .collect();
+        // 23 hourly bars per Globex day, 18:00 to the 17:00 close.
+        let times: Vec<i64> = globex
+            .iter()
+            .flat_map(|&open| (0..23).map(move |k| open + k * 3600))
+            .collect();
+        let futures: Vec<OHLCV> = ohlcv(times.len())
+            .into_iter()
+            .zip(&times)
+            .map(|(o, &time)| OHLCV { time, ..o })
+            .collect();
+        for (symbol, tf, bars, origin, opens) in [
+            (
+                "equity:AAPL",
+                Timeframe::FifteenMinute,
+                equity,
+                Some(origin),
+                sessions,
+            ),
+            ("future:ESZ26", Timeframe::OneHour, futures, None, globex),
+        ] {
+            let series = SubscriptionKey::new(crate::it(symbol), tf);
+            let mut params = (defs::by_name("vwap").unwrap().defaults)();
+            if let Some(at) = origin {
+                params["origin"] = json!(at);
+            }
+            let (engine, ids) = engine(&bars, &[("vwap", &params.to_string())]);
+            let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+            pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
+            let read = store.read(ids[0]).unwrap();
+            let bars: Vec<&OHLCV> = (bars.iter())
+                .filter(|o| origin.is_none_or(|at| o.time >= at))
+                .collect();
+            let times: Vec<i64> = bars.iter().map(|o| o.time).collect();
+            assert_eq!(read.times, times.as_slice(), "{symbol}");
+            let vwap = read.columns[0];
+            assert!(vwap.iter().all(|v| v.is_finite()), "{symbol}");
+            // A bar that opens a period: its VWAP is its own hlc3 × volume over volume.
+            let resets: Vec<i64> = (bars.iter().zip(vwap))
+                .filter(|(o, vwap)| {
+                    let v = px::to_f64(o.volume);
+                    let hlc3 = (px::to_f64(o.high) + px::to_f64(o.low) + px::to_f64(o.close)) / 3.0;
+                    vwap.to_bits() == (hlc3 * v / v).to_bits()
+                })
+                .map(|(o, _)| o.time)
+                .collect();
+            assert_eq!(resets, opens, "{symbol}");
+        }
     }
 
     /// 5m bars with the random-walk values of [`ohlcv`] over each `(from, to)`
@@ -12519,9 +12549,11 @@ h: Series = d.bars("h").interval_input("tf").symbol_input("sym").done();"#,
     /// Past the cap, chart bars from the earliest whose intrabars through the
     /// newest fit are served whole, every earlier one empty, never a part;
     /// the chart bar holding the first held intrabar is whole only on an
-    /// intraday chart opening on it; a daily bar holds its session's.
+    /// intraday chart opening on it; a daily bar holds its session date's
+    /// alone, past the undated rows outside every session window before and
+    /// after them.
     #[test]
-    fn intrabars_are_whole_within_the_cap_and_empty_before() {
+    fn intrabars_are_whole_within_the_cap_and_a_daily_bars_are_its_sessions_alone() {
         let minutes = regular(&[24, 25], (9, 30), 60);
         let up = held_on(&spy(Timeframe::OneMinute), &minutes);
         let (five, ends) = classified_on(
@@ -12544,6 +12576,7 @@ h: Series = d.bars("h").interval_input("tf").symbol_input("sym").done();"#,
         let late = held_on(&spy(Timeframe::OneMinute), &minutes[1..]);
         assert!(at(&late, 0, INTRABARS).is_empty());
         assert_eq!(at(&late, 1, INTRABARS).len(), 5);
+
         let days: Vec<OHLCV> = [24, 25]
             .map(|day| OHLCV {
                 time: jiff::civil::date(2025, 11, day)
@@ -12559,12 +12592,7 @@ h: Series = d.bars("h").interval_input("tf").symbol_input("sym").done();"#,
         let r = intrabars(&up, &daily[1], ends[1], INTRABARS);
         assert_eq!(r.len(), 390);
         assert_eq!(up.times[r.start], et(25, 9, 30));
-    }
 
-    /// A daily bar's intrabars are its session date's rows alone, past the
-    /// undated rows outside every session window before and after them.
-    #[test]
-    fn a_daily_bars_intrabars_skip_undated_rows() {
         let mut minutes = regular(&[24, 25], (0, 0), 60);
         let o = minutes[0];
         for day in [24, 25] {
@@ -12577,17 +12605,6 @@ h: Series = d.bars("h").interval_input("tf").symbol_input("sym").done();"#,
         let up = held_on(&spy(Timeframe::OneMinute), &minutes);
         let dates = &up.cols[5];
         assert!(dates.iter().any(|d| d.is_nan()));
-        let days: Vec<OHLCV> = [24, 25]
-            .map(|day| OHLCV {
-                time: jiff::civil::date(2025, 11, day)
-                    .to_zoned_datetime(jiff::tz::TimeZone::UTC)
-                    .unwrap()
-                    .timestamp()
-                    .as_second(),
-                ..minutes[0]
-            })
-            .to_vec();
-        let (daily, ends) = classified_on(&spy(Timeframe::Daily), &days);
         for (i, end) in [(0, ends[0]), (1, ends[1]), (1, i64::MAX)] {
             let want: Vec<usize> = (0..dates.len())
                 .filter(|&k| dates[k] == daily[i].date)
@@ -14616,47 +14633,6 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
                 assert_eq!(read.columns[0][at], regular_pivot(&thirty, 24));
             }
         }
-    }
-
-    /// A futures chart's session VWAP resets at each Globex trading day's
-    /// open, 18:00 ET the evening before, not at midnight or 09:30.
-    #[test]
-    fn a_futures_session_vwap_resets_at_the_globex_open() {
-        let opens: Vec<i64> = [19, 20, 21]
-            .into_iter()
-            .map(|day| {
-                let date = jiff::civil::date(2026, 10, day);
-                taji_brokerage::calendar::et_wall_instant(date, 18, 0)
-                    .unwrap()
-                    .as_second()
-            })
-            .collect();
-        // 23 hourly bars per Globex day, 18:00 to the 17:00 close.
-        let times: Vec<i64> = opens
-            .iter()
-            .flat_map(|&open| (0..23).map(move |k| open + k * 3600))
-            .collect();
-        let bars: Vec<OHLCV> = ohlcv(times.len())
-            .into_iter()
-            .zip(&times)
-            .map(|(o, &time)| OHLCV { time, ..o })
-            .collect();
-        let series = SubscriptionKey::new(crate::it("future:ESZ26"), Timeframe::OneHour);
-        let params = (defs::by_name("vwap").unwrap().defaults)().to_string();
-        let (engine, ids) = engine(&bars, &[("vwap", &params)]);
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
-        let read = store.read(ids[0]).unwrap();
-        // A reset bar's VWAP is its own: hlc3 × volume over volume.
-        let resets: Vec<i64> = (0..bars.len())
-            .filter(|&i| {
-                let (o, v) = (&bars[i], px::to_f64(bars[i].volume));
-                let hlc3 = (px::to_f64(o.high) + px::to_f64(o.low) + px::to_f64(o.close)) / 3.0;
-                read.columns[0][i].to_bits() == (hlc3 * v / v).to_bits()
-            })
-            .map(|i| bars[i].time)
-            .collect();
-        assert_eq!(resets, opens);
     }
 
     /// The fire `poll_watches` makes, in-process: an alert on a pinned

@@ -111,7 +111,7 @@ The receiver answers `204`, and `link` returns the URL to seal with no owner. Th
 
 The receiver answers `200 {"id":"m1"}`, so `send` returns `m1`, and `channels/send` would answer `{"sent":["m1"]}`. The kernel-side test sends through a fake arm, so its recorded answer carries the fake's id instead: `{"sent":["m2"]}`.
 
-**A fill, told** (`a_changed_events_frame_reaches_every_linked_channel_once`, `engine/crates/taji/src/wire/channels.rs`): a paper `filled` row on the events feed reaches the out-only arm (`hook` in the test, owner `""`) as this text, with the tail masked:
+**A fill, told** (`a_note_or_an_event_reaches_every_linked_channel_once`, `engine/crates/taji/src/wire/channels.rs`): a paper `filled` row on the events feed reaches the out-only arm (`hook` in the test, owner `""`) as this text, with the tail masked:
 
 ```text
 Paper: Market order executed on AAPL, Buy 1 at 190

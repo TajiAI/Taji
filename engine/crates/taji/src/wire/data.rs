@@ -12024,40 +12024,47 @@ pub(super) mod tests {
     }
 
     /// A core read is its vendor's where a text column other than the
-    /// kernel's own `symbol`, `provider` and `version` carries its words; a
-    /// plugin's product is its plugin's whatever it holds; numeric bars and a
-    /// refusal are nobody's.
+    /// kernel's own `symbol`, `provider` and `version` carries its words, at
+    /// any depth, and where it is `lapsed`, whatever its columns; a plugin's
+    /// product is its plugin's whatever it holds; numbers and a refusal are
+    /// nobody's.
     #[test]
     fn a_get_is_stamped_off_its_columns_or_its_plugin() {
         use super::super::DataOrigin;
-        use arrow::datatypes::{DataType, Field, Schema};
+        use arrow::datatypes::{DataType, Field, Fields, Schema};
         let answered = |fields: Vec<Field>| {
             ipc_reply(&RecordBatch::new_empty(std::sync::Arc::new(Schema::new(
                 fields,
             ))))
         };
-        let bars = ipc_reply(&RecordBatch::new_empty(taji_brokerage::read::bars_schema()));
-        assert_eq!(origin(DataProduct::Bars, &bars), None);
-        let news = answered(vec![
-            Field::new("symbol", DataType::Utf8, false),
-            Field::new("provider", DataType::Utf8, true),
-            Field::new("headline", DataType::Utf8, true),
-        ]);
-        let vendor = |product: &str| {
-            Some(DataOrigin::Vendor {
-                product: product.into(),
-            })
-        };
-        assert_eq!(origin(DataProduct::News, &news), vendor("news"));
+        let holding = |kind: DataType| answered(vec![Field::new("body", kind, true)]);
+        let text = || Field::new("t", DataType::Utf8, true);
+        let number = || Field::new("n", DataType::Int64, true);
         let words = DataType::List(std::sync::Arc::new(Field::new(
             "item",
             DataType::Utf8,
             true,
         )));
-        let trades = answered(vec![Field::new("conditions", words, true)]);
-        assert_eq!(origin(DataProduct::Trades, &trades), vendor("trades"));
-        let refused = Reply::refusal(Code::NotServed, "no provider");
-        assert_eq!(origin(DataProduct::News, &refused), None);
+        let dictionary = DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
+        let entries = Field::new(
+            "entries",
+            DataType::Struct(Fields::from(vec![
+                Field::new("key", DataType::Utf8, false),
+                number(),
+            ])),
+            false,
+        );
+        let bars = RecordBatch::new_empty(taji_brokerage::read::bars_schema());
+        let lapsed = with_metadata(
+            bars.clone(),
+            [("lapsed".to_string(), "ended".to_string())].into(),
+        );
+        let json = |body: Value| Reply::json(200, &body);
+        let vendor = |product: &str| {
+            Some(DataOrigin::Vendor {
+                product: product.into(),
+            })
+        };
         let levels = DataProduct::register(
             "toy-stamp.levels",
             "Levels.",
@@ -12069,12 +12076,96 @@ pub(super) mod tests {
             )])),
         )
         .unwrap();
-        assert_eq!(
-            origin(levels, &bars),
-            Some(DataOrigin::Plugin {
-                id: "toy-stamp".into()
-            })
-        );
+        let news = DataProduct::News;
+        for (case, product, reply, want) in [
+            ("numeric bars", DataProduct::Bars, ipc_reply(&bars), None),
+            (
+                "a text column beside the kernel's own",
+                news,
+                answered(vec![
+                    Field::new("symbol", DataType::Utf8, false),
+                    Field::new("provider", DataType::Utf8, true),
+                    Field::new("headline", DataType::Utf8, true),
+                ]),
+                vendor("news"),
+            ),
+            (
+                "a list of text",
+                DataProduct::Trades,
+                answered(vec![Field::new("conditions", words, true)]),
+                vendor("trades"),
+            ),
+            (
+                "a refusal",
+                news,
+                Reply::refusal(Code::NotServed, "no provider"),
+                None,
+            ),
+            (
+                "a plugin's product of numbers",
+                levels,
+                ipc_reply(&bars),
+                Some(DataOrigin::Plugin {
+                    id: "toy-stamp".into(),
+                }),
+            ),
+            (
+                "text in a struct",
+                news,
+                holding(DataType::Struct(Fields::from(vec![text()]))),
+                vendor("news"),
+            ),
+            (
+                "a dictionary of text",
+                news,
+                holding(dictionary),
+                vendor("news"),
+            ),
+            (
+                "a map keyed by text",
+                news,
+                holding(DataType::Map(std::sync::Arc::new(entries), false)),
+                vendor("news"),
+            ),
+            (
+                "a fixed list of text",
+                news,
+                holding(DataType::FixedSizeList(std::sync::Arc::new(text()), 2)),
+                vendor("news"),
+            ),
+            (
+                "a struct of numbers",
+                news,
+                holding(DataType::Struct(Fields::from(vec![number()]))),
+                None,
+            ),
+            (
+                "a lapsed answer of numbers",
+                DataProduct::Quotes,
+                ipc_reply(&lapsed),
+                vendor("quotes"),
+            ),
+            (
+                "a JSON row's own `item`",
+                news,
+                json(json!([{"item": "a", "n": 1}])),
+                None,
+            ),
+            (
+                "text in a JSON row's depths",
+                news,
+                json(json!([{"n": 1, "more": {"line": "words"}}])),
+                vendor("news"),
+            ),
+            (
+                "text in the depths of a JSON body's `rows`",
+                news,
+                json(json!({"rows": [{"n": [1, {"deep": ["words"]}]}]})),
+                vendor("news"),
+            ),
+        ] {
+            assert_eq!(origin(product, &reply), want, "{case}");
+        }
 
         let _vendors = crate::wire::fixture::composed();
         let cache = tempfile::tempdir().expect("a temp cache");
@@ -12087,78 +12178,6 @@ pub(super) mod tests {
             (found.status, found.data_origin),
             (200, vendor("search").into_iter().collect())
         );
-    }
-
-    /// Text nested in a `Struct`, a `Dictionary`, a `Map` or a JSON row's
-    /// depths is a vendor's, and a `lapsed` answer is whatever its columns.
-    #[test]
-    fn nested_text_and_a_lapsed_answer_are_a_vendors() {
-        use super::super::DataOrigin;
-        use arrow::datatypes::{DataType, Field, Fields, Schema};
-        let vendor = || {
-            Some(DataOrigin::Vendor {
-                product: "news".into(),
-            })
-        };
-        let answered = |fields: Vec<Field>| {
-            ipc_reply(&RecordBatch::new_empty(std::sync::Arc::new(Schema::new(
-                fields,
-            ))))
-        };
-        let text = || Field::new("t", DataType::Utf8, true);
-        let number = || Field::new("n", DataType::Int64, true);
-        let dictionary = DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
-        let entries = Field::new(
-            "entries",
-            DataType::Struct(Fields::from(vec![
-                Field::new("key", DataType::Utf8, false),
-                number(),
-            ])),
-            false,
-        );
-        for (what, kind) in [
-            ("struct", DataType::Struct(Fields::from(vec![text()]))),
-            ("dictionary", dictionary),
-            ("map", DataType::Map(std::sync::Arc::new(entries), false)),
-            (
-                "fixed list",
-                DataType::FixedSizeList(std::sync::Arc::new(text()), 2),
-            ),
-        ] {
-            let reply = answered(vec![Field::new("body", kind, true)]);
-            assert_eq!(origin(DataProduct::News, &reply), vendor(), "{what}");
-        }
-        let numbers = answered(vec![Field::new(
-            "body",
-            DataType::Struct(Fields::from(vec![number()])),
-            true,
-        )]);
-        assert_eq!(origin(DataProduct::News, &numbers), None);
-
-        let mut lapsed = RecordBatch::new_empty(taji_brokerage::read::bars_schema());
-        lapsed = with_metadata(lapsed, [("lapsed".to_string(), "ended".to_string())].into());
-        assert_eq!(
-            origin(DataProduct::Quotes, &ipc_reply(&lapsed)),
-            Some(DataOrigin::Vendor {
-                product: "quotes".into()
-            })
-        );
-
-        let json = |body: Value| Reply::json(200, &body);
-        assert_eq!(
-            origin(DataProduct::News, &json(json!([{"item": "a", "n": 1}]))),
-            None
-        );
-        for body in [
-            json!([{"n": 1, "more": {"line": "words"}}]),
-            json!({"rows": [{"n": [1, {"deep": ["words"]}]}]}),
-        ] {
-            assert_eq!(
-                origin(DataProduct::News, &json(body.clone())),
-                vendor(),
-                "{body}"
-            );
-        }
     }
 
     /// A refusal is a vendor's where it is code `vendor` (its `reason` the

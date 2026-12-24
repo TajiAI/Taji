@@ -4777,20 +4777,17 @@ mod tests {
     }
 
     #[test]
-    fn history_is_remembered_on_the_same_day_for_the_same_since() {
+    fn history_is_remembered_for_its_day_and_since_while_every_row_is_terminal() {
         let rows = [condor("FLL", &[("1", "1")]), condor("OUT", &[("1", "0")])];
         let (held, since, now) = held_history(&rows);
         assert_eq!(held.remembered(since, now, &[]), Some(rows.to_vec()));
         let other: jiff::Timestamp = "2026-10-02T15:00:00Z".parse().unwrap();
-        assert_eq!(held.remembered(other, now, &[]), None);
+        assert_eq!(held.remembered(other, now, &[]), None, "another since");
         assert_eq!(
             held.remembered(since, now + jiff::SignedDuration::from_hours(24), &[]),
-            None
+            None,
+            "the next day"
         );
-    }
-
-    #[test]
-    fn history_holding_a_row_not_known_to_be_terminal_is_not_remembered() {
         for (case, rows) in [
             (
                 "a working order",

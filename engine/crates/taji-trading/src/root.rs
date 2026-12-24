@@ -4737,58 +4737,6 @@ pub(crate) mod tests {
         exceeds(&listings, 2, std::time::Duration::from_millis(3500)).await;
     }
 
-    /// An adopt checks the break against the positions the last pass seated,
-    /// not a fresh venue read: the venue moving after the pass is the next
-    /// pass's to see.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn adopt_break_reads_the_seated_positions_not_the_venue() {
-        let dir = tempfile::tempdir().unwrap();
-        let entry = breakout();
-        let config = TradingConfig {
-            seat_gates: vec![entry.clone()],
-            ..sim_config(dir.path(), ACCOUNT)
-        };
-        let journal = Arc::new(NotifyingJournal::in_memory());
-        journal.append_money(&holds_ten(&entry)).await.unwrap();
-        // Each launch's pass a second past the last; the clock moves only by hand.
-        let clock = Arc::new(stadium::clock::VirtualClock::new(
-            taji_types::clock::now() + jiff::SignedDuration::from_secs(1),
-        ));
-        let boot = || async {
-            let (sim, ops) = crate::arms::sim_arm(None, None).unwrap();
-            let root = TradingRoot::boot_clocked(
-                &config,
-                BTreeMap::from([(ACCOUNT.to_string(), ops)]),
-                BTreeMap::new(),
-                BTreeMap::new(),
-                journal.clone(),
-                Clock::Virtual(clock.clone()),
-            )
-            .await
-            .unwrap();
-            (root, sim)
-        };
-        drop(boot().await);
-        clock.advance(1);
-        let (root, sim) = boot().await;
-        let [row] = root.read_model().breaks(ACCOUNT).try_into().unwrap();
-        root.sighted(ACCOUNT).await.expect("a pass");
-
-        // The venue now holds what the journal claims; the seated read says none.
-        sim.set_positions(
-            ACCOUNT,
-            vec![InstrumentPosition {
-                instrument_id: "F".into(),
-                side_quantity: Decimal::new(10, 0),
-                avg_entry_price: None,
-                current_price: None,
-            }],
-        );
-        root.adopt_break(ACCOUNT, row.break_id, "the venue is right", None)
-            .await
-            .expect("the seated read still matches the sighting");
-    }
-
     /// A venue that echoes no ref lists a fan-out of ours as its members: they
     /// seat as the one order its ack names, never as orders placed elsewhere.
     #[tokio::test(flavor = "multi_thread")]
@@ -5449,50 +5397,6 @@ pub(crate) mod tests {
         assert!(held.as_of(ACCOUNT).expect("stamped") > listed);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn the_first_reconcile_pass_seats_money_before_the_cadence() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize};
-        let dir = tempfile::tempdir().unwrap();
-        let journal = Arc::new(NotifyingJournal::in_memory());
-        let halt = Arc::new(HaltController::new(
-            journal.clone(),
-            dir.path().to_path_buf(),
-            Clock::Wall,
-        ));
-        let read_model = Arc::new(ReadModel::new(
-            crate::journal::reads(&journal),
-            halt.clone(),
-            vec![ACCOUNT.to_string()],
-            Arc::new(VenueHeld::default()),
-        ));
-        let (_, sim) = crate::arms::sim_arm(None, None).unwrap();
-        let (_tx, rx) = broadcast::channel(8);
-        let (refused, asked) = (
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicUsize::new(0)),
-        );
-        let _driver = spawn_reconcile_driver(
-            ACCOUNT.to_string(),
-            journal,
-            Arc::new(stadium::reconcile_ops::ReconcileView::new(sim)),
-            Clock::Wall,
-            halt,
-            Sources::default(),
-            std::time::Duration::from_secs(60),
-            read_model.clone(),
-            Some(Arc::new(Refusing(refused, asked))),
-            None,
-            Some(rx),
-            Arc::new(Notify::new()),
-            tokio::sync::watch::Sender::new(()),
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert!(
-            read_model.money().get(ACCOUNT).0.is_some(),
-            "money should be seated on the initial pass before the 60s cadence"
-        );
-    }
-
     /// The two legs of [`expiring_spread`]'s XSP put spread.
     const SPREAD_LEGS: [&str; 2] = ["XSP260706P00480000", "XSP260706P00470000"];
 
@@ -5932,62 +5836,84 @@ pub(crate) mod tests {
 
     /// A seat still broken at a relaunch boots halted, naming the break,
     /// and adopting it lifts the halt at once rather than on the next cadence.
+    /// The adopt checks the break against the positions the last pass seated,
+    /// not a fresh venue read: the venue moving after the pass is the next
+    /// pass's to see.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_seat_broken_at_relaunch_boots_halted_and_adopt_lifts_at_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let entry = breakout();
-        let config = TradingConfig {
-            reconcile_cadence: std::time::Duration::from_secs(3600),
-            seat_gates: vec![entry.clone()],
-            ..sim_config(dir.path(), ACCOUNT)
-        };
-        let journal = Arc::new(NotifyingJournal::in_memory());
-        journal.append_money(&holds_ten(&entry)).await.unwrap();
-        // Each launch's pass a second past the last; the clock moves only by hand.
-        let clock = Arc::new(stadium::clock::VirtualClock::new(
-            taji_types::clock::now() + jiff::SignedDuration::from_secs(1),
-        ));
-        let boot = || async {
-            let (_, sim) = crate::arms::sim_arm(None, None).unwrap();
-            TradingRoot::boot_clocked(
-                &config,
-                BTreeMap::from([(ACCOUNT.to_string(), sim)]),
-                BTreeMap::new(),
-                BTreeMap::new(),
-                journal.clone(),
-                Clock::Virtual(clock.clone()),
-            )
-            .await
-            .unwrap()
-        };
-        // The first launch's boot pass opens the break; the relaunch's confirms it.
-        drop(boot().await);
-        clock.advance(1);
-        let root = boot().await;
+    async fn a_seat_broken_at_relaunch_boots_halted_and_adopt_off_the_seated_read_lifts_at_once() {
+        for moved in [false, true] {
+            eprintln!("case: the venue moved after the pass: {moved}");
+            let dir = tempfile::tempdir().unwrap();
+            let entry = breakout();
+            let config = TradingConfig {
+                reconcile_cadence: std::time::Duration::from_secs(3600),
+                seat_gates: vec![entry.clone()],
+                ..sim_config(dir.path(), ACCOUNT)
+            };
+            let journal = Arc::new(NotifyingJournal::in_memory());
+            journal.append_money(&holds_ten(&entry)).await.unwrap();
+            // Each launch's pass a second past the last; the clock moves only by hand.
+            let clock = Arc::new(stadium::clock::VirtualClock::new(
+                taji_types::clock::now() + jiff::SignedDuration::from_secs(1),
+            ));
+            let boot = || async {
+                let (sim, ops) = crate::arms::sim_arm(None, None).unwrap();
+                let root = TradingRoot::boot_clocked(
+                    &config,
+                    BTreeMap::from([(ACCOUNT.to_string(), ops)]),
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                    journal.clone(),
+                    Clock::Virtual(clock.clone()),
+                )
+                .await
+                .unwrap();
+                (root, sim)
+            };
+            // The first launch's boot pass opens the break; the relaunch's confirms it.
+            drop(boot().await);
+            clock.advance(1);
+            let (root, sim) = boot().await;
 
-        let seat = HaltScope::Source(source_key(&entry.source));
-        assert!(
-            root.read_model().halt(&seat).blocking.is_some(),
-            "boots halted"
-        );
-        let [row] = root.read_model().breaks(ACCOUNT).try_into().unwrap();
-        assert_eq!(
-            root.read_model()
-                .break_halt(&entry.source, Some(&entry.account)),
-            Some(vec![row.break_id])
-        );
+            let seat = HaltScope::Source(source_key(&entry.source));
+            assert!(
+                root.read_model().halt(&seat).blocking.is_some(),
+                "boots halted"
+            );
+            let [row] = root.read_model().breaks(ACCOUNT).try_into().unwrap();
+            assert_eq!(
+                root.read_model()
+                    .break_halt(&entry.source, Some(&entry.account)),
+                Some(vec![row.break_id])
+            );
 
-        root.sighted(ACCOUNT).await.expect("a pass");
+            root.sighted(ACCOUNT).await.expect("a pass");
+            if moved {
+                // The venue now holds what the journal claims; the seated read says none.
+                sim.set_positions(
+                    ACCOUNT,
+                    vec![InstrumentPosition {
+                        instrument_id: "F".into(),
+                        side_quantity: Decimal::new(10, 0),
+                        avg_entry_price: None,
+                        current_price: None,
+                    }],
+                );
+            }
 
-        root.adopt_break(ACCOUNT, row.break_id, "the venue is right", None)
-            .await
-            .unwrap();
-        held(&root, &seat, false).await;
-        assert_eq!(
-            root.read_model()
-                .break_halt(&entry.source, Some(&entry.account)),
-            None
-        );
+            root.adopt_break(ACCOUNT, row.break_id, "the venue is right", None)
+                .await
+                .expect("the seated read still matches the sighting");
+            if moved {
+                continue;
+            }
+            held(&root, &seat, false).await;
+            assert_eq!(
+                root.read_model()
+                    .break_halt(&entry.source, Some(&entry.account)),
+                None
+            );
+        }
     }
 
     /// A sim root on [`ACCOUNT`] over a quiet hub, booted with `rows`, past
@@ -8038,11 +7964,12 @@ pub(crate) mod tests {
         );
     }
 
-    /// While the venue pushes, the cadence is a minute's net under the stream;
-    /// once the stream closes for good, the polled cadence returns.
+    /// The first pass runs at once and seats the money. While the venue pushes,
+    /// the cadence is then a minute's net under the stream; once the stream
+    /// closes for good, the polled cadence returns.
     #[tokio::test(start_paused = true)]
     async fn a_streamed_account_polls_on_the_minute_and_a_closed_stream_restores_the_cadence() {
-        use std::sync::atomic::Ordering::SeqCst;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
         let dir = tempfile::tempdir().unwrap();
         let journal = Arc::new(NotifyingJournal::in_memory());
         let halt = Arc::new(HaltController::new(
@@ -8057,11 +7984,15 @@ pub(crate) mod tests {
             Arc::new(VenueHeld::default()),
         ));
         let (_, sim) = crate::arms::sim_arm(None, None).unwrap();
-        let passes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let passes = Arc::new(AtomicUsize::new(0));
         let ops = Arc::new(Counting(
             stadium::reconcile_ops::ReconcileView::new(sim),
             passes.clone(),
         ));
+        let money = Refusing(
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+        );
         let (tx, rx) = broadcast::channel(64);
         let _driver = spawn_reconcile_driver(
             ACCOUNT.to_string(),
@@ -8071,8 +8002,8 @@ pub(crate) mod tests {
             halt,
             Sources::default(),
             std::time::Duration::from_secs(1),
-            read_model,
-            None,
+            read_model.clone(),
+            Some(Arc::new(money)),
             None,
             Some(rx),
             Arc::new(Notify::new()),
@@ -8082,6 +8013,10 @@ pub(crate) mod tests {
 
         sleep(50).await;
         assert_eq!(passes.load(SeqCst), 1, "initial pass");
+        assert!(
+            read_model.money().get(ACCOUNT).0.is_some(),
+            "the initial pass seats the money"
+        );
         sleep(58_950).await;
         assert_eq!(passes.load(SeqCst), 1, "a pass before the minute");
         sleep(2_000).await;

@@ -978,20 +978,13 @@ mod tests {
             401,
         );
         assert_eq!(firsts.get(), 1);
-    }
 
-    #[test]
-    fn only_the_runs_first_page_runs_the_first_hook() {
-        let (ui, tokens) = (Ui::new(7790), tokens());
-        let now = Instant::now();
-        let firsts = Cell::new(0);
-        for _ in 0..3 {
-            let nonce = ui.mint_at(Scope::Page, false, now);
-            let answered =
-                ui.exchange_at(Some(&nonce), &tokens, now, || firsts.set(firsts.get() + 1));
+        for _ in 0..2 {
+            let later = ui.mint_at(Scope::Page, false, minted);
+            let answered = ui.exchange_at(Some(&later), &tokens, minted, first);
             assert_eq!(answered.status, 200);
         }
-        assert_eq!(firsts.get(), 1);
+        assert_eq!(firsts.get(), 1, "only the run's first page runs the hook");
     }
 
     fn bought(ui: &Ui, url: &Reply, tokens: &Tokens) -> serde_json::Value {

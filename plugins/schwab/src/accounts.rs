@@ -2395,50 +2395,41 @@ mod tests {
         broker
     }
 
-    /// The read ahead of the POST never answers: the whole place, not the POST alone, ends
-    /// at the call's budget.
+    /// The venue never answers a place's read ahead of its POST, nor a cancel's DELETE: the
+    /// whole call, not that request alone, ends at the call's budget.
     #[tokio::test]
-    async fn a_place_whose_pre_read_never_answers_ends_at_the_call_budget() {
-        let server = MockServer::start().await;
-        listing(&server, "HASH-A", 1).await;
-        Mock::given(method("GET"))
-            .and(path("/trader/v1/accounts/HASH-A/orders"))
-            .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60)))
-            .mount(&server)
-            .await;
-        let err = hurried(&server)
-            .await
-            .place_order("", &limit_buy("AAPL", 1, Decimal::new(120, 0)))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&err, BrokerageError::AckedUnconfirmed(why) if why.contains("place_order did not finish")),
-            "{err:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_cancel_the_venue_never_answers_ends_at_the_call_budget() {
-        let server = MockServer::start().await;
-        listing(&server, "HASH-A", 1).await;
-        Mock::given(method("GET"))
-            .and(path("/trader/v1/accounts/HASH-A/orders/1003"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(working(1003, 120.0)))
-            .mount(&server)
-            .await;
-        Mock::given(method("DELETE"))
-            .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60)))
-            .mount(&server)
-            .await;
-        let err = hurried(&server)
-            .await
-            .cancel_order("", "1003")
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&err, BrokerageError::AckedUnconfirmed(why) if why.contains("cancel_order did not finish")),
-            "{err:?}"
-        );
+    async fn a_call_the_venue_never_answers_ends_at_the_call_budget() {
+        let orders = "/trader/v1/accounts/HASH-A/orders";
+        for (call, unanswered) in [
+            ("place_order", Mock::given(method("GET")).and(path(orders))),
+            ("cancel_order", Mock::given(method("DELETE"))),
+        ] {
+            let server = MockServer::start().await;
+            listing(&server, "HASH-A", 1).await;
+            Mock::given(method("GET"))
+                .and(path(format!("{orders}/1003")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(working(1003, 120.0)))
+                .mount(&server)
+                .await;
+            unanswered
+                .respond_with(
+                    ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60)),
+                )
+                .mount(&server)
+                .await;
+            let broker = hurried(&server).await;
+            let err = if call == "place_order" {
+                let buy = limit_buy("AAPL", 1, Decimal::new(120, 0));
+                broker.place_order("", &buy).await.unwrap_err()
+            } else {
+                broker.cancel_order("", "1003").await.unwrap_err()
+            };
+            let said = format!("{call} did not finish");
+            assert!(
+                matches!(&err, BrokerageError::AckedUnconfirmed(why) if why.contains(&said)),
+                "{call}: {err:?}"
+            );
+        }
     }
 
     /// A place's answer that does not say the order is absent (a 429, a 5xx, a

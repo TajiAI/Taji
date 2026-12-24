@@ -16096,9 +16096,10 @@ schema = { type = "object" }
 
     /// A plugin's pushed search text scores its Desk in `desks?q=`, and the
     /// row shows its `found` under the plugin's id; a Desk with no directory is
-    /// searched by its id as any other is.
+    /// searched by its id as any other is. P9: a plugin whose id is one of the
+    /// row's own members never replaces that member with its `found`.
     #[test]
-    fn a_pushed_search_text_scores_its_desk_with_a_directory_or_none() {
+    fn a_pushed_search_text_scores_its_desk_and_its_found_takes_no_key_of_the_row() {
         let root = tempfile::tempdir().expect("a desks root");
         for (case, kept, text) in [
             ("a directory", true, "gamma flip at 5000"),
@@ -16110,22 +16111,37 @@ schema = { type = "object" }
                 rig.keep_at(root.path());
             }
             assert_eq!(rig.app.desks_root.is_some(), kept, "{case}");
-            rig.plug(vec![std::sync::Arc::new(Told::default())]);
+            rig.plug(vec![
+                std::sync::Arc::new(Told::default()),
+                std::sync::Arc::new(Bare("id")),
+                std::sync::Arc::new(Bare("name")),
+            ]);
             let (flip, other) = (made(&mut rig), made(&mut rig));
             assert_ne!(flip, other);
-            let search = taji_plugin::Frame::Search {
-                desk: flip.clone(),
-                texts: vec![text.into()],
-                found: Some("flip".into()),
+            let search = |text: &str, found: &str| {
+                vec![taji_plugin::Frame::Search {
+                    desk: flip.clone(),
+                    texts: vec![text.into()],
+                    found: Some(found.into()),
+                }]
             };
             rig.app
-                .plugin_frames(crate::plugin::PluginId(0), vec![search]);
+                .plugin_frames(crate::plugin::PluginId(0), search(text, "flip"));
             let (_, rows) = got(&mut rig, "/read/desks?q=gamma");
             let ids: Vec<&Value> = (rows.as_array().expect("rows").iter())
                 .map(|row| &row["id"])
                 .collect();
             assert_eq!(ids, [&json!(flip)], "{case}: {rows}");
             assert_eq!(rows[0]["told"], json!("flip"), "{case}: {rows}");
+
+            rig.app
+                .plugin_frames(crate::plugin::PluginId(1), search("gamma", &other));
+            rig.app
+                .plugin_frames(crate::plugin::PluginId(2), search("gamma", "Theirs"));
+            let (_, rows) = got(&mut rig, "/read/desks?q=gamma");
+            assert_eq!(rows[0]["score"], json!(3), "{case}: each scores: {rows}");
+            assert_eq!(rows[0]["id"], json!(flip), "{case}: {rows}");
+            assert_eq!(rows[0]["name"], Value::Null, "{case}: {rows}");
         }
     }
 
@@ -16141,39 +16157,6 @@ schema = { type = "object" }
             taji_plugin::Manifest::parse(&toml)
         }
         fn build(&self, _: &mut taji_plugin::Build) {}
-    }
-
-    /// P9: a plugin whose id is one of a ranked Desk row's own members
-    /// never replaces that member with its `found`.
-    #[test]
-    fn a_search_found_never_replaces_a_desk_rows_own_key() {
-        let root = tempfile::tempdir().expect("a desks root");
-        let mut rig = app_fixture::app(Desks::empty());
-        rig.keep_at(root.path());
-        rig.plug(vec![
-            std::sync::Arc::new(Bare("id")),
-            std::sync::Arc::new(Bare("name")),
-        ]);
-        let plain = || crate::wire::Founded::Plain;
-        let mut made = || {
-            let founded = (rig.app.found_desk(None, None, plain(), false)).expect("a plain Desk");
-            founded.desk.expect("made")
-        };
-        let (mine, other) = (made(), made());
-        for (slot, found) in [(0, other.clone()), (1, "Theirs".to_string())] {
-            let search = taji_plugin::Frame::Search {
-                desk: mine.clone(),
-                texts: vec!["gamma".into()],
-                found: Some(found),
-            };
-            (rig.app).plugin_frames(crate::plugin::PluginId(slot), vec![search]);
-        }
-        let reply = rig
-            .answer(&ask("GET", "/read/desks?q=gamma", &Value::Null))
-            .settled();
-        let rows: Value = serde_json::from_slice(&reply.body).expect("a JSON body");
-        assert_eq!(rows[0]["id"], json!(mine), "{rows}");
-        assert_eq!(rows[0]["name"], Value::Null, "{rows}");
     }
 
     /// A pushed field is read when its node is: neither a root nor a Desk
@@ -16253,44 +16236,6 @@ schema = { type = "object" }
         assert_eq!(pull(&rig.app), json!(2));
     }
 
-    /// A plugin unseated with busy items pushed frames `busy` once the loop
-    /// hears it moved, and Quit's list no longer names them.
-    #[test]
-    fn an_unseated_plugins_busy_items_frame_busy() {
-        use crate::plugin::tests::{levels, of};
-        let mut rig = app_fixture::app(Desks::empty());
-        let registry = crate::plugin::Registry::new(&rig.app.wake, None);
-        let installed = crate::plugin::Origin {
-            source: crate::plugin::PluginSource::Installed,
-            ..crate::plugin::Origin::default()
-        };
-        (registry.seat(of(&levels("bought")), None, None, installed)).expect("seated");
-        rig.app.plugins = std::sync::Arc::new(registry);
-        let mut heard = rig.app.changes.subscribe();
-        let mut framed = || -> Vec<String> {
-            std::iter::from_fn(|| heard.try_recv().ok())
-                .filter_map(|crate::wire::ws::Stamped(_, event)| match event {
-                    taji_trading::ModelEvent::Changed { path } => Some(path),
-                    _ => None,
-                })
-                .collect()
-        };
-        let busy = taji_plugin::Frame::Busy(vec!["backfill SPY".into()]);
-        rig.app
-            .plugin_frames(crate::plugin::PluginId(0), vec![busy]);
-        assert_eq!(framed(), ["busy"]);
-        assert!(rig.app.plugins.unseat("bought").is_none(), "no process");
-        rig.event(UserEvent::PluginsMoved { charts: false });
-        assert!(framed().contains(&"busy".to_string()));
-        let reply = rig
-            .answer(&ask("GET", "/read/busy", &Value::Null))
-            .settled();
-        let read: Value = serde_json::from_slice(&reply.body).expect("a JSON body");
-        assert_eq!(read["running"], json!([]), "{read}");
-        rig.event(UserEvent::PluginsMoved { charts: false });
-        assert!(!framed().contains(&"busy".to_string()), "framed once");
-    }
-
     /// A rig whose active Desk holds one subscribed chart, its plugins a
     /// registry posting to the loop; the chart's pane id.
     fn charted() -> (app_fixture::Rig, PaneId) {
@@ -16361,11 +16306,20 @@ schema = { type = "object" }
         assert_ne!(held_request(&rig, pane), first, "a quotes source seated");
     }
 
-    /// A plugin's busy items read into the root's `busy` behind its id, and
-    /// each move of them, a clear included, frames `busy`; a repeat does not.
+    /// A plugin's busy items read into the root's `busy`, Quit's list, behind
+    /// its id, and each move of them frames `busy`: a push, a clear, and the
+    /// plugin's unseat once the loop hears it moved. A repeat does not.
     #[test]
-    fn busy_items_are_prefixed_and_framed() {
+    fn busy_items_are_prefixed_and_framed_and_go_with_an_unseated_plugin() {
+        use crate::plugin::tests::{levels, of, slot};
         let (mut rig, _) = told(Desks::empty());
+        let installed = crate::plugin::Origin {
+            source: crate::plugin::PluginSource::Installed,
+            ..crate::plugin::Origin::default()
+        };
+        (rig.app.plugins)
+            .seat(of(&levels("bought")), None, None, installed)
+            .expect("seated");
         let mut heard = rig.app.changes.subscribe();
         let mut framed = || -> Vec<String> {
             std::iter::from_fn(|| heard.try_recv().ok())
@@ -16375,25 +16329,29 @@ schema = { type = "object" }
                 })
                 .collect()
         };
+        let running = |rig: &mut app_fixture::Rig| got(rig, "/read/busy").1["running"].clone();
         let told = crate::plugin::PluginId(1);
         let busy = || taji_plugin::Frame::Busy(vec!["backfill SPY".into()]);
         rig.app.plugin_frames(told, vec![busy()]);
         assert_eq!(framed(), ["busy"]);
-        let reply = rig
-            .answer(&ask("GET", "/read/busy", &Value::Null))
-            .settled();
-        let read: Value = serde_json::from_slice(&reply.body).expect("a JSON body");
-        assert_eq!(read["running"], json!(["told: backfill SPY"]), "{read}");
+        assert_eq!(running(&mut rig), json!(["told: backfill SPY"]));
         rig.app.plugin_frames(told, vec![busy()]);
         assert_eq!(framed(), Vec::<String>::new(), "unmoved");
         rig.app
             .plugin_frames(told, vec![taji_plugin::Frame::Cleared]);
         assert_eq!(framed(), ["busy"]);
-        let reply = rig
-            .answer(&ask("GET", "/read/busy", &Value::Null))
-            .settled();
-        let read: Value = serde_json::from_slice(&reply.body).expect("a JSON body");
-        assert_eq!(read["running"], json!([]), "{read}");
+        assert_eq!(running(&mut rig), json!([]), "cleared");
+
+        let bought = slot(&rig.app.plugins, "bought");
+        rig.app.plugin_frames(bought, vec![busy()]);
+        assert_eq!(framed(), ["busy"]);
+        assert_eq!(running(&mut rig), json!(["bought: backfill SPY"]));
+        assert!(rig.app.plugins.unseat("bought").is_none(), "no process");
+        rig.event(UserEvent::PluginsMoved { charts: false });
+        assert!(framed().contains(&"busy".to_string()));
+        assert_eq!(running(&mut rig), json!([]), "unseated");
+        rig.event(UserEvent::PluginsMoved { charts: false });
+        assert!(!framed().contains(&"busy".to_string()), "framed once");
     }
 
     /// A Desk the boot restores is told its plugins after the swap, and in the set.
@@ -17252,11 +17210,12 @@ schema = { type = "object" }
         body["headline"].clone()
     }
 
-    /// A dismiss naming the `at_utc` it saw clears only that takeaway: a newer
-    /// one on the Desk stays.
+    /// A dismiss clears what it names: with the `at_utc` it saw that takeaway
+    /// alone, a newer one on the Desk staying; `{desk}` that Desk's alone;
+    /// `{}` every one.
     #[test]
-    fn a_dismiss_of_an_older_takeaway_leaves_the_newer() {
-        let (mut rig, [a, _]) = two_desks();
+    fn a_dismiss_clears_only_the_takeaways_it_names() {
+        let (mut rig, [a, b]) = two_desks();
         let seen = post_takeaway(
             &mut rig,
             json!({ "desk": a.to_string(), "headline": "new" }),
@@ -17271,11 +17230,32 @@ schema = { type = "object" }
             got(&mut rig, "/read/ui/takeaway").1["headline"],
             Value::Null
         );
+
+        post_takeaway(
+            &mut rig,
+            json!({ "desk": a.to_string(), "headline": "on a" }),
+        );
+        post_takeaway(
+            &mut rig,
+            json!({ "desk": b.to_string(), "headline": "on b" }),
+        );
+        post_takeaway(&mut rig, json!({ "desk": a.to_string() }));
+        assert_eq!(headline(&mut rig, a), Value::Null);
+        assert_eq!(headline(&mut rig, b), json!("on b"));
+        assert_eq!(got(&mut rig, "/read/ui/takeaway").1["headline"], "on b");
+
+        post_takeaway(
+            &mut rig,
+            json!({ "desk": a.to_string(), "headline": "again" }),
+        );
+        post_takeaway(&mut rig, json!({}));
+        assert_eq!(headline(&mut rig, a), Value::Null);
+        assert_eq!(headline(&mut rig, b), Value::Null);
     }
 
     /// Each Desk keeps its own takeaway, framed at `desk/<id>/takeaway`, and
     /// `ui/takeaway` is the newest held: dismissing the newest Desk's, or
-    /// deleting that Desk, leaves the other Desk's as it.
+    /// deleting that Desk, its takeaway with it, leaves the other Desk's as it.
     #[test]
     fn each_desk_keeps_its_own_takeaway_and_ui_takeaway_is_the_newest_held() {
         let (mut rig, [a, b]) = two_desks();
@@ -17335,41 +17315,6 @@ schema = { type = "object" }
             "on a",
             "the newest's Desk deleted"
         );
-    }
-
-    /// `{desk}` clears that Desk's alone; `{}` clears every one; a deleted
-    /// Desk's goes with it; a Desk the list does not hold is 404.
-    #[test]
-    fn a_desk_dismiss_clears_only_that_desks_takeaway() {
-        let (mut rig, [a, b]) = two_desks();
-        post_takeaway(
-            &mut rig,
-            json!({ "desk": a.to_string(), "headline": "on a" }),
-        );
-        post_takeaway(
-            &mut rig,
-            json!({ "desk": b.to_string(), "headline": "on b" }),
-        );
-        post_takeaway(&mut rig, json!({ "desk": a.to_string() }));
-        assert_eq!(headline(&mut rig, a), Value::Null);
-        assert_eq!(headline(&mut rig, b), json!("on b"));
-        assert_eq!(got(&mut rig, "/read/ui/takeaway").1["headline"], "on b");
-
-        post_takeaway(
-            &mut rig,
-            json!({ "desk": a.to_string(), "headline": "again" }),
-        );
-        post_takeaway(&mut rig, json!({}));
-        assert_eq!(headline(&mut rig, a), Value::Null);
-        assert_eq!(headline(&mut rig, b), Value::Null);
-
-        post_takeaway(
-            &mut rig,
-            json!({ "desk": b.to_string(), "headline": "on b" }),
-        );
-        rig.app
-            .wire_verb(crate::wire::AppVerb::Delete { desk: b })
-            .expect("deleted");
         assert_eq!(got(&mut rig, &format!("/read/desk/{b}/takeaway")).0, 404);
         assert!(!rig.app.takeaways.desks.contains_key(&b));
     }
@@ -18721,19 +18666,18 @@ schema = { type = "object" }
         assert_eq!(grid.pane_kind(book), Some(plugin));
     }
 
-    /// A stored pane whose props its kind refuses loads with null props, as a
-    /// pane not yet configured; props that fit load as stored.
+    /// Stored props their kind refuses load null, as a pane not yet configured
+    /// holds, on a grid pane as on an answer; props that fit load as stored.
     #[test]
-    fn a_stored_panes_props_its_kind_refuses_load_null() {
-        let record = |pane_id: u32, props: Value| taji_pane_layout::PaneRecord {
-            props,
-            ..taji_pane_layout::PaneRecord::of_kind(
-                pane_id,
-                taji_pane_layout::PaneKindRecord::Plugin(crate::stock_panes::CARD.into()),
-            )
+    fn stored_props_their_kind_refuses_load_null_on_a_pane_and_on_an_answer() {
+        let card = || taji_pane_layout::PaneKindRecord::Plugin(crate::stock_panes::CARD.into());
+        let (refused, fits) = (json!({"nope": 1}), json!({"study": "study-1"}));
+
+        let record = |pane_id: u32, props: &Value| taji_pane_layout::PaneRecord {
+            props: props.clone(),
+            ..taji_pane_layout::PaneRecord::of_kind(pane_id, card())
         };
-        let fits = json!({"study": "study-1"});
-        let records = [record(1, json!({"nope": 1})), record(2, fits.clone())];
+        let records = [record(1, &refused), record(2, &fits)];
         let (panes, _) = restored_panes(DeskId::new(), &records, 800.0, 600.0, &default_tz());
         let props = |id: u32| {
             (panes[&id]
@@ -18741,21 +18685,15 @@ schema = { type = "object" }
                 .downcast_ref::<taji_pane_layout::KindPane>())
             .map(|pane| pane.props.clone())
         };
-        assert_eq!(props(1), Some(Value::Null));
-        assert_eq!(props(2), Some(fits));
-    }
+        assert_eq!(props(1), Some(Value::Null), "a pane's refused");
+        assert_eq!(props(2), Some(fits.clone()), "a pane's that fit");
 
-    /// A stored answer's props its kind refuses load null at boot, as a grid
-    /// pane's do; props that fit load as stored.
-    #[test]
-    fn a_stored_answers_props_its_kind_refuses_load_null() {
         let (mut desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
         let id = desks.active_id().expect("a Desk");
-        let fits = json!({"study": "study-1"});
-        let answer = |pane_id: u32, props: Value| taji_pane_layout::Answer {
+        let answer = |pane_id: u32, props: &Value| taji_pane_layout::Answer {
             pane_id,
-            kind: taji_pane_layout::PaneKindRecord::Plugin(crate::stock_panes::CARD.into()),
-            props,
+            kind: card(),
+            props: props.clone(),
             chat: None,
             at_utc: 0,
             last_focus_utc: 0,
@@ -18763,7 +18701,7 @@ schema = { type = "object" }
             lease: None,
         };
         desks.get_mut(id).expect("the Desk").answers =
-            vec![answer(90, json!({"nope": 1})), answer(91, fits.clone())];
+            vec![answer(90, &refused), answer(91, &fits)];
         let mut kept = app_fixture::app(desks);
         let root = tempfile::tempdir().expect("a desks root");
         kept.app.desks_root = Some(root.path().to_path_buf());
@@ -18776,8 +18714,8 @@ schema = { type = "object" }
             .restore_desks(crate::desks_dir::load(root.path()), Some(id), 800.0, 600.0);
         let answers = &rig.app.desks.get_mut(id).expect("the Desk").answers;
         let props = |pane: u32| answers.iter().find(|a| a.pane_id == pane).map(|a| &a.props);
-        assert_eq!(props(90), Some(&Value::Null));
-        assert_eq!(props(91), Some(&fits));
+        assert_eq!(props(90), Some(&Value::Null), "an answer's refused");
+        assert_eq!(props(91), Some(&fits), "an answer's that fit");
     }
 
     /// A compiled-in plugin's manifest rows are its kinds, over the wire:
@@ -20204,34 +20142,6 @@ mod vault_derive_tests {
         asker.join().expect("the asker")
     }
 
-    /// A read
-    /// posted while an unlock derives is answered before the unlock's 200.
-    #[test]
-    fn a_read_posted_while_an_unlock_derives_is_answered_first() {
-        let sealed = Sealed::new();
-        let mut rig = rig();
-        let asker = post_all(
-            &rig.app.wake,
-            vec![
-                ask(
-                    "POST",
-                    "/verb/link/vault/unlock",
-                    &json!({ "password": PASSWORD }).to_string(),
-                ),
-                ask("GET", "/read/ui", ""),
-            ],
-        );
-        let answers = drive(&mut rig, asker);
-        let (unlocked, read) = (&answers[0], &answers[1]);
-        assert_eq!(
-            (unlocked.0, &unlocked.1),
-            (200, &json!({ "state": "unlocked" }))
-        );
-        assert_eq!(read.0, 200);
-        assert!(read.2 < unlocked.2, "the read waited behind the derive");
-        assert_eq!(vault::state_at(sealed.dir.path()), VaultState::Unlocked);
-    }
-
     struct DataKeySource(&'static taji_plugin::vendor::Facts, bool);
 
     #[async_trait::async_trait]
@@ -20372,26 +20282,6 @@ mod vault_derive_tests {
         }
     }
 
-    /// The wrong password is still the unlock's word, after its derive.
-    #[test]
-    fn a_wrong_password_is_answered_after_its_derive() {
-        let sealed = Sealed::new();
-        let mut rig = rig();
-        let asker = post_all(
-            &rig.app.wake,
-            vec![ask(
-                "POST",
-                "/verb/link/vault/unlock",
-                r#"{"password":"not-it"}"#,
-            )],
-        );
-        let answers = drive(&mut rig, asker);
-        assert_eq!(answers[0].0, 409);
-        assert_eq!(answers[0].1["error"], json!(Code::WrongPassword));
-        assert_eq!(vault::state_at(sealed.dir.path()), VaultState::Locked);
-        assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
-    }
-
     /// A vault whose file is gone or damaged refuses every way in with what to
     /// do and makes no vault: the file put back opens under its own password.
     #[test]
@@ -20435,30 +20325,37 @@ mod vault_derive_tests {
         );
     }
 
-    /// A derive that panics answers its caller `vault` and frees the slot:
-    /// the next unlock derives and opens.
+    /// A derive that fails answers its caller and frees the slot, the wrong
+    /// password still the unlock's word and a panic `vault`: the next unlock
+    /// derives and opens.
     #[test]
-    fn a_derive_that_panics_answers_vault_and_frees_the_slot() {
+    fn a_derive_that_fails_answers_its_caller_and_frees_the_slot() {
         let sealed = Sealed::new();
         let mut rig = rig();
+        let asker = post_all(
+            &rig.app.wake,
+            vec![ask(
+                "POST",
+                "/verb/link/vault/unlock",
+                r#"{"password":"not-it"}"#,
+            )],
+        );
+        let answers = drive(&mut rig, asker);
+        assert_eq!(answers[0].0, 409);
+        assert_eq!(answers[0].1["error"], json!(Code::WrongPassword));
+        assert_eq!(vault::state_at(sealed.dir.path()), VaultState::Locked);
+        assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
+
         let reply = rig.app.vault_derive_by(
             LinkVerb::Unlock {
                 password: PASSWORD.into(),
             },
             |_, _| panic!("the derive unwinds"),
         );
-        let asker = std::thread::spawn(move || {
-            let reply = reply.settled();
-            let body: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
-            (reply.status, body)
-        });
-        taji_types::testing::until("the caller answered", || {
-            asker.is_finished() || rig.app.pass(&rig.events).is_some()
-        });
-        assert!(asker.is_finished(), "a pass ended the app");
-        let (status, body) = asker.join().expect("the asker");
+        let (status, body) = settle(&mut rig, reply);
         assert_eq!((status, &body["error"]), (409, &json!("vault")), "{body}");
         assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
+
         let asker = post_all(
             &rig.app.wake,
             vec![ask(
@@ -20475,10 +20372,10 @@ mod vault_derive_tests {
         assert_eq!(vault::state_at(sealed.dir.path()), VaultState::Unlocked);
     }
 
-    /// One derive at a time: a second credential verb while one derives is
-    /// 409 `vault_busy` naming it, answered before the derive's own 200.
+    /// While an unlock derives, a read is answered and a second credential
+    /// verb is 409 `vault_busy` naming it, each before the unlock's own 200.
     #[test]
-    fn a_second_vault_verb_during_a_derive_is_refused_vault_busy() {
+    fn a_read_is_answered_and_a_second_vault_verb_refused_while_an_unlock_derives() {
         let sealed = Sealed::new();
         let mut rig = rig();
         let unlock = json!({ "password": PASSWORD }).to_string();
@@ -20486,51 +20383,33 @@ mod vault_derive_tests {
             &rig.app.wake,
             vec![
                 ask("POST", "/verb/link/vault/unlock", &unlock),
+                ask("GET", "/read/ui", ""),
                 ask("POST", "/verb/link/vault/unlock", &unlock),
                 ask("POST", "/verb/link/vault/forget", ""),
             ],
         );
         let answers = drive(&mut rig, asker);
-        assert_eq!(answers[0].0, 200, "{}", answers[0].1);
-        for refused in &answers[1..] {
+        let (unlocked, read) = (&answers[0], &answers[1]);
+        assert_eq!(
+            (unlocked.0, &unlocked.1),
+            (200, &json!({ "state": "unlocked" }))
+        );
+        assert_eq!(read.0, 200);
+        assert!(read.2 < unlocked.2, "the read waited behind the derive");
+        for refused in &answers[2..] {
             assert_eq!(refused.0, 409);
             assert_eq!(
                 refused.1,
                 json!({ "error": "vault_busy", "reason": "a vault verb is deriving its key",
                     "verb": "vault/unlock" })
             );
-            assert!(refused.2 < answers[0].2, "refused at once, not behind it");
+            assert!(refused.2 < unlocked.2, "refused at once, not behind it");
         }
         assert!(
             sealed.dir.path().join("secrets/vault.taji").exists(),
             "forget never ran"
         );
-    }
-
-    /// A lock during an unlock's derive wins: answered at once, and the
-    /// unlock lands nothing, its caller 409 `locked`.
-    #[test]
-    fn a_lock_during_an_unlock_wins() {
-        let sealed = Sealed::new();
-        let mut rig = rig();
-        let asker = post_all(
-            &rig.app.wake,
-            vec![
-                ask(
-                    "POST",
-                    "/verb/link/vault/unlock",
-                    &json!({ "password": PASSWORD }).to_string(),
-                ),
-                ask("POST", "/verb/link/vault/lock", ""),
-            ],
-        );
-        let answers = drive(&mut rig, asker);
-        let (unlocked, locked) = (&answers[0], &answers[1]);
-        assert_eq!((locked.0, &locked.1), (200, &json!({ "state": "locked" })));
-        assert!(locked.2 < unlocked.2);
-        assert_eq!((unlocked.0, &unlocked.1["error"]), (409, &json!("locked")));
-        assert_eq!(vault::state_at(sealed.dir.path()), VaultState::Locked);
-        assert!(vault::session().is_none());
+        assert_eq!(vault::state_at(sealed.dir.path()), VaultState::Unlocked);
     }
 
     /// The open session is not proof: a rekey or an enrol without the backup
@@ -20786,8 +20665,8 @@ mod vault_derive_tests {
         }
     }
 
-    /// What `derive` lands with no device: an enrol or a proof done, a device
-    /// unlock opened.
+    /// What `derive` lands with no device: an unlock by its password run, an
+    /// enrol or a proof done, a device unlock opened.
     fn done_as_the_device_would(
         derive: crate::entitlements::vault::Derive,
         dir: &std::path::Path,
@@ -20796,17 +20675,25 @@ mod vault_derive_tests {
         match derive {
             Derive::EnrollDevice { .. } => vault::Derived::Enrolled(Ok(())),
             Derive::Prove { .. } => vault::Derived::Proven(Ok(())),
+            Derive::Unlock { .. } => derive.run(dir),
             derive => opened_as_the_device_would(derive, dir),
         }
     }
 
-    /// A lock posted while the device asks, while it enrols or while a proof
-    /// runs wins: answered at once, and what lands after it opens nothing, its
-    /// caller 409 `locked`, even an enrol whose write landed before the lock
-    /// or a right proof.
+    /// A lock posted while an unlock (by password or by the device), an enrol
+    /// or a proof runs wins: answered at once, and what lands after it opens
+    /// nothing, its caller 409 `locked`, even an enrol whose write landed
+    /// before the lock or a right proof.
     #[test]
-    fn a_lock_during_a_device_unlock_an_enrol_or_a_proof_wins() {
+    fn a_lock_during_an_unlock_an_enrol_or_a_proof_wins() {
         for (case, open, verb) in [
+            (
+                "an unlock",
+                false,
+                LinkVerb::Unlock {
+                    password: PASSWORD.into(),
+                },
+            ),
             ("a device unlock", false, LinkVerb::UnlockDevice),
             (
                 "an enrol",
@@ -20834,7 +20721,13 @@ mod vault_derive_tests {
                 .app
                 .answer_wire(&ask("POST", "/verb/link/vault/lock", ""));
             // The loop has not passed: a lock behind the derive would hang here.
-            assert_eq!(locked.settled().status, 200, "{case}");
+            let locked = locked.settled();
+            let body: Value = serde_json::from_slice(&locked.body).expect("a JSON body");
+            assert_eq!(
+                (locked.status, body),
+                (200, json!({ "state": "locked" })),
+                "{case}"
+            );
             let (status, body) = settle(&mut rig, reply);
             assert_eq!(
                 (status, &body["error"]),

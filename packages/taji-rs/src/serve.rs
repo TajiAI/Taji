@@ -351,6 +351,8 @@ pub(crate) struct Hub {
     desks: Mutex<BTreeSet<String>>,
     /// Its hello's `records`.
     records: AtomicBool,
+    /// Its hello's `replay`.
+    replay: AtomicBool,
     /// Each automation's turns, decisions and feed cursor, by `<desk>/<name>`;
     /// an armed child's one row by `""`.
     pub(crate) rows: Mutex<HashMap<String, Arc<automation::Row>>>,
@@ -474,6 +476,7 @@ impl Hub {
             scans: Mutex::default(),
             desks: Mutex::default(),
             records: AtomicBool::new(false),
+            replay: AtomicBool::new(false),
             rows: Mutex::default(),
         }
     }
@@ -856,6 +859,13 @@ impl Cx {
     /// boot made is not its records, so a plugin keeps none.
     pub fn records(&self) -> bool {
         self.hub.records.load(Ordering::Relaxed)
+    }
+
+    /// Whether this run plays its feeds from fixtures, as fast as they are read
+    /// (`taji plugin check`): no time passes between two batches, so wait for a
+    /// feed's next batch or its end, never for a clock.
+    pub fn replay(&self) -> bool {
+        self.hub.replay.load(Ordering::Relaxed)
     }
 
     /// Tells the kernel the value at `path`, which binds one of the plugin's
@@ -1657,6 +1667,7 @@ fn run(rt: &Arc<Runtime>) {
             .filter_map(|d| d.as_str().map(str::to_owned)),
     );
     (rt.hub.records).store(hello["records"] == true, Ordering::Relaxed);
+    (rt.hub.replay).store(hello["replay"] == true, Ordering::Relaxed);
     let desks = {
         let (tx, rx) = channel::<(u64, Value)>();
         let rt = rt.clone();

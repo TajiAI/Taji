@@ -5195,19 +5195,20 @@ mod tests {
     }
 
     /// IB's average cost is per contract, a held contract's basis per unit: an
-    /// option, read as OCC, per share. IB does not say whether a cent-quoted
-    /// contract's cost is in dollars or in its quote's cents, so its basis is
-    /// unread.
+    /// option's, read as OCC, per share, a future's, read as Taji's spelling,
+    /// per point, unread where IB states no multiplier. IB does not say whether
+    /// a cent-quoted contract's cost is in dollars or in its quote's cents, so
+    /// its basis is unread. A stock's cost is its basis.
     #[tokio::test]
     async fn a_held_contracts_basis_is_per_unit_and_a_cent_quoted_ones_unread() {
         let (fake, broker) = broker().await;
-        let front = quarterly(0);
+        let (front, next) = (quarterly(0), quarterly(1));
         let mut option =
             crate::contract::contract_of(&it("option:AAPL261218C00330000"), EquitySession::Regular)
                 .unwrap();
         option.local_symbol = "AAPL  261218C00330000".into();
         option.multiplier = Some(100.0);
-        let future = |conid: i32, root: &str, multiplier: f64| {
+        let future = |conid: i32, root: &str, local: String, multiplier: Option<f64>| {
             let mut contract = crate::contract::contract_of(
                 &crate::contract::untyped(&front.id("MNQ")).unwrap(),
                 EquitySession::Regular,
@@ -5215,11 +5216,14 @@ mod tests {
             .unwrap();
             contract.contract_id = conid;
             contract.symbol = root.into();
-            contract.local_symbol = front.local(root);
-            contract.multiplier = Some(multiplier);
+            contract.local_symbol = local;
+            contract.multiplier = multiplier;
             contract
         };
-        let (corn, micro) = (future(7, "ZC", 5_000.0), future(8, "MNQ", 2.0));
+        let corn = future(7, "ZC", front.local("ZC"), Some(5_000.0));
+        let micro = future(8, "MNQ", front.local("MNQ"), Some(2.0));
+        // Dollar-quoted as `micro` is: only its multiplier is missing.
+        let unpriced = future(8, "MNQ", next.local("MNQ"), None);
         *fake.by_conid.lock().unwrap() = [(&corn, 100), (&micro, 1)]
             .map(|(contract, price_magnifier)| ContractDetails {
                 contract: contract.clone(),
@@ -5230,7 +5234,10 @@ mod tests {
         *fake.positions.lock().unwrap() = Some(Ok([
             (option, 2.0, 512.0),
             (corn, 1.0, 22_500.0),
-            (micro, 1.0, 22_500.0),
+            (micro.clone(), 1.0, 22_500.0),
+            (Contract::stock("AAPL").build(), 3.0, 201.5),
+            (micro, -1.0, 42_000.0),
+            (unpriced, 2.0, 42_000.0),
         ]
         .map(|(contract, position, average_cost)| Position {
             account: ACCOUNT.into(),
@@ -5252,6 +5259,9 @@ mod tests {
                 ),
                 (front.id("ZC"), px(1), None),
                 (front.id("MNQ"), px(1), Some(px(11_250))),
+                ("AAPL".to_string(), px(3), Some(Decimal::new(2015, 1))),
+                (front.id("MNQ"), px(-1), Some(px(21_000))),
+                (next.id("MNQ"), px(2), None),
             ]
         );
     }
@@ -7088,40 +7098,6 @@ mod tests {
         assert_eq!(fake.batches.lock().unwrap().last(), Some(&tracked));
     }
 
-    /// IB refused a modify after the replace's answer wait: the order still
-    /// rests as it was, and reads working.
-    #[tokio::test]
-    async fn a_modify_refused_after_the_wait_leaves_the_order_working() {
-        let (fake, broker) = broker().await;
-        let placed = broker
-            .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
-            .await
-            .unwrap();
-        let id = fake.placed.lock().unwrap()[0].0;
-        fake.push(status(id, OrderStatusKind::Submitted, 0.0));
-        settle().await;
-        let reprice = ReplaceRequest {
-            leg: None,
-            tranche: None,
-            limit_price: Some(px(101)),
-            stop_price: None,
-            source: None,
-        };
-        broker
-            .replace_order("", &placed.order_id, &reprice)
-            .await
-            .unwrap();
-        fake.push(notice(
-            id,
-            201,
-            "Order rejected - reason:The modification is not allowed.",
-        ));
-        settle().await;
-        let row = broker.order_status("", &placed.order_id).await.unwrap();
-        assert_eq!((row.state.as_str(), row.cancelable), ("submitted", true));
-        assert_eq!(row.asked.unwrap().limit, Some(px(100)));
-    }
-
     /// An order whose terms changed at IB (edited in TWS, or an OCA sibling's
     /// fill cut it) reads as IB holds it, and a reprice keeps the change.
     #[tokio::test]
@@ -7735,39 +7711,42 @@ mod tests {
             assert_eq!(echoed(&order), c.words(), "{c:?}");
         }
 
-        let best = Constraints {
-            peg_min_qty: Some(1),
-            peg_compete_size: Some(2),
-            ..pegged(Peg::Best, cent, Some("IBKRATS"))
-        };
-        broker
-            .place_order("", &constrained(limit.clone(), best))
-            .await
-            .unwrap();
-        let (_, contract, order) = fake.placed.lock().unwrap().last().cloned().unwrap();
-        assert_eq!(contract.exchange.as_str(), "IBKRATS");
-        assert_eq!(
-            (
-                type_code(&order.order_type),
-                order.limit_price,
-                order.not_held,
-                order.min_trade_qty,
-                order.min_compete_size,
-                order.compete_against_best_offset
-            ),
-            ("PEG BEST", Some(100.0), true, Some(1), Some(2), Some(0.01))
-        );
-        // `route` rides the contract; IBKRATS holds a peg not held.
-        assert_eq!(
-            echoed(&order),
-            [
-                ConstraintWord::Peg,
-                ConstraintWord::PegOffset,
-                ConstraintWord::PegMinQty,
-                ConstraintWord::PegCompeteSize,
-                ConstraintWord::NotHeld,
-            ]
-        );
+        for ((min, compete), sent_sizes) in [((1, 2), (1, 2)), ((2, 1), (2, 1))] {
+            let best = Constraints {
+                peg_min_qty: Some(min),
+                peg_compete_size: Some(compete),
+                ..pegged(Peg::Best, cent, Some("IBKRATS"))
+            };
+            broker
+                .place_order("", &constrained(limit.clone(), best))
+                .await
+                .unwrap();
+            let (_, contract, order) = fake.placed.lock().unwrap().last().cloned().unwrap();
+            assert_eq!(contract.exchange.as_str(), "IBKRATS", "{min} {compete}");
+            assert_eq!(
+                (
+                    type_code(&order.order_type),
+                    order.limit_price,
+                    order.not_held,
+                    order.min_trade_qty.zip(order.min_compete_size),
+                    order.compete_against_best_offset
+                ),
+                ("PEG BEST", Some(100.0), true, Some(sent_sizes), Some(0.01)),
+                "{min} {compete}"
+            );
+            // `route` rides the contract; IBKRATS holds a peg not held.
+            assert_eq!(
+                echoed(&order),
+                [
+                    ConstraintWord::Peg,
+                    ConstraintWord::PegOffset,
+                    ConstraintWord::PegMinQty,
+                    ConstraintWord::PegCompeteSize,
+                    ConstraintWord::NotHeld,
+                ],
+                "{min} {compete}"
+            );
+        }
 
         let mid = Constraints {
             peg_min_qty: Some(1),
@@ -7785,6 +7764,17 @@ mod tests {
                 order.min_compete_size
             ),
             ("PEG MID", true, Some(1), Some(0.01), Some(0.005), None)
+        );
+        // Without `peg_min_qty` none is sent (paper refused the size, 10302, 2026-09-30).
+        let bare = constrained(limit.clone(), pegged(Peg::Mid, cent, Some("IBKRATS")));
+        let order = sent(&broker, &fake, &bare).await;
+        assert_eq!(
+            (
+                type_code(&order.order_type),
+                order.min_trade_qty,
+                order.not_held
+            ),
+            ("PEG MID", None, true)
         );
 
         let bench = pegged(
@@ -8006,72 +7996,56 @@ mod tests {
         assert_eq!(echoed(&order), c.words());
     }
 
-    /// An algo is IB's `algo_strategy` and its tags in key order, read back
-    /// as `algo` on the open-order echo and on `asked`.
+    /// An algo is IB's `algo_strategy` and its tags in key order, a boolean as
+    /// ibapi's builders send one (`1` or `0`), read back as `algo` on the
+    /// open-order echo and on `asked`.
     #[tokio::test]
     async fn an_algo_reaches_ibs_strategy_and_params() {
         let (fake, broker) = broker().await;
-        let c = Constraints {
-            algo: Some(
-                serde_json::from_value(
-                    json!({"strategy": "ad", "interval_secs": 60, "component_size": "1"}),
-                )
-                .unwrap(),
+        for (word, strategy, algo, sent_tags) in [
+            (
+                "ad",
+                "AD",
+                json!({"strategy": "ad", "interval_secs": 60, "component_size": "1"}),
+                &[("componentSize", "1"), ("timeBetweenOrders", "60")][..],
             ),
-            ..Constraints::default()
-        };
-        let order = sent(
-            &broker,
-            &fake,
-            &constrained(Exec::Limit(px(100)), c.clone()),
-        )
-        .await;
-        assert_eq!(order.algo_strategy, "AD");
-        let tags: Vec<(&str, &str)> = order
-            .algo_params
-            .iter()
-            .map(|t| (t.tag.as_str(), t.value.as_str()))
-            .collect();
-        assert_eq!(tags, [("componentSize", "1"), ("timeBetweenOrders", "60")]);
-        assert_eq!(type_code(&order.order_type), "LMT");
-        assert_eq!(echoed(&order), c.words());
-        assert_eq!(
-            asked_of("AAPL", &Contract::default(), &order)
-                .algo
-                .as_deref(),
-            Some("ad")
-        );
+            (
+                "vwap",
+                "Vwap",
+                json!({"strategy": "vwap", "allow_past_end": true,
+                    "no_take_liquidity": false, "max_volume_share": "0.1"}),
+                &[
+                    ("allowPastEndTime", "1"),
+                    ("maxPctVol", "0.1"),
+                    ("noTakeLiq", "0"),
+                ][..],
+            ),
+        ] {
+            let c = Constraints {
+                algo: Some(serde_json::from_value(algo).unwrap()),
+                ..Constraints::default()
+            };
+            let asked = constrained(Exec::Limit(px(100)), c.clone());
+            let order = sent(&broker, &fake, &asked).await;
+            assert_eq!(order.algo_strategy, strategy);
+            let tags: Vec<(&str, &str)> = order
+                .algo_params
+                .iter()
+                .map(|t| (t.tag.as_str(), t.value.as_str()))
+                .collect();
+            assert_eq!(tags, sent_tags, "{word}");
+            assert_eq!(type_code(&order.order_type), "LMT", "{word}");
+            assert_eq!(echoed(&order), c.words(), "{word}");
+            assert_eq!(
+                asked_of("AAPL", &Contract::default(), &order)
+                    .algo
+                    .as_deref(),
+                Some(word)
+            );
+        }
         let plain = sent(&broker, &fake, &intent(Exec::Limit(px(100)), Tif::Day)).await;
         assert!(plain.algo_strategy.is_empty() && plain.algo_params.is_empty());
         assert_eq!(asked_of("AAPL", &Contract::default(), &plain).algo, None);
-    }
-
-    /// A boolean tag goes out as ibapi's builders send one, `1` or `0`.
-    #[tokio::test]
-    async fn an_algo_sends_booleans_as_ib_takes_them() {
-        let (fake, broker) = broker().await;
-        let c = Constraints {
-            algo: Some(
-                serde_json::from_value(json!({"strategy": "vwap", "allow_past_end": true,
-                    "no_take_liquidity": false, "max_volume_share": "0.1"}))
-                .unwrap(),
-            ),
-            ..Constraints::default()
-        };
-        let order = sent(&broker, &fake, &constrained(Exec::Limit(px(100)), c)).await;
-        let tags: Vec<(&str, &str)> = order
-            .algo_params
-            .iter()
-            .map(|t| (t.tag.as_str(), t.value.as_str()))
-            .collect();
-        assert_eq!(
-            tags,
-            [
-                ("allowPastEndTime", "1"),
-                ("maxPctVol", "0.1"),
-                ("noTakeLiq", "0")
-            ]
-        );
     }
 
     /// Each strategy's members reach IB as its `algo_strategy` and the tags
@@ -10122,63 +10096,6 @@ mod tests {
         );
     }
 
-    /// A held future reads as Taji's spelling at a per-point basis (IB's
-    /// average cost on a future is price × multiplier), beside a held stock.
-    #[tokio::test]
-    async fn a_held_future_reads_its_contract_at_a_per_point_basis() {
-        let (fake, broker) = broker().await;
-        let (front, next) = (quarterly(0), quarterly(1));
-        let mut contract = crate::contract::contract_of(
-            &crate::contract::untyped(&front.id("MNQ")).unwrap(),
-            EquitySession::Regular,
-        )
-        .unwrap();
-        contract.local_symbol = front.local("MNQ");
-        contract.multiplier = Some(2.0);
-        contract.contract_id = 7;
-        let mut unpriced = contract.clone();
-        unpriced.local_symbol = next.local("MNQ");
-        unpriced.multiplier = None;
-        *fake.by_conid.lock().unwrap() = vec![ContractDetails {
-            contract: contract.clone(),
-            price_magnifier: 1,
-            ..ContractDetails::default()
-        }];
-        *fake.positions.lock().unwrap() = Some(Ok(vec![
-            Position {
-                account: ACCOUNT.into(),
-                contract: Contract::stock("AAPL").build(),
-                position: 3.0,
-                average_cost: 201.5,
-            },
-            Position {
-                account: ACCOUNT.into(),
-                contract,
-                position: -1.0,
-                average_cost: 42_000.0,
-            },
-            Position {
-                account: ACCOUNT.into(),
-                contract: unpriced,
-                position: 2.0,
-                average_cost: 42_000.0,
-            },
-        ]));
-        let book = broker.positions("", "").await.unwrap();
-        let rows: Vec<_> = book
-            .iter()
-            .map(|p| (p.instrument_id.as_str(), p.side_quantity, p.avg_entry_price))
-            .collect();
-        assert_eq!(
-            rows,
-            [
-                ("AAPL", px(3), Some(Decimal::new(2015, 1))),
-                (front.id("MNQ").as_str(), px(-1), Some(px(21_000))),
-                (next.id("MNQ").as_str(), px(2), None),
-            ]
-        );
-    }
-
     /// A fresh process's empty book cannot tell an order IB never took from
     /// one that completed while Taji was down and aged out of IB's lists, or
     /// one working under another client id: neither list holding it is
@@ -10272,44 +10189,6 @@ mod tests {
         assert_eq!(fake.placed.lock().unwrap().len(), 1);
     }
 
-    /// An IBKRATS peg without `peg_min_qty` goes, not held (paper refused
-    /// the size, 10302, 2026-09-30); one given is still sent.
-    #[tokio::test]
-    async fn an_ibkrats_peg_takes_no_min_qty() {
-        let (fake, broker) = broker().await;
-        let cent = Some(Offset::Amount(Decimal::new(1, 2)));
-        let mid = sent(
-            &broker,
-            &fake,
-            &constrained(
-                Exec::Limit(px(100)),
-                pegged(Peg::Mid, cent, Some("IBKRATS")),
-            ),
-        )
-        .await;
-        assert_eq!(
-            (type_code(&mid.order_type), mid.min_trade_qty, mid.not_held),
-            ("PEG MID", None, true)
-        );
-        let best = sent(
-            &broker,
-            &fake,
-            &constrained(
-                Exec::Limit(px(100)),
-                Constraints {
-                    peg_min_qty: Some(2),
-                    peg_compete_size: Some(1),
-                    ..pegged(Peg::Best, cent, Some("IBKRATS"))
-                },
-            ),
-        )
-        .await;
-        assert_eq!(
-            (type_code(&best.order_type), best.min_trade_qty),
-            ("PEG BEST", Some(2))
-        );
-    }
-
     /// Walk 1's order (paper, 2026-09-30): 10311, the ack, `Cancelled`, a
     /// poll, then 201. The poll between reads it working, not canceled, and
     /// the 201 ends it rejected.
@@ -10367,11 +10246,18 @@ mod tests {
         refused_modify(fake, broker, asked, 21_000, 110).await;
     }
 
-    /// The same refusal after the replace's answer wait; a cancel's own
-    /// refusal (10148) undoes no modify.
+    /// The same refusal after the replace's answer wait: the order still rests
+    /// at its old price, and reads working. A cancel's own refusal (10148)
+    /// undoes no modify.
     #[tokio::test]
     async fn a_change_refused_after_the_wait_leaves_the_old_price() {
-        for (code, limit) in [(105, 100), (10067, 100), (10148, 101)] {
+        let unmodified = "Order rejected - reason:The modification is not allowed.";
+        for (code, words, limit) in [
+            (105, "refused", 100),
+            (201, unmodified, 100),
+            (10067, "refused", 100),
+            (10148, "refused", 101),
+        ] {
             let (fake, broker) = broker().await;
             let placed = broker
                 .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
@@ -10391,12 +10277,12 @@ mod tests {
                 .replace_order("", &placed.order_id, &reprice)
                 .await
                 .unwrap();
-            fake.push(notice(id, code, "refused"));
+            fake.push(notice(id, code, words));
             settle().await;
             let row = broker.order_status("", &placed.order_id).await.unwrap();
             assert_eq!(
-                (row.state.as_str(), row.asked.unwrap().limit),
-                ("submitted", Some(px(limit))),
+                (row.state.as_str(), row.cancelable, row.asked.unwrap().limit),
+                ("submitted", true, Some(px(limit))),
                 "{code}"
             );
         }

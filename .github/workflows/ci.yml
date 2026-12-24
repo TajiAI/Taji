@@ -334,8 +334,8 @@ jobs:
         with:
           version: "0.13.10"
       - run: rustup toolchain install
-      # The one browser a test here drives: headless Chromium and its system libraries. No test runs Electron or WebKit.
-      - run: make deps && pnpm --filter @taji/ui exec playwright-core install --with-deps chromium-headless-shell
+      # The one browser a test here drives. The runner's own Chrome brought its system libraries: `--with-deps` adds only fonts, off a mirror that took 18 minutes once.
+      - run: make deps && pnpm --filter @taji/ui exec playwright-core install chromium-headless-shell
       - *offline
       # uv reads the Pillow `make deps` fetched, never the index.
       - run: offline make test
@@ -361,7 +361,7 @@ jobs:
           cache: false
           install_args: node pnpm
       - run: pnpm --dir docs-site install --frozen-lockfile
-      - run: pnpm --dir docs-site exec playwright-core install --with-deps chromium-headless-shell
+      - run: pnpm --dir docs-site exec playwright-core install chromium-headless-shell
       - *offline
       - run: offline make docs
       # `make docs` rewrites llms.txt before its test reads it, so only a diff here catches a committed one gone stale.

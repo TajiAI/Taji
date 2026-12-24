@@ -80,6 +80,7 @@ The process says it first.
 | `login` | object or `null`, absent without `[sign_in]` | `{id, label, secrets}`: `id` is `<plugin id>.<16 hex>`, `secrets` a marker (`taji-ref-<32 hex>`) per admitted field, never a value; `null` while unlinked or locked |
 | `desks` | array of strings | the ids of the desks the kernel holds as it greets, with a directory or not. Each later move is a `desk` call ([A plugin on each desk](desks.md#how-does-a-plugin-learn-of-desks)) |
 | `records` | boolean | whether the kernel keeps desk record folders on this boot (`desk_records`): `false` on a snapshot or stateless boot, where a desk's folder an earlier boot made is not its records, so keep none; the kernel does not enforce it, and `data/` stays writable |
+| `replay` | boolean, absent on a live kernel | `true` where the run plays its feeds from fixtures, as fast as the process reads them (`taji plugin check`): no time passes between two batches, so wait for a feed's next batch or its end, never for a clock |
 
 ```text
 → {"hello":"taji-plugin/1","id":"acme","version":"0.1.0"}

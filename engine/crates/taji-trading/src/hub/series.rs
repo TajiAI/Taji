@@ -3544,46 +3544,6 @@ mod tests {
         );
     }
 
-    /// A long reach is read in its chunks at once and applied newest
-    /// first, though the newest answers last, the series starting where asked.
-    #[tokio::test]
-    async fn a_reach_reads_its_chunks_at_once_and_applies_them_newest_first() {
-        let now = T0;
-        let from = now - 45 * DAY;
-        let marks = (1..45).map(|day| now - day * DAY - 1_800);
-        let tape = Tape::of(hour_at(now).chain(marks));
-        let (hub, _tmp) = rig(taji_alpaca::provider(), FakeStream::new(), &tape);
-        let mut series = opened(&hub, now).await;
-        let starts = series.chunk_starts(from, series.minutes.from, series.minutes.provider);
-        let newest = starts[0];
-        tape.slow_from.store(newest, Ordering::Relaxed);
-        tape.slow_after
-            .store(taji_brokerage::REACH_SHARE, Ordering::Relaxed);
-        tape.most.store(0, Ordering::Relaxed);
-        super::super::lock(&tape.answered).clear();
-        let mut landed = Vec::new();
-        let (oldest, _) = series
-            .reach(from, |bars, _, _| landed.push(times(&bars)))
-            .await
-            .expect("the oldest chunk");
-        landed.push(times(&oldest));
-        assert!(tape.most.load(Ordering::Relaxed) >= 2, "one read at a time");
-        let answered = super::super::lock(&tape.answered).clone();
-        assert_eq!(answered.len(), starts.len(), "{answered:?}");
-        // The newest, slowest, holds the rest of its share's window behind it.
-        let window = taji_brokerage::REACH_SHARE;
-        assert_eq!(answered[window - 1], newest, "{answered:?}");
-        let newer_first = |w: &[Vec<i64>]| w[1].iter().all(|t| w[0].iter().all(|n| t < n));
-        assert!(landed.windows(2).all(newer_first), "{landed:?}");
-        assert!(
-            landed
-                .concat()
-                .iter()
-                .all(|t| (from..now - 3_600).contains(t))
-        );
-        assert_eq!(series.minutes.from, from);
-    }
-
     /// A refused chunk ends a reach: the older chunk past it is dropped, the
     /// series starting at the newest chunk's start.
     #[tokio::test]
@@ -3663,11 +3623,12 @@ mod tests {
         }))
     }
 
-    /// A long reach in its chunks, the newest answered last, holds what one
-    /// read of its window does: the same bars in order, none twice at a
-    /// boundary, the same start, segments and gaps.
+    /// A long reach is read in its chunks at once and applied newest first,
+    /// though the newest answers last, and holds what one read of its window
+    /// does: the same bars in order, none twice at a boundary, the same start,
+    /// segments and gaps.
     #[tokio::test]
-    async fn a_chunked_reach_holds_what_one_read_holds() {
+    async fn a_reach_reads_its_chunks_at_once_and_holds_what_one_read_holds() {
         let now = 1_767_731_400;
         let from = now - 45 * DAY;
         let (one_tape, tape) = (holiday_tape(now), holiday_tape(now));
@@ -3688,14 +3649,17 @@ mod tests {
         tape.slow_from.store(newest, Ordering::Relaxed);
         tape.slow_after
             .store(taji_brokerage::REACH_SHARE, Ordering::Relaxed);
+        tape.most.store(0, Ordering::Relaxed);
         super::super::lock(&tape.answered).clear();
         let mut landed = Vec::new();
         let (oldest, _) = series
             .reach(from, |bars, _, _| landed.push(bars))
             .await
             .expect("the oldest chunk");
+        assert!(tape.most.load(Ordering::Relaxed) >= 2, "one read at a time");
         let answered = super::super::lock(&tape.answered).clone();
         assert_eq!(answered.len(), starts.len(), "{answered:?}");
+        // The newest, slowest, holds the rest of its share's window behind it.
         let window = taji_brokerage::REACH_SHARE;
         assert_eq!(answered[window - 1], newest, "{answered:?}");
         let held: Vec<OHLCV> = (std::iter::once(oldest).chain(landed.into_iter().rev()))
@@ -3703,9 +3667,10 @@ mod tests {
             .collect();
         assert!(
             held.windows(2).all(|w| w[0].time < w[1].time),
-            "out of order or twice"
+            "not newest first, or a bar twice"
         );
         assert_eq!(held, read);
+        assert_eq!(series.minutes.from, from);
         assert_eq!(series.minutes.from, one.minutes.from);
         assert_eq!(series.segments(), one.segments());
         assert_eq!(series.sent, one.sent);
@@ -4759,29 +4724,58 @@ mod tests {
         assert_eq!(asked(&tape, hole), 1);
     }
 
-    /// A hole stored as held that a scroll-back brings in is judged: the
-    /// scrolled bars count as shown.
+    /// A hole that a scroll-back brings in is judged, the scrolled bars
+    /// counting as shown: minutes stored as held, and an hour under a 2h bar,
+    /// the hours its bars fold from counting too.
     #[tokio::test(start_paused = true)]
     async fn a_hole_a_scroll_back_brings_in_is_found() {
-        let ts = taji_tradestation::provider();
-        let hole = (T0 - 3_000, T0 - 2_820);
-        let holed = Tape::of(hour().filter(|t| !(hole.0..hole.1).contains(t)));
-        let (hub, _tmp) = rig(ts, FakeStream::new(), &holed);
-        hub.clock_at(T0);
-        let read = (hub.series(&aapl_minutes(), &Policy::default()))
-            .read(Timeframe::OneMinute, T0 - 3_600, T0, &Policy::default())
-            .await;
-        assert!(read.is_ok(), "the store's read");
-        let ask = SeriesAsk {
-            from: T0 - 1_800,
-            ..aapl_minutes()
-        };
-        let mut series = hub.series(&ask, &Policy::default());
-        let first = next(&mut series).await;
-        assert!(matches!(first, SeriesEvent::History { .. }), "{first:?}");
-        let scrolled = series.scroll(T0 - 3_600, |_, _, _| {}).await;
-        assert!(scrolled.is_ok(), "{scrolled:?}");
-        assert_eq!(series.gaps(), [hole]);
+        let lost = (T0 - 3_000, T0 - 2_820);
+        let holed = Tape::of(hour().filter(|t| !(lost.0..lost.1).contains(t)));
+        let folds = Folds::hours("2h");
+        let missing = (folds.starts[HOLE], folds.starts[HOLE] + 3_600);
+        for (case, provider, tape, whole, from, stored, hole) in [
+            (
+                "minutes stored as held",
+                taji_tradestation::provider(),
+                holed,
+                aapl_minutes(),
+                T0 - 1_800,
+                true,
+                lost,
+            ),
+            (
+                "an hour under a 2h bar",
+                folds.provider,
+                folds.tape(|i| i != HOLE),
+                folds.ask.clone(),
+                folds.ask.from + 5 * DAY,
+                false,
+                missing,
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let (hub, _tmp) = rig(provider, FakeStream::new(), &tape);
+            hub.clock_at(T0);
+            if stored {
+                let read = (hub.series(&whole, &Policy::default()))
+                    .read(whole.timeframe, whole.from, T0, &Policy::default())
+                    .await;
+                assert!(read.is_ok(), "the store's read");
+            }
+            let ask = SeriesAsk {
+                from,
+                ..whole.clone()
+            };
+            let mut series = hub.series(&ask, &Policy::default());
+            let first = next(&mut series).await;
+            assert!(
+                matches!(&first, SeriesEvent::History { gaps, .. } if gaps.is_empty()),
+                "{case}: {first:?}"
+            );
+            let scrolled = series.scroll(whole.from, |_, _, _| {}).await;
+            assert!(scrolled.is_ok(), "{case}: {scrolled:?}");
+            assert_eq!(series.gaps(), [hole], "{case}");
+        }
     }
 
     /// The start a [`Folds`] tape lacks: 11:00 ET of its Friday's hours, the
@@ -4908,33 +4902,6 @@ mod tests {
             assert!(!bars.is_empty(), "thin {tf}");
             assert_eq!(gaps, [], "thin {tf}");
         }
-    }
-
-    /// An hour missing under a 2h bar that a scroll-back brings in is found:
-    /// the hours its bars fold from count as shown.
-    #[tokio::test(start_paused = true)]
-    async fn an_hour_missing_under_a_2h_bar_scrolled_to_is_found() {
-        let folds = Folds::hours("2h");
-        let hole = folds.starts[HOLE];
-        let (hub, _tmp) = rig(
-            folds.provider,
-            FakeStream::new(),
-            &folds.tape(|i| i != HOLE),
-        );
-        hub.clock_at(T0);
-        let ask = SeriesAsk {
-            from: folds.ask.from + 5 * DAY,
-            ..folds.ask.clone()
-        };
-        let mut series = hub.series(&ask, &Policy::default());
-        let first = next(&mut series).await;
-        assert!(
-            matches!(&first, SeriesEvent::History { gaps, .. } if gaps.is_empty()),
-            "{first:?}"
-        );
-        let scrolled = series.scroll(folds.ask.from, |_, _, _| {}).await;
-        assert!(scrolled.is_ok(), "{scrolled:?}");
-        assert_eq!(series.gaps(), [(hole, hole + 3_600)]);
     }
 
     /// An hour stored as held without its bar: the next hub on that store asks

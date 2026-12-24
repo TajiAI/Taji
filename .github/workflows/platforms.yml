@@ -217,7 +217,7 @@ jobs:
       # Ubuntu 24.04 refuses unprivileged user namespaces to unprofiled programs; bwrap needs them.
       - &userns
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: make deps && pnpm --filter @taji/ui exec playwright-core install --with-deps chromium-headless-shell
+      - run: make deps && pnpm --filter @taji/ui exec playwright-core install chromium-headless-shell
       - run: pnpm --filter @taji/ui build
       - id: built
         run: cargo build --locked -p taji-open

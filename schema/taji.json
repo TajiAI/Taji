@@ -2307,6 +2307,10 @@
         "records": {
           "description": "Whether the kernel keeps desk record folders on this boot (desk_records): false on a snapshot or stateless boot, where a desk's folder an earlier boot made is not its records and no record is kept.",
           "type": "boolean"
+        },
+        "replay": {
+          "description": "Whether this run plays its feeds from fixtures, as fast as it reads them (taji plugin check): no time passes between two batches, so wait for a feed's next batch or its end, never for a clock. Absent on a live kernel.",
+          "type": "boolean"
         }
       },
       "required": [

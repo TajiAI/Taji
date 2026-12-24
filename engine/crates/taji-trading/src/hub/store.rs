@@ -6207,9 +6207,11 @@ mod tests {
 
     /// A write past the newest held row appends, the held
     /// rows untouched (their `rowid`s kept); a repeated newest row is held once
-    /// and an earlier row is joined in order.
+    /// and an earlier row is joined in order. A row's `seq` counts within its
+    /// instant, so a write whose window holds the instant with more or fewer
+    /// neighbours numbers it as any other does.
     #[test]
-    fn a_write_past_the_newest_row_appends() {
+    fn a_write_past_the_newest_row_appends_and_a_rows_seq_counts_within_its_instant() {
         let (_tmp, store) = store();
         let key = ProductKey {
             provider: taji_alpaca::provider(),
@@ -6258,6 +6260,22 @@ mod tests {
             vec![(0, 10), (0, 15), (0, 20), (0, 30), (0, 40), (0, 50)]
         );
         assert_eq!(store.range(&key).map(|h| h.to_utc), Some(51));
+        let beside = (50, "{\"ts_utc\":50,\"n\":1}".to_string());
+        store
+            .write(&key, &[row(50), beside], (50, 51), 100)
+            .expect("one instant, two rows");
+        assert_eq!(
+            held(),
+            vec![
+                (0, 10),
+                (0, 15),
+                (0, 20),
+                (0, 30),
+                (0, 40),
+                (0, 50),
+                (1, 50)
+            ]
+        );
     }
 
     fn instrument(asked: Option<&str>) -> ProductKey {
@@ -7046,44 +7064,6 @@ mod tests {
             all.iter().map(|r| r.0).collect::<Vec<_>>(),
             [1, 2, 3, 10, 11, 12]
         );
-    }
-
-    /// A row's `seq` counts within its instant, so a write whose window holds the
-    /// instant with more or fewer neighbours numbers it as any other does.
-    #[test]
-    fn a_rows_seq_counts_within_its_instant_whatever_the_window() {
-        let (_tmp, store) = store();
-        let key = ProductKey {
-            provider: taji_alpaca::provider(),
-            product: DataProduct::Trades,
-            class: InstrumentClass::Equity,
-            symbol: Some("AAPL".into()),
-            session: EquitySession::Regular,
-            asked: None,
-        };
-        let row = |ts: i64, n: i64| (ts, format!("{{\"ts_utc\":{ts},\"n\":{n}}}"));
-        let seqs = || -> Vec<(i64, i64)> {
-            db::read(&store.root, |c| {
-                let mut q = c
-                    .prepare("SELECT ts_utc, seq FROM products ORDER BY ts_utc, seq")
-                    .map_err(|e| e.to_string())?;
-                let rows = q
-                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-                    .map_err(|e| e.to_string())?;
-                rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
-            })
-            .expect("seqs")
-        };
-        store
-            .write(&key, &[row(1, 0), row(2, 0)], (1, 3), 100)
-            .expect("two instants");
-        store.settled().expect("landed");
-        assert_eq!(seqs(), [(1, 0), (2, 0)]);
-        store
-            .write(&key, &[row(2, 0), row(2, 1)], (2, 3), 100)
-            .expect("one instant, two rows");
-        store.settled().expect("landed");
-        assert_eq!(seqs(), [(1, 0), (2, 0), (2, 1)]);
     }
 
     /// What a product buy paid stays spent through a grown span and a

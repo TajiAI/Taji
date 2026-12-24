@@ -47,7 +47,7 @@ Process plugins hold no wire token and never dial the wire. They read the hub on
 
 Every `POST` route checks the caller's scope against `engine/crates/taji/src/wire/routes.rs` before any handler runs (`the_agent_reaches_no_human_verb`, `the_page_is_refused_what_the_sheet_holds`).
 
-Your agent's token is also budgeted: 600 reads (`GET`) and 120 other requests a sliding minute (`engine/crates/taji/src/wire/agents.rs`). A call refused its scope still counts. Past either budget the answer is `429 rate_limited` with `rest_after` (`engine/crates/taji/src/wire/tests.rs`: `the_agents_reads_past_its_budget_are_refused_naming_the_release`, `the_agents_writes_are_budgeted_apart_from_its_reads`, `an_agent_call_refused_its_scope_still_counts`, `no_other_token_is_budgeted`, `a_spent_budget_admits_again_once_its_window_slides`). No other token is budgeted.
+Your agent's token is also budgeted: 600 reads (`GET`) and 120 other requests a sliding minute (`engine/crates/taji/src/wire/agents.rs`). A call refused its scope still counts. Past either budget the answer is `429 rate_limited` with `rest_after` (`engine/crates/taji/src/wire/tests.rs`: `the_agents_reads_past_its_budget_are_refused_naming_the_release`, `the_agent_alone_is_budgeted_its_reads_apart_from_its_writes`, `an_agent_call_refused_its_scope_still_counts`, `a_spent_budget_admits_again_once_its_window_slides`). No other token is budgeted.
 
 ## What waits for your approval?
 
@@ -106,7 +106,7 @@ A compiled-in venue's. A plugin that could reach a venue's host could place orde
 - a venue arm beside an agent-callable verb;
 - to every process plugin, a compiled-in venue's local order endpoint: the IB Gateway's default ports on loopback, at boot and at the proxy's `CONNECT`, and the Gateway a link sealed, at `CONNECT` once the vault opens.
 
-The tests: `engine/crates/taji/src/install.rs`: `a_venue_host_in_sign_in_or_net_hosts_is_claim`, `a_loopback_or_private_literal_is_refused_to_an_installed_plugin`; `engine/crates/taji/src/plugin.rs`: `a_venue_arm_beside_an_agent_verb_is_refused`, `a_venues_local_endpoint_is_refused_to_a_dev_plugin`; `engine/crates/taji-host/src/proxy.rs`: `a_venue_endpoint_is_refused_on_its_port_by_any_local_address`; `engine/crates/taji/src/kernel.rs`: `a_sealed_gateway_is_refused_at_connect`.
+The tests: `engine/crates/taji/src/install.rs`: `a_venue_host_in_sign_in_or_net_hosts_is_claim`, `a_loopback_or_private_literal_is_refused_to_an_installed_plugin`; `engine/crates/taji/src/plugin.rs`: `a_venue_arm_beside_an_agent_verb_is_refused`, `a_venues_host_or_local_endpoint_is_refused_to_a_dev_plugin`; `engine/crates/taji-host/src/proxy.rs`: `a_venue_endpoint_is_refused_on_its_port_by_any_local_address`; `engine/crates/taji/src/kernel.rs`: `a_sealed_gateway_is_refused_at_connect`.
 
 ### What can a plugin keep, buy and show on a desk?
 

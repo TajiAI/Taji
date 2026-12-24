@@ -462,7 +462,7 @@ mod tests {
     }
 
     #[test]
-    fn a_threshold_is_the_mean_plus_k_population_sds_of_the_last_minutes() {
+    fn a_threshold_is_the_mean_plus_k_population_sds_of_the_last_minutes_thirty_samples() {
         let mut auto = Auto::new(1, 2.0, 0.0);
         for i in 0..30 {
             auto.sample(i, 1000.0);
@@ -473,18 +473,15 @@ mod tests {
         // The first 30 are over a minute before; the rest have mean 2 and population sd 1.
         let t = auto.threshold(100_000).unwrap();
         assert!((t - 4.0).abs() < 1e-9, "{t}");
-    }
 
-    #[test]
-    fn under_thirty_samples_there_is_no_threshold() {
         let mut auto = Auto::new(10, 2.0, 0.0);
         for i in 0..29 {
             auto.sample(i, 5.0);
         }
-        assert_eq!(auto.threshold(100), None);
+        assert_eq!(auto.threshold(100), None, "29 samples");
         auto.sample(29, 5.0);
         let t = auto.threshold(100).unwrap();
-        assert!((t - 5.0).abs() < 1e-9, "{t}");
+        assert!((t - 5.0).abs() < 1e-9, "30 samples: {t}");
     }
 
     #[test]
@@ -656,63 +653,62 @@ mod tests {
     }
 
     #[test]
-    fn a_retreating_price_restarts_the_run() {
-        let got = sweep_marks(
-            &mut sweeps(1.0),
-            &[
-                print(1_000, 10000, 4.0, 1),
-                print(1_100, 10001, 4.0, 1),
-                print(1_200, 10000, 4.0, 1),
-                print(1_300, 10001, 4.0, 1),
-            ],
-        );
-        assert_eq!(got, []);
-        let got = sweep_marks(
-            &mut sweeps(1.0),
-            &[
-                print(1_000, 10000, 4.0, 1),
-                print(1_100, 10001, 4.0, 1),
-                print(1_200, 10000, 4.0, 1),
-                print(1_300, 10001, 4.0, 1),
-                print(1_400, 10002, 4.0, 1),
-            ],
-        );
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].from_price, Some(Decimal::new(10000, 2)));
-        assert_eq!(got[0].size, 12.0);
-    }
-
-    #[test]
-    fn two_prices_are_no_sweep() {
-        let got = sweep_marks(
-            &mut sweeps(1.0),
-            &[
-                print(1_000, 10000, 40.0, 1),
-                print(1_100, 10001, 40.0, 1),
-                print(1_200, 10001, 40.0, 1),
-            ],
-        );
-        assert_eq!(got, []);
-    }
-
-    #[test]
-    fn the_other_sides_print_breaks_no_run() {
-        let got = sweep_marks(
-            &mut sweeps(10.0),
-            &[
-                print(1_000, 10000, 4.0, 1),
-                print(1_100, 10001, 4.0, -1),
-                print(1_200, 10001, 4.0, 1),
-                print(1_300, 9999, 4.0, -1),
-                print(1_400, 10002, 4.0, 1),
-                print(1_500, 10002, 4.0, 0),
-            ],
-        );
-        assert_eq!(got.len(), 1);
-        assert_eq!(
-            (got[0].side, got[0].size, got[0].prices),
-            (1, 12.0, Some(3))
-        );
+    fn a_sweep_is_three_prices_with_no_retreat_whatever_the_other_side_prints() {
+        let sweep = (1, 12.0, Some(3), Some(Decimal::new(10000, 2)));
+        for (case, min_volume, tape, count) in [
+            (
+                "two prices",
+                1.0,
+                vec![
+                    print(1_000, 10000, 40.0, 1),
+                    print(1_100, 10001, 40.0, 1),
+                    print(1_200, 10001, 40.0, 1),
+                ],
+                0,
+            ),
+            (
+                "two prices since the retreat",
+                1.0,
+                vec![
+                    print(1_000, 10000, 4.0, 1),
+                    print(1_100, 10001, 4.0, 1),
+                    print(1_200, 10000, 4.0, 1),
+                    print(1_300, 10001, 4.0, 1),
+                ],
+                0,
+            ),
+            (
+                "three prices since the retreat",
+                1.0,
+                vec![
+                    print(1_000, 10000, 4.0, 1),
+                    print(1_100, 10001, 4.0, 1),
+                    print(1_200, 10000, 4.0, 1),
+                    print(1_300, 10001, 4.0, 1),
+                    print(1_400, 10002, 4.0, 1),
+                ],
+                1,
+            ),
+            (
+                "the other side's prints between, and one of no side after",
+                10.0,
+                vec![
+                    print(1_000, 10000, 4.0, 1),
+                    print(1_100, 10001, 4.0, -1),
+                    print(1_200, 10001, 4.0, 1),
+                    print(1_300, 9999, 4.0, -1),
+                    print(1_400, 10002, 4.0, 1),
+                    print(1_500, 10002, 4.0, 0),
+                ],
+                1,
+            ),
+        ] {
+            let got: Vec<_> = sweep_marks(&mut sweeps(min_volume), &tape)
+                .iter()
+                .map(|m| (m.side, m.size, m.prices, m.from_price))
+                .collect();
+            assert_eq!(got, vec![sweep; count], "{case}");
+        }
     }
 
     fn bursts(min_volume: f64, single: bool) -> Bursts {
