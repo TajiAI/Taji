@@ -457,70 +457,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_patch_keeps_what_it_does_not_name() {
-        let patch = serde_json::json!({ "grid_v": false, "body_up": "#ABCDEF" });
-        let next = ChartSettings::default()
-            .patched(patch.as_object().unwrap())
-            .unwrap();
-        assert!(!next.grid_v);
-        assert_eq!(next.body_up, hex("#abcdef"));
-        assert_eq!(next.grid_h, ChartSettings::default().grid_h);
-    }
-
-    #[test]
-    fn last_day_change_is_off_and_round_trips() {
-        assert!(!ChartSettings::default().day_change);
-        let patch = serde_json::json!({ "day_change": true });
-        let next = ChartSettings::default()
-            .patched(patch.as_object().unwrap())
-            .unwrap();
-        let back: ChartSettings =
-            serde_json::from_value(serde_json::to_value(&next).unwrap()).unwrap();
-        assert!(back.day_change);
-    }
-
-    #[test]
-    fn earnings_breaks_are_off_and_round_trip() {
-        assert!(!ChartSettings::default().events_earnings_breaks);
-        let patch = serde_json::json!({ "events_earnings_breaks": true });
-        let next = ChartSettings::default()
-            .patched(patch.as_object().unwrap())
-            .unwrap();
-        let back: ChartSettings =
-            serde_json::from_value(serde_json::to_value(&next).unwrap()).unwrap();
-        assert!(back.events_earnings_breaks);
-    }
-
-    #[test]
-    fn the_legend_fold_is_open_and_round_trips() {
-        assert!(!ChartSettings::default().indicators_folded);
-        let patch = serde_json::json!({ "indicators_folded": true });
-        let next = ChartSettings::default()
-            .patched(patch.as_object().unwrap())
-            .unwrap();
-        let back: ChartSettings =
-            serde_json::from_value(serde_json::to_value(&next).unwrap()).unwrap();
-        assert!(back.indicators_folded);
-    }
-
-    #[test]
-    fn auto_timeframe_defaults_and_round_trips() {
+    fn a_patch_sets_what_it_names_keeps_the_rest_and_round_trips() {
         let kept = ChartSettings::default();
+        assert!(!kept.day_change);
+        assert!(!kept.events_earnings_breaks);
+        assert!(!kept.indicators_folded);
         assert!(kept.auto_timeframe);
         assert_eq!((kept.auto_min_px, kept.auto_max_px), (1.5, 30.0));
         assert_eq!(
             kept.auto_ladder,
             ["1m", "5m", "15m", "1h", "4h", "D", "W", "M"]
         );
+
         let patch = serde_json::json!({
+            "grid_v": false, "body_up": "#ABCDEF",
+            "day_change": true, "events_earnings_breaks": true, "indicators_folded": true,
             "auto_timeframe": false, "auto_min_px": 2, "auto_max_px": 40, "auto_ladder": ["5m", "1h", "D"],
         });
         let next = kept.patched(patch.as_object().unwrap()).unwrap();
+        assert!(!next.grid_v);
+        assert_eq!(next.body_up, hex("#abcdef"));
+        assert_eq!(next.grid_h, kept.grid_h, "not named");
+
         let back: ChartSettings =
             serde_json::from_value(serde_json::to_value(&next).unwrap()).unwrap();
         assert_eq!(back, next);
+        assert!(back.day_change);
+        assert!(back.events_earnings_breaks);
+        assert!(back.indicators_folded);
         assert!(!back.auto_timeframe);
+        assert_eq!((back.auto_min_px, back.auto_max_px), (2.0, 40.0));
         assert_eq!(back.auto_ladder, ["5m", "1h", "D"]);
+
         // A layout kept before the fields existed reads their defaults.
         let older: ChartSettings = serde_json::from_value(serde_json::json!({})).unwrap();
         assert_eq!(older, kept);

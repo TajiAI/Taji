@@ -7,7 +7,6 @@
 //! adopts the source pane's existing id (no rebind, no resubscribe).
 
 use std::any::Any;
-use std::collections::HashSet;
 
 use taji_chart::{DirtyReasons, Pane, PaneEvent, PaneId};
 use taji_pane_layout::{Desk, Desks, PaneLayout};
@@ -50,10 +49,8 @@ fn fresh_stack() -> Desks {
 
 // ─── Group 9 ────────────────────────────────────────────────────────────────
 
-/// Stack-level allocator advances
-/// monotonically for every `mint_pane_id` call. Mirrors the inline assertion
-/// in `desk.rs::tests::mint_pane_id_is_monotonic_within_u32_range`
-/// at integration scope so future API surface changes get caught here too.
+/// Every mint draws from the one stack-level counter, so no two desks' panes
+/// share an id.
 #[test]
 fn mint_pane_id_monotonic_across_1000_calls() {
     let mut stack = fresh_stack();
@@ -134,35 +131,3 @@ fn insert_pane_with_collision_panics_in_release() {
         .expect("test fixture constructs Grid")
         .insert_pane_with(id, |id| Box::new(StubPane { id }));
 }
-
-/// Every PaneId minted via
-/// [`Desks::mint_pane_id`] is globally unique across the stack — even
-/// when minted in tight succession. Multi-desk stack construction lives
-/// behind `Desks::add_below_active`;
-/// integration-test scope verifies the stack-level counter directly. Inline
-/// unit tests at `desk.rs::tests::splitter_drag_in_workspace_a_does_not_appear_in_workspace_b`
-/// exercise the multi-desk path against private fields.
-#[test]
-fn cross_desk_pane_id_uniqueness() {
-    let mut stack = fresh_stack();
-    // Mint a large batch + verify zero duplicates. The set assertion is the
-    // load-bearing test of the cross-desk invariant: with a single
-    // stack-level counter, EVERY mint anywhere in the stack pulls from the
-    // same monotonic source, so `HashSet::insert` returning `false` once
-    // would prove a collision.
-    let mut ids: HashSet<PaneId> = HashSet::new();
-    for _ in 0..256 {
-        let id = stack.mint_pane_id();
-        assert!(
-            ids.insert(id),
-            "PaneId {id} was minted twice — global uniqueness invariant violated",
-        );
-    }
-    assert_eq!(ids.len(), 256, "all 256 mints produced distinct ids");
-}
-
-// ─── Multi-desk mints ───────────────────────────────────────────────────────
-//
-// `cross_desk_pane_id_uniqueness` mints on a single desk; a multi-desk form
-// (5 ids in desk A, 5 in desk B, all 10 distinct) is equivalent at the
-// counter level — the per-desk path doesn't intercept the mint.

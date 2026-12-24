@@ -152,55 +152,75 @@ fn rects_cover_panes_and_splits() {
 }
 
 #[test]
-fn a_side_split_halves_the_stack_and_focuses_the_new_pane() {
+fn a_split_halves_the_anchors_stack_or_adds_a_tab_to_it_and_focuses_the_new_pane() {
     let tree = three();
-    let right = split(&tree, 2, 9, Position::Right, counter(20), any_least).unwrap();
-    assert_eq!(right.focused, 9);
-    let all = rects(&right);
-    assert_eq!(all.panes[&2], r(12, 0, 6, 12));
-    assert_eq!(all.panes[&9], r(18, 0, 6, 12));
-    assert_eq!(
-        all.splits[&21],
-        r(12, 0, 12, 12),
-        "the split's id is minted"
-    );
+    let odd = resize(&tree, 10, 7, any_least).unwrap();
+    for (case, tree, anchor, position, held, new, halved) in [
+        (
+            "right of 2",
+            &tree,
+            2,
+            Position::Right,
+            r(12, 0, 6, 12),
+            r(18, 0, 6, 12),
+            r(12, 0, 12, 12),
+        ),
+        (
+            "left of 2",
+            &tree,
+            2,
+            Position::Left,
+            r(18, 0, 6, 12),
+            r(12, 0, 6, 12),
+            r(12, 0, 12, 12),
+        ),
+        (
+            "above 1",
+            &tree,
+            1,
+            Position::Above,
+            r(0, 12, 12, 12),
+            r(0, 0, 12, 12),
+            r(0, 0, 12, 24),
+        ),
+        (
+            "below 1",
+            &tree,
+            1,
+            Position::Below,
+            r(0, 0, 12, 12),
+            r(0, 12, 12, 12),
+            r(0, 0, 12, 24),
+        ),
+        (
+            "an odd extent's first half is the lesser",
+            &odd,
+            1,
+            Position::Right,
+            r(0, 0, 3, 24),
+            r(3, 0, 4, 24),
+            r(0, 0, 7, 24),
+        ),
+    ] {
+        let next = split(tree, anchor, 9, position, counter(20), any_least).unwrap();
+        let all = rects(&next);
+        assert_eq!((all.panes[&anchor], all.panes[&9]), (held, new), "{case}");
+        assert_eq!(all.splits[&21], halved, "{case}: the split's id is minted");
+        assert_eq!(next.focused, 9, "{case}");
+    }
 
-    let left = rects(&split(&tree, 2, 9, Position::Left, counter(20), any_least).unwrap());
+    let tabbed = split(&tree, 3, 9, Position::Tab, counter(20), any_least).unwrap();
     assert_eq!(
-        (left.panes[&9], left.panes[&2]),
-        (r(12, 0, 6, 12), r(18, 0, 6, 12))
+        tabbed.root,
+        cut(
+            10,
+            Dir::Row,
+            12,
+            stack(&[1], 1),
+            cut(11, Dir::Col, 12, stack(&[2], 2), stack(&[3, 9], 9))
+        )
     );
-    let above = rects(&split(&tree, 1, 9, Position::Above, counter(20), any_least).unwrap());
-    assert_eq!(
-        (above.panes[&9], above.panes[&1]),
-        (r(0, 0, 12, 12), r(0, 12, 12, 12))
-    );
-    let below = rects(&split(&tree, 1, 9, Position::Below, counter(20), any_least).unwrap());
-    assert_eq!(
-        (below.panes[&1], below.panes[&9]),
-        (r(0, 0, 12, 12), r(0, 12, 12, 12))
-    );
-}
-
-#[test]
-fn a_side_split_floors_an_odd_extent() {
-    let tree = resize(&three(), 10, 7, any_least).unwrap();
-    let all = rects(&split(&tree, 1, 9, Position::Right, counter(20), any_least).unwrap());
-    assert_eq!(
-        (all.panes[&1], all.panes[&9]),
-        (r(0, 0, 3, 24), r(3, 0, 4, 24))
-    );
-}
-
-#[test]
-fn a_stack_under_six_lines_has_no_room() {
-    let tree = resize(&three(), 10, 5, any_least).unwrap();
-    assert_eq!(
-        split(&tree, 1, 9, Position::Left, counter(20), any_least),
-        Err(TreeError::NoRoom)
-    );
-    assert!(split(&tree, 1, 9, Position::Below, counter(20), any_least).is_ok());
-    assert!(split(&tree, 1, 9, Position::Tab, counter(20), any_least).is_ok());
+    assert_eq!(tabbed.focused, 9);
 }
 
 /// Pane 9 spans at least 6 lines each way; pane 2 at least 8 across.
@@ -213,22 +233,61 @@ fn kinds(pane: PaneId) -> (u8, u8) {
 }
 
 #[test]
-fn a_side_has_room_only_for_each_half_at_its_panes_least() {
-    // Stack 2 spans 12 by 12: halves of 6.
+fn a_split_is_refused_beside_an_unknown_pane_or_with_a_half_under_its_panes_least() {
     let tree = three();
-    assert!(split(&tree, 1, 9, Position::Right, counter(20), kinds).is_ok());
-    assert_eq!(
-        split(&tree, 2, 9, Position::Right, counter(20), kinds),
-        Err(TreeError::NoRoom),
-        "pane 2 keeps 6 of its 8"
-    );
-    assert!(split(&tree, 2, 9, Position::Below, counter(20), kinds).is_ok());
-    let narrow = resize(&tree, 11, 5, any_least).unwrap();
-    assert_eq!(
-        split(&narrow, 2, 9, Position::Right, counter(20), kinds),
-        Err(TreeError::NoRoom),
-        "pane 9 needs 6 lines down, stack 2 spans 5"
-    );
+    let thin = resize(&tree, 10, 5, any_least).unwrap();
+    let low = resize(&tree, 11, 5, any_least).unwrap();
+    let any: fn(PaneId) -> (u8, u8) = any_least;
+    let by_kind: fn(PaneId) -> (u8, u8) = kinds;
+    let no_room = Err(TreeError::NoRoom);
+    for (case, tree, anchor, position, least, want) in [
+        ("5 across, halved", &thin, 1, Position::Left, any, &no_room),
+        (
+            "5 across, halved down",
+            &thin,
+            1,
+            Position::Below,
+            any,
+            &Ok(()),
+        ),
+        ("5 across, a tab", &thin, 1, Position::Tab, any, &Ok(())),
+        ("9 at 6 across", &tree, 1, Position::Right, by_kind, &Ok(())),
+        (
+            "2 keeps 6 of its 8",
+            &tree,
+            2,
+            Position::Right,
+            by_kind,
+            &no_room,
+        ),
+        (
+            "2 keeps its 12",
+            &tree,
+            2,
+            Position::Below,
+            by_kind,
+            &Ok(()),
+        ),
+        (
+            "9 needs 6 lines down, stack 2 spans 5",
+            &low,
+            2,
+            Position::Right,
+            by_kind,
+            &no_room,
+        ),
+        (
+            "an unknown anchor",
+            &tree,
+            42,
+            Position::Right,
+            any,
+            &Err(TreeError::UnknownPane(42)),
+        ),
+    ] {
+        let got = split(tree, anchor, 9, position, counter(20), least).map(drop);
+        assert_eq!(&got, want, "{case}");
+    }
 }
 
 #[test]
@@ -263,98 +322,72 @@ fn the_default_place_falls_to_the_largest_stack_with_room() {
 }
 
 #[test]
-fn a_tab_appends_and_activates() {
-    let tree = split(&three(), 3, 9, Position::Tab, counter(20), any_least).unwrap();
-    assert_eq!(
-        tree.root,
-        cut(
-            10,
-            Dir::Row,
-            12,
-            stack(&[1], 1),
-            cut(11, Dir::Col, 12, stack(&[2], 2), stack(&[3, 9], 9))
-        )
-    );
-    assert_eq!(tree.focused, 9);
-}
-
-#[test]
-fn split_refuses_an_unknown_anchor() {
-    assert_eq!(
-        split(&three(), 42, 9, Position::Right, counter(20), any_least),
-        Err(TreeError::UnknownPane(42))
-    );
-}
-
-#[test]
-fn take_collapses_an_empty_stack_into_its_sibling() {
+fn take_hands_on_an_empty_stacks_lines_and_the_taken_panes_tab_and_focus() {
     let tree = resize(&three(), 11, 6, any_least).unwrap();
-    let left = take(&tree, 1).unwrap().unwrap();
-    assert_eq!(
-        left.root,
-        cut(11, Dir::Col, 6, stack(&[2], 2), stack(&[3], 3)),
-        "the sibling's lines stay"
-    );
-    let all = rects(&left);
+    let tabs = |panes: &[PaneId], active| Tree {
+        root: stack(panes, active),
+        focused: active,
+    };
+    let sibling = Tree {
+        root: cut(11, Dir::Col, 6, stack(&[2], 2), stack(&[3], 3)),
+        focused: 2,
+    };
+    let all = rects(&sibling);
     assert_eq!(
         (all.panes[&2], all.panes[&3]),
         (r(0, 0, 24, 6), r(0, 6, 24, 18))
     );
-    assert_eq!(left.focused, 2, "focus goes to the sibling's first stack");
-
-    let left = take(&tree, 3).unwrap().unwrap();
-    assert_eq!(
-        left.root,
-        cut(10, Dir::Row, 12, stack(&[1], 1), stack(&[2], 2))
-    );
-    assert_eq!(left.focused, 1, "an unfocused pane leaves focus alone");
+    for (case, tree, pane, want) in [
+        (
+            "the sibling's lines stay, its first stack is focused",
+            &tree,
+            1,
+            Ok(Some(sibling)),
+        ),
+        (
+            "an unfocused pane leaves focus alone",
+            &tree,
+            3,
+            Ok(Some(Tree {
+                root: cut(10, Dir::Row, 12, stack(&[1], 1), stack(&[2], 2)),
+                focused: 1,
+            })),
+        ),
+        (
+            "the active tab, to its left",
+            &tabs(&[1, 2, 3], 2),
+            2,
+            Ok(Some(tabs(&[1, 3], 1))),
+        ),
+        (
+            "the first tab, to its right",
+            &tabs(&[1, 2, 3], 1),
+            1,
+            Ok(Some(tabs(&[2, 3], 2))),
+        ),
+        (
+            "an inactive tab",
+            &tabs(&[1, 2, 3], 1),
+            3,
+            Ok(Some(tabs(&[1, 2], 1))),
+        ),
+        ("the last pane", &Tree::single(1), 1, Ok(None)),
+        (
+            "an unknown pane",
+            &tree,
+            42,
+            Err(TreeError::UnknownPane(42)),
+        ),
+    ] {
+        assert_eq!(take(tree, pane), want, "{case}");
+    }
 }
 
 #[test]
-fn take_shows_the_tab_to_the_left_else_the_right() {
-    let tree = Tree {
-        root: stack(&[1, 2, 3], 2),
-        focused: 2,
-    };
-    let left = take(&tree, 2).unwrap().unwrap();
-    assert_eq!((left.root.clone(), left.focused), (stack(&[1, 3], 1), 1));
-    let tree = Tree {
-        root: stack(&[1, 2, 3], 1),
-        focused: 1,
-    };
-    let left = take(&tree, 1).unwrap().unwrap();
-    assert_eq!((left.root.clone(), left.focused), (stack(&[2, 3], 2), 2));
-    let left = take(&tree, 3).unwrap().unwrap();
-    assert_eq!((left.root, left.focused), (stack(&[1, 2], 1), 1));
-}
-
-#[test]
-fn take_of_the_last_pane_is_empty_and_of_an_unknown_one_refused() {
-    assert_eq!(take(&Tree::single(1), 1), Ok(None));
-    assert_eq!(take(&three(), 42), Err(TreeError::UnknownPane(42)));
-}
-
-#[test]
-fn resize_clamps_to_the_edges() {
+fn resize_moves_only_its_line_clamped_inside_each_side_or_leaves_it_where_none_fits() {
     let tree = three();
-    assert_eq!(bounds(&tree, 10, any_least), Ok((3, 21)));
-    let moved = resize(&tree, 10, 1, any_least).unwrap();
-    assert_eq!(rects(&moved).splits[&11], r(3, 0, 21, 24));
-    assert_eq!(
-        rects(&resize(&tree, 10, 23, any_least).unwrap()).panes[&1],
-        r(0, 0, 21, 24)
-    );
-    assert_eq!(bounds(&tree, 11, any_least), Ok((3, 21)));
-    assert_eq!(
-        resize(&tree, 7, 5, any_least),
-        Err(TreeError::UnknownSplit(7))
-    );
-}
-
-#[test]
-fn resize_clamps_to_the_nearest_line_inside_each_side() {
-    // (1 | 2 at 4) over 5, beside 3 | (6 | 7 at 20), outer row line at 12.
-    let tree = Tree {
+    // (1 | 2 at 4) over 5, beside 3 | 7 at 20, outer row line at 12.
+    let nested = Tree {
         root: cut(
             10,
             Dir::Row,
@@ -370,29 +403,37 @@ fn resize_clamps_to_the_nearest_line_inside_each_side() {
         ),
         focused: 1,
     };
-    assert_eq!(bounds(&tree, 10, any_least), Ok((7, 17)));
-    let moved = resize(&tree, 10, 0, any_least).unwrap();
-    assert_eq!(rects(&moved).panes[&2], r(4, 0, 3, 12));
-    assert_eq!(
-        rects(&moved).panes[&7],
-        r(20, 0, 4, 24),
-        "only that line moves"
-    );
-    assert_eq!(bounds(&tree, 12, any_least), Ok((3, 9)));
-    assert_eq!(bounds(&tree, 13, any_least), Ok((15, 21)));
-}
+    for (case, tree, id, want) in [
+        ("the canvas's edges across", &tree, 10, (3, 21)),
+        ("the canvas's edges down", &tree, 11, (3, 21)),
+        ("the nearest line each side", &nested, 10, (7, 17)),
+        ("short of the outer line", &nested, 12, (3, 9)),
+        ("past the outer line", &nested, 13, (15, 21)),
+    ] {
+        assert_eq!(bounds(tree, id, any_least), Ok(want), "{case}");
+    }
 
-#[test]
-fn a_resize_with_no_line_holding_both_sides_leaves_the_line() {
+    let least = rects(&resize(&tree, 10, 1, any_least).unwrap());
+    assert_eq!(least.splits[&11], r(3, 0, 21, 24));
+    let most = rects(&resize(&tree, 10, 23, any_least).unwrap());
+    assert_eq!(most.panes[&1], r(0, 0, 21, 24));
+    let moved = rects(&resize(&nested, 10, 0, any_least).unwrap());
+    assert_eq!(moved.panes[&2], r(4, 0, 3, 12));
+    assert_eq!(moved.panes[&7], r(20, 0, 4, 24), "only that line moves");
+    assert_eq!(
+        resize(&tree, 7, 5, any_least),
+        Err(TreeError::UnknownSplit(7))
+    );
+
     // 12 | 12, each pane wanting 13: no line serves both.
-    let tree = Tree {
+    let pair = Tree {
         root: cut(10, Dir::Row, 12, stack(&[1], 1), stack(&[2], 2)),
         focused: 1,
     };
     let wide = |_: PaneId| (13, MIN);
-    assert_eq!(bounds(&tree, 10, wide), Ok((13, 11)));
+    assert_eq!(bounds(&pair, 10, wide), Ok((13, 11)));
     for at in [0, 11, 12, 13, 23] {
-        assert_eq!(resize(&tree, 10, at, wide), Ok(tree.clone()), "at {at}");
+        assert_eq!(resize(&pair, 10, at, wide), Ok(pair.clone()), "at {at}");
     }
 }
 
