@@ -252,7 +252,7 @@
 //! | `POST /verb/link/venue/redetect` | `Nothing` — probe the stored key again for its plan tier, BLOCKING as `venue/link` does (90 s at most): its 200, rows as `venue/link`'s, once the tier is written to `venue.tier`, 409 `storage_failed` when nothing is linked or the vault holds none, 409 `method` for a venue with no tier to probe |
 //! | `POST /verb/link/accounts/<handle>/approve` | `RoutingConsent` — whether the router may choose this LIVE row for an order that names no account; the click is the consent, and no phrase, and a call but the by-hand token's parks for the user's approval, a plain page's or the sheet's 409 `not_by_hand` (any verb, below). 200 `AccountChanged`, the row as `link.accounts` reads it, and `changed link`; 400 `approved` for a missing or non-bool one, 404 `account` for a handle this device has no row for, 409 `locked` on a live row while the vault is `locked`, nothing written. A paper or sim row accepts it and stays approved |
 //! | `POST /verb/link/accounts/<handle>/approvals` | `ApprovalsSwitch` — whether the trading verbs that can send an order on this row wait for the user's approval but on the by-hand token; every row kind takes it, and it is the user's alone (`agent` 403 `scope`), turning off approvals that are on the by-hand token's alone (403 `hand`, any verb, below). 200 `AccountChanged`, the row as `link.accounts` reads it, and `changed link`; turned on, every strategy armed on the row but by hand is held `Kernel` `approvals_on`, signed into the vault's index, until it is armed again on the by-hand sheet token: turning them off, a restart and `resume` lift nothing; 400 `on` for a missing or non-bool one, 404 `account` for a handle this device has no row for, 409 `locked` on a venue row while the vault is `locked`, and turning them off while such a hold on one of the row's strategies is not yet signed (the vault locked when they turned on), nothing written |
-//! | `GET /read/approvals[/<id>]` | 200 every approval pending and each that went final in the last hour, in the order they parked, or the one `<id>` names (404 `no_approval`): `ApprovalList`, each an `Approval`: `route` the held verb's target and `body` what it is sent with (a `link` verb's only its `venue`, `provider`, `env`, `live`, `hours` and `approved`, `link/prefer`'s its `kind`, `class`, `product` and `value`, `link/account/alias`'s its `id` and `alias`, a strategy's `arm` its `digest` and its `resume` `{}`: every other field, a key, secret, password, token or URL among them, or what a strategy's ask was asked over, is sent on approval but never read back), `account` the handle it acts on (`null` for none), `act` the `summary` without its ` on <account>` (its words then any `: <reaches>`), `summary` the order in the ticket's words then ` on <account>` for an `orders/<class>/place`, for an `account/market` (the market order it sends, at its default time in force) and for a `draft/place` (the draft its `rev` names; `RKLB · BUY · LIMIT 12.50 · 100 shares · DAY on <account>`, a spread its header then `<n> combo[s]` and the time in force), a link verb's act and its venue or provider and env (`link <venue> paper`, `unlink <provider>`), an `agent` verb's and its platforms (`connect claude-code`), `<act> on <account>` for any other verb, a withdrawal's then `: withdraws <exit>; …; leaves <n> <symbol> shares bare` (each exit `<SIDE> <qty> <symbol>[ at <price>][ <leg> <price>…] (<intent_id>)`, `<SIDE> <qty> <symbol> (the venue's <order_id>)` or a plan's `<label> <leg> <price> on <symbol>`; the shares those exits cover, up to the position, or `no shares`), an act on orders Taji did not place then `: <SIDE> <qty> <symbol> at <price>, placed outside Taji` (a reprice's `from <price> to <price>[ (<leg>)]`) or `: withdraws <n> orders placed outside Taji (<intent_id>, …)`, a withdrawal beside it then following `; `, `preview` an `orders/<class>/place`'s `preview` answer, a strategy's `arm` its whole arm form (`StrategyForm`, whose `lines` are what you approve) and its `resume` its row as `GET /read/strategies` lists it (`Strategy`), `null` for any other verb, `state` `pending`, `approved` (being sent), `done`, `declined` or `expired` (pending at `expires_at`, the Unix second an hour after it parked), `by` the scope that approved or declined it, `result` the sent verb's answer, an `ApprovalResult`, `stakes` what it puts at stake in the person's words, a `Stakes`, built at park and never refreshed: `verb` the act's own imperative (`Place order`, `Replace order`, `Cancel order`, `Close position`, `Arm strategy`, `Resume strategy`, `Allow auto-routing`, `Link account`, `Change setting`…; any other trading verb `Send to account`, any other `Approve request`), the card's title and its button; `sentence` one line of clauses joined by ` · ` (`Buy 10 AAPL at 185.00 limit · $1,850.00 · 1.8% of buying power · no stop`; a market order's `about $…`; an order that reduces the position `· reduces your position` and no share or stop clause; a spread its `summary`'s words then `max loss $…` or `max loss unbounded`; a strategy's `Let <name> place orders on its own with real money · up to $<cap> at a time`), a clause whose figure is unknown left out, never a handle, route or id; `side` `live`, `paper` or `sim` (the row the act acts on; `null` for none), `standing` true for a strategy's arm or resume and `link/accounts/<handle>/approve`; `notional` the order's dollars (qty × its limit, else its stop, × the preview's multiplier, 1 for a share or a pair; a market order's preview `notional`), a strategy's `notional_cap`, `buying_power_pct` it as a percent of the account's buying power for its class (`null` for an order that reduces the position or is itself a stop, and for a strategy), `stops` each tranche's stop, `risk` Σ qtyᵢ·|price − stopᵢ|·point value, else a spread's bounded max loss, `fee` the preview's, `rationale` the reason the agent's staged draft gave (a `draft/place`; else `null`), each figure `null` where Taji does not know it — a `draft/place`'s preview is run at park and a refusal leaves its figures `null`, never stops the park — and `details` `[{label, value, warn}]` rows drawn verbatim (`Order`, `Cost`/`Proceeds`/`Notional`, `Buying power`, `Stop` (`None` with `warn` on an order that opens), `Risk to stop`/`Max loss` (`Unbounded` with `warn`), `Estimated fee`; a link's `Brokerage` or `Data source` and `Account type`; `link/prefer`'s `Applies to` and `Sends to` by alias; `Agent`; `Setting` and `New value`; a strategy's `Strategy`, `Cap`, `Orders a minute`, `Expires`), never a key, secret, token or URL, `agent` the chat whose bridge parked it (`x-taji-chat`) as `{session, agent, name}`, else `null` (a pane's included), `pane` the pane that asked it as `{plugin, version, written}` (a pane's `draft/place`), else `null`; that chat's hand reads `asking`, `why` the `summary`, while it is `pending`; `origin` each Desk custom and each written plugin version the `agent` token read since its last order (a `GET /get/indicators` of its binding, `GET /` with it bound on the active Desk, a tables read, a playbook run's 200 or read-back whose `table` holds a column it computed, a watchlist read with a tool column over one; a written plugin's `GET /get/<id>.<name>` 2xx) as a `Sourced`, a Desk custom's `badge` as of the park and `said` `Read <name@N>, written on this desk: <badge text>`, a written version's `name` its `<id>@N`, `badge` `null` (the read names no column), `reach` the hosts it reaches as that read served them (`Reaches <h1>, <h2>.`, then ` New in <id>@N: <added>.` until its next seat; `null` for none), `lead` `Read <id>@N, written on this machine: ` and `said` `lead` and `reach` less its last stop (`Read <id>@N, written on this machine` where it reaches none), oldest first, at most the newest eight, `[]` for none and for any act but an order (an `orders/<class>/place`, `draft/place`, `reprice`, `cancel` or any other verb an account's approvals hold): the agent's order that parks or answers 2xx takes them, one refused or asked for again as it waits keeps them, a relaunch forgets them; `why` the gate's sentence on why the act is the user's: `Approvals are on for this live account.` or `… for this account.` (the account's approvals, on by default for a live row), `An order that names no account waits for your approval.`, `Letting the router pick a live account is yours to approve.` (`link/accounts/<handle>/approve`), `Asked from <who>'s pane. A pane's order always waits for you.` (a pane's `draft/place`, `<who>` `<plugin>@<version>` for a written plugin, `<plugin> <version>` for an installed one), and for the agent's acts held always `Acting on an order Taji did not place is yours to approve.` (a `trading` verb), `The vault's settings are yours to change.` (`link/vault/*`), `Links and their settings are yours to approve.` (any other `link` verb), `Connecting an agent is yours to approve.` (`agent/*`), `This setting is yours to change.` (`ui/settings/set`), else `This act is yours to approve.`; for its arm or resume of a strategy `Arming or resuming a strategy on a live account is yours to approve.`, `Approvals are on for this account.` or `You held this strategy: letting it trade again is yours to approve.`. In memory: a relaunch holds none and sends none. Each change frames `changed approvals` and `changed agent` |
+//! | `GET /read/approvals[/<id>]` | 200 every approval pending and each that went final in the last hour, in the order they parked, or the one `<id>` names (404 `no_approval`): `ApprovalList`, each an `Approval`: `route` the held verb's target and `body` what it is sent with (a `link` verb's only its `venue`, `provider`, `env`, `live`, `hours` and `approved`, `link/prefer`'s its `kind`, `class`, `product` and `value`, `link/account/alias`'s its `id` and `alias`, a strategy's `arm` its `digest` and its `resume` `{}`: every other field, a key, secret, password, token or URL among them, or what a strategy's ask was asked over, is sent on approval but never read back), `account` the handle it acts on (`null` for none), `act` the `summary` without its ` on <account>` (its words then any `: <reaches>`), `summary` the order in the ticket's words then ` on <account>` for an `orders/<class>/place`, for an `account/market` (the market order it sends, at its default time in force) and for a `draft/place` (the draft its `rev` names; `RKLB · BUY · LIMIT 12.50 · 100 shares · DAY on <account>`, a spread its header then `<n> combo[s]` and the time in force), a link verb's act and its venue or provider and env (`link <venue> paper`, `unlink <provider>`), an `agent` verb's and its platforms (`connect claude-code`), `<act> on <account>` for any other verb, a withdrawal's then `: withdraws <exit>; …; leaves <n> <symbol> shares bare` (each exit `<SIDE> <qty> <symbol>[ at <price>][ <leg> <price>…] (<intent_id>)`, `<SIDE> <qty> <symbol> (the venue's <order_id>)` or a plan's `<label> <leg> <price> on <symbol>`; the shares those exits cover, up to the position, or `no shares`), an act on orders Taji did not place then `: <SIDE> <qty> <symbol> at <price>, placed outside Taji` (a reprice's `from <price> to <price>[ (<leg>)]`) or `: withdraws <n> orders placed outside Taji (<intent_id>, …)`, a withdrawal beside it then following `; `, `item` the item an order trades, for a live quote beside it (a spread's its `spread:` one; `null` for any other act), `client` the outside agent that asked, a label it gives itself and no grant, as `x-taji-client` told it (`ClientRef`; `null` for a chat's, a pane's or an untold one), `preview` the `orders/<class>/preview` answer of the order a place, `draft/place` or `account/market` sends, as of the park, `null` where it was refused, a strategy's `arm` its whole arm form (`StrategyForm`, whose `lines` are what you approve) and its `resume` its row as `GET /read/strategies` lists it (`Strategy`), `null` for any other verb, `state` `pending`, `approved` (being sent), `done`, `declined` or `expired` (pending at `expires_at`, the Unix second an hour after it parked), `by` the scope that approved or declined it, `result` the sent verb's answer, an `ApprovalResult`, `stakes` what it puts at stake in the person's words, a `Stakes`, built at park and never refreshed: `verb` the act's own imperative (`Place order`, `Replace order`, `Cancel order`, `Close position`, `Arm strategy`, `Resume strategy`, `Allow auto-routing`, `Link account`, `Change setting`…; any other trading verb `Send to account`, any other `Approve request`), the card's title and its button; `sentence` one line of clauses joined by ` · ` (`Buy 10 AAPL at 185.00 limit on Alpaca (live) · $1,850.00 · 1.8% of buying power · no stop`: the order sent, the account by its alias, else its brokerage, and its side; then what it does to the position in shares, `reduces your position from 100 to 40`, `closes your position`, `closes your position and opens a short of 50`, `adds to 100 AAPL`, counting what every other entry working on its side still has to trade and naming it, `; a sell of 30 is already working`, nothing where what the account holds is unknown; a market order's `about $…`; an order that reduces the position no share or stop clause; a naked short call `risk unlimited above 105.00`; a spread its `summary`'s words then its legs, `opens 4 legs`, then `max loss $…`, `max loss unbounded` or `max loss not known`; a strategy's `Let <name> place orders on its own with real money · up to $<cap> at a time`), a clause whose figure is unknown left out, never a handle, route or id; `side` `live`, `paper` or `sim` (the row the act acts on; `null` for none), `standing` true for a strategy's arm or resume and `link/accounts/<handle>/approve`; `notional` the order's dollars (qty × its limit, else its stop, × the preview's multiplier, else the account's own point value, 1 for a share or a pair; a market order's preview `notional`; `null` for a pair not quoted in dollars), a strategy's `notional_cap`, `buying_power_pct` it as a percent of the account's buying power for its class (`null` for an order that reduces the position or is itself a stop, and for a strategy), `stops` each tranche's stop, `risk` Σ qtyᵢ·|price − stopᵢ|·point value, else a spread's bounded max loss, `fee` the preview's, `rationale` the reason the agent's staged draft gave (a `draft/place`; else `null`), each figure `null` where Taji does not know it (a refused preview never stops the park) and `details` `[{label, value, warn}]` rows drawn verbatim, no two of one label, an order's only where it differs from a plain regular-hours day limit: `Order`; `Leg <n>` with opens or closes; `Position`, `warn` where it crosses flat or opens a short; `Limit`; `Trail`; `Volatility`; `Walk`; `Cost`/`Proceeds`/`Notional`, `Not known: <why>` where it has none; `Buying power`; `Stop` and `Take profit`, or `Exit <n>` with its quantity where there are several (`Stop` `None` with `warn` on an order that opens); `Risk to stop`/`Max loss` (`Unbounded` with `warn`); `Risk` of a naked short call; `Session` with its hours, and when it opens for an order that waits for it; `Time in force`; one per condition the venue holds; `Held by Taji`, the exits it holds `only while Taji runs`; `Price`, `Follows the mid until sent`, of a tracked draft; `Notice` of a break open on what it trades; `Estimated fee`; a link's `Brokerage` or `Data source` and `Account type`; `link/prefer`'s `Applies to` and `Sends to` by alias; `Agent`; `Setting` and `New value`; a strategy's `Strategy`, `Cap`, `Orders a minute`, `Expires`), never a key, secret, token or URL, `agent` the chat whose bridge parked it (`x-taji-chat`) as `{session, agent, name}`, else `null` (a pane's included), `pane` the pane that asked it as `{plugin, version, written}` (a pane's `draft/place`), else `null`; that chat's hand reads `asking`, `why` the `summary`, while it is `pending`; `origin` each Desk custom and each written plugin version the `agent` token read since its last order (a `GET /get/indicators` of its binding, `GET /` with it bound on the active Desk, a tables read, a playbook run's 200 or read-back whose `table` holds a column it computed, a watchlist read with a tool column over one; a written plugin's `GET /get/<id>.<name>` 2xx) as a `Sourced`, a Desk custom's `badge` as of the park and `said` `Read <name@N>, written on this desk: <badge text>`, a written version's `name` its `<id>@N`, `badge` `null` (the read names no column), `reach` the hosts it reaches as that read served them (`Reaches <h1>, <h2>.`, then ` New in <id>@N: <added>.` until its next seat; `null` for none), `lead` `Read <id>@N, written on this machine: ` and `said` `lead` and `reach` less its last stop (`Read <id>@N, written on this machine` where it reaches none), oldest first, at most the newest eight, `[]` for none and for any act but an order (an `orders/<class>/place`, `draft/place`, `reprice`, `cancel` or any other verb an account's approvals hold): the agent's order that parks or answers 2xx takes them, one refused or asked for again as it waits keeps them, a relaunch forgets them; `why` the gate's sentence on why the act is the user's: `Approvals are on for this live account.` or `… for this account.` (the account's approvals, on by default for a live row), `An order that names no account waits for your approval.`, `Letting the router pick a live account is yours to approve.` (`link/accounts/<handle>/approve`), `Asked from <who>'s pane. A pane's order always waits for you.` (a pane's `draft/place`, `<who>` `<plugin>@<version>` for a written plugin, `<plugin> <version>` for an installed one), and for the agent's acts held always `Acting on an order Taji did not place is yours to approve.` (a `trading` verb), `The vault's settings are yours to change.` (`link/vault/*`), `Links and their settings are yours to approve.` (any other `link` verb), `Connecting an agent is yours to approve.` (`agent/*`), `This setting is yours to change.` (`ui/settings/set`), else `This act is yours to approve.`; for its arm or resume of a strategy `Arming or resuming a strategy on a live account is yours to approve.`, `Approvals are on for this account.` or `You held this strategy: letting it trade again is yours to approve.`. In memory: a relaunch holds none and sends none. Each change frames `changed approvals` and `changed agent` |
 //! | `POST /verb/approvals/<id>/approve` | no body; the by-hand token alone (`local` and a plain `page` 403 `hand`, any verb, below) — `pending` to `approved` once, then the held verb sent under the scope that parked it (`local`'s, the `agent` token's or a pane's `page`), past its gate, its own checks run then (a draft's `rev`, a plan's `plan_rev`, `live`, funds; a strategy's arm or resume your agent asked, sent as your approval by hand, measured again whole: a form changed since, or anything else it was asked over moved, is 409 `consent` and nothing armed or lifted): answers that verb's answer (`Relayed`), kept as `result`, the approval `done`. 404 `no_approval`; 409 `{"error": "state", "reason", "state"}` for one not pending: approved already, declined or expired |
 //! | `POST /verb/approvals/<id>/decline` | no body; `local`, `agent` and `page` — `pending` to `declined`, `by` the caller's scope: the user's no, or the agent's withdrawal. 200 `Approval`; 404 and 409 as `approve`'s |
 //! | `GET /read/strategies` | every scope alike: 200 `Strategies` `{rows}`, every strategy, each row armed in key order, then each proposal awaiting an arm, so a key lists both where a new proposal awaits beside its armed row; a proposal whose account is no longer linked is not listed. A row (`Strategy`): `key` `seat:<desk>/<id>/<name>` and its parts `desk`, `plugin` (the `<id>`) and `name` that its routes below take; `account` its handle as `link.accounts` lists it; `side` `paper`, `sim` or `live`; `runner` `child` or `process`; `state` `proposed`, `armed` (in force: the gate takes its orders and nothing holds it), `held` (`holds` says by whom and why) or `expired` (past `expires` on the wall clock, which only an arm lifts); `holds` `{person, agent, source, kernel}`, each holder's reason, `null` where it holds nothing: `person` your halt, `agent` your agent's, `source` the plugin's own, `kernel` Taji's (its first condition's words, a disarm on its way out of force, or why the gate leaves it out: a live account, its bounds); `conditions` each of Taji's (`StrategyCondition`); `by_hand` whether arming or resuming it takes the by-hand sheet token, its account live or its approvals on now; `caps` `{notional_cap, max_contracts, max_future_contracts, max_intents_per_minute, max_ref_price_age_ms, position_limits}` (`position_limits` by underlying); `orders` `{classes, kinds, reprice}`; `capital_usd`; `expires`; `program_digest` a `child` row's, `null` for a `process` row and a proposal (its arm form names it); `armed_at`, `null` for a proposal; `plugin_live` whether its plugin is opted in to trade live (`plugins/live`), `null` while the vault is locked. Never a balance, position, order, MAC or the digest of its plugin or parameters. Each change of the strategies frames `changed strategies` then `changed link`: an arm, halt, disarm or resume, a plugin's proposal, hold or release, a plugin moved, an approvals switch, a live opt-in set or cleared, a child's turn off and the minute's sweep |
@@ -4550,8 +4550,7 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
         })
         .flatten()
         .map(|target| {
-            // A panel chat's act is the panel's: it names no outside client.
-            let client = request.client.clone().filter(|_| request.chat.is_none());
+            let client = outside_client(&request);
             let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
             let asked = request.asked.as_ref().map(|asked| asked.request);
             (target.to_string(), request.by.clone(), asked, client, body)
@@ -4574,7 +4573,12 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
         .then(|| request.path.strip_prefix("/verb/"))
         .flatten()
         .filter(|target| strategies::asks(target))
-        .map(|target| (target.to_string(), request.by.clone()));
+        .map(|target| {
+            (
+                target.to_string(),
+                (request.by.clone(), outside_client(&request)),
+            )
+        });
     let route = served_route(&request, crate::telemetry::timing_on());
     let reply = answer(request);
     filed.set(reply.pending.is_none());
@@ -5637,7 +5641,7 @@ fn park(
         return answered;
     }
     let mut account = account_of(target, &request.body);
-    let mut preview = Value::Null;
+    let mut preview = None;
     if let Some(door) = target.strip_suffix("/place")
         && door.starts_with("trading/orders/")
     {
@@ -5651,9 +5655,10 @@ fn park(
         if previewed.status != 200 {
             return previewed;
         }
-        preview = serde_json::from_slice(&previewed.body).unwrap_or_default();
-        account = preview["account"].as_str().map(str::to_string);
+        let answered: Value = serde_json::from_slice(&previewed.body).unwrap_or_default();
+        account = answered["account"].as_str().map(str::to_string);
         body["account"] = json!(account);
+        preview = Some(answered);
     }
     if let Err(refused) = answers::parses(target, &request.body)
         .and_then(|()| resolved(target, &request.body, answer))
@@ -5693,23 +5698,41 @@ fn park(
     let order = match &built {
         Some(built) => Some(built.kind.clone()),
         None if target.ends_with("/account/market") => market_kind(&body),
-        None if preview.is_null() => None,
+        None if preview.is_none() => None,
         None => serde_json::from_value::<OrderKind>(body["kind"].clone()).ok(),
     };
     let reached: Vec<String> = [held.outside, held.withdraws]
         .into_iter()
         .flatten()
         .collect();
-    let stakes = stakes_of(
-        target,
-        &body,
-        account.as_deref(),
-        order.as_ref(),
-        built.as_ref(),
-        &preview,
-        &reached.join("; "),
-        answer,
-    );
+    let kernel = |method: &str, path: &str, body: &Value| {
+        let body = match body {
+            Value::Null => Vec::new(),
+            body => body.to_string().into_bytes(),
+        };
+        let reply = answer(in_process(method, path.into(), body, Scope::Agent)).settled();
+        let answered = serde_json::from_slice(&reply.body).unwrap_or_default();
+        (reply.status, answered)
+    };
+    let (stakes, preview) = match &order {
+        Some(kind) => {
+            let on = account.as_deref();
+            let row = on.and_then(|acct| account_row(acct, answer));
+            let row = row.unwrap_or_default();
+            order_card(kind, on, &row, built.as_ref(), preview, &kernel)
+        }
+        None => (
+            act_card(
+                target,
+                &body,
+                account.as_deref(),
+                &reached.join("; "),
+                answer,
+            ),
+            Value::Null,
+        ),
+    };
+    let item = order.as_ref().map(|kind| kind.item().to_string());
     let awaiting = order.as_ref().and_then(|kind| {
         let rev = built.as_ref().and_then(|_| body["rev"].as_str());
         approvals::awaiting(kind, rev.and_then(|rev| rev.parse().ok()))
@@ -5738,7 +5761,9 @@ fn park(
         preview,
         stakes,
         agent,
+        client: outside_client(request),
         pane,
+        item,
         why: held.why,
         origin: read,
         scope: request.scope,
@@ -5747,6 +5772,12 @@ fn park(
         ask,
     };
     approvals.park(parked, window, now())
+}
+
+/// The outside client `request` came from. A panel chat's act is the panel's:
+/// it names none.
+fn outside_client(request: &Request) -> Option<events::ClientRef> {
+    (request.client.clone()).filter(|_| request.chat.is_none())
 }
 
 /// The account an agent's `draft/stage` or `draft/edit` names: `/verb/trading/<acct>/draft/{stage,edit}`.
@@ -5865,21 +5896,12 @@ pub(crate) fn entry_of(kind: &OrderKind) -> OrderKind {
     entry
 }
 
-/// What a parked act puts at stake (`Stakes`): an order's figures off its
-/// `preview` (a built draft's run here, best-effort: a refusal leaves them
-/// `null` and the park goes on), the account's money and net and its row's
-/// side; any other act's words. `reached` is what the gate found it reaches.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "what park holds, passed as it holds it"
-)]
-fn stakes_of(
+/// The card of an act that places no order: its words. `reached` is what the
+/// gate found it reaches.
+fn act_card(
     target: &str,
     body: &Value,
     account: Option<&str>,
-    order: Option<&OrderKind>,
-    built: Option<&Built>,
-    preview: &Value,
     reached: &str,
     answer: &Arc<dyn Fn(Request) -> Reply + Send + Sync>,
 ) -> stakes::Stakes {
@@ -5889,50 +5911,88 @@ fn stakes_of(
         _ => account,
     };
     let side = on.and_then(row).as_ref().and_then(stakes::side_of_row);
-    let Some(kind) = order else {
-        let mut body = body.clone();
-        if target == "link/prefer"
-            && let Some(alias) = (body["value"].as_str())
-                .and_then(row)
-                .map(|r| r["alias"].clone())
-            && alias.as_str().is_some_and(|a| !a.is_empty())
-        {
-            body["value"] = alias;
-        }
-        return stakes::of_act(target, &body, side, reached);
-    };
-    let drafted = match (built, account) {
-        (Some(_), Some(acct)) => {
-            let previewed = answer(in_process(
+    let mut body = body.clone();
+    if target == "link/prefer"
+        && let Some(alias) = (body["value"].as_str())
+            .and_then(row)
+            .map(|r| r["alias"].clone())
+        && alias.as_str().is_some_and(|a| !a.is_empty())
+    {
+        body["value"] = alias;
+    }
+    stakes::of_act(target, &body, side, reached)
+}
+
+/// What a card asks the kernel: a method, a path and a body, for a status and
+/// an answer.
+pub(crate) type Ask<'a> = &'a dyn Fn(&str, &str, &Value) -> (u16, Value);
+
+/// The card of `kind` as `account` is sent it, whoever shows it, and the
+/// preview its figures are off: its door's own, else one of its entry asked
+/// here. One refused leaves its figures out, its words the reason. `row` is the
+/// account's `link.accounts` row; `built` the draft it is.
+pub(crate) fn order_card(
+    kind: &OrderKind,
+    account: Option<&str>,
+    row: &Value,
+    built: Option<&Built>,
+    preview: Option<Value>,
+    ask: Ask<'_>,
+) -> (stakes::Stakes, Value) {
+    let class = kind.class().wire();
+    let preview = match (preview, account) {
+        (Some(preview), _) => Ok(preview),
+        (None, None) => Err(String::new()),
+        (None, Some(acct)) => {
+            let entry = json!({ "account": acct, "kind": entry_of(kind) });
+            match ask(
                 "POST",
-                format!("/verb/trading/orders/{}/preview", kind.class().wire()),
-                serde_json::to_vec(&json!({ "account": acct, "kind": entry_of(kind) }))
-                    .unwrap_or_default(),
-                Scope::Agent,
-            ))
-            .settled();
-            (previewed.status == 200)
-                .then(|| serde_json::from_slice::<Value>(&previewed.body).ok())
-                .flatten()
-                .unwrap_or_default()
+                &format!("/verb/trading/orders/{class}/preview"),
+                &entry,
+            ) {
+                (200, preview) => Ok(preview),
+                (_, refused) => Err(refused["reason"].as_str().unwrap_or_default().to_string()),
+            }
         }
-        _ => Value::Null,
     };
-    let held = account.map(|acct| account_read(acct, "account", answer));
-    let held = held.unwrap_or_default();
-    let symbol = kind.instrument().id();
-    let net = (held["positions"].as_array().into_iter().flatten())
-        .find(|p| p["symbol"] == symbol.as_str())
-        .and_then(|p| decimal(&p["net"]));
-    stakes::of_order(&stakes::OrderInputs {
+    let on = |method: &str, path: &str, body: &Value| {
+        let (status, answer) = ask(method, path, body);
+        (status == 200).then_some(answer)
+    };
+    let held = (account)
+        .and_then(|acct| {
+            on(
+                "GET",
+                &format!("/read/trading/{acct}/account"),
+                &Value::Null,
+            )
+        })
+        .unwrap_or_default();
+    let stands = match (built, account) {
+        (Some(built), _) => built.stands.clone(),
+        (None, None) => stakes::Stands::default(),
+        (None, Some(acct)) => on(
+            "POST",
+            &format!("/verb/trading/{acct}/{DRAFT_STANDS}"),
+            &json!(Standing { kind: kind.clone() }),
+        )
+        .and_then(|stands| serde_json::from_value(stands).ok())
+        .unwrap_or_default(),
+    };
+    let order = built.map(|built| &built.order);
+    let card = stakes::of_order(&stakes::OrderInputs {
         kind,
-        preview: if preview.is_null() { &drafted } else { preview },
+        preview: &preview,
         money: &held["money"],
-        side,
-        net,
-        rationale: built.and_then(|built| drafters_reason(&built.order.actor)),
-        replaces: built.is_some_and(|built| built.order.replaces.is_some()),
-    })
+        account: row,
+        stands: &stands,
+        taji_holds: built.map_or(&[], |built| &built.taji_holds),
+        track: order.and_then(|order| order.track),
+        rationale: order.and_then(|order| drafters_reason(&order.actor)),
+        replaces: order.is_some_and(|order| order.replaces.is_some()),
+        now: taji_types::clock::now(),
+    });
+    (card, preview.unwrap_or_default())
 }
 
 /// The order or plan a held trading act names, read now, as its handler
@@ -9713,6 +9773,10 @@ fn draft_verb(
             .and_then(|_| model.clear_draft(by).map_err(seated).map(|()| 200)),
         "place" => Err(place(model, body, by, spawn).unwrap_or_else(|refused| refused)),
         "build" => Err(build(model, body, by, spawn).unwrap_or_else(|refused| refused)),
+        "stands" => Err(answers::ask::<Standing>(body).map_or_else(
+            |refused| refused,
+            |Standing { kind }| Reply::of(200, &stakes::Stands::of(model, &kind, None)),
+        )),
         "place_built" => match answers::ask::<BuiltPlacing>(body) {
             Ok(placing) => {
                 let (model, by) = (model.clone(), by.clone());
@@ -9842,15 +9906,14 @@ fn spelt(value: &Value) -> Value {
 }
 
 /// An order as `draft/place` sends it, its card shows it and an approval holds it.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Built {
     pub(crate) order: Draft,
     /// The order with its exits, whoever holds them.
     pub(crate) kind: OrderKind,
     /// The legs only Taji would hold.
     pub(crate) taji_holds: Vec<String>,
-    /// The ticket's own line on it.
-    pub(crate) notice: Option<String>,
+    pub(crate) stands: stakes::Stands,
 }
 
 /// [`built`], the journal asked first: a repeat is told of its own order
@@ -9946,16 +10009,11 @@ fn built(model: &TradingModel, placing: DraftPlacing, by: &Actor) -> Result<Buil
         }
     };
     let taji_holds = placeable(model, &order, held, placing.rev.is_none())?;
+    let kind = order.kind();
     Ok(Built {
-        kind: order.kind(),
+        stands: stakes::Stands::of(model, &kind, order.replaces),
+        kind,
         taji_holds,
-        notice: crate::trading::ticket::notice(
-            &order,
-            model.account(),
-            true,
-            model.broken(&order.symbol.key()).as_ref(),
-            taji_types::clock::now(),
-        ),
         order,
     })
 }
@@ -10154,6 +10212,16 @@ fn sized(order: &Draft, per_point: Option<Decimal>) -> Result<(), &'static str> 
 /// what `draft/place` of its body would send: no row of [`routes::CORE`], so no
 /// client reaches it, as [`DRAFT_PLACE_BUILT`].
 pub(crate) const DRAFT_BUILD: &str = "draft/build";
+
+/// The in-process `POST` target that answers how an order door's kind stands on
+/// the account ([`stakes::Stands`]), as [`Built`] says it of a draft's.
+const DRAFT_STANDS: &str = "draft/stands";
+
+/// What [`DRAFT_STANDS`] is asked of.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Standing {
+    kind: OrderKind,
+}
 
 /// The in-process `POST` target that sends a [`BuiltPlacing`].
 const DRAFT_PLACE_BUILT: &str = "draft/place_built";

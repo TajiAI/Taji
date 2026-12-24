@@ -29406,7 +29406,7 @@ async fn an_order_of_its_own_terms_is_sent_as_shown_whatever_the_ticket_does() {
             assert_eq!(
                 (&held["stakes"]["sentence"], &held["stakes"]["rationale"]),
                 (
-                    &json!("Buy 10 RKLB at 12.50 limit · $125.00 · no stop"),
+                    &json!("Buy 10 RKLB at 12.50 limit on sim · $125.00 · no stop"),
                     &json!("the shelf held")
                 ),
                 "{held}"
@@ -30851,6 +30851,9 @@ fn trusted_wire(
                     .expect("set");
                 return Reply::json(200, &json!({ "node": "link" }));
             }
+            if request.path.ends_with("/draft/stands") {
+                return Reply::json(200, &json!(crate::trading::stakes::Stands::default()));
+            }
             if request.path.ends_with("/preview") {
                 return Reply::json(200, &json!({ "account": body()["account"] }));
             }
@@ -31250,7 +31253,9 @@ fn a_parked_live_place_reads_its_stakes() {
         ),
         (
             &json!("Place order"),
-            &json!("Buy 10 AAPL at 185.00 limit · $1,850.00 · 1.8% of buying power · no stop"),
+            &json!(
+                "Buy 10 AAPL at 185.00 limit on Alpaca (live) · $1,850.00 · 1.8% of buying power · no stop"
+            ),
             &json!("live"),
             &json!("1850"),
             &json!("1.80"),
@@ -31285,7 +31290,7 @@ fn a_parked_draft_reads_its_rationale_and_parks_past_a_refused_preview() {
             kind: order.kind(),
             order,
             taji_holds: Vec::new(),
-            notice: None,
+            stands: crate::trading::stakes::Stands::default(),
         };
         let shown = json!(built)["order"].clone();
         let mut answers = live_a1();
@@ -31323,7 +31328,7 @@ fn a_parked_draft_reads_its_rationale_and_parks_past_a_refused_preview() {
             ),
             (
                 &json!(verb),
-                &json!("Buy 10 RKLB at market · no stop"),
+                &json!("Buy 10 RKLB at market on Alpaca (live) · no stop"),
                 &json!("the shelf held"),
                 &Value::Null,
                 &Value::Null,
@@ -31332,10 +31337,65 @@ fn a_parked_draft_reads_its_rationale_and_parks_past_a_refused_preview() {
             "{held}"
         );
         assert_eq!(
-            held["preview"],
-            Value::Null,
-            "the approval's preview is the door's alone"
+            (&held["preview"], &held["item"]),
+            (&Value::Null, &json!("equity:RKLB")),
+            "{held}"
         );
+        let why = json!({ "label": "Cost", "value": "Not known: no bound account trades equity",
+            "warn": false });
+        let rows = stakes["details"].as_array().expect("rows");
+        assert!(rows.contains(&why), "a cost not known says why: {rows:?}");
+    }
+}
+
+/// An agent's order reads the same whether it states a `draft` or goes to its door: what it does
+/// to the position, counting the sell already working there, and which outside agent asks, by its
+/// own name, with the item it trades and the preview its figures are off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sale_past_the_position_says_so_and_who_asks_at_either_door() {
+    let (_dir, model, addr, _events) = approvals_wire(true).await;
+    model.sighted().await;
+    let rklb = "equity:RKLB".parse().expect("an item");
+    (model.seed_filled_oto(&rklb, d(100.0), d(12.6), d(11.0))).await;
+    let order = |qty: &str| {
+        json!({ "kind": { "Order": { "instrument": { "Equity": { "symbol": "RKLB" } },
+            "side": "Sell", "qty": qty, "entry": { "Limit": "13.00" }, "tif": "Day" } },
+            "account": ACCOUNT, "ref_price": "12.60" })
+    };
+    let (status, said) = post_as(addr, HAND, DOOR, &order("30").to_string());
+    assert_eq!(status, 202, "{said}");
+    model.sighted().await;
+
+    let told = json!({ "session": "s1", "name": "zed\u{7}", "version": "1.2" }).to_string();
+    let told = percent_encoding::utf8_percent_encode(&told, percent_encoding::NON_ALPHANUMERIC);
+    let asked = |path: &str, body: &Value| {
+        let body = body.to_string();
+        let (status, said) = http(
+            addr,
+            &format!(
+                "POST {path} HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\n\
+                 x-taji-client: {told}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        approval(addr, &parked(status, &said))
+    };
+    let terms = own_terms(json!({ "side": "sell", "price": "13.00", "qty": "120" }));
+    let draft = json!({ "draft": terms, "intent_id": taji_types::ids::mint("intent") });
+    let drafted = asked(&format!("/verb/trading/{ACCOUNT}/draft/place"), &draft);
+    let doored = asked(DOOR, &order("120"));
+    assert_eq!(drafted["stakes"], doored["stakes"], "one order, one card");
+
+    let position = "closes your position and opens a short of 50; a sell of 30 is already working";
+    for card in [&drafted, &doored] {
+        let sentence = card["stakes"]["sentence"].as_str().unwrap_or_default();
+        assert!(sentence.contains(position), "{card}");
+        assert_eq!(
+            (&card["client"]["name"], &card["agent"], &card["item"]),
+            (&json!("zed"), &Value::Null, &json!("equity:RKLB")),
+            "{card}"
+        );
+        assert_eq!(card["preview"]["account"], ACCOUNT, "{card}");
     }
 }
 
@@ -31372,7 +31432,7 @@ async fn a_parked_place_reads_its_stakes_and_awaits() {
     assert_eq!(
         (&stakes["sentence"], &stakes["buying_power_pct"]),
         (
-            &json!("Buy 100 RKLB at 12.50 limit · $1,250.00 · no stop"),
+            &json!("Buy 100 RKLB at 12.50 limit on sim · $1,250.00 · no stop"),
             &Value::Null
         ),
         "{stakes}"

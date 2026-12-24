@@ -4593,12 +4593,12 @@ struct CardOrder {
     /// The item an arm or an adopt acts on: the plan's, the break's.
     item: Option<String>,
     said: Option<String>,
-    /// The order it sends, its stakes' figures read off it.
+    /// The order it sends, which its stakes are read off.
     #[serde(skip)]
     kind: Option<OrderKind>,
-    /// The reason the agent gave on the draft it places.
+    /// The draft that order is, for a `draft/place`.
     #[serde(skip)]
-    rationale: Option<String>,
+    built: Option<Box<crate::wire::Built>>,
 }
 
 /// One leg: its instrument's id (`MSFT`, `SPY261016P00500000`), whether it
@@ -4815,10 +4815,8 @@ struct Figured {
     approvals: Option<bool>,
 }
 
-/// An `order` call's `Figured`, off the order the kernel resolved: a place's
-/// figures off the door's preview of it, the account's money and its net in
-/// the instrument, its row's side; any other act's words. Each read
-/// best-effort: one refused leaves its figures `null`.
+/// An `order` call's `Figured`: a place's card as its approval would show it
+/// ([`crate::wire::order_card`]), any other act's words.
 fn figures_of(input: &Value, order: &CardOrder, kernel: &Kernel) -> Figured {
     let route = input["route"].as_str().unwrap_or_default();
     let target = target_of(route);
@@ -4845,41 +4843,26 @@ fn figures_of(input: &Value, order: &CardOrder, kernel: &Kernel) -> Figured {
             approvals,
         };
     };
-    let previewed = (order.account.as_deref()).and_then(|account| {
-        let class = kind.class().wire();
-        let asked = if body["kind"].is_object() {
-            body.clone()
-        } else {
-            json!({ "account": account, "kind": crate::wire::entry_of(kind) })
-        };
-        match kernel(
-            "POST",
-            &format!("/verb/trading/orders/{class}/preview"),
-            &asked,
-        ) {
-            (200, preview) => Some(preview),
-            _ => None,
-        }
-    });
-    let held = (order.account.as_deref())
-        .and_then(|account| kernel_read(kernel, &format!("/read/trading/{account}/account")).ok())
-        .unwrap_or_default();
-    let symbol = kind.instrument().id();
-    let net = (held["positions"].as_array().into_iter().flatten())
-        .find(|p| p["symbol"] == symbol.as_str())
-        .and_then(|p| p["net"].as_str()?.parse().ok());
-    Figured {
-        stakes: stakes::of_order(&stakes::OrderInputs {
-            kind,
-            preview: previewed.as_ref().unwrap_or(&Value::Null),
-            money: &held["money"],
-            side,
-            net,
-            rationale: order.rationale.clone(),
-            replaces: !order.replaces.is_empty(),
-        }),
-        approvals,
-    }
+    // An order door is asked its own body.
+    let door = (body["kind"].is_object())
+        .then(|| {
+            let class = kind.class().wire();
+            kernel(
+                "POST",
+                &format!("/verb/trading/orders/{class}/preview"),
+                body,
+            )
+        })
+        .and_then(|(status, preview)| (status == 200).then_some(preview));
+    let (stakes, _) = crate::wire::order_card(
+        kind,
+        order.account.as_deref(),
+        &row.unwrap_or_default(),
+        order.built.as_deref(),
+        door,
+        kernel,
+    );
+    Figured { stakes, approvals }
 }
 
 /// A tool's `route` input as the gate names its target: no leading `/` or `verb/`.
@@ -5082,8 +5065,9 @@ fn drafted(
         return Err("an order is already placed under this intent_id; this places none".into());
     };
     laid(&built.kind, order);
-    order.rationale = crate::wire::drafters_reason(&built.order.actor);
-    let Some(replaces) = built.order.replaces else {
+    let replaces = built.order.replaces;
+    order.built = Some(Box::new(built));
+    let Some(replaces) = replaces else {
         return Ok(());
     };
     order.act = "replace";
@@ -8207,7 +8191,9 @@ echo '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s1"}}}}'; done"#,
                 &json!("Approvals are on for this account: Taji asks you again before it sends."),
                 &json!("Place order"),
                 &json!("live"),
-                &json!("Buy 10 AAPL at market · about $1,850.00 · 1.8% of buying power · no stop")
+                &json!(
+                    "Buy 10 AAPL at market on Alpaca (live) · about $1,850.00 · 1.8% of buying power · no stop"
+                )
             ),
             "{on}"
         );
@@ -8216,6 +8202,55 @@ echo '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s1"}}}}'; done"#,
             (&off["waits"], &off["stakes"]["verb"]),
             (&Value::Null, &json!("Place order"))
         );
+    }
+
+    /// The chat's card, as the window's, says what the order does to the position:
+    /// a draft's as its build answered, a door's as the kernel is asked.
+    #[test]
+    fn an_order_card_says_what_the_order_does_to_the_position() {
+        let order = draft("AAPL", Side::Sell, 60, 185);
+        let kind = order.kind();
+        let mut build = built(order);
+        build["stands"]["moves"] =
+            json!([{ "held": "100", "side": "Sell", "qty": "60", "working": ["30"] }]);
+        let stands = build["stands"].clone();
+        let kernel = |answer: (&'static str, Value)| {
+            kernel_of(vec![
+                (
+                    "GET",
+                    "/read/link/accounts",
+                    200,
+                    json!([{ "id": "a1", "brokerage": "alpaca", "live": true, "approvals": true }]),
+                ),
+                (
+                    "POST",
+                    "/verb/trading/orders/equity/route",
+                    200,
+                    json!({ "account": "a1", "live": true, "rule": "named" }),
+                ),
+                ("POST", answer.0, 200, answer.1),
+            ])
+        };
+        for (route, body, answer) in [
+            (
+                "verb/trading/a1/draft/place",
+                json!({ "rev": "r1" }),
+                ("/verb/trading/a1/draft/build", build),
+            ),
+            (
+                "verb/trading/orders/equity/place",
+                json!({ "account": "a1", "kind": kind }),
+                ("/verb/trading/a1/draft/stands", stands),
+            ),
+        ] {
+            let card = acts(route, body, kernel(answer));
+            assert_eq!(
+                card["stakes"]["sentence"],
+                "Sell 60 AAPL at 185.00 limit on Alpaca (live) · reduces your position from 100 \
+                 to 10; a sell of 30 is already working · $11,100.00",
+                "{route}: {card}"
+            );
+        }
     }
 
     /// An order that names no account always waits for Taji's gate; a cancel
@@ -8453,7 +8488,7 @@ cat >> '{log}'"#,
             kind: order.kind(),
             order,
             taji_holds: Vec::new(),
-            notice: None,
+            stands: crate::trading::stakes::Stands::default(),
         })
     }
 

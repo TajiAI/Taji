@@ -1041,8 +1041,7 @@ pub fn payload(
 
 /// The ticket's line on an order as it is sent, `whole` whether its row takes every pair: when the venue
 /// first works it, where that is not now, then a spread's exits Taji holds or its instrument's open break.
-#[must_use]
-pub fn notice(
+fn notice(
     staged: &Draft,
     account: &str,
     whole: bool,
@@ -1146,7 +1145,7 @@ fn venue_name(account: &str) -> &'static str {
 }
 
 /// What an open break on the drafted instrument means for the figures, and that the order is unaffected.
-fn break_notice(row: &BreakRow, symbol: &str, account: &str) -> String {
+pub(super) fn break_notice(row: &BreakRow, symbol: &str, account: &str) -> String {
     let venue = Brokerage::of_handle(account).map_or("the venue", Brokerage::name);
     let tail = format!(
         "Your order still goes to {venue}; the position and P&L shown here may be off until they agree."
@@ -1385,12 +1384,15 @@ fn spread_header(face: &Face) -> String {
     )
 }
 
-/// A price after its word, ` 2.15`; nothing for an order that rests at none.
+/// A price after its word, ` 2.15`, to the digits it carries; nothing for an
+/// order that rests at none.
 fn at_2dp(price: Option<Decimal>) -> String {
-    price.map_or(String::new(), |p| format!(" {p:.2}"))
+    price.map_or(String::new(), |p| {
+        format!(" {p:.0$}", p.normalize().scale().max(2) as usize)
+    })
 }
 
-fn combos_of(q: Decimal) -> String {
+pub(super) fn combos_of(q: Decimal) -> String {
     format!(
         "{} {}",
         shares(q),

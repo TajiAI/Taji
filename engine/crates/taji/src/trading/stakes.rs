@@ -1,6 +1,6 @@
 //! What an act a person lets through puts at stake, in their words: the act's
-//! verb, one sentence with its dollars, share of buying power, stops and risk,
-//! and kernel-labelled rows. Every approval and the chat's permission prompt
+//! verb, one sentence with its account, what it does to the position, its
+//! dollars, share of buying power, stops and risk, and kernel-labelled rows. Every approval and the chat's permission prompt
 //! for a Taji tool that reaches a venue carry one; a client draws it verbatim
 //! (0001).
 
@@ -8,11 +8,16 @@ use rust_decimal::Decimal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use taji_brokerage::InstrumentClass;
-use taji_brokerage::intent::{Exec, NetPrice, OrderKind, Side};
-use taji_trading::{buying_power_of, funds_pct};
+use taji_brokerage::intent::{
+    ChaseEnd, Exec, Instrument, Leg, NetPrice, OcaMode, OptionRight, OrderKind,
+    PositionIntentEffect, Side, Stop, Tif, Trail,
+};
+use taji_brokerage::{EquitySession, InstrumentClass, Subject, calendar};
+use taji_trading::{Moved, Track, TradingModel};
+use taji_trading::{buying_power_of, funds_pct, next_open_words, waits_for_open};
+use uuid::Uuid;
 
-use super::ticket::{face, px, shares, usd, words};
+use super::ticket::{break_notice, combos_of, face, px, shares, sized, usd, words};
 
 /// The side of the account an act acts on, as a strategy's row names it.
 pub type StakeSide = crate::strategies::registry::Side;
@@ -22,7 +27,7 @@ pub type StakeSide = crate::strategies::registry::Side;
 pub struct Stakes {
     /// The act's own verb in the imperative, sentence case: the card's title and its approve button (`Place order`, `Arm strategy`).
     pub verb: String,
-    /// The stakes in one sentence (`Buy 10 AAPL at 185.00 limit · $1,850.00 · 1.8% of buying power · no stop`); never a handle, route or id.
+    /// The stakes in one sentence (`Buy 10 AAPL at 185.00 limit on Alpaca (live) · $1,850.00 · 1.8% of buying power · no stop`); never a handle, route or id.
     pub sentence: String,
     /// The side of the account it acts on; `null` for an act on no account (a link, a setting, an agent).
     pub side: Option<StakeSide>,
@@ -70,19 +75,60 @@ fn warned(label: &str, value: &str) -> StakeRow {
     }
 }
 
-/// What an order's stakes are read from.
+/// What an order meets on its account as its card is made, off the account's
+/// own book.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Stands {
+    /// [`TradingModel::moves`].
+    pub moves: Option<Vec<Moved>>,
+    /// Dollars per unit of its price, `None` where not known.
+    pub per_point: Option<Decimal>,
+    /// [`TradingModel::naked_call`].
+    pub naked: bool,
+    /// The ticket's line on each break open on what it trades.
+    pub broken: Option<String>,
+}
+
+impl Stands {
+    #[must_use]
+    pub fn of(model: &TradingModel, kind: &OrderKind, replaces: Option<Uuid>) -> Self {
+        let trades: Vec<String> = match kind {
+            OrderKind::Order { instrument, .. } => vec![instrument.id()],
+            OrderKind::Spread { legs, .. } => legs.iter().map(|l| l.instrument.id()).collect(),
+        };
+        let broken: Vec<String> = (trades.iter())
+            .filter_map(|symbol| {
+                (model.broken(symbol)).map(|row| break_notice(&row, symbol, model.account()))
+            })
+            .collect();
+        Self {
+            moves: model.moves(kind, replaces),
+            per_point: model.per_point(&Subject::Instrument(kind.instrument().clone())),
+            naked: model.naked_call(kind),
+            broken: (!broken.is_empty()).then(|| broken.join(" ")),
+        }
+    }
+}
+
+/// What an order's stakes are read from: the order as it is sent, with every
+/// exit on it.
 pub struct OrderInputs<'a> {
     pub kind: &'a OrderKind,
-    /// A `Previewed`, or `Null`.
-    pub preview: &'a Value,
+    /// A `Previewed`, or why there is none.
+    pub preview: &'a Result<Value, String>,
     /// The account read's `money`, or `Null`.
     pub money: &'a Value,
-    pub side: Option<StakeSide>,
-    /// The account's signed net in the instrument, where read.
-    pub net: Option<Decimal>,
+    /// The account's `link.accounts` row, or `Null`.
+    pub account: &'a Value,
+    pub stands: &'a Stands,
+    /// The legs only Taji would hold, by their labels (`SL1`).
+    pub taji_holds: &'a [String],
+    /// What a staged draft's price follows until it is sent.
+    pub track: Option<Track>,
     pub rationale: Option<String>,
     /// The draft replaces a working order.
     pub replaces: bool,
+    pub now: jiff::Timestamp,
 }
 
 /// The side of a `link.accounts` row: the in-process book's `sim`, else live
@@ -164,19 +210,287 @@ pub(super) fn sized_at(exec: &Exec) -> Option<Decimal> {
 /// `at 185.00 limit`, `at market`: where the entry rests, in words.
 fn resting(exec: &Exec, at: impl Fn(Decimal) -> String) -> String {
     match *exec {
-        Exec::Limit(p) | Exec::Loo(p) | Exec::Loc(p) | Exec::Auction(p) => {
-            format!("at {} limit", at(p))
-        }
-        Exec::Stop(p) | Exec::Mit(p) => format!("at {} stop", at(p)),
-        Exec::StopLimit { stop, .. } | Exec::Lit { trigger: stop, .. } => {
-            format!("at {} stop limit", at(stop))
+        Exec::Limit(p) => format!("at {} limit", at(p)),
+        Exec::Loo(p) => format!("at {} limit at the open", at(p)),
+        Exec::Loc(p) => format!("at {} limit at the close", at(p)),
+        Exec::Auction(p) => format!("at {} limit in the pre-open auction", at(p)),
+        Exec::Stop(p) => format!("at {} stop", at(p)),
+        Exec::Mit(p) => format!("at market if {} trades", at(p)),
+        Exec::StopLimit { stop, limit } => format!("at {} stop, {} limit", at(stop), at(limit)),
+        Exec::Lit { trigger, limit } => {
+            format!("at {} limit if {} trades", at(limit), at(trigger))
         }
         Exec::Moc => "at the close".into(),
         Exec::Moo => "at the open".into(),
-        Exec::TrailingStop(_) => "on a trailing stop".into(),
-        Exec::TrailingStopLimit { .. } => "on a trailing stop limit".into(),
+        Exec::TrailingStop(trail) => format!("on a trailing stop of {}", trailing(trail, at)),
+        Exec::TrailingStopLimit {
+            trail,
+            limit_offset,
+        } => format!(
+            "on a trailing stop of {}, limit {} from it",
+            trailing(trail, &at),
+            at(limit_offset)
+        ),
         Exec::Vol { .. } => "on a volatility order".into(),
-        Exec::Market | Exec::Mtl => "at market".into(),
+        Exec::Mtl => "at market, the rest at that price".into(),
+        Exec::Market => "at market".into(),
+    }
+}
+
+/// How far a trailing stop trails: `1.50`, `2%`, `8 ticks`.
+fn trailing(trail: Trail, at: impl Fn(Decimal) -> String) -> String {
+    match trail {
+        Trail::Amount(by) => at(by),
+        Trail::Percent(by) => pct(by),
+        Trail::Ticks(by) => format!("{} ticks", shares(by)),
+    }
+}
+
+/// An instrument as a sentence names it: a contract by its strike, right and
+/// expiry, else its id.
+fn contract(instrument: &Instrument) -> String {
+    match instrument {
+        Instrument::Option {
+            root,
+            expiry,
+            strike,
+            right,
+        } => {
+            let right = match right {
+                OptionRight::Call => "call",
+                OptionRight::Put => "put",
+            };
+            format!(
+                "{root} {} {right} {}",
+                strike.normalize(),
+                expiry.strftime("%b %-d %Y")
+            )
+        }
+        other => other.id(),
+    }
+}
+
+/// ` to open`, ` to close`; nothing where the order states neither.
+const fn to(effect: Option<PositionIntentEffect>) -> &'static str {
+    match effect {
+        Some(PositionIntentEffect::Open) => " to open",
+        Some(PositionIntentEffect::Close) => " to close",
+        None => "",
+    }
+}
+
+/// What `moved` does to the position in `on`, naming what other orders it
+/// counted; `None` for a plain buy from flat.
+fn moving(moved: &Moved, on: &str) -> Option<String> {
+    let (held, after) = (moved.held, moved.after());
+    let adds = held.is_sign_negative() == (moved.side == Side::Sell);
+    let opens = || {
+        let way = if after < Decimal::ZERO {
+            "short"
+        } else {
+            "long"
+        };
+        format!("opens a {way} of {}", shares(after.abs()))
+    };
+    let does = if held.is_zero() {
+        if moved.side == Side::Buy && moved.working.is_empty() {
+            return None;
+        }
+        opens()
+    } else if adds && held > Decimal::ZERO {
+        format!("adds to {} {on}", shares(held))
+    } else if adds {
+        format!("adds to a short of {}", shares(held.abs()))
+    } else if after.is_zero() {
+        "closes your position".into()
+    } else if moved.reduces() {
+        let what = if held > Decimal::ZERO {
+            "position"
+        } else {
+            "short"
+        };
+        let (from, left) = (shares(held.abs()), shares(after.abs()));
+        format!("reduces your {what} from {from} to {left}")
+    } else {
+        format!("closes your position and {}", opens())
+    };
+    let side = match moved.side {
+        Side::Buy => "buy",
+        Side::Sell => "sell",
+    };
+    Some(match moved.working.as_slice() {
+        [] => does,
+        [one] => format!("{does}; a {side} of {} is already working", shares(*one)),
+        more => {
+            let sum = more.iter().sum();
+            format!("{does}; {side}s of {} are already working", shares(sum))
+        }
+    })
+}
+
+/// The account's name and what its orders spend: `Alpaca (live)`; its name
+/// alone where that says it. `None` where its row did not read.
+fn on_account(row: &Value) -> Option<String> {
+    let stage = match side_of_row(row)? {
+        StakeSide::Live => "live",
+        StakeSide::Paper => "paper",
+        StakeSide::Sim => "sim",
+    };
+    let name = match row["alias"].as_str() {
+        Some(alias) if !alias.is_empty() => alias.to_string(),
+        _ => named(row["brokerage"].as_str().unwrap_or_default()),
+    };
+    let says = (name.to_lowercase().split(|c: char| !c.is_alphanumeric())).any(|w| w == stage);
+    Some(if says {
+        name
+    } else {
+        format!("{name} ({stage})")
+    })
+}
+
+/// How long the order stands, for any but a day's.
+fn standing(tif: Tif) -> Option<String> {
+    Some(match tif {
+        Tif::Day => return None,
+        Tif::Gtc => "Until cancelled".into(),
+        Tif::Gtd(till) => format!("Until {till}"),
+        Tif::Ioc => "Fills now, the rest cancelled".into(),
+        Tif::Fok => "Fills whole now, or cancelled".into(),
+        Tif::Dtc => "The day, then held inactive at the venue".into(),
+        Tif::Gtx => "Until it would cross the market".into(),
+        Tif::Minutes => "Five minutes".into(),
+        Tif::EndOfWeek => "Until this week's close".into(),
+        Tif::EndOfMonth => "Until this month's close".into(),
+        Tif::NextEndOfMonth => "Until next month's close".into(),
+    })
+}
+
+/// When the venue works the order, for any but regular hours that are open;
+/// a session whose hours no calendar here holds, by its name.
+fn hours(kind: &OrderKind, now: jiff::Timestamp) -> Option<String> {
+    let symbol = kind.instrument().id();
+    let equity = kind.class() == InstrumentClass::Equity;
+    let window = |date| match kind.session() {
+        EquitySession::Extended if equity => {
+            calendar::extended(calendar::SessionCalendar::UsEquities, date)
+        }
+        EquitySession::Extended => calendar::option_extended(&symbol, date),
+        EquitySession::H24 if equity => calendar::h24(date),
+        _ => None,
+    };
+    let name = match kind.session() {
+        EquitySession::Regular => {
+            return waits_for_open(kind, calendar::equity_session(now))
+                .then(|| format!("Regular hours, from {}", next_open_words(now)));
+        }
+        EquitySession::Extended => "Extended hours",
+        EquitySession::H24 => "24 hours",
+        EquitySession::Pre => "Pre-market",
+        EquitySession::Post => "After hours",
+    };
+    let ny = jiff::tz::TimeZone::get("America/New_York").ok()?;
+    let at = |t: jiff::Timestamp| t.to_zoned_datetime(ny.clone());
+    let next = (at(now).date().series(jiff::ToSpan::days(1)))
+        .take(10)
+        .find_map(|date| window(date).filter(|(_, close)| *close > now));
+    Some(match next {
+        Some((open, close)) => {
+            let from = (open > now).then(|| at(open).strftime(", from %a").to_string());
+            format!(
+                "{name}, {} to {} ET{}",
+                at(open).strftime("%H:%M"),
+                at(close).strftime("%H:%M"),
+                from.unwrap_or_default()
+            )
+        }
+        None => name.into(),
+    })
+}
+
+/// A wire value in words, every member of it: `price 180, trigger last`.
+fn spelled(value: &Value) -> String {
+    match value {
+        Value::Object(members) => (members.iter())
+            .filter(|(_, member)| !unset(member))
+            .map(|(name, member)| format!("{} {}", name.replace('_', " "), spelled(member)))
+            .collect::<Vec<_>>()
+            .join(", "),
+        Value::Array(values) => values.iter().map(spelled).collect::<Vec<_>>().join("; "),
+        Value::Bool(true) => "yes".into(),
+        Value::Bool(false) => "no".into(),
+        Value::String(text) => match text.as_str() {
+            "Lt" => "below".into(),
+            "Lte" => "at or below".into(),
+            "Gt" => "above".into(),
+            "Gte" => "at or above".into(),
+            _ => uncased(text),
+        },
+        other => other.to_string(),
+    }
+}
+
+/// A wire word apart: `double_bid_ask` and `DoubleBidAsk` as `double bid ask`,
+/// a symbol as it is.
+fn uncased(word: &str) -> String {
+    let mut out = String::new();
+    for c in word.chars() {
+        let inner = out.ends_with(|before: char| before.is_ascii_lowercase());
+        if c == '_' || (c.is_ascii_uppercase() && inner) {
+            out.push(' ');
+        }
+        if c != '_' {
+            out.push(c);
+        }
+    }
+    if word.contains(|c: char| c.is_ascii_lowercase()) {
+        out = out.to_lowercase();
+    }
+    out
+}
+
+/// A member that states nothing.
+fn unset(member: &Value) -> bool {
+    matches!(member, Value::Null | Value::Bool(false))
+        || member.as_array().is_some_and(Vec::is_empty)
+}
+
+/// Each of the order's own conditions under its name.
+fn conditions(kind: &OrderKind) -> Vec<StakeRow> {
+    let Ok(Value::Object(set)) = serde_json::to_value(kind.constraints()) else {
+        return Vec::new();
+    };
+    (set.iter())
+        .filter(|(_, value)| !unset(value))
+        .map(|(name, value)| row(&capital(&name.replace('_', " ")), capital(&spelled(value))))
+        .collect()
+}
+
+/// A stop as its row says it: its price, a stop limit's limit, what moves it.
+fn stopping(stop: &Stop, oca: OcaMode, at: impl Fn(Decimal) -> String) -> String {
+    let limit = (stop.limit).map(|limit| format!(", {} limit", at(limit)));
+    let moves = (stop.adjust.as_ref())
+        .map(|adjust| format!(", moved by {}", spelled(&serde_json::json!(adjust))));
+    let oca = (!oca.is_cancel()).then(|| {
+        let mode = spelled(&serde_json::json!(oca));
+        format!(", its pair on {mode}")
+    });
+    [Some(at(stop.price)), limit, moves, oca]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// `SL1`, `TP2` as the card's own rows name them.
+fn held_leg(label: &str, alone: bool) -> String {
+    let (word, n) = match (label.strip_prefix("SL"), label.strip_prefix("TP")) {
+        (Some(n), _) => ("stop", n),
+        (_, Some(n)) => ("take profit", n),
+        _ => return label.to_string(),
+    };
+    if alone {
+        word.into()
+    } else {
+        format!("exit {n} {word}")
     }
 }
 
@@ -200,18 +514,32 @@ fn pct(value: Decimal) -> String {
     format!("{}%", value.normalize())
 }
 
-/// An order's stakes: its size, share of buying power, stops and risk, off its
-/// kind, its preview and the account's money.
+/// An order's stakes: what it does, on which account and to which position,
+/// its size, share of buying power, stops and risk, and a row for each term
+/// that is not plain. Every card of an order is this one.
 #[must_use]
 pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
-    let kind = inputs.kind;
+    let (kind, stands) = (inputs.kind, inputs.stands);
     let item = kind.item();
     let class = item.class();
-    let preview = inputs.preview;
-    let point = decimal(&preview["contract"]["multiplier"]).or(match class {
-        Some(InstrumentClass::Equity | InstrumentClass::Crypto) => Some(Decimal::ONE),
+    let none = Value::Null;
+    let (preview, refused) = match inputs.preview {
+        Ok(preview) => (preview, None),
+        Err(why) => (&none, Some(why.as_str()).filter(|why| !why.is_empty())),
+    };
+    let point = decimal(&preview["contract"]["multiplier"])
+        .or(stands.per_point)
+        .or(match class {
+            Some(InstrumentClass::Equity | InstrumentClass::Crypto) => Some(Decimal::ONE),
+            _ => None,
+        });
+    // What a pair not quoted in dollars is paid in.
+    let quoted = match kind.instrument() {
+        Instrument::Crypto { pair } | Instrument::Forex { pair } => {
+            (pair.split_once('/').map(|(_, quote)| quote)).filter(|quote| *quote != "USD")
+        }
         _ => None,
-    });
+    };
     let spread = !kind.legs().is_empty();
     let entry = kind.entry();
     let qty = kind.qty();
@@ -230,30 +558,35 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
         _ => None,
     };
     let at_market = dollars.is_none() && priced.is_none();
-    let notional = dollars
+    let cost = dollars
         .or_else(|| Some(qty * priced? * point?))
         .or_else(|| decimal(&preview["notional"]).filter(|_| at_market));
-    let reduces = !spread
-        && inputs.net.is_some_and(|net| match side {
-            Side::Buy => net < Decimal::ZERO && qty <= -net,
-            Side::Sell => net > Decimal::ZERO && qty <= net,
-        });
+    let quoted = quoted.filter(|_| dollars.is_none());
+    let notional = cost.filter(|_| quoted.is_none());
+    let money = |n: Decimal| match quoted {
+        Some(quote) => format!("{} {quote}", shares(n)),
+        None => usd(n.round_dp(2)),
+    };
+    let moves = stands.moves.as_deref().unwrap_or_default();
+    let moved = moves.first().filter(|_| !spread);
+    let reduces = moved.is_some_and(Moved::reduces);
     let protective = entry.is_some_and(stops_itself) || entry.is_none();
     let opens = !spread && !reduces && !protective;
     let buying_power_pct = notional.filter(|_| !reduces && !protective).and_then(|n| {
         let power = buying_power_of(inputs.money, class?)?;
         funds_pct(Decimal::ONE, n, Decimal::ONE, power)
     });
-    let stops: Vec<Decimal> = kind.tranches().iter().map(|t| t.stop.price).collect();
+    let (OrderKind::Order { exits, .. } | OrderKind::Spread { exits, .. }) = kind;
+    let stops: Vec<Decimal> = exits.iter().map(|t| t.stop.price).collect();
     let anchor = priced.or_else(|| {
-        let whole = notional?;
+        let whole = cost?;
         whole.checked_div(qty.checked_mul(point?)?)
     });
     let stop_risk = (!stops.is_empty())
         .then(|| {
             let anchor = anchor?;
             let point = point?;
-            kind.tranches().iter().try_fold(Decimal::ZERO, |sum, t| {
+            exits.iter().try_fold(Decimal::ZERO, |sum, t| {
                 sum.checked_add(t.qty.checked_mul((anchor - t.stop.price).abs())? * point)
             })
         })
@@ -265,39 +598,62 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
     let risk = stop_risk.or(max_loss.flatten()).map(|r| r.round_dp(2));
     let fee = decimal(&preview["fee"]);
     let at = |p: Decimal| px(&item, p);
-    let symbol = kind.instrument().id();
+    let on = contract(kind.instrument());
+    let naked = stands.naked.then(|| match (kind.instrument(), priced) {
+        (Instrument::Option { strike, .. }, Some(premium)) => {
+            format!("unlimited above {}", px(&item, strike + premium))
+        }
+        _ => "unlimited".into(),
+    });
+    // Why a figure a trader would look for is not there.
+    let unknown = |why: &str| format!("Not known: {}", why.trim_end_matches('.'));
+    let unpriced = if point.is_none() {
+        Some(unknown(&format!("no point value stated for {on}")))
+    } else if at_market && entry.is_some() && inputs.preview.is_ok() {
+        Some(unknown(&format!("no quote for {on}")))
+    } else {
+        refused.map(unknown)
+    };
 
     let mut clauses = Vec::new();
     let line = words(kind, &item);
-    if spread {
-        clauses.extend(line.clone());
-    } else {
-        let lead = match (dollars, entry) {
-            (Some(n), _) => format!("{} {} of {symbol}", side_case(side), usd(n)),
-            (None, _) => format!("{} {} {symbol}", side_case(side), shares(qty)),
-        };
-        clauses.push(match entry {
-            Some(exec) => format!("{lead} {}", resting(exec, at)),
-            None => format!("{lead} on its exits"),
-        });
-    }
-    if let Some(n) = notional {
+    let lead = match (spread, &line) {
+        (true, Some(line)) => line.clone(),
+        _ => {
+            let what = match dollars {
+                Some(n) => format!("{} of {on}", usd(n)),
+                None => format!("{} {on}", shares(qty)),
+            };
+            let effect = match kind {
+                OrderKind::Order { effect, .. } => to(*effect),
+                OrderKind::Spread { .. } => "",
+            };
+            let rests = entry.map_or("on its exits".into(), |exec| resting(exec, at));
+            format!("{} {what}{effect} {rests}", side_case(side))
+        }
+    };
+    clauses.push(match on_account(inputs.account) {
+        Some(account) => format!("{lead} on {account}"),
+        None => lead,
+    });
+    let position = moved.and_then(|moved| moving(moved, &on));
+    clauses.extend(position.clone());
+    clauses.extend(legs_effect(kind.legs()));
+    if let Some(n) = cost {
         let about = if at_market { "about " } else { "" };
-        clauses.push(format!("{about}{}", usd(n.round_dp(2))));
+        clauses.push(format!("{about}{}", money(n)));
     }
     if let Some(p) = buying_power_pct {
         clauses.push(format!("{} of buying power", pct(p)));
     }
     if spread {
         match max_loss {
-            Some(Some(_)) => clauses.extend(risk.map(|r| format!("max loss {}", usd(r)))),
+            Some(Some(_)) => clauses.extend(risk.map(|r| format!("max loss {}", money(r)))),
             Some(None) => clauses.push("max loss unbounded".into()),
             None if unstated => clauses.push("max loss not known".into()),
-            None => clauses.extend(risk.map(|r| format!("risk {}", usd(r)))),
+            None => clauses.extend(risk.map(|r| format!("risk {}", money(r)))),
         }
-    } else if reduces {
-        clauses.push("reduces your position".into());
-    } else if !protective {
+    } else if opens {
         match stops.as_slice() {
             [] => clauses.push("no stop".into()),
             [one] => clauses.push(format!("stop {}", at(*one))),
@@ -306,34 +662,145 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
                 many.iter().map(|p| at(*p)).collect::<Vec<_>>().join(", ")
             )),
         }
-        clauses.extend(risk.map(|r| format!("risk {}", usd(r))));
+        clauses.extend(risk.map(|r| format!("risk {}", money(r))));
+        clauses.extend(naked.as_ref().map(|words| format!("risk {words}")));
     }
 
     let mut details = Vec::new();
     details.extend(line.map(|line| row("Order", line)));
-    if let Some(n) = notional {
-        let label = match (class, side) {
-            (Some(InstrumentClass::Future), _) => "Notional",
-            (_, Side::Buy) => "Cost",
-            (_, Side::Sell) => "Proceeds",
+    for (i, leg) in kind.legs().iter().enumerate() {
+        let does = moves.get(i).filter(|moved| {
+            !moved.held.is_zero()
+                || !moved.working.is_empty()
+                || leg.effect == Some(PositionIntentEffect::Close)
+        });
+        let contract = contract(&leg.instrument);
+        let traded = shares(qty * Decimal::from(leg.ratio));
+        let head = format!(
+            "{} {traded} {contract}{}",
+            side_case(leg.side),
+            to(leg.effect)
+        );
+        details.push(StakeRow {
+            // It says it closes, and would not.
+            warn: does
+                .is_some_and(|m| leg.effect == Some(PositionIntentEffect::Close) && !m.reduces()),
+            ..row(
+                &format!("Leg {}", i + 1),
+                match does.and_then(|moved| moving(moved, &contract)) {
+                    Some(does) => format!("{head} · {does}"),
+                    None => head,
+                },
+            )
+        });
+    }
+    if let (Some(position), Some(moved)) = (position, moved) {
+        // It leaves the account on the other side of flat, or short from it.
+        let turns = match moved.side {
+            Side::Buy => moved.held < Decimal::ZERO && moved.after() > Decimal::ZERO,
+            Side::Sell => moved.held >= Decimal::ZERO && moved.after() < Decimal::ZERO,
         };
-        details.push(row(label, usd(n.round_dp(2))));
+        details.push(StakeRow {
+            warn: turns,
+            ..row("Position", capital(&position))
+        });
+    }
+    match entry {
+        Some(Exec::StopLimit { limit, .. } | Exec::Lit { limit, .. }) => {
+            details.push(row("Limit", at(*limit)));
+        }
+        Some(Exec::TrailingStop(trail)) => details.push(row("Trail", trailing(*trail, at))),
+        Some(Exec::TrailingStopLimit {
+            trail,
+            limit_offset,
+        }) => {
+            details.push(row("Trail", trailing(*trail, at)));
+            details.push(row("Limit", format!("{} from the stop", at(*limit_offset))));
+        }
+        Some(vol @ Exec::Vol { .. }) => {
+            details.push(row("Volatility", spelled(&serde_json::json!(vol)["Vol"])));
+        }
+        _ => {}
+    }
+    details.extend(kind.chase().map(|chase| {
+        let then = match chase.then {
+            ChaseEnd::Hold => "rests there",
+            ChaseEnd::Cancel => "is cancelled",
+            ChaseEnd::Cross => "crosses the market",
+        };
+        let (step, cap) = (at(chase.step), at(chase.cap));
+        let every = chase.every_secs;
+        row(
+            "Walk",
+            format!("{step} every {every} s to {cap}, then {then}"),
+        )
+    }));
+    let label = match (class, side) {
+        (Some(InstrumentClass::Future), _) => "Notional",
+        (_, Side::Buy) => "Cost",
+        (_, Side::Sell) => "Proceeds",
+    };
+    match cost {
+        Some(n) => details.push(row(label, money(n))),
+        None => details.extend((unpriced.clone()).map(|why| row(label, why))),
     }
     if let Some(p) = buying_power_pct {
         details.push(row("Buying power", pct(p)));
     }
-    if !stops.is_empty() {
-        let at: Vec<String> = stops.iter().map(|p| at(*p)).collect();
-        details.push(row("Stop", at.join(", ")));
-    } else if opens {
+    let alone = matches!(exits.as_slice(), [one] if one.qty == qty);
+    if let ([one], true) = (exits.as_slice(), alone) {
+        details.push(row("Stop", stopping(&one.stop, one.oca, at)));
+        details.extend(one.take.map(|take| row("Take profit", at(take))));
+    }
+    for (i, t) in exits.iter().enumerate().filter(|_| !alone) {
+        let of = if spread {
+            combos_of(t.qty)
+        } else {
+            sized(t.qty, &item)
+        };
+        let take = t.take.map_or("no take profit".into(), |take| {
+            format!("take profit {}", at(take))
+        });
+        let stop = stopping(&t.stop, t.oca, at);
+        let exit = format!("{of}: {take}, stop {stop}");
+        details.push(row(&format!("Exit {}", i + 1), exit));
+    }
+    if stops.is_empty() && opens {
         details.push(warned("Stop", "None"));
     }
     match max_loss {
         Some(None) => details.push(warned("Max loss", "Unbounded")),
-        Some(Some(_)) => details.extend(risk.map(|r| row("Max loss", usd(r)))),
-        None if unstated => details.push(warned("Max loss", "Not known")),
-        None => details.extend(risk.map(|r| row("Risk to stop", usd(r)))),
+        Some(Some(_)) => details.extend(risk.map(|r| row("Max loss", money(r)))),
+        None if unstated => details.push(warned(
+            "Max loss",
+            &refused.map_or_else(|| "Not known".into(), unknown),
+        )),
+        None => match risk {
+            Some(r) => details.push(row("Risk to stop", money(r))),
+            None if stops.is_empty() => {}
+            None => details.extend(unpriced.map(|why| row("Risk to stop", why))),
+        },
     }
+    details.extend(naked.map(|words| warned("Risk", &capital(&words))));
+    details.extend(hours(kind, inputs.now).map(|hours| row("Session", hours)));
+    details.extend(standing(kind.tif()).map(|tif| row("Time in force", tif)));
+    details.extend(conditions(kind));
+    if !inputs.taji_holds.is_empty() {
+        let legs: Vec<String> = (inputs.taji_holds.iter())
+            .map(|label| held_leg(label, alone))
+            .collect();
+        let held = format!("{}, only while Taji runs", legs.join(", "));
+        details.push(warned("Held by Taji", &capital(&held)));
+    }
+    details.extend(inputs.track.map(|track| {
+        let side = match track {
+            Track::Bid => "bid",
+            Track::Mid => "mid",
+            Track::Ask => "ask",
+        };
+        row("Price", format!("Follows the {side} until sent"))
+    }));
+    details.extend((stands.broken.as_deref()).map(|line| warned("Notice", line)));
     details.extend(fee.map(|f| row("Estimated fee", usd(f))));
 
     Stakes {
@@ -344,7 +811,7 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
         }
         .into(),
         sentence: clauses.join(" · "),
-        side: inputs.side,
+        side: side_of_row(inputs.account),
         standing: false,
         notional,
         buying_power_pct,
@@ -353,6 +820,21 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
         fee,
         rationale: inputs.rationale.clone().filter(|r| !r.trim().is_empty()),
         details,
+    }
+}
+
+/// How many of a spread's legs open and close; `None` where one does not say.
+fn legs_effect(legs: &[Leg]) -> Option<String> {
+    let closes = legs
+        .iter()
+        .map(|leg| Some(leg.effect? == PositionIntentEffect::Close))
+        .collect::<Option<Vec<bool>>>()?;
+    let closing = closes.iter().filter(|closes| **closes).count();
+    match (closing, closes.len() - closing) {
+        (0, 0) => None,
+        (0, opens) => Some(format!("opens {opens} legs")),
+        (closes, 0) => Some(format!("closes {closes} legs")),
+        (closes, opens) => Some(format!("closes {closes} legs, opens {opens}")),
     }
 }
 
@@ -663,15 +1145,74 @@ mod tests {
             "entry": entry, "exits": exits, "tif": "Day" } }))
     }
 
-    fn inputs<'a>(kind: &'a OrderKind, preview: &'a Value, money: &'a Value) -> OrderInputs<'a> {
-        OrderInputs {
+    /// What a card is made from beside its order: a preview that states
+    /// nothing, on an account and a position nothing read, at noon in New York.
+    struct Beside {
+        preview: Result<Value, String>,
+        money: Value,
+        account: Value,
+        stands: Stands,
+        taji_holds: Vec<String>,
+        track: Option<Track>,
+        rationale: Option<String>,
+        replaces: bool,
+        now: &'static str,
+    }
+
+    const NOON: &str = "2026-11-17T17:00:00Z";
+
+    impl Default for Beside {
+        fn default() -> Self {
+            Self {
+                preview: Ok(Value::Null),
+                money: Value::Null,
+                account: Value::Null,
+                stands: Stands::default(),
+                taji_holds: Vec::new(),
+                track: None,
+                rationale: None,
+                replaces: false,
+                now: NOON,
+            }
+        }
+    }
+
+    fn card(kind: &OrderKind, beside: Beside) -> Stakes {
+        of_order(&OrderInputs {
             kind,
-            preview,
-            money,
-            side: Some(StakeSide::Live),
-            net: None,
-            rationale: None,
-            replaces: false,
+            preview: &beside.preview,
+            money: &beside.money,
+            account: &beside.account,
+            stands: &beside.stands,
+            taji_holds: &beside.taji_holds,
+            track: beside.track,
+            rationale: beside.rationale,
+            replaces: beside.replaces,
+            now: beside.now.parse().expect("an instant"),
+        })
+    }
+
+    fn figured(kind: &OrderKind, preview: &Value, money: &Value) -> Stakes {
+        let (preview, money) = (Ok(preview.clone()), money.clone());
+        card(
+            kind,
+            Beside {
+                preview,
+                money,
+                ..Beside::default()
+            },
+        )
+    }
+
+    fn moves(held: &str, side: Side, qty: &str, working: &[&str]) -> Stands {
+        Stands {
+            moves: Some(vec![Moved {
+                held: d(held),
+                side,
+                qty: d(qty),
+                working: working.iter().map(|qty| d(qty)).collect(),
+            }]),
+            ..Stands::default()
         }
     }
 
@@ -690,7 +1231,7 @@ mod tests {
         let order = aapl(json!({ "Limit": "185" }), "Buy", "10", json!([]));
         let money = json!({ "buying_power": "102777.78" });
         let preview = json!({ "fee": "0" });
-        let stakes = of_order(&inputs(&order, &preview, &money));
+        let stakes = figured(&order, &preview, &money);
         assert_eq!(stakes.verb, "Place order");
         assert_eq!(
             stakes.sentence,
@@ -724,7 +1265,7 @@ mod tests {
             "10",
             json!([{ "qty": "10", "take": "195", "stop": { "price": "182.10" } }]),
         );
-        let stakes = of_order(&inputs(&order, &Value::Null, &Value::Null));
+        let stakes = figured(&order, &Value::Null, &Value::Null);
         assert_eq!(
             stakes.sentence,
             "Buy 10 AAPL at 185.00 limit · $1,850.00 · stop 182.10 · risk $29.00"
@@ -742,28 +1283,692 @@ mod tests {
         let order = aapl(json!("Market"), "Buy", "10", json!([]));
         let preview = json!({ "notional": "1849.50" });
         let money = json!({ "buying_power": "100000" });
-        let stakes = of_order(&inputs(&order, &preview, &money));
+        let stakes = figured(&order, &preview, &money);
         assert_eq!(
             stakes.sentence,
             "Buy 10 AAPL at market · about $1,849.50 · 1.85% of buying power · no stop"
         );
     }
 
+    /// The sentence and `Position` say what the order does to the position in
+    /// shares, what else working on its side it counted among them; one that
+    /// reduces it has no stop clause and no share of buying power, and one past
+    /// flat has both and is marked.
     #[test]
-    fn a_reducing_sell_has_no_share_and_no_stop_clause() {
-        let order = aapl(json!({ "Limit": "190" }), "Sell", "10", json!([]));
-        let money = json!({ "buying_power": "100000" });
-        let stakes = of_order(&OrderInputs {
-            net: Some(d("25")),
-            ..inputs(&order, &Value::Null, &money)
-        });
-        assert_eq!(
-            stakes.sentence,
-            "Sell 10 AAPL at 190.00 limit · $1,900.00 · reduces your position"
+    fn the_position_is_said_in_shares_with_what_else_is_working() {
+        for (held, side, qty, working, said, reduces, marked) in [
+            ("0", Side::Buy, "60", &[][..], None, false, false),
+            (
+                "0",
+                Side::Buy,
+                "60",
+                &["40"],
+                Some("opens a long of 100; a buy of 40 is already working"),
+                false,
+                false,
+            ),
+            (
+                "0",
+                Side::Sell,
+                "50",
+                &[],
+                Some("opens a short of 50"),
+                false,
+                true,
+            ),
+            (
+                "100",
+                Side::Buy,
+                "10",
+                &[],
+                Some("adds to 100 AAPL"),
+                false,
+                false,
+            ),
+            (
+                "-50",
+                Side::Sell,
+                "10",
+                &[],
+                Some("adds to a short of 50"),
+                false,
+                false,
+            ),
+            (
+                "100",
+                Side::Sell,
+                "60",
+                &[],
+                Some("reduces your position from 100 to 40"),
+                true,
+                false,
+            ),
+            (
+                "-50",
+                Side::Buy,
+                "30",
+                &[],
+                Some("reduces your short from 50 to 20"),
+                true,
+                false,
+            ),
+            (
+                "100",
+                Side::Sell,
+                "100",
+                &[],
+                Some("closes your position"),
+                true,
+                false,
+            ),
+            (
+                "100",
+                Side::Sell,
+                "150",
+                &[],
+                Some("closes your position and opens a short of 50"),
+                false,
+                true,
+            ),
+            (
+                "-50",
+                Side::Buy,
+                "80",
+                &[],
+                Some("closes your position and opens a long of 30"),
+                false,
+                true,
+            ),
+            (
+                "100",
+                Side::Sell,
+                "60",
+                &["30"],
+                Some("reduces your position from 100 to 10; a sell of 30 is already working"),
+                true,
+                false,
+            ),
+            (
+                "100",
+                Side::Sell,
+                "100",
+                &["60", "40"],
+                Some(
+                    "closes your position and opens a short of 100; sells of 100 are already working",
+                ),
+                false,
+                true,
+            ),
+        ] {
+            let word = if side == Side::Buy { "Buy" } else { "Sell" };
+            let order = aapl(json!({ "Limit": "190" }), word, qty, json!([]));
+            let stakes = card(
+                &order,
+                Beside {
+                    money: json!({ "buying_power": "100000" }),
+                    stands: moves(held, side, qty, working),
+                    ..Beside::default()
+                },
+            );
+            let dollars = usd(d(qty) * d("190"));
+            let at = format!("{word} {qty} AAPL at 190.00 limit");
+            let said = said.map(str::to_string);
+            let head = match &said {
+                Some(said) => format!("{at} · {said} · {dollars}"),
+                None => format!("{at} · {dollars}"),
+            };
+            let sentence = &stakes.sentence;
+            assert!(sentence.starts_with(&head), "{held} held: {sentence}");
+            let row = labelled(&stakes)
+                .into_iter()
+                .find(|row| row.0 == "Position");
+            let drawn = said.map(|said| capital(&said));
+            assert_eq!(
+                row,
+                drawn.as_deref().map(|said| ("Position", said, marked)),
+                "{held} held: {sentence}"
+            );
+            assert_eq!(
+                (
+                    sentence.contains("no stop"),
+                    stakes.buying_power_pct.is_some()
+                ),
+                (!reduces, !reduces),
+                "{held} held: {sentence}"
+            );
+        }
+    }
+
+    /// Each thing that is not plain has its row, and what a trader would look
+    /// for and Taji does not know says why.
+    #[test]
+    fn a_term_that_is_not_plain_has_its_row() {
+        let limit = || aapl(json!({ "Limit": "185" }), "Buy", "10", json!([]));
+        let session = |word: &str| {
+            let mut order = json!(limit());
+            order["Order"]["session"] = json!(word);
+            kind(order)
+        };
+        let call = || {
+            kind(json!({ "Order": {
+                "instrument": { "Option": { "root": "SPY", "expiry": "2026-12-18",
+                    "strike": "100", "right": "Call" } },
+                "side": "Sell", "qty": "1", "entry": { "Limit": "5" }, "tif": "Day" } }))
+        };
+        let bracket = |qty: &str, exits| aapl(json!({ "Limit": "185" }), "Buy", qty, exits);
+        let one = || {
+            bracket(
+                "10",
+                json!([{ "qty": "10", "take": "195", "stop": { "price": "182" } }]),
+            )
+        };
+        let two = || {
+            bracket(
+                "10",
+                json!([
+                    { "qty": "6", "take": "190", "stop": { "price": "182", "limit": "181.50" } },
+                    { "qty": "4", "stop": { "price": "180" } },
+                ]),
+            )
+        };
+        let held = |legs: &[&str]| Beside {
+            taji_holds: legs.iter().map(ToString::to_string).collect(),
+            ..Beside::default()
+        };
+        let at = |now| Beside {
+            now,
+            ..Beside::default()
+        };
+        let refused = || Beside {
+            preview: Err("no market data.".into()),
+            ..Beside::default()
+        };
+        let stands = |stands| Beside {
+            stands,
+            ..Beside::default()
+        };
+        let market = || aapl(json!("Market"), "Buy", "10", json!([]));
+        let naked = || Stands {
+            naked: true,
+            ..moves("0", Side::Sell, "1", &[])
+        };
+        for (order, beside, want) in [
+            (
+                market(),
+                at(NOON),
+                ("Cost", "Not known: no quote for AAPL", false),
+            ),
+            (
+                aapl(
+                    json!({ "StopLimit": { "stop": "185", "limit": "186" } }),
+                    "Buy",
+                    "10",
+                    json!([]),
+                ),
+                at(NOON),
+                ("Limit", "186.00", false),
+            ),
+            (
+                limit(),
+                at("2026-11-21T02:00:00Z"),
+                ("Session", "Regular hours, from Mon 09:30 ET", false),
+            ),
+            (
+                session("extended"),
+                at(NOON),
+                ("Session", "Extended hours, 04:00 to 20:00 ET", false),
+            ),
+            (
+                session("extended"),
+                at("2026-11-21T17:00:00Z"),
+                (
+                    "Session",
+                    "Extended hours, 04:00 to 20:00 ET, from Mon",
+                    false,
+                ),
+            ),
+            (
+                session("24h"),
+                at(NOON),
+                ("Session", "24 hours, 20:00 to 20:00 ET", false),
+            ),
+            (
+                one(),
+                held(&["TP1", "SL1"]),
+                (
+                    "Held by Taji",
+                    "Take profit, stop, only while Taji runs",
+                    true,
+                ),
+            ),
+            (
+                two(),
+                held(&["SL2"]),
+                ("Held by Taji", "Exit 2 stop, only while Taji runs", true),
+            ),
+            (
+                two(),
+                at(NOON),
+                (
+                    "Exit 1",
+                    "6 shares: take profit 190.00, stop 182.00, 181.50 limit",
+                    false,
+                ),
+            ),
+            (
+                two(),
+                at(NOON),
+                ("Exit 2", "4 shares: no take profit, stop 180.00", false),
+            ),
+            (one(), at(NOON), ("Take profit", "195.00", false)),
+            (
+                limit(),
+                Beside {
+                    track: Some(Track::Mid),
+                    ..Beside::default()
+                },
+                ("Price", "Follows the mid until sent", false),
+            ),
+            (
+                limit(),
+                stands(Stands {
+                    broken: Some("Taji shows 100 AAPL, Alpaca shows 90.".into()),
+                    ..Stands::default()
+                }),
+                ("Notice", "Taji shows 100 AAPL, Alpaca shows 90.", true),
+            ),
+            (
+                call(),
+                stands(naked()),
+                ("Risk", "Unlimited above 105.00", true),
+            ),
+            (
+                market(),
+                refused(),
+                ("Cost", "Not known: no market data", false),
+            ),
+            (
+                spread(),
+                refused(),
+                ("Max loss", "Not known: no market data", true),
+            ),
+        ] {
+            let stakes = card(&order, beside);
+            assert!(
+                labelled(&stakes).contains(&want),
+                "no {want:?} in {stakes:?}"
+            );
+        }
+    }
+
+    /// The sentence names the account by its name, never its handle, and
+    /// whether it is live, once.
+    #[test]
+    fn the_sentence_says_the_account_and_whether_it_is_live() {
+        let order = aapl(json!({ "Limit": "185" }), "Buy", "10", json!([]));
+        for (row, said) in [
+            (
+                json!({ "id": "a1", "brokerage": "alpaca", "live": true }),
+                "Alpaca (live)",
+            ),
+            (
+                json!({ "id": "a1", "brokerage": "alpaca", "alias": "IRA", "live": false }),
+                "IRA (paper)",
+            ),
+            (
+                json!({ "id": "a1", "brokerage": "alpaca", "alias": "Alpaca paper ····0007", "live": false }),
+                "Alpaca paper ····0007",
+            ),
+        ] {
+            let beside = Beside {
+                account: row,
+                ..Beside::default()
+            };
+            let sentence = card(&order, beside).sentence;
+            let head = format!("Buy 10 AAPL at 185.00 limit on {said} · $1,850.00");
+            assert!(sentence.starts_with(&head), "{sentence}");
+        }
+    }
+
+    /// A pair not quoted in dollars costs its quote's currency, never dollars.
+    #[test]
+    fn a_pair_is_figured_in_what_it_is_quoted_in() {
+        for (pair, cost, dollars) in [
+            ("BTC/USD", "$1,000.00", Some(d("1000.00"))),
+            ("ETH/BTC", "1,000 BTC", None),
+        ] {
+            let order = kind(json!({ "Order": {
+                "instrument": { "Crypto": { "pair": pair } }, "side": "Buy", "qty": "2",
+                "entry": { "Limit": "500.00" }, "tif": "Gtc" } }));
+            let stakes = card(&order, Beside::default());
+            assert_eq!(stakes.notional, dollars, "{pair}");
+            assert!(
+                labelled(&stakes).contains(&("Cost", cost, false)),
+                "{stakes:?}"
+            );
+        }
+    }
+
+    /// Every member an order can differ in, down to a stop's limit and each
+    /// condition a venue holds, changes the sentence or a row: one that does not
+    /// is approved unseen. The members are the wire schema's, so a new one fails
+    /// here until it is said. No two rows of a card share a label.
+    #[test]
+    fn every_term_of_an_order_is_on_its_card() {
+        let order = json!({ "Order": {
+            "instrument": { "Equity": { "symbol": "AAPL" } }, "side": "Buy", "qty": "10",
+            "entry": { "Limit": "185" }, "tif": "Day", "session": "regular",
+            "exits": [{ "qty": "10", "take": "195", "stop": { "price": "182" } }],
+            "chase": { "every_secs": 5, "step": "0.01", "cap": "186", "then": "hold" } } });
+        let leg = |strike: u32, side: &str| {
+            json!({ "side": side, "ratio": 1, "effect": "Open",
+            "instrument": format!("option:SPY261016P00{strike}000") })
+        };
+        let spread = json!({ "Spread": {
+            "legs": [leg(500, "Sell"), leg(495, "Buy")], "qty": "2", "net": { "Credit": "1.25" },
+            "tif": "Day", "session": "regular",
+            "exits": [{ "qty": "2", "take": "0.60", "stop": { "price": "2.50" } }],
+            "chase": { "every_secs": 5, "step": "0.05", "cap": "1.00", "then": "hold" } } });
+        let entry = |exec: Value| {
+            let mut order = order.clone();
+            order["Order"]["entry"] = exec;
+            order
+        };
+        let vol = json!({ "Vol": { "volatility": "0.25", "per": "annual" } });
+        let trailing = json!({ "TrailingStopLimit": {
+            "trail": { "Percent": "2" }, "limit_offset": "0.10" } });
+        let mut rows: Vec<(String, Value, String, Value)> = Vec::new();
+        for (name, at, to) in [
+            (
+                "instrument",
+                "/instrument",
+                json!({ "Equity": { "symbol": "MSFT" } }),
+            ),
+            ("side", "/side", json!("Sell")),
+            ("qty", "/qty", json!("11")),
+            ("entry", "/entry", json!("Market")),
+            ("exits", "/exits", json!([])),
+            ("tif", "/tif", json!("Gtc")),
+            ("session", "/session", json!("extended")),
+            ("notional", "/notional", json!("500")),
+            ("effect", "/effect", json!("Open")),
+            (
+                "constraints",
+                "/constraints",
+                json!({ "all_or_none": true }),
+            ),
+            ("chase", "/chase", Value::Null),
+        ] {
+            rows.push((
+                format!("Order.{name}"),
+                order.clone(),
+                format!("/Order{at}"),
+                to,
+            ));
+        }
+        for (name, at, to) in [
+            ("legs", "/legs", json!([leg(500, "Sell"), leg(490, "Buy")])),
+            ("qty", "/qty", json!("3")),
+            ("net", "/net", json!({ "Credit": "1.255" })),
+            ("tif", "/tif", json!("Gtc")),
+            ("session", "/session", json!("24h")),
+            (
+                "constraints",
+                "/constraints",
+                json!({ "all_or_none": true }),
+            ),
+            ("chase", "/chase", Value::Null),
+            ("exits", "/exits", json!([])),
+        ] {
+            rows.push((
+                format!("Spread.{name}"),
+                spread.clone(),
+                format!("/Spread{at}"),
+                to,
+            ));
+        }
+        for (name, to) in [
+            ("instrument", json!("option:SPY261016C00500000")),
+            ("side", json!("Buy")),
+            ("ratio", json!(2)),
+            ("effect", json!("Close")),
+        ] {
+            let at = format!("/Spread/legs/0/{name}");
+            rows.push((format!("Leg.{name}"), spread.clone(), at, to));
+        }
+        let adjust = json!({ "at": "190", "to": { "Stop": "186" } });
+        for (name, at, to) in [
+            ("Tranche.qty", "qty", json!("5")),
+            ("Tranche.take", "take", json!("196")),
+            ("Tranche.stop", "stop", json!({ "price": "181" })),
+            ("Tranche.oca", "oca", json!("reduce_non_block")),
+            ("TrancheStop.price", "stop/price", json!("181")),
+            ("TrancheStop.limit", "stop/limit", json!("181.50")),
+            ("TrancheStop.adjust", "stop/adjust", adjust),
+        ] {
+            rows.push((
+                name.into(),
+                order.clone(),
+                format!("/Order/exits/0/{at}"),
+                to,
+            ));
+        }
+        for (name, to) in [
+            ("every_secs", json!(6)),
+            ("step", json!("0.02")),
+            ("cap", json!("187")),
+            ("then", json!("cross")),
+        ] {
+            let at = format!("/Order/chase/{name}");
+            rows.push((format!("Chase.{name}"), order.clone(), at, to));
+        }
+        for (name, from, at, to) in [
+            (
+                "Exec.Limit",
+                json!({ "Limit": "185" }),
+                "/Limit",
+                json!("184"),
+            ),
+            ("Exec.Stop", json!({ "Stop": "185" }), "/Stop", json!("184")),
+            (
+                "Exec.StopLimit",
+                json!({ "StopLimit": { "stop": "185", "limit": "186" } }),
+                "/StopLimit/stop",
+                json!("184"),
+            ),
+            (
+                "Exec.StopLimit",
+                json!({ "StopLimit": { "stop": "185", "limit": "186" } }),
+                "/StopLimit/limit",
+                json!("187"),
+            ),
+            ("Exec.Mit", json!({ "Mit": "185" }), "/Mit", json!("184")),
+            (
+                "Exec.Lit",
+                json!({ "Lit": { "trigger": "185", "limit": "186" } }),
+                "/Lit/trigger",
+                json!("184"),
+            ),
+            (
+                "Exec.Lit",
+                json!({ "Lit": { "trigger": "185", "limit": "186" } }),
+                "/Lit/limit",
+                json!("187"),
+            ),
+            ("Exec.Loo", json!({ "Loo": "185" }), "/Loo", json!("184")),
+            ("Exec.Loc", json!({ "Loc": "185" }), "/Loc", json!("184")),
+            (
+                "Exec.Auction",
+                json!({ "Auction": "185" }),
+                "/Auction",
+                json!("184"),
+            ),
+            (
+                "Exec.TrailingStop",
+                json!({ "TrailingStop": { "Percent": "2" } }),
+                "/TrailingStop",
+                json!({ "Amount": "2" }),
+            ),
+            (
+                "Exec.TrailingStop",
+                json!({ "TrailingStop": { "Ticks": "2" } }),
+                "/TrailingStop",
+                json!({ "Ticks": "3" }),
+            ),
+            (
+                "Exec.TrailingStopLimit",
+                trailing.clone(),
+                "/TrailingStopLimit/trail",
+                json!({ "Percent": "3" }),
+            ),
+            (
+                "Exec.TrailingStopLimit",
+                trailing.clone(),
+                "/TrailingStopLimit/limit_offset",
+                json!("0.20"),
+            ),
+            ("Exec.Market", json!("Market"), "", json!("Mtl")),
+            ("Exec.Mtl", json!("Mtl"), "", json!("Moo")),
+            ("Exec.Moo", json!("Moo"), "", json!("Moc")),
+            ("Exec.Moc", json!("Moc"), "", json!("Market")),
+            ("Exec.Vol", vol.clone(), "/Vol/volatility", json!("0.30")),
+            ("Exec.Vol", vol.clone(), "/Vol/per", json!("daily")),
+            ("Exec.Vol", vol.clone(), "/Vol/continuous", json!(true)),
+            ("Exec.Vol", vol.clone(), "/Vol/reference", json!("nbbo")),
+        ] {
+            rows.push((name.into(), entry(from), format!("/Order/entry{at}"), to));
+        }
+        let window = json!({ "start": "2026-11-17T15:00:00Z", "end": "2026-11-17T16:00:00Z" });
+        let rule = json!([{ "symbol": "SPY", "predicate": "Gte", "price": "500" }]);
+        for (name, to) in [
+            ("all_or_none", json!(true)),
+            ("activate", rule),
+            ("activate_at", json!("2026-11-17T15:00:00Z")),
+            ("trigger", json!("last")),
+            ("rules_cancel", json!(true)),
+            ("rules_outside_rth", json!(true)),
+            ("route", json!("ARCA")),
+            ("peg", json!("mid")),
+            ("peg_offset", json!({ "Amount": "0.01" })),
+            ("peg_offset_half", json!("0.005")),
+            ("peg_min_qty", json!(5)),
+            ("peg_compete_size", json!(100)),
+            ("show_only", json!("5")),
+            ("non_display", json!(true)),
+            ("add_liquidity", json!(true)),
+            ("book_only", json!(true)),
+            ("discretionary_price", json!("0.05")),
+            ("discretionary_to_limit", json!(true)),
+            ("min_qty", json!(5)),
+            ("sweep_to_fill", json!(true)),
+            ("not_held", json!(true)),
+            ("active", window),
+            ("inactive", json!(true)),
+            ("randomize_size", json!(true)),
+            ("randomize_price", json!(true)),
+            ("price_mgmt", json!(true)),
+            ("marketable_to_bbo", json!(true)),
+            ("imbalance_only", json!(true)),
+            ("post_to_ats", json!(30)),
+            ("duration_secs", json!(60)),
+            ("scale", json!({ "level_size": 5, "increment": "0.10" })),
+            (
+                "algo",
+                json!({ "strategy": "adaptive", "priority": "urgent" }),
+            ),
+            ("block", json!(true)),
+            ("delta_hedge", json!(true)),
+            ("do_not_reduce", json!(true)),
+            ("tax_lot", json!("fifo")),
+            ("activation_price", json!("184")),
+            ("stop_link", json!("last")),
+            ("limit_link", json!({ "basis": "last", "unit": "value" })),
+            ("all_shares", json!(true)),
+        ] {
+            let at = "/Order/constraints".to_string();
+            rows.push((
+                format!("Constraints.{name}"),
+                order.clone(),
+                at,
+                json!({ name: to }),
+            ));
+        }
+
+        let said = |order: Value, name: &str| {
+            let order = serde_json::from_value(order).unwrap_or_else(|err| panic!("{name}: {err}"));
+            let stakes = card(&order, Beside::default());
+            let mut labels: Vec<&str> = labelled(&stakes).iter().map(|row| row.0).collect();
+            labels.sort_unstable();
+            let count = labels.len();
+            labels.dedup();
+            assert_eq!(
+                labels.len(),
+                count,
+                "{name}: two rows share a label: {stakes:?}"
+            );
+            let rows: Vec<String> = (stakes.details.iter())
+                .map(|row| format!("{}: {}", row.label, row.value))
+                .collect();
+            (stakes.sentence, rows)
+        };
+        let mut unsaid = Vec::new();
+        for (name, base, at, to) in &rows {
+            let mut changed = base.clone();
+            let (parent, member) = at.rsplit_once('/').expect("a pointer");
+            changed
+                .pointer_mut(parent)
+                .unwrap_or_else(|| panic!("{name}: no {parent}"))[member] = to.clone();
+            if said(base.clone(), name) == said(changed, name) {
+                unsaid.push(format!("{name} ({at})"));
+            }
+        }
+        assert!(
+            unsaid.is_empty(),
+            "on no row, sentence or label: {unsaid:?}"
         );
-        assert_eq!(stakes.buying_power_pct, None);
-        assert!(!labelled(&stakes).iter().any(|r| r.0 == "Stop"));
-        assert!(labelled(&stakes).contains(&("Proceeds", "$1,900.00", false)));
+
+        let schema = json!(schemars::schema_for!(OrderKind));
+        let keys = |value: &Value| -> Vec<String> {
+            (value["properties"].as_object().into_iter().flatten())
+                .map(|(key, _)| key.clone())
+                .collect()
+        };
+        let variants = |of: &Value| -> Vec<(String, Value)> {
+            let one = of["oneOf"]
+                .as_array()
+                .or(of["anyOf"].as_array())
+                .into_iter()
+                .flatten();
+            one.flat_map(|one| {
+                let words = (one["enum"].as_array().into_iter().flatten()).chain(one.get("const"));
+                let bare = words
+                    .filter_map(Value::as_str)
+                    .map(|w| (w.to_string(), Value::Null));
+                let shaped = (one["properties"].as_object().into_iter().flatten())
+                    .map(|(name, body)| (name.clone(), body.clone()));
+                bare.chain(shaped).collect::<Vec<_>>()
+            })
+            .collect()
+        };
+        let mut members: Vec<String> = (variants(&schema).iter())
+            .flat_map(|(name, body)| {
+                keys(body)
+                    .into_iter()
+                    .map(move |key| format!("{name}.{key}"))
+            })
+            .collect();
+        for name in ["Leg", "Tranche", "TrancheStop", "Chase", "Constraints"] {
+            let of = keys(&schema["$defs"][name]);
+            assert!(!of.is_empty(), "the schema names no {name}");
+            members.extend(of.into_iter().map(|key| format!("{name}.{key}")));
+        }
+        let execs = variants(&schema["$defs"]["Exec"]);
+        assert!(execs.len() > 10, "{execs:?}");
+        members.extend(execs.into_iter().map(|(name, _)| format!("Exec.{name}")));
+        let missing: Vec<&String> = (members.iter())
+            .filter(|member| !rows.iter().any(|(name, ..)| name == *member))
+            .collect();
+        assert!(missing.is_empty(), "no row here changes {missing:?}");
     }
 
     fn spread() -> OrderKind {
@@ -780,7 +1985,7 @@ mod tests {
         let order = spread();
         let preview = json!({ "contract": { "multiplier": "100" },
             "payoff": { "max_loss": "750", "max_gain": "250" } });
-        let stakes = of_order(&inputs(&order, &preview, &Value::Null));
+        let stakes = figured(&order, &preview, &Value::Null);
         let line = words(&order, &order.item()).expect("words");
         assert_eq!(
             stakes.sentence,
@@ -791,7 +1996,7 @@ mod tests {
 
         let unbounded = json!({ "contract": { "multiplier": "100" },
             "payoff": { "max_loss": null } });
-        let stakes = of_order(&inputs(&order, &unbounded, &Value::Null));
+        let stakes = figured(&order, &unbounded, &Value::Null);
         assert_eq!(
             stakes.sentence,
             format!("{line} · $250.00 · max loss unbounded")
@@ -804,7 +2009,7 @@ mod tests {
             json!({ "contract": { "multiplier": "100" }, "payoff": null }),
             Value::Null,
         ] {
-            let stakes = of_order(&inputs(&order, &none, &Value::Null));
+            let stakes = figured(&order, &none, &Value::Null);
             assert!(stakes.sentence.ends_with("max loss not known"));
             assert!(labelled(&stakes).contains(&("Max loss", "Not known", true)));
         }
@@ -813,7 +2018,7 @@ mod tests {
     #[test]
     fn every_figure_unknown_leaves_its_clause_out() {
         let order = aapl(json!("Market"), "Buy", "10", json!([]));
-        let stakes = of_order(&inputs(&order, &Value::Null, &Value::Null));
+        let stakes = figured(&order, &Value::Null, &Value::Null);
         assert_eq!(stakes.sentence, "Buy 10 AAPL at market · no stop");
         assert_eq!(
             (
@@ -833,19 +2038,23 @@ mod tests {
             "instrument": { "Future": { "root": "ES", "year": 2026, "month": 12 } },
             "side": "Buy", "qty": "1", "entry": { "Limit": "6000" }, "tif": "Day" } }));
         let money = json!({ "buying_power": "100000" });
-        let stakes = of_order(&inputs(&order, &Value::Null, &money));
+        let stakes = figured(&order, &Value::Null, &money);
         assert_eq!((stakes.notional, stakes.buying_power_pct), (None, None));
-        assert!(!labelled(&stakes).iter().any(|r| r.0 == "Notional"));
+        let why = "Not known: no point value stated for ESZ26";
+        assert!(labelled(&stakes).contains(&("Notional", why, false)));
     }
 
     #[test]
     fn a_replacing_draft_reads_replace_and_keeps_its_rationale() {
         let order = aapl(json!({ "Limit": "185" }), "Buy", "10", json!([]));
-        let stakes = of_order(&OrderInputs {
-            replaces: true,
-            rationale: Some("Breakout over 184".into()),
-            ..inputs(&order, &Value::Null, &Value::Null)
-        });
+        let stakes = card(
+            &order,
+            Beside {
+                replaces: true,
+                rationale: Some("Breakout over 184".into()),
+                ..Beside::default()
+            },
+        );
         assert_eq!(stakes.verb, "Replace order");
         assert_eq!(stakes.rationale.as_deref(), Some("Breakout over 184"));
     }

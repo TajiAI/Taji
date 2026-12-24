@@ -653,7 +653,10 @@ pub(super) fn parked(
     target: &str,
     approvals: &Approvals,
     window: bool,
-    agent: Option<crate::agent::ChatRef>,
+    (agent, client): (
+        Option<crate::agent::ChatRef>,
+        Option<super::events::ClientRef>,
+    ),
     now: i64,
 ) -> Reply {
     if reply.content_type != ASKS {
@@ -672,7 +675,9 @@ pub(super) fn parked(
         preview: asked.preview,
         stakes: asked.stakes,
         agent,
+        client,
         pane: None,
+        item: None,
         why: asked.why,
         origin: &Vec::new,
         scope: Scope::Agent,
@@ -963,7 +968,7 @@ mod tests {
         let approvals = Approvals::new(super::super::ws::Stamper::booted());
         let target = "strategies/d1/momo/breakout/arm";
         assert_eq!(
-            parked(reply, target, &approvals, false, None, 0).status,
+            parked(reply, target, &approvals, false, (None, None), 0).status,
             202
         );
         let read: Value = serde_json::from_slice(&approvals.read(None, 0).body).expect("json");
