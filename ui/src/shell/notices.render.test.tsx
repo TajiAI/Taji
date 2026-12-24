@@ -262,14 +262,6 @@ test("a rejection is announced urgently", async () => {
   expect(bad!.getAttribute("role")).toBe("alertdialog");
 });
 
-test("an order whose answer was lost is a notice that it may be working, announced urgently", async () => {
-  const words = "The venue hasn't confirmed it and it may be working. Don't send it again until its row says which (network: operation timed out)";
-  const [lost, ...more] = await toasted([{ ...rejected(2), kind: "refused", order: "o1", title: "Limit order unconfirmed on AMD", words }]);
-  expect(more).toHaveLength(0);
-  expect([".nt-head", ".nt-words"].map((part) => lost!.querySelector(part)!.textContent)).toEqual(["Limit order unconfirmed on AMD", words]);
-  expect(lost!.getAttribute("role")).toBe("alertdialog");
-});
-
 test("a fill is announced politely", async () => {
   const [fill] = await toasted([{ ...rejected(2), kind: "filled", title: "Filled" }]);
   expect(fill!.getAttribute("role")).toBe("dialog");
