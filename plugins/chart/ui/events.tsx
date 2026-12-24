@@ -217,7 +217,7 @@ const sideOf = (rows: Trade[]) => (rows.every((row) => row.code === "P") ? "buy"
 export function dateWords(date: string): string {
   const at = new Date(`${date}T12:00:00Z`);
   const part = (opts: Intl.DateTimeFormatOptions) => at.toLocaleDateString("en-US", { timeZone: "UTC", ...opts });
-  return `${part({ weekday: "short" })} ${part({ day: "2-digit" })} ${part({ month: "short" })} '${part({ year: "2-digit" })}`;
+  return `${part({ weekday: "short" })} ${part({ day: "2-digit" })} ${part({ month: "short" })} '${part({ year: "numeric" }).slice(-2)}`;
 }
 
 /** A figure as the card prints it: up to `digits` decimals, no trailing zeros. */

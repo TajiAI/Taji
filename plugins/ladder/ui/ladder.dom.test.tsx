@@ -3,6 +3,7 @@
 // last off the market socket, which a lapsed print or a delayed quote never is.
 import { afterEach, expect, jest, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fakeTimers } from "@taji/kit/test/clock";
 import { answerSettings, registerDom, until } from "@taji/kit/test/dom";
 import { install } from "@taji/plugin/test";
 
@@ -309,7 +310,7 @@ test("a live feed whose rows stop says how long the book has had no update, and 
   const untall = tall();
   await mounted();
   await act(async () => (print("100.00"), quote("100.00")));
-  jest.useFakeTimers();
+  fakeTimers();
   try {
     const pass = (s: number) => act(async () => void jest.advanceTimersByTime(s * 1000));
     const said = () => document.querySelector('[data-eid="ladder.quiet"]')?.textContent;

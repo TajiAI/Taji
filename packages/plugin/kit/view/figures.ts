@@ -89,7 +89,7 @@ const days = new Map<string, Record<"day" | "dated" | "year" | "month", Intl.Dat
 /** `zone`'s words for a day. */
 function daysIn(zone: string) {
   let held = days.get(zone);
-  if (!held) days.set(zone, (held = { day: new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", day: "numeric" }), dated: new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", day: "numeric", year: "numeric" }), year: new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "numeric" }), month: new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", year: "2-digit" }) }));
+  if (!held) days.set(zone, (held = { day: new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", day: "numeric" }), dated: new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", day: "numeric", year: "numeric" }), year: new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "numeric" }), month: new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", year: "numeric" }) }));
   return held;
 }
 
@@ -99,8 +99,9 @@ export function dayText(t: number, zone: string, now = Date.now() / 1000): strin
   return held[held.year.format(t * 1000) === held.year.format(now * 1000) ? "day" : "dated"].format(t * 1000);
 }
 
-/** `t`'s day on an axis `span` seconds long, short enough for a narrow plot: `Sep 30`, or `Dec ’25` past half a year. */
-export const axisDay = (t: number, zone: string, span: number) => (span > 183 * DAY ? daysIn(zone).month.format(t * 1000).replace(" ", " ’") : dayText(t, zone, t));
+/** `t`'s day on an axis `span` seconds long, short enough for a narrow plot: `Sep 30`, or `Dec ’25` past half a year, cut
+ * from the whole year: a two-digit one has its own ’ since CLDR 49. */
+export const axisDay = (t: number, zone: string, span: number) => (span > 183 * DAY ? daysIn(zone).month.format(t * 1000).replace(/ \d\d/, " ’") : dayText(t, zone, t));
 
 /** When a figure is from: its time where that is today in `zone`, else its day. */
 export const whenText = (t: number, zone: string, now: number) => (dayText(t, zone, now) === dayText(now, zone, now) ? clockIn(zone)(t * 1000) : dayText(t, zone, now));

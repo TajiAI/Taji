@@ -205,11 +205,11 @@ reads = [
       },
     },
     { id: 8, refusal: { status: 500, error: "typescript", reason: "no quotes" } },
-    // Bun's builtin frame, `at map (native:1:11)`, names no file: the plugin's own frame is absent, so no place.
-    { id: 9, refusal: { status: 500, error: "typescript", reason: 'SyntaxError: JSON Parse error: Unexpected identifier "x"' } },
+    // Bun's builtin frame, `at map (native:1:11)`, names no file: the place is the plugin's line that called it.
+    { id: 9, refusal: { status: 500, error: "typescript", reason: 'SyntaxError: JSON Parse error: Unexpected identifier "x"', at: { file: "main.ts", line: 10, column: 22 } } },
     { id: 10, refusal: { status: 500, error: "typescript", reason: "RangeError: dep failed", at: { file: "main.ts", line: 14, column: 13 } } },
   ]);
-  for (const sent of [out[2], out[3]]) expect((sent as { refusal: object }).refusal).not.toHaveProperty("at");
+  expect((out[2] as { refusal: object }).refusal).not.toHaveProperty("at");
 });
 
 /** `now()` twice, 50 ms apart, in a process whose environment holds `pin`, if any. The gap is the case: a frozen clock stays put across it. */
@@ -696,7 +696,7 @@ test("a scan takes its frames, asks more at half its credit, and ends with what 
 
 test("a scan left early stops, and its credit is held to 16", async () => {
   const p = verbed();
-  expect(p.scan("bars", ["equity:SPY"], 1, { credit: 17 })).rejects.toThrow("a scan's credit is 1 to 16, not 17");
+  await expect(p.scan("bars", ["equity:SPY"], 1, { credit: 17 })).rejects.toThrow("a scan's credit is 1 to 16, not 17");
   p.verb("acme/go", async () => {
     for await (const _ of await p.scan("bars", ["equity:SPY"], 1, { timeframe: "1m" })) return {};
     return null;
@@ -731,7 +731,7 @@ test("buy names the call it is made in, and is refused outside one", async () =>
     { ask: 0, buy: { call: 12, product: "bars", query: { symbols: "future:ESZ26", timeframe: "1m" }, dry_run: true } },
     { id: 12, ok: { cost_usd: "0.25" } },
   ]);
-  expect(p.buy("bars")).rejects.toThrow("a buy runs only inside a verb call");
+  await expect(p.buy("bars")).rejects.toThrow("a buy runs only inside a verb call");
 });
 
 test("child asks for a program reaching no host by default", async () => {
@@ -813,7 +813,7 @@ test("a decision is journaled before it is asked, and its places marked", () =>
     const [pending] = again.pending();
     expect([pending?.id, pending?.placed]).toEqual(["0001", [first]]);
     await again.turn(async (t) => {
-      expect(t.decide(new Decision("0001", "buy").order(order))).rejects.toThrow("recorded with other intents");
+      await expect(t.decide(new Decision("0001", "buy").order(order))).rejects.toThrow("recorded with other intents");
     });
     again.forget("0001");
     expect(again.pending()).toEqual([]);

@@ -1,6 +1,7 @@
 // What a press does on the Financials' tabs: a call opens its transcript, a holding shows on the chart.
 import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { dayQuotesArrow, earningsAnswer, install, live, sent } from "@taji/plugin/test";
+import { fakeTimers } from "@taji/kit/test/clock";
 import { press, registerDom, mountIn } from "@taji/kit/test/dom";
 
 registerDom();
@@ -120,7 +121,7 @@ test("the last price beside the target is marked late where it is, and while one
   read(`get/fundamentals?${asked(item)}&kind=analyst`, target);
   for (const product of ["estimates", "ratings"]) read(`get/${product}?${asked(item)}${product === "ratings" ? "&limit=50" : ""}`, { rows: [] });
   const asks = () => sent.filter((one) => one.type === "get" && one.product === "fundamentals").length;
-  jest.useFakeTimers();
+  fakeTimers();
   try {
     const host = await pane(item, "Forecast");
     const minute = () => act(async () => void jest.advanceTimersByTime(60_000));

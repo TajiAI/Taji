@@ -1,5 +1,6 @@
 // The working card and the turn it draws: `Thread`'s head and rows, and `useTurn` following a desk's busy hand's chat by
 // subscription with the float closed, through its hush, with no `agent/start`.
+import { fakeTimers } from "@taji/kit/test/clock";
 import { mountIn, played, registerDom, until } from "@taji/kit/test/dom";
 import { beforeEach, expect, jest, mock, test } from "bun:test";
 import type { Hand } from "../../link/flows";
@@ -115,7 +116,7 @@ test("with the float closed, the turn follows the desk's working hand's chat by 
 
   await hands(hand("s1", "done"));
   // The hush on a fake clock: a wall clock read after the act that arms it drifts by that act's length on a loaded machine.
-  jest.useFakeTimers();
+  fakeTimers();
   try {
     await frame("done", { stopReason: "end_turn" });
     expect(turn.live).toBe(true);

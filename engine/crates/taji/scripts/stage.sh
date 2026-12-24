@@ -164,17 +164,17 @@ if [[ $OS == digest || $OS == check ]]; then
     $OS "$2"
     exit
 fi
-BUN_VERSION="1.4.5"
+BUN_VERSION="1.5.0"
 case "$OS:$(uname -s):$(uname -m)" in
     mac:Darwin:arm64)
         BUN_PKG=bun-darwin-aarch64 EXE=""
-        BUN_SHA512="sha512-4MIFXHmctH2EhAxLXm2/qxNtv17dFtLJylvaOCsrgq6KSqHTs6eW5YSrJjRbJxYUJaR901fsN8JfZOa+CsWpWQ==" ;;
+        BUN_SHA512="sha512-4TxAYZCfVYcbjWLSCJQHnSHy6MO+XcVeyntguKYiUZfuYsQAVb3M0urLb4e6GkUosL6r3hfbZUwvjKTiG3uNNQ==" ;;
     linux:Linux:x86_64 | linux:Darwin:arm64)
         BUN_PKG=bun-linux-x64 EXE=""
-        BUN_SHA512="sha512-IWX9BELoGHAUtMonkeSaNaZwXzRk+oDw6Mk+HBFXd3KHYIBNBsIGRupMZPcgNoDbJpLu6gAJjIoIVPZtt1aJ1g==" ;;
+        BUN_SHA512="sha512-D42dKQKqEJGGJ7ECSHkF8BV2M/nTP6ZJPr1p1ph3LHo79R4WPicLRDewd9O7yLRnExExNmr033YebWE8INHAPg==" ;;
     windows:*)
         BUN_PKG=bun-windows-x64 EXE=.exe
-        BUN_SHA512="sha512-FNvply651vcE/GHgNWz6mZvhmkwBuu8Hw54oNzA+CQog+HW+542rXQmZqNHRkFxazD9L3xi+iTtvO3engAgJfw==" ;;
+        BUN_SHA512="sha512-9iCXtcNoh0fpbjttB6ee1m2nAJ2RNQSWbL4gW9DYW5NQfn61Twx/y3E3Ht5vlyD5eN3DKd5DaNJjkhy/IZ3+Fg==" ;;
     mac:* | linux:*) echo "stage.sh $OS builds on that OS's own host (Apple Silicon, Linux x64); this is $(uname -s) $(uname -m)" >&2; exit 1 ;;
     *) usage ;;
 esac

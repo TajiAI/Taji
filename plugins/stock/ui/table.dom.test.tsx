@@ -2,6 +2,7 @@
 // row's symbol sets the followed chart's; a cell takes focus and carries its stamps; a stored table is read off its route;
 // a column a Desk custom computed says "yours"; a column head's menu adds it to the watchlist.
 import { afterAll, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { fakeTimers } from "@taji/kit/test/clock";
 import { answered, mountIn, press, quiet, registerDom, until } from "@taji/kit/test/dom";
 import type { StoredTable } from "@taji/kit/state/study";
 import type { TableProps } from "./Table";
@@ -335,7 +336,7 @@ test("a table of a live tape asks its stream once, rereads after a push at most 
   const push = () => frame({ type: "rows", id, history: false }, ROW_ARROWS["get/trades"]({ rows: [{ symbol: "NQZ26", price: "101.5", size: "1" }] }));
   expect(gets("taji-orderflow.prints")).toHaveLength(1);
   // The once-a-second throttle runs on the test's clock.
-  jest.useFakeTimers({ now: NOW * 1000 });
+  fakeTimers(NOW * 1000);
   try {
     await push();
     expect(gets("taji-orderflow.prints")).toHaveLength(2);

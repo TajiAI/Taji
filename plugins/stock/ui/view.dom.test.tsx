@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, expect, jest, setSystemTime, test } fr
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setProviders } from "@taji/kit/link/forms";
+import { fakeTimers } from "@taji/kit/test/clock";
 import { answered, mountIn, press, registerDom, until } from "@taji/kit/test/dom";
 import type { RowsBody } from "@taji/plugin";
 import type { ViewAction, ViewNode, ViewProps } from "./spec";
@@ -149,7 +150,7 @@ async function tick(id: string, symbol: string, last: string, own: Record<string
 /** `body` on the tests' own clock, moved by `later`; what it left waiting there runs before the real one is back. */
 async function clocked(body: (later: (ms: number) => Promise<void>) => Promise<void>) {
   const later = (ms: number) => act(async () => void jest.advanceTimersByTime(ms));
-  jest.useFakeTimers({ now: NOW * 1000 });
+  fakeTimers(NOW * 1000);
   try {
     await body(later);
   } finally {

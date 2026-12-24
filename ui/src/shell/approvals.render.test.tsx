@@ -123,7 +123,7 @@ async function open(answerMs?: number, link: { state: "on" | "off"; heard: strin
 /** `open` with the timers held, on the approvals as already read. */
 async function openHeld(rows: unknown[]) {
   approvals = rows;
-  jest.useFakeTimers({ now: NOW * 1000 });
+  jest.useFakeTimers({ now: NOW * 1000, doNotFake: ["performance"] });
   queryClient.setQueryData(["read", "approvals"], approvals);
   await act(async () => {
     root = createRoot(document.body.appendChild(document.createElement("div")));
@@ -596,7 +596,7 @@ test("an Approve with no answer says its status is unknown once the budget is ou
   approvals = [row("a", LIVE)];
   answer = (init) => new Promise((_, fail) => init?.signal?.addEventListener("abort", () => fail(init.signal!.reason)));
   await open(20);
-  jest.useFakeTimers({ now: NOW * 1000 });
+  jest.useFakeTimers({ now: NOW * 1000, doNotFake: ["performance"] });
   clock += 500;
   await press("a", "approvals.approve");
   await act(async () => jest.advanceTimersByTime(20));
