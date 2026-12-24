@@ -1147,109 +1147,131 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_closing_several_slices_frames_them_in_order() {
-        let mut slice = every(1000, Fold::Cells);
-        let rows = batch(&[
-            Row(1_000, ONE, vec![(ONE, 1.0, 1)]),
-            Row(2_000, ONE, vec![(ONE, 2.0, 1)]),
-            Row(4_500, ONE, vec![(ONE, 3.0, 1)]),
-            Row(4_900, ONE, vec![(ONE, 5.0, 1)]),
-        ]);
-        let closed = slice.take(&rows).unwrap().unwrap();
-        let starts = closed
-            .column_by_name("ts_ms")
-            .unwrap()
-            .as_primitive::<Int64Type>();
-        assert_eq!(starts.values().to_vec(), [1000, 2000]);
-        assert_eq!(slice.open().map(|o| cells(&o, "value")), Some(vec![5.0]));
+    fn a_row_past_the_open_slice_or_on_another_step_closes_it() {
+        let one = |ms, step, value| Row(ms, step, vec![(ONE, value, 1)]);
+        // Each frame's start (ms), step and value: those closed, in order, then the open one.
+        for (case, span, rows, with_ms, closed, open) in [
+            (
+                "several slices in one batch",
+                1000,
+                vec![
+                    one(1_000, ONE, 1.0),
+                    one(2_000, ONE, 2.0),
+                    one(4_500, ONE, 3.0),
+                    one(4_900, ONE, 5.0),
+                ],
+                true,
+                vec![(1000, ONE, 1.0), (2000, ONE, 2.0)],
+                (4000, ONE, 5.0),
+            ),
+            (
+                "a millisecond either side of the grid",
+                5000,
+                vec![one(4_999, ONE, 1.0), one(5_000, ONE, 2.0)],
+                true,
+                vec![(0, ONE, 1.0)],
+                (5000, ONE, 2.0),
+            ),
+            (
+                "without ts_ms, a row sits at its second",
+                2000,
+                vec![one(3_000, ONE, 1.0), one(4_000, ONE, 2.0)],
+                false,
+                vec![(2000, ONE, 1.0)],
+                (4000, ONE, 2.0),
+            ),
+            (
+                "another step",
+                5000,
+                vec![one(1_000, ONE, 1.0), one(2_000, 2 * ONE, 9.0)],
+                true,
+                vec![(0, ONE, 1.0)],
+                (0, 2 * ONE, 9.0),
+            ),
+        ] {
+            let mut rows = batch(&rows);
+            if !with_ms {
+                rows = rows.project(&[0, 2, 3, 4, 5, 6, 7, 8, 9]).unwrap();
+            }
+            let framed = |frame: RecordBatch| {
+                let start = at::<Int64Type>(&frame, "ts_utc") * 1000;
+                let ts_ms = (frame.column_by_name("ts_ms"))
+                    .map(|ms| ms.as_primitive::<Int64Type>().value(0));
+                assert_eq!(ts_ms, with_ms.then_some(start), "{case}");
+                let step = at::<Decimal128Type>(&frame, "step");
+                (start, step, cells(&frame, "value")[0])
+            };
+            let mut slice = every(span, Fold::Cells);
+            let frames = slice.take(&rows).unwrap().expect(case);
+            let frames: Vec<_> = (0..frames.num_rows())
+                .map(|i| framed(frames.slice(i, 1)))
+                .collect();
+            assert_eq!(frames, closed, "{case}");
+            assert_eq!(slice.open().map(framed), Some(open), "{case}");
+        }
     }
 
     #[test]
-    fn a_duplicate_member_changes_nothing() {
-        let rows = batch(&[
-            Row(1_000, ONE, vec![(ONE, 3.0, 2), (2 * ONE, 1.0, 1)]),
-            Row(2_000, ONE, vec![(ONE, 1.0, 1)]),
-        ]);
-        let mut once = every(5000, Fold::Cells);
-        once.take(&rows).unwrap();
-        let mut twice = every(5000, Fold::Cells);
-        twice.take(&rows).unwrap();
-        twice.take(&rows.slice(0, 1)).unwrap_or_default();
-        assert_eq!(
-            once.open().unwrap().columns()[4].to_data(),
-            twice.open().unwrap().columns()[4].to_data()
-        );
-        assert_eq!(cells(&once.open().unwrap(), "value"), [3.0, 1.0]);
-        assert_eq!(cells(&twice.open().unwrap(), "value"), [3.0, 1.0]);
-    }
-
-    #[test]
-    fn a_step_change_closes_the_slice_it_lands_in() {
-        let mut slice = every(5000, Fold::Cells);
-        let rows = batch(&[
-            Row(1_000, ONE, vec![(ONE, 1.0, 1)]),
-            Row(2_000, 2 * ONE, vec![(ONE, 9.0, 1)]),
-        ]);
-        let closed = slice
-            .take(&rows)
-            .unwrap()
-            .expect("the first step's slice closed");
-        assert_eq!(cells(&closed, "value"), [1.0]);
-        assert_eq!(at::<Decimal128Type>(&closed, "step"), ONE);
-        assert_eq!(
-            at::<Decimal128Type>(&slice.open().unwrap(), "step"),
-            2 * ONE
-        );
-    }
-
-    #[test]
-    fn rows_one_millisecond_either_side_of_the_grid_fall_in_two_slices() {
-        let mut slice = every(5000, Fold::Cells);
-        let rows = batch(&[
-            Row(4_999, ONE, vec![(ONE, 1.0, 1)]),
-            Row(5_000, ONE, vec![(ONE, 2.0, 1)]),
-        ]);
-        let closed = slice.take(&rows).unwrap().unwrap();
-        assert_eq!(at::<Int64Type>(&closed, "ts_ms"), 0);
-        assert_eq!(at::<Int64Type>(&slice.open().unwrap(), "ts_ms"), 5000);
-    }
-
-    #[test]
-    fn prices_a_float_could_not_tell_apart_stay_apart() {
-        let mut slice = every(5000, Fold::Cells);
+    fn a_cells_slice_holds_each_exact_price_once_however_often_a_member_is_taken() {
+        let first = || Row(1_000, ONE, vec![(ONE, 3.0, 2), (2 * ONE, 1.0, 1)]);
+        let second = || Row(2_000, ONE, vec![(ONE, 1.0, 1)]);
         let (a, b) = (100 * ONE + 1, 100 * ONE + 2);
-        slice
-            .take(&batch(&[Row(0, ONE, vec![(a, 1.0, 1), (b, 2.0, 1)])]))
-            .unwrap();
-        assert_eq!(prices(&slice.open().unwrap()), [a, b]);
+        for (case, taken, at, value) in [
+            (
+                "each once",
+                vec![first(), second()],
+                [ONE, 2 * ONE],
+                [3.0, 1.0],
+            ),
+            (
+                "the first again",
+                vec![first(), second(), first()],
+                [ONE, 2 * ONE],
+                [3.0, 1.0],
+            ),
+            (
+                "prices a float could not tell apart",
+                vec![Row(0, ONE, vec![(a, 1.0, 1), (b, 2.0, 1)])],
+                [a, b],
+                [1.0, 2.0],
+            ),
+        ] {
+            let mut slice = every(5000, Fold::Cells);
+            for row in taken {
+                assert!(slice.take(&batch(&[row])).unwrap().is_none(), "{case}");
+            }
+            let open = slice.open().unwrap();
+            assert_eq!(prices(&open), at, "{case}");
+            assert_eq!(cells(&open, "value"), value, "{case}");
+        }
     }
 
     #[test]
-    fn a_row_before_the_open_slice_is_skipped() {
-        let mut slice = every(5000, Fold::Cells);
-        slice
-            .take(&batch(&[Row(6_000, ONE, vec![(ONE, 1.0, 1)])]))
-            .unwrap();
-        let none = slice
-            .take(&batch(&[Row(1_000, ONE, vec![(ONE, 8.0, 1)])]))
-            .unwrap();
-        assert!(none.is_none());
-        assert_eq!(cells(&slice.open().unwrap(), "value"), [1.0]);
-    }
-
-    #[test]
-    fn a_row_before_a_slice_opened_from_its_start_is_late_and_skipped() {
-        let mut slice = every(5000, Fold::Cells);
-        slice.open_from(10_000);
-        let rows = batch(&[
-            Row(4_000, ONE, vec![(ONE, 8.0, 1)]),
-            Row(9_000, ONE, vec![(ONE, 8.0, 1)]),
-            Row(9_500, ONE, vec![(ONE, 8.0, 1)]),
-            Row(10_000, ONE, vec![(ONE, 1.0, 1)]),
-        ]);
-        assert_eq!(slice.late(&rows).unwrap(), [0, 5000]);
-        assert!(slice.take(&rows).unwrap().is_none());
-        assert_eq!(cells(&slice.open().unwrap(), "value"), [1.0]);
+    fn a_row_before_the_open_slice_is_late_and_skipped() {
+        let one = |ms, value| Row(ms, ONE, vec![(ONE, value, 1)]);
+        let mut by_a_row = every(5000, Fold::Cells);
+        by_a_row.take(&batch(&[one(6_000, 1.0)])).unwrap();
+        let mut from_its_start = every(5000, Fold::Cells);
+        from_its_start.open_from(10_000);
+        for (case, mut slice, rows, late) in [
+            ("opened by a row", by_a_row, vec![one(1_000, 8.0)], vec![0]),
+            (
+                "opened from its start",
+                from_its_start,
+                vec![
+                    one(4_000, 8.0),
+                    one(9_000, 8.0),
+                    one(9_500, 8.0),
+                    one(10_000, 1.0),
+                ],
+                vec![0, 5000],
+            ),
+        ] {
+            let rows = batch(&rows);
+            assert_eq!(slice.late(&rows).unwrap(), late, "{case}");
+            assert!(slice.take(&rows).unwrap().is_none(), "{case}");
+            assert_eq!(cells(&slice.open().unwrap(), "value"), [1.0], "{case}");
+        }
     }
 
     #[test]
@@ -1310,19 +1332,6 @@ mod tests {
         .unwrap();
         assert!(slice.take(&long).unwrap_err().contains("differ in length"));
         assert!(slice.open().is_none());
-    }
-
-    #[test]
-    fn rows_without_ts_ms_sit_at_their_second() {
-        let mut slice = every(2000, Fold::Cells);
-        let rows = batch(&[
-            Row(3_000, ONE, vec![(ONE, 1.0, 1)]),
-            Row(4_000, ONE, vec![(ONE, 2.0, 1)]),
-        ]);
-        let rows = rows.project(&[0, 2, 3, 4, 5, 6, 7, 8, 9]).unwrap();
-        let closed = slice.take(&rows).unwrap().unwrap();
-        assert_eq!(at::<Int64Type>(&closed, "ts_utc"), 2);
-        assert!(closed.column_by_name("ts_ms").is_none());
     }
 
     /// `(ms, bid)` rows of a `values` product: `ts_utc`, `ts_ms`, `bid`.
@@ -1538,13 +1547,10 @@ mod tests {
         assert_eq!(col(&ran, "bid"), col(&frames, "bid"));
         let later = running(&frames.slice(2, 2), &sum, 120).unwrap();
         assert_eq!(col(&later, "delta"), [None, Some(-5.0)]);
-    }
 
-    #[test]
-    fn running_refuses_a_list_column() {
-        let frames = batch(&[Row(0, ONE, vec![(ONE, 1.0, 1)])]);
+        let listed = batch(&[Row(0, ONE, vec![(ONE, 1.0, 1)])]);
         assert_eq!(
-            running(&frames, &["value".to_owned()], 0).unwrap_err(),
+            running(&listed, &["value".to_owned()], 0).unwrap_err(),
             "`value` is no int or float: a running total is a scalar's"
         );
     }
@@ -1567,59 +1573,67 @@ mod tests {
         held.iter().map(Option::unwrap).collect()
     }
 
-    /// A slice served at its newest member's `knowable_utc` holds an older member's values,
-    /// so a member answered on the source's own time states the slice.
+    /// The newest `knowable_utc`, `recorded` only if all were, `stated` if any was, over the
+    /// members whose values the frame holds: every one of a `cells` slice, so one answered on the
+    /// source's own time states it; a `marks` group's; a `values` slice's last, or all where it
+    /// sums a column.
     #[test]
-    fn a_cells_slice_is_stated_when_any_member_is() {
-        let mut slice = every(60_000, Fold::Cells);
-        let rows = batch(&[
-            Row(10_000, ONE, vec![(100 * ONE, 9.0, 1)]),
-            Row(50_000, ONE, vec![(101 * ONE, 1.0, 1)]),
-            Row(60_000, ONE, vec![(100 * ONE, 1.0, 1)]),
-        ]);
-        let stated: ArrayRef = Arc::new(BooleanArray::from(vec![true, false, false]));
-        let closed = slice.take(&and(&rows, "stated", stated)).unwrap().unwrap();
-        assert_eq!(at::<Int64Type>(&closed, "knowable_utc"), 51);
-        assert_eq!(cells(&closed, "value"), [9.0, 1.0]);
-        assert_eq!(flag(&closed, "stated"), [true]);
-        assert_eq!(flag(&slice.open().unwrap(), "stated"), [false]);
-    }
-
-    /// A `marks` group holds every member's size, so it carries their stamps: the newest
-    /// `knowable_utc`, `recorded` only if all were, `stated` if any was.
-    #[test]
-    fn a_sum_group_takes_its_members_stamps() {
-        let mut slice = every(5000, Fold::Sum);
+    fn a_frame_takes_the_stamps_of_the_members_it_reads() {
         let (a, b) = (100 * ONE, 101 * ONE);
+        let flags = |flags: Vec<bool>| -> ArrayRef { Arc::new(BooleanArray::from(flags)) };
+        let knowable = |at: Vec<i64>| -> ArrayRef { Arc::new(Int64Array::from(at)) };
+
+        let rows = batch(&[
+            Row(10_000, ONE, vec![(a, 9.0, 1)]),
+            Row(50_000, ONE, vec![(b, 1.0, 1)]),
+            Row(60_000, ONE, vec![(a, 1.0, 1)]),
+        ]);
+        let mut slice = every(60_000, Fold::Cells);
+        let rows = and(&rows, "stated", flags(vec![true, false, false]));
+        let cells_closed = slice.take(&rows).unwrap().unwrap();
+        let cells_open = slice.open().unwrap();
+        assert_eq!(cells(&cells_closed, "value"), [9.0, 1.0]);
+
         let rows = prints(&[
             (1_000, a, 2.0, Some(1)),
             (2_000, a, 3.0, Some(1)),
             (3_000, b, 1.0, Some(1)),
             (5_000, a, 9.0, Some(1)),
         ]);
-        let rows = and(
-            &rows,
-            "knowable_utc",
-            Arc::new(Int64Array::from(vec![9, 3, 4, 6])),
-        );
-        let rows = and(
-            &rows,
-            "recorded",
-            Arc::new(BooleanArray::from(vec![false, true, true, true])),
-        );
-        let rows = and(
-            &rows,
-            "stated",
-            Arc::new(BooleanArray::from(vec![true, false, false, false])),
-        );
-        let closed = slice.take(&rows).unwrap().unwrap();
-        let knowable = closed.column_by_name("knowable_utc").unwrap();
-        assert_eq!(
-            knowable.as_primitive::<Int64Type>().values().to_vec(),
-            [9, 4]
-        );
-        assert_eq!(flag(&closed, "recorded"), [false, true]);
-        assert_eq!(flag(&closed, "stated"), [true, false]);
+        let rows = and(&rows, "knowable_utc", knowable(vec![9, 3, 4, 6]));
+        let rows = and(&rows, "recorded", flags(vec![false, true, true, true]));
+        let rows = and(&rows, "stated", flags(vec![true, false, false, false]));
+        let groups = every(5000, Fold::Sum).take(&rows).unwrap().unwrap();
+        assert_eq!(flag(&groups, "recorded"), [false, true]);
+
+        let rows = values(&[(1_000, 1.0), (2_000, 2.0), (5_000, 3.0)]);
+        let rows = and(&rows, "stated", flags(vec![true, false, false]));
+        let rows = and(&rows, "knowable_utc", knowable(vec![4, 2, 5]));
+        let last = |sum: &[&str]| {
+            let mut slice = Slice::new(Step {
+                grid: Grid::Every(5000),
+                fold: Fold::Last,
+                sum: sum.iter().map(|s| (*s).to_owned()).collect(),
+                figures: None,
+            });
+            slice.take(&rows).unwrap().unwrap()
+        };
+        let (last_summed, last_alone) = (last(&["bid"]), last(&[]));
+        assert_eq!(at::<Float64Type>(&last_summed, "bid"), 3.0);
+        assert_eq!(at::<Float64Type>(&last_alone, "bid"), 2.0);
+
+        for (case, frame, knowable, stated) in [
+            ("a cells slice", cells_closed, vec![51], vec![true]),
+            ("the next one, open", cells_open, vec![61], vec![false]),
+            ("marks groups", groups, vec![9, 4], vec![true, false]),
+            ("a values slice, summed", last_summed, vec![4], vec![true]),
+            ("a values slice's last", last_alone, vec![2], vec![false]),
+        ] {
+            let at = frame.column_by_name("knowable_utc").unwrap();
+            let at = at.as_primitive::<Int64Type>().values().to_vec();
+            assert_eq!(at, knowable, "{case}");
+            assert_eq!(flag(&frame, "stated"), stated, "{case}");
+        }
     }
 
     /// A slice folds its members as they come, so it holds fewer than 512 and frames what
@@ -1672,39 +1686,31 @@ mod tests {
     }
 
     #[test]
-    fn a_span_slice_closes_at_its_own_end() {
+    fn a_span_slice_closes_at_its_own_end_and_a_row_no_span_holds_is_in_none() {
         let mut slice = spans();
-        let closed = slice
-            .take(&sized(&[
-                (1_000, vec![(ONE, Some(1.0))], None),
-                (12_000, vec![(ONE, Some(2.0))], None),
-                (20_000, vec![(ONE, Some(4.0))], None),
-            ]))
-            .unwrap()
-            .expect("two spans closed");
+        let rows = sized(&[
+            (1_000, vec![(ONE, Some(1.0))], None),
+            (11_000, vec![(ONE, Some(1.0))], None),
+            (12_000, vec![(ONE, Some(2.0))], None),
+            (15_000, vec![(ONE, Some(8.0))], None),
+            (20_000, vec![(ONE, Some(4.0))], None),
+            (21_000, vec![(ONE, Some(2.0))], None),
+            (60_000, vec![(ONE, Some(8.0))], None),
+        ]);
+        let closed = slice.take(&rows).unwrap().expect("two spans closed");
         let col = |name: &str| {
             let held = closed.column_by_name(name).unwrap();
             held.as_primitive::<Int64Type>().values().to_vec()
         };
         assert_eq!(col("ts_ms"), [0, 10_000]);
         assert_eq!(col("span_ms"), [10_000, 3_000]);
-        assert_eq!(at::<Int64Type>(&slice.open().unwrap(), "span_ms"), 30_000);
-        assert_eq!(slice.end(), Some(50_000));
-    }
-
-    #[test]
-    fn a_row_no_span_holds_is_in_none() {
-        let mut slice = spans();
-        let rows = sized(&[
-            (11_000, vec![(ONE, Some(1.0))], None),
-            (15_000, vec![(ONE, Some(8.0))], None),
-            (21_000, vec![(ONE, Some(2.0))], None),
-            (60_000, vec![(ONE, Some(8.0))], None),
-        ]);
-        let closed = slice.take(&rows).unwrap().expect("the span at 10 s closed");
         assert_eq!(values_at(&closed, "value"), [Some(1.0)]);
-        assert_eq!(values_at(&slice.open().unwrap(), "value"), [Some(2.0)]);
-        assert_eq!(slice.late(&rows).unwrap(), [10_000]);
+        assert_eq!(values_at(&closed.slice(1, 1), "value"), [Some(3.0)]);
+        let open = slice.open().unwrap();
+        assert_eq!(at::<Int64Type>(&open, "span_ms"), 30_000);
+        assert_eq!(values_at(&open, "value"), [Some(6.0)]);
+        assert_eq!(slice.end(), Some(50_000));
+        assert_eq!(slice.late(&rows).unwrap(), [0, 10_000]);
     }
 
     /// A footprint second: its ms and `(price, buy, sell)` cells, `value` their sum.
@@ -1862,88 +1868,104 @@ mod tests {
         assert_eq!(float(&open, "min_delta"), Some(0.0));
     }
 
+    /// The asked step snapped to whole ticks, else the tick, else the smallest gap between two
+    /// prices; where that makes more than 1,000 rows, the least 1, 2 or 5 × 10ⁿ ticks that does not.
     #[test]
-    fn rows_merge_to_the_asked_step_snapped_to_the_tick() {
-        let rows = footprint(&[(
-            0,
-            vec![
-                (px("100.00"), 1.0, 0.0),
-                (px("100.25"), 2.0, 0.0),
-                (px("100.50"), 0.0, 1.0),
-                (px("100.75"), 0.0, 2.0),
-                (px("101.00"), 4.0, 4.0),
-            ],
-        )]);
-        // 0.6 is 2.4 ticks of 0.25: two, a row of 0.5.
-        let mut slice = figured(Some(("0.6", Some("0.25"))));
-        slice.take(&rows).unwrap();
-        let open = slice.open().unwrap();
-        assert_eq!(price_at(&open, "row"), Some(px("0.5")));
-        assert_eq!(prices(&open), ["100.0", "100.5", "101.0"].map(px));
-        assert_eq!(values_at(&open, "buy"), [Some(3.0), Some(0.0), Some(4.0)]);
-        assert_eq!(values_at(&open, "sell"), [Some(0.0), Some(3.0), Some(4.0)]);
-        assert_eq!(
-            values_at(&open, "delta_at"),
-            [Some(3.0), Some(-3.0), Some(0.0)]
-        );
-        let mut finer = figured(Some(("0.1", Some("0.25"))));
-        finer.take(&rows).unwrap();
-        assert_eq!(price_at(&finer.open().unwrap(), "row"), Some(px("0.25")));
-    }
-
-    #[test]
-    fn no_row_asked_and_no_tick_rows_by_the_smallest_gap() {
-        let mut slice = figured(Some(("0", None)));
-        slice
-            .take(&footprint(&[(
-                0,
+    fn a_footprint_row_snaps_to_the_tick_and_widens_past_a_thousand_rows() {
+        let quarters = vec![
+            ("100.00", 1.0, 0.0),
+            ("100.25", 2.0, 0.0),
+            ("100.50", 0.0, 1.0),
+            ("100.75", 0.0, 2.0),
+            ("101.00", 4.0, 4.0),
+        ];
+        // Traded and served rows are `(price, buy, sell)`, then the figures at a price.
+        for (case, asked, tick, traded, row, served, figures) in [
+            (
+                "0.6 asked is 2.4 ticks: two",
+                "0.6",
+                Some("0.25"),
+                quarters.clone(),
+                Some("0.5"),
                 vec![
-                    (px("10.0"), 1.0, 1.0),
-                    (px("10.5"), 2.0, 0.0),
-                    (px("12.0"), 0.0, 3.0),
+                    ("100.0", 3.0, 0.0),
+                    ("100.5", 0.0, 3.0),
+                    ("101.0", 4.0, 4.0),
                 ],
-            )]))
-            .unwrap();
-        let open = slice.open().unwrap();
-        assert_eq!(price_at(&open, "row"), Some(px("0.5")));
-        assert_eq!(prices(&open), ["10.0", "10.5", "12.0"].map(px));
-        assert_eq!(price_at(&open, "poc"), Some(px("12.0")));
-        assert_eq!(
-            values_at(&open, "delta_at"),
-            [Some(0.0), Some(2.0), Some(-3.0)]
-        );
-        // One price and no tick: no row, the POC and value area that price.
-        let mut one = figured(Some(("0", None)));
-        one.take(&footprint(&[(0, vec![(px("7"), 1.0, 1.0)])]))
-            .unwrap();
-        let one = one.open().unwrap();
-        assert_eq!(price_at(&one, "row"), None);
-        for figure in ["poc", "val", "vah"] {
-            assert_eq!(price_at(&one, figure), Some(px("7")));
+                vec![],
+            ),
+            (
+                "under a tick asked: one",
+                "0.1",
+                Some("0.25"),
+                quarters.clone(),
+                Some("0.25"),
+                quarters,
+                vec![],
+            ),
+            (
+                "no tick: the smallest gap",
+                "0",
+                None,
+                vec![("10.0", 1.0, 1.0), ("10.5", 2.0, 0.0), ("12.0", 0.0, 3.0)],
+                Some("0.5"),
+                vec![("10.0", 1.0, 1.0), ("10.5", 2.0, 0.0), ("12.0", 0.0, 3.0)],
+                vec![("poc", "12.0")],
+            ),
+            (
+                "no tick and one price: no row",
+                "0",
+                None,
+                vec![("7", 1.0, 1.0)],
+                None,
+                vec![("7", 1.0, 1.0)],
+                vec![("poc", "7"), ("val", "7"), ("vah", "7")],
+            ),
+            (
+                "a coin's 300,000 gaps of a cent: 5",
+                "0",
+                None,
+                vec![
+                    ("60000.00", 1.0, 0.0),
+                    ("60000.01", 2.0, 0.0),
+                    ("63000.00", 0.0, 4.0),
+                ],
+                Some("5"),
+                vec![("60000", 3.0, 0.0), ("63000", 0.0, 4.0)],
+                vec![],
+            ),
+            (
+                "ZN's 1,216 ticks of 1/64: two, never 0.02, which no price of it sits on",
+                "0",
+                Some("0.015625"),
+                vec![("110", 1.0, 0.0), ("129", 0.0, 1.0)],
+                Some("0.03125"),
+                vec![("110", 1.0, 0.0), ("129", 0.0, 1.0)],
+                vec![],
+            ),
+        ] {
+            let traded = (traded.into_iter())
+                .map(|(price, buy, sell)| (px(price), buy, sell))
+                .collect();
+            let mut slice = figured(Some((asked, tick)));
+            slice.take(&footprint(&[(0, traded)])).unwrap();
+            let open = slice.open().unwrap();
+            assert_eq!(price_at(&open, "row"), row.map(px), "{case}");
+            let at: Vec<i128> = served.iter().map(|r| px(r.0)).collect();
+            assert_eq!(prices(&open), at, "{case}");
+            let each = |f: fn(&(&str, f64, f64)) -> f64| -> Vec<Option<f64>> {
+                served.iter().map(|r| Some(f(r))).collect()
+            };
+            assert_eq!(values_at(&open, "buy"), each(|r| r.1), "{case}");
+            assert_eq!(values_at(&open, "sell"), each(|r| r.2), "{case}");
+            assert_eq!(values_at(&open, "delta_at"), each(|r| r.1 - r.2), "{case}");
+            for (figure, price) in figures {
+                assert_eq!(price_at(&open, figure), Some(px(price)), "{case}: {figure}");
+            }
+            if row.is_none() {
+                assert_eq!(ints(&open, "imbalance_buy"), [0], "{case}");
+            }
         }
-        assert_eq!(ints(&one, "imbalance_buy"), [0]);
-    }
-
-    /// A smallest gap of a cent over a 3,000 range is 300,000 rows: the row widens to 5, the
-    /// least 1, 2 or 5 × 10ⁿ holding the range in 1,000.
-    #[test]
-    fn a_coin_slice_at_row_zero_holds_at_most_a_thousand_rows() {
-        let mut slice = figured(Some(("0", None)));
-        slice
-            .take(&footprint(&[(
-                0,
-                vec![
-                    (px("60000.00"), 1.0, 0.0),
-                    (px("60000.01"), 2.0, 0.0),
-                    (px("63000.00"), 0.0, 4.0),
-                ],
-            )]))
-            .unwrap();
-        let open = slice.open().unwrap();
-        assert_eq!(price_at(&open, "row"), Some(px("5")));
-        assert_eq!(prices(&open), ["60000", "63000"].map(px));
-        assert_eq!(values_at(&open, "buy"), [Some(3.0), Some(0.0)]);
-        assert_eq!(values_at(&open, "delta_at"), [Some(3.0), Some(-4.0)]);
     }
 
     /// Past 512 rows the members are one folded row: the extremes are the slice's own state.
@@ -2014,20 +2036,6 @@ mod tests {
         }
     }
 
-    /// ZN's tick is 1/64: a 19-point bar at the tick is 1,216 rows, so the row widens to two
-    /// ticks, never to 0.02, which no price of the item sits on.
-    #[test]
-    fn a_widened_row_is_whole_ticks() {
-        let mut slice = figured(Some(("0", Some("0.015625"))));
-        slice
-            .take(&footprint(&[(
-                0,
-                vec![(px("110"), 1.0, 0.0), (px("129"), 0.0, 1.0)],
-            )]))
-            .unwrap();
-        assert_eq!(price_at(&slice.open().unwrap(), "row"), Some(px("0.03125")));
-    }
-
     /// A list column stated on some members and null on others (`count` of non-nullable items,
     /// null on odd rows, whose prices the even rows never trade) folds past 512 rows.
     #[test]
@@ -2058,38 +2066,5 @@ mod tests {
         let held: Vec<Option<i64>> = held.as_primitive::<Int64Type>().iter().collect();
         assert_eq!(held, [Some(1), None]);
         assert!(slice.take(&rows.slice(599, 1)).is_ok());
-    }
-
-    /// A `values` slice summing a column reads every member, so it carries their stamps; one
-    /// summing none is its last row, stamps and all.
-    #[test]
-    fn a_last_slice_takes_the_stamps_of_the_members_it_reads() {
-        let rows = and(
-            &values(&[(1_000, 1.0), (2_000, 2.0), (5_000, 3.0)]),
-            "stated",
-            Arc::new(BooleanArray::from(vec![true, false, false])),
-        );
-        let rows = and(
-            &rows,
-            "knowable_utc",
-            Arc::new(Int64Array::from(vec![4, 2, 5])),
-        );
-        let summing = |sum: &[&str]| {
-            let mut slice = Slice::new(Step {
-                grid: Grid::Every(5000),
-                fold: Fold::Last,
-                sum: sum.iter().map(|s| (*s).to_owned()).collect(),
-                figures: None,
-            });
-            slice.take(&rows).unwrap().unwrap()
-        };
-        let summed = summing(&["bid"]);
-        assert_eq!(at::<Float64Type>(&summed, "bid"), 3.0);
-        assert_eq!(at::<Int64Type>(&summed, "knowable_utc"), 4);
-        assert_eq!(flag(&summed, "stated"), [true]);
-        let last = summing(&[]);
-        assert_eq!(at::<Float64Type>(&last, "bid"), 2.0);
-        assert_eq!(at::<Int64Type>(&last, "knowable_utc"), 2);
-        assert_eq!(flag(&last, "stated"), [false]);
     }
 }
