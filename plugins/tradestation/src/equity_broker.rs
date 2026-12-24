@@ -2857,6 +2857,17 @@ mod tests {
             ),
             (oco(OcaMode::ReduceNonBlock), "oca reduce_non_block"),
             (
+                one_lot(
+                    f_shares(),
+                    Side::Buy,
+                    limit("5"),
+                    vec![pair(), pair()],
+                    Tif::Gtc,
+                    None,
+                ),
+                "multi_bracket",
+            ),
+            (
                 extended(one_lot(
                     f_shares(),
                     Side::Buy,
@@ -3529,7 +3540,7 @@ mod tests {
     }
 
     /// The listing of `rows` as the working orders of the account.
-    async fn listed(rows: Vec<Value>) -> Vec<OrderSnapshot> {
+    async fn listing(rows: Vec<Value>) -> Result<Vec<OrderSnapshot>, BrokerageError> {
         let server = MockServer::start().await;
         for (list, orders) in [("orders", json!(rows)), ("historicalorders", json!([]))] {
             Mock::given(method("GET"))
@@ -3546,7 +3557,10 @@ mod tests {
         broker_at(&server)
             .orders_since("token", LABEL, "2026-09-23T00:00:00Z".parse().unwrap())
             .await
-            .expect("the list")
+    }
+
+    async fn listed(rows: Vec<Value>) -> Vec<OrderSnapshot> {
+        listing(rows).await.expect("the list")
     }
 
     /// A working bracket, `parent` over the exits `take` and `stop`, each at
@@ -3689,7 +3703,7 @@ mod tests {
 
     /// A working vertical states its legs and its signed net, so a reader does
     /// not take it for its first leg: two combos of a credit. A debit's side is
-    /// Buy, and a 1:2 ratio is one combo of ratios 1 and 2.
+    /// Buy, and a 1:2 ratio is one combo of ratios 1 and 2. A condor states all four.
     #[tokio::test]
     async fn a_listed_spread_states_its_legs_and_net() {
         let credit = listed(vec![spread_row(
@@ -3745,21 +3759,58 @@ mod tests {
             debit.legs.iter().map(|l| l.ratio).collect::<Vec<_>>(),
             [1, 2]
         );
+
+        let condor = listed(vec![spread_row(
+            &[
+                ("SPXW 261008P7705", "Sell", "1"),
+                ("SPXW 261008P7700", "Buy", "1"),
+                ("SPXW 261008C7805", "Sell", "1"),
+                ("SPXW 261008C7810", "Buy", "1"),
+            ],
+            "-1.5",
+        )])
+        .await;
+        let condor = condor[0].asked.clone().expect("the ask");
+        assert_eq!(condor.legs.len(), 4);
+    }
+
+    /// A row the listing cannot read fails it, or a live order would leave
+    /// reconcile's view; one the venue ended holding nothing is passed over, its
+    /// neighbour still listed.
+    #[tokio::test]
+    async fn an_unreadable_row_fails_the_listing_unless_it_ended_holding_nothing() {
+        for (status, expected) in [("ACK", None), ("REJ", Some(vec!["8".to_string()]))] {
+            let mut unreadable = row("7", "Limit", &[]);
+            unreadable["Status"] = json!(status);
+            unreadable["LimitPrice"] = json!("no price");
+            match (
+                listing(vec![unreadable, row("8", "Limit", &[])]).await,
+                expected,
+            ) {
+                (Ok(rows), Some(ids)) => {
+                    let listed: Vec<_> = rows.into_iter().map(|o| o.order_id).collect();
+                    assert_eq!(listed, ids, "{status}");
+                }
+                (Err(BrokerageError::Provider(why)), None) => {
+                    assert!(why.contains("order 7 LimitPrice"), "{status}: {why}");
+                }
+                (answer, _) => panic!("{status}: {answer:?}"),
+            }
+        }
     }
 
     /// A one-leg option row's `OpenOrClose` is its asked effect; an equity row's
-    /// is none, and a word it does not know reads as none.
+    /// is none, and a word it does not know reads as none. Either keeps its limit
+    /// and states no legs.
     #[tokio::test]
     async fn a_listed_option_rows_open_or_close_is_its_asked_effect() {
         let effect = |symbol: &str, word: &str| {
             let mut row = spread_row(&[(symbol, "Sell", "1")], "1.5");
             row["Legs"][0]["OpenOrClose"] = json!(word);
             async move {
-                listed(vec![row]).await[0]
-                    .asked
-                    .clone()
-                    .expect("the ask")
-                    .effect
+                let asked = listed(vec![row]).await[0].asked.clone().expect("the ask");
+                assert_eq!((asked.legs.len(), asked.limit), (0, Some(px("1.5"))));
+                asked.effect
             }
         };
         assert_eq!(
@@ -4741,6 +4792,16 @@ mod tests {
             assert!(equity.kinds.contains(&word), "{word:?}");
         }
         assert!(equity.tifs.contains(&TifWord::Ioc) && equity.tifs.contains(&TifWord::Fok));
+        assert_eq!(
+            equity.sessions,
+            SessionSet {
+                regular: true,
+                extended: true,
+                h24: false,
+                pre: false,
+                post: false,
+            }
+        );
         let option = &caps.get(InstrumentClass::Option).orders;
         assert!(
             option.kinds.contains(&OrderWord::Market) && option.kinds.contains(&OrderWord::Stop)

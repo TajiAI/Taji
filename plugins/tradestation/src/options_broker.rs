@@ -2137,6 +2137,11 @@ mod tests {
         if let OrderKind::Spread { legs, .. } = &mut ko.kind {
             *legs = vec![ko_leg(88, Side::Buy), ko_leg(89, Side::Sell)];
         }
+        let mut ratio = ko.clone();
+        if let OrderKind::Spread { legs, qty, .. } = &mut ratio.kind {
+            legs[1].ratio = 2;
+            *qty = Decimal::TWO;
+        }
         let is = |text: &str| Some(serde_json::json!(text));
         for (case, intent, legs, expected) in [
             (
@@ -2198,7 +2203,18 @@ mod tests {
                     ("/Legs/1/Symbol", is("KO 261016C89")),
                 ],
             ),
+            (
+                "two of a 1:2 ratio",
+                ratio,
+                2,
+                vec![("/Legs/0/Quantity", is("2")), ("/Legs/1/Quantity", is("4"))],
+            ),
         ] {
+            let undeclared = ts_options_capabilities()
+                .option
+                .orders
+                .missing(&intent.kind);
+            assert!(undeclared.is_empty(), "{case}: sends {undeclared:?}");
             let body = serde_json::to_value(broker().build_request(&intent).unwrap()).unwrap();
             assert_eq!(body["Legs"].as_array().unwrap().len(), legs, "{case}");
             for (at, value) in expected {
@@ -2256,6 +2272,17 @@ mod tests {
         if let OrderKind::Spread { tif, .. } = &mut ioc.kind {
             *tif = Tif::Ioc;
         }
+        let mut futures = condor(NetPrice::Debit(Decimal::ONE));
+        if let OrderKind::Spread { legs, .. } = &mut futures.kind {
+            legs.truncate(2);
+            for (leg, month) in legs.iter_mut().zip([9, 12]) {
+                leg.instrument = Instrument::Future {
+                    root: "MNQ".into(),
+                    year: 2026,
+                    month,
+                };
+            }
+        }
         for (case, intent, words) in [
             (
                 "an adjusted root",
@@ -2266,6 +2293,11 @@ mod tests {
                 "a future",
                 future_intent(),
                 ["place_order", "requires an option spread"],
+            ),
+            (
+                "a spread of futures",
+                futures,
+                ["trades options", "is not one"],
             ),
             (
                 "an unmeasured TIF",

@@ -2073,6 +2073,18 @@ mod tests {
         assert!(caps.future.trade);
         assert!(caps.future.data);
         assert!(!caps.future.multi_leg);
+        for word in [
+            OrderWord::Market,
+            OrderWord::Limit,
+            OrderWord::Stop,
+            OrderWord::StopLimit,
+            OrderWord::TrailingStop,
+            OrderWord::Bracket,
+            OrderWord::Oto,
+            OrderWord::Oco,
+        ] {
+            assert!(caps.future.orders.kinds.contains(&word), "{word:?}");
+        }
         assert!(!caps.equity.trade);
         assert!(!caps.option.trade);
         assert!(!caps.crypto.trade);
