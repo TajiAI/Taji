@@ -70,7 +70,7 @@ PYTHON_SH = SCRIPTS + "python.sh"
 # the skill and the SDK sources its references are held to; boundaries.test.ts every `.sh`, and the docs' `.py`, for the clock.
 # changes_test.py finds a path missing here.
 TS_READS = (
-    "*.sh", SCRIPTS + "bundle.ts", SCRIPTS + "bundle.test.ts", "agent/skills/*", "substrate/taji-sdk/src/*", "packages/taji-py/src/taji/__init__.py",
+    "*.sh", SCRIPTS + "bundle.ts", SCRIPTS + "*.test.ts", "agent/skills/*", "substrate/taji-sdk/src/*", "packages/taji-py/src/taji/__init__.py",
     "packages/taji-py/src/taji/net.py", "engine/crates/taji/tests/fixtures/*", "engine/crates/taji/src/agent_tools.json",
     "engine/crates/taji/src/wire/mod.rs", "engine/crates/taji-pane-layout/src/settings.rs", "engine/crates/taji-script/build.rs",
     "engine/crates/taji/src/resources.rs", "substrate/taji-python/requirements.lock", "docs/plugins/window.md", "docs/guide/app.md",

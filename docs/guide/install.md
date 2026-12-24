@@ -1,6 +1,6 @@
 # Build and run Taji from source
 
-You finish with Taji's kernel built from this checkout, running windowed or headless. You need macOS 27 or later on Apple Silicon, Linux (builds on Debian 13, where the sandbox suite passes; CI runs the workspace tests on Ubuntu 24.04, but no installed build has been walked there), or Windows 11 24H2, build 26100.9278 or later (x64); a network, since the build downloads dependencies and keyless data sources read the internet; and disk and time: a cold build takes minutes and `target/` passes 10 GB, and 45 GB once you run the tests. To use the app instead, [install it](app.md). Run every command at the repository root, in Git Bash on Windows.
+You finish with Taji's kernel built from this checkout, running windowed or headless. You need macOS 27 or later on Apple Silicon, Linux (builds on Debian 13, where the sandbox suite passes; CI runs the workspace tests on Ubuntu 24.04, but no installed build has been walked there), or Windows 11 24H2, build 26100.9278 or later (x64); a network, since the build downloads dependencies and keyless data sources read the internet; and disk and time: a cold build takes minutes and `target/` passes 10 GB, and 67 GB after every check. To use the app instead, [install it](app.md). Run every command at the repository root, in Git Bash on Windows.
 
 ## Prerequisites
 
@@ -54,10 +54,12 @@ On Windows, do [Windows](#windows) first.
    cd Taji
    ```
 
+   On macOS keep the checkout off an external drive, out of iCloud and out of `~/Documents`, `~/Desktop` and `~/Downloads`: a compiled-in plugin's helper starts with Taji's privacy permissions disclaimed ([P8](../architecture/constraints.md#p8-an-unconfined-helper-is-part-of-the-build)), so it asks for its own to read its program there, on a prompt no one sees, and the test starting it waits until it times out. Your terminal's Full Disk Access does not reach it; every other start, sandboxed or a debug build's `TAJI_UNSANDBOXED=1`, runs on the terminal's permissions.
+
 3. Install the toolchain `.mise.toml` pins (Node, Go for the Tailscale sidecar, Bun and pnpm); `rustup` fetches the Rust `rust-toolchain.toml` pins at the first build. Without mise, install Rust, Go 1.27, Node 22.18 or later, pnpm 12 and Bun 1.4 yourself.
 
    ```sh tab={"label":"macOS"}
-   # macOS (zsh)
+   # macOS (zsh); with Homebrew's mise: eval "$(mise activate zsh)"
    eval "$(~/.local/bin/mise activate zsh)"
    mise trust
    mise install
@@ -123,7 +125,9 @@ On Windows, do [Windows](#windows) first.
    make dev
    ```
 
-   `FRESH=1 make dev` starts empty, with state, store and home under `target/fresh` on port 7790, and never attaches to a kernel on 7780. Stop that one with `TAJI_STATE_DIR=$PWD/target/fresh/state TAJI_WIRE=7790 target/debug/taji quit`: a bare `taji quit` stops the Taji on 7780.
+   It returns once the window is open; Taji runs until you [quit it](#stop-and-reset).
+
+   `FRESH=1 make dev` starts empty, with state, store and home under `target/fresh` on port 7790, and never attaches to a kernel on 7780; run again, it quits the one it started before. Stop that one with `TAJI_STATE_DIR=$PWD/target/fresh/state TAJI_WIRE=7790 target/debug/taji quit`: a bare `taji quit` stops the Taji on 7780.
 
 2. **Headless**, the wire the only client. `TAJI_WIRE=0` takes a free port, which the kernel writes to `wire-port` in its state dir, just before its token:
 

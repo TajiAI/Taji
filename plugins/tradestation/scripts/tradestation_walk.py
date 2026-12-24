@@ -1084,8 +1084,8 @@ if phase == "link":
     if os.environ.get("TRADESTATION_REFRESH_TOKEN"):
         secret["refresh_token"] = os.environ["TRADESTATION_REFRESH_TOKEN"]
     else:
-        print("    the kernel opens TradeStation's sign-in in the browser; complete it there (5 minutes at most)")
-    st, body = post("/verb/link/venue/oauth", {"venue": "tradestation", **secret}, timeout=330)
+        print("    the kernel opens TradeStation's sign-in in the browser; complete it there (15 minutes at most)")
+    st, body = post("/verb/link/venue/oauth", {"venue": "tradestation", **secret}, timeout=930)
     venue = (get("/read/link")[1].get("venues") or {}).get("tradestation") or {}
     bound = [r for r in wslive.linked(port, token(), body) if r.get("bound")]
     step("sign in", f"status {st} error {body.get('error') if isinstance(body, dict) else body}",

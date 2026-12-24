@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, jest, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +21,8 @@ afterAll(() => {
   unstub(dir);
 });
 
+afterEach(() => void jest.useRealTimers());
+
 /** A kernel whose `ui/clients` reads `counts` in turn, the last one ever after, and how many reads it has answered. */
 function counting(...counts: number[]) {
   const kernel = {
@@ -35,10 +37,26 @@ function counting(...counts: number[]) {
   return kernel;
 }
 
-test("a window the kernel never counts is not open: the wait ends in a refusal naming the log", async () => {
-  const refused = await openWindow([], counting(1).wire, 600).then(() => null, (error: Error) => error.message);
-  expect(refused).toContain("Taji's window has not loaded after 0.6 s");
-  expect(refused).toContain(join(dir, "window.log"));
+test("a window still loading after ten minutes is waited for while its `taji ui` runs, and open once the kernel counts it", async () => {
+  jest.useFakeTimers();
+  let clients = 1;
+  let reads = 0;
+  const wire = { read: async () => (reads++, { status: 200, body: { clients } }) } as unknown as Wire;
+  let ended: string | undefined;
+  void openWindow([], wire).then(() => (ended = "open"), (error: Error) => (ended = error.message));
+  const turn = () => new Promise((settled) => setImmediate(settled));
+  // The count before the launch, then the first poll of the wait.
+  while (reads < 2) await turn();
+  await turn();
+  jest.advanceTimersByTime(600_000);
+  await turn();
+  expect(ended).toBeUndefined();
+  clients = 2;
+  while (ended === undefined) {
+    jest.advanceTimersByTime(200);
+    await turn();
+  }
+  expect(ended).toBe("open");
 });
 
 test("a window the kernel counts is open as soon as it does", async () => {

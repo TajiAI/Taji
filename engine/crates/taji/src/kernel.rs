@@ -12489,6 +12489,55 @@ mod link_venue_tests {
         an_oauth_sign_in_the_device_cancels("toy-both", &TOY_BOTH);
     }
 
+    /// A sign-in page still open after ten minutes, in a password reset, is
+    /// still waited for, as its loopback listener is.
+    #[test]
+    fn a_sign_in_ten_minutes_long_is_not_timed_out() {
+        let _vault = Open::new();
+        let clocked = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .expect("a runtime");
+        let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
+        let mut rig = app_fixture::app(desks);
+        let mut registry = crate::plugin::Registry::default();
+        registry.add(
+            Arc::new(Given("toy-given", &TOY_GIVEN)),
+            &rig.app.wake,
+            None,
+        );
+        rig.app.plugins = Arc::new(registry);
+        rig.app.tokio_handle = clocked.handle().clone();
+        let (name, (record, _), url, bound) = (rig.app)
+            .start_ceremony(LinkVerb::VenueOauth {
+                venue: Venue::from_wire("toy-given").expect("registered"),
+                key: Some("toy".into()),
+                secret: Some("first".into()),
+                callback: None,
+                refresh_token: Some("toy-refresh".into()),
+            })
+            .expect("begun");
+        let pending = (rig.app.linking)
+            .begin(name, &record, url)
+            .expect("no link in flight");
+        let minutes = |n: u64| tokio::time::sleep(Duration::from_secs(n * 60));
+        let signing = Box::pin(async move {
+            minutes(10).await;
+            CeremonyOutcome::Failed(Code::Denied)
+        });
+        rig.app.run_ceremony(signing, None, bound);
+        clocked.block_on(async { minutes(11).await });
+        app_fixture::serve_through(&mut rig, "LinkCeremonyResult");
+        let reply = (pending.recv_timeout(app_fixture::HANG)).expect("answered");
+        let answered: Value = serde_json::from_slice(&reply.body).expect("json");
+        assert_eq!(
+            (reply.status, &answered["error"]),
+            (409, &json!("denied")),
+            "{answered}"
+        );
+    }
+
     /// The device proves before the sign-in begins: on a callback port
     /// already held, a refused proof answers `cancelled`, not `port`, so no
     /// listener was bound and no certificate trusted ahead of the prompt.

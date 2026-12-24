@@ -4,7 +4,6 @@
 import { Table, tableFromIPC } from "apache-arrow";
 import { closedForGood, market } from "./market";
 import type { MarketEvent } from "./socket";
-import { ANSWER_MS, NO_ANSWER } from "./wire";
 
 /** An `error` frame's status and body, as an HTTP refusal's. */
 export type Refusal = { status: number; body: unknown };
@@ -29,24 +28,14 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
   else one.done(new Table(), { status: Number(header.status), body: header.error });
 }
 
-/** `product`'s `query` read once, its table (empty on a refusal or a JSON body) and the refusal or body to `done`; the stop drops the answer. A kernel silent for `answerMs` is a refusal of `NO_ANSWER`. */
-export function socketGet(product: string, query: string, done: Asked["done"], answerMs = ANSWER_MS): () => void {
+/** `product`'s `query` read once, its table (empty on a refusal or a JSON body) and the refusal or body to `done`; the stop drops the answer. It waits as long as the kernel works: a first read of a vendor's filings takes minutes. */
+export function socketGet(product: string, query: string, done: Asked["done"]): () => void {
   if (closedForGood()) {
     queueMicrotask(() => done(new Table(), TOKEN_REFUSED));
     return () => {};
   }
   const id = `r${++ids}`;
-  const one: Asked = {
-    product,
-    query,
-    done: (...answer) => {
-      clearTimeout(lapse);
-      done(...answer);
-    },
-  };
-  const lapse = setTimeout(() => {
-    if (asked.delete(id)) done(new Table(), NO_ANSWER);
-  }, answerMs);
+  const one: Asked = { product, query, done };
   asked.set(id, one);
   send ??= market({
     frame,
@@ -62,8 +51,5 @@ export function socketGet(product: string, query: string, done: Asked["done"], a
     },
   });
   ask(id, one);
-  return () => {
-    clearTimeout(lapse);
-    asked.delete(id);
-  };
+  return () => void asked.delete(id);
 }

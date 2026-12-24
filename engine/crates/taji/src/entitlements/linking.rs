@@ -24,8 +24,9 @@ use serde_json::{Value, json};
 
 use crate::wire::{Reply, to_wire};
 
-/// A browser sign-in (`venue/oauth`, `venue/start`): the human's to spend.
-pub const SIGN_IN: Duration = Duration::from_secs(5 * 60);
+/// A browser sign-in (`venue/oauth`, `venue/start`, `plugin/oauth`), its loopback
+/// listener's wait too: the human's to spend, a password reset included.
+pub const SIGN_IN: Duration = Duration::from_secs(15 * 60);
 /// A probe (`venue/link`, `venue/redetect`).
 pub const PROBE: Duration = Duration::from_secs(90);
 

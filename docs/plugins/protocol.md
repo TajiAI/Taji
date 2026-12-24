@@ -32,7 +32,8 @@ Each `[[sidecars]]` row's program runs beside it after its hello. It reads your 
 
 | Event | Result |
 |---|---|
-| No hello in 30 s | off until the next boot |
+| A first line that is not the hello, or an end before one | off until the next boot |
+| Nothing said in the first 30 s | exit |
 | A call unanswered in `call_timeout_s` | that call answers `504 timeout`; the process keeps running |
 | A call of an `answers = "changes"` verb | answered `202` once sent, it waits up to 30 minutes instead, and settles at its desk's delete; past 8 open, the next is `429 busy` and never sent |
 | Ten non-JSON lines in a row | exit |
