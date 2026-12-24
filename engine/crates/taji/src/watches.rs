@@ -3159,61 +3159,66 @@ mod tests {
     }
 
     #[test]
-    fn a_percent_move_over_n_bars_fires_both_ways() {
+    fn a_move_over_n_bars_by_percent_or_price_fires_both_ways() {
         // Closed closes oldest first; the spot is the forming bar's close.
         let closes = [100.0, 104.0, 102.0];
-        let mut up = moving(When::MovingUpPct, 2.0, 3);
-        assert_eq!(
-            trip(&mut up, 101.9, &closes, 1, &ny()),
-            None,
-            "1.9% over 3 bars"
-        );
-        assert_eq!(
-            trip(&mut up, 102.0, &closes[1..], 2, &ny()),
-            None,
-            "two bars read"
-        );
-        assert!(
-            trip(&mut up, 102.0, &closes, 3, &ny()).is_some(),
-            "2% from 100"
-        );
-        let mut down = moving(When::MovingDownPct, 2.0, 1);
-        assert_eq!(
-            trip(&mut down, 100.0, &closes, 1, &ny()),
-            None,
-            "1.96% down"
-        );
-        assert!(
-            trip(&mut down, 99.96, &closes, 2, &ny()).is_some(),
-            "2% under 102"
-        );
-        assert_eq!(down.state, State::Triggered);
-    }
-
-    #[test]
-    fn an_absolute_move_over_n_bars_fires_both_ways() {
-        let closes = [100.0, 104.0, 102.0];
-        let mut up = moving(When::MovingUp, 1.5, 2);
-        assert_eq!(trip(&mut up, 105.0, &closes, 1, &ny()), None, "1 over 104");
-        assert!(
-            trip(&mut up, 105.5, &closes, 2, &ny()).is_some(),
-            "1.5 over 104"
-        );
-        let mut down = moving(When::MovingDown, 1.5, 1);
-        assert_eq!(
-            trip(&mut down, 103.0, &closes, 1, &ny()),
-            None,
-            "up from 102"
-        );
-        assert!(
-            trip(&mut down, 100.5, &closes, 2, &ny()).is_some(),
-            "1.5 under 102"
-        );
-        assert_eq!(
-            trip(&mut moving(When::MovingUp, 1.0, 1), 200.0, &[], 1, &ny()),
-            None,
-            "no bars, no fire"
-        );
+        for (when, value, bars, polls, ends) in [
+            (
+                When::MovingUpPct,
+                2.0,
+                3,
+                &[
+                    (101.9, &closes[..], false, "1.9% over 3 bars"),
+                    (102.0, &closes[1..], false, "two bars read"),
+                    (102.0, &closes[..], true, "2% from 100"),
+                ][..],
+                State::Triggered,
+            ),
+            (
+                When::MovingDownPct,
+                2.0,
+                1,
+                &[
+                    (100.0, &closes[..], false, "1.96% down"),
+                    (99.96, &closes[..], true, "2% under 102"),
+                ][..],
+                State::Triggered,
+            ),
+            (
+                When::MovingUp,
+                1.5,
+                2,
+                &[
+                    (105.0, &closes[..], false, "1 over 104"),
+                    (105.5, &closes[..], true, "1.5 over 104"),
+                ][..],
+                State::Triggered,
+            ),
+            (
+                When::MovingDown,
+                1.5,
+                1,
+                &[
+                    (103.0, &closes[..], false, "up from 102"),
+                    (100.5, &closes[..], true, "1.5 under 102"),
+                ][..],
+                State::Triggered,
+            ),
+            (
+                When::MovingUp,
+                1.0,
+                1,
+                &[(200.0, &closes[..0], false, "no bars, no fire")][..],
+                State::Active,
+            ),
+        ] {
+            let mut w = moving(when, value, bars);
+            for (at, &(spot, closes, fires, why)) in (1..).zip(polls) {
+                let fired = trip(&mut w, spot, closes, at, &ny());
+                assert_eq!(fired.is_some(), fires, "{when:?}: {why}");
+            }
+            assert_eq!(w.state, ends, "{when:?}");
+        }
     }
 
     #[test]
@@ -3247,10 +3252,7 @@ mod tests {
             w.message(),
             "SPY, 1D Moving Up 1% in 1 bar and Greater Than 101.00"
         );
-    }
 
-    #[test]
-    fn an_and_seeds_its_own_crossing() {
         let body = json!({"symbol": "equity:SPY", "when": "above", "price": 100, "and": [{"when": "crosses_up", "price": 105}]});
         let (trigger, alert) = adding(&body, 10).expect("takes");
         let mut w = new(trigger, alert, 10);
@@ -3630,73 +3632,78 @@ mod tests {
         assert!(fed(&mut w, None, &source, None), "its price is gone");
     }
 
+    /// Each row is one watch and its polls in order: the spot, the second,
+    /// whether it fires and why.
     #[test]
-    fn crosses_needs_a_seeded_side() {
-        let mut w = watch(When::Crosses, 100.0);
-        assert_eq!(trip_(&mut w, 99.0, 1), None, "the first poll only seeds");
-        assert_eq!(trip_(&mut w, 98.0, 2), None, "the same side is no crossing");
-        assert!(trip_(&mut w, 101.0, 3).is_some(), "the side changed");
-    }
-
-    #[test]
-    fn crosses_up_fires_once_upward_only() {
-        let mut w = watch(When::CrossesUp, 100.0);
-        assert_eq!(trip_(&mut w, 101.0, 1), None, "the first poll only seeds");
-        assert_eq!(trip_(&mut w, 99.0, 2), None, "downward is not up");
-        assert!(trip_(&mut w, 100.0, 3).is_some(), "up through the level");
-        assert_eq!(trip_(&mut w, 99.0, 4), None, "a fired watch is inert");
-        assert_eq!(trip_(&mut w, 101.0, 5), None);
-    }
-
-    #[test]
-    fn crosses_down_fires_once_downward_only() {
-        let mut w = watch(When::CrossesDown, 100.0);
-        assert_eq!(trip_(&mut w, 99.0, 1), None, "the first poll only seeds");
-        assert_eq!(trip_(&mut w, 101.0, 2), None, "upward is not down");
-        assert!(trip_(&mut w, 99.5, 3).is_some(), "down through the level");
-        assert_eq!(trip_(&mut w, 101.0, 4), None, "a fired watch is inert");
-        assert_eq!(trip_(&mut w, 99.0, 5), None);
-    }
-
-    #[test]
-    fn the_channels_trip_on_their_side_of_the_band() {
+    fn a_crossing_or_a_channel_fires_on_its_own_side_and_direction() {
         // The band is 100–110 whichever price is `upper`.
-        let mut entering = channel(When::EnteringChannel, false);
-        assert_eq!(
-            trip_(&mut entering, 105.0, 1),
-            None,
-            "the first poll only seeds"
-        );
-        assert_eq!(
-            trip_(&mut entering, 111.0, 2),
-            None,
-            "leaving is not entering"
-        );
-        assert!(trip_(&mut entering, 109.0, 3).is_some(), "in from above");
-
-        let mut exiting = channel(When::ExitingChannel, false);
-        assert_eq!(trip_(&mut exiting, 99.0, 1), None);
-        assert_eq!(
-            trip_(&mut exiting, 101.0, 2),
-            None,
-            "entering is not exiting"
-        );
-        assert!(
-            trip_(&mut exiting, 99.0, 3).is_some(),
-            "out through the floor"
-        );
-
-        let mut inside = channel(When::InsideChannel, true);
-        assert_eq!(trip_(&mut inside, 111.0, 1), None);
-        assert!(trip_(&mut inside, 105.0, 2).is_some(), "inside at once");
-        assert_eq!(trip_(&mut inside, 100.0, 100), None, "the edge is outside");
-
-        let mut outside = channel(When::OutsideChannel, false);
-        assert_eq!(trip_(&mut outside, 105.0, 1), None);
-        assert!(
-            trip_(&mut outside, 110.0, 2).is_some(),
-            "the edge is outside"
-        );
+        for (mut w, polls) in [
+            (
+                watch(When::Crosses, 100.0),
+                &[
+                    (99.0, 1, false, "the first poll only seeds"),
+                    (98.0, 2, false, "the same side is no crossing"),
+                    (101.0, 3, true, "the side changed"),
+                ][..],
+            ),
+            (
+                watch(When::CrossesUp, 100.0),
+                &[
+                    (101.0, 1, false, "the first poll only seeds"),
+                    (99.0, 2, false, "downward is not up"),
+                    (100.0, 3, true, "up through the level"),
+                    (99.0, 4, false, "a fired watch is inert"),
+                    (101.0, 5, false, "a fired watch is inert"),
+                ][..],
+            ),
+            (
+                watch(When::CrossesDown, 100.0),
+                &[
+                    (99.0, 1, false, "the first poll only seeds"),
+                    (101.0, 2, false, "upward is not down"),
+                    (99.5, 3, true, "down through the level"),
+                    (101.0, 4, false, "a fired watch is inert"),
+                    (99.0, 5, false, "a fired watch is inert"),
+                ][..],
+            ),
+            (
+                channel(When::EnteringChannel, false),
+                &[
+                    (105.0, 1, false, "the first poll only seeds"),
+                    (111.0, 2, false, "leaving is not entering"),
+                    (109.0, 3, true, "in from above"),
+                ][..],
+            ),
+            (
+                channel(When::ExitingChannel, false),
+                &[
+                    (99.0, 1, false, "the first poll only seeds"),
+                    (101.0, 2, false, "entering is not exiting"),
+                    (99.0, 3, true, "out through the floor"),
+                ][..],
+            ),
+            (
+                channel(When::InsideChannel, true),
+                &[
+                    (111.0, 1, false, "over the band"),
+                    (105.0, 2, true, "inside at once"),
+                    (100.0, 100, false, "the edge is outside"),
+                ][..],
+            ),
+            (
+                channel(When::OutsideChannel, false),
+                &[
+                    (105.0, 1, false, "inside the band"),
+                    (110.0, 2, true, "the edge is outside"),
+                ][..],
+            ),
+        ] {
+            let words = w.message();
+            for &(spot, now, fires, why) in polls {
+                let fired = trip_(&mut w, spot, now);
+                assert_eq!(fired.is_some(), fires, "{words} at {spot}: {why}");
+            }
+        }
     }
 
     #[test]
@@ -3788,6 +3795,24 @@ mod tests {
             ("expires_utc", json!("soon")),
             ("message", json!(1)),
             ("notify", json!({"toast": "yes"})),
+            ("notify", json!({"sound_secs": 7})),
+            ("notify", json!({"schedule": "nights"})),
+            (
+                "notify",
+                json!({"schedule": {"days": [], "from": "09:00", "to": "18:00"}}),
+            ),
+            (
+                "notify",
+                json!({"schedule": {"days": ["mo"], "from": "24:00", "to": "18:00"}}),
+            ),
+            (
+                "notify",
+                json!({"schedule": {"days": ["xx"], "from": "09:00", "to": "18:00"}}),
+            ),
+            (
+                "notify",
+                json!({"schedule": {"days": ["mo"], "from": "9", "to": "18:00"}}),
+            ),
         ] {
             let mut body = ok.clone();
             body[key] = bad.clone();
@@ -3818,18 +3843,26 @@ mod tests {
     }
 
     #[test]
-    fn an_add_without_notify_sounds() {
-        let body = json!({"symbol": "equity:SPY", "when": "crosses", "price": 778.1});
+    fn an_add_sounds_and_starts_no_agent_unless_its_notify_says_otherwise() {
+        let default = Notify {
+            toast: true,
+            sound: true,
+            sound_secs: 0,
+            schedule: Schedule::default(),
+            agent: false,
+        };
+        let mut body = json!({"symbol": "equity:SPY", "when": "crosses", "price": 778.1});
+        let (_, alert) = adding(&body, 10).expect("takes");
+        assert_eq!(alert.notify, default, "no notify");
+        body["notify"] = json!({"agent": true});
         let (_, alert) = adding(&body, 10).expect("takes");
         assert_eq!(
             alert.notify,
             Notify {
-                toast: true,
-                sound: true,
-                sound_secs: 0,
-                schedule: Schedule::default(),
-                agent: false,
-            }
+                agent: true,
+                ..default
+            },
+            "the agent alone: the rest default"
         );
     }
 
@@ -3883,8 +3916,23 @@ mod tests {
     }
 
     #[test]
-    fn a_clone_of_an_active_watch_is_a_second_live_one() {
+    fn a_clone_of_an_active_watch_is_a_second_live_one_that_never_starts_the_agent() {
         let mut held = vec![watch(When::Above, 100.0)];
+        held[0].alert.notify.agent = true;
+        let copies = clone(
+            &held,
+            &[held[0].id],
+            &Sets::new(),
+            true,
+            5,
+            &IndicatorHost::of(defs::DEFS),
+            DeskId::new(),
+        )
+        .expect("clones");
+        assert!(!copies[0].alert.notify.agent, "the clone starts no agent");
+        assert!(held[0].alert.notify.agent, "the source keeps its own");
+        held[0].alert.notify.agent = false;
+
         held[0].alert.name = Some("breakout".into());
         let copies = clone(
             &held,
@@ -3938,60 +3986,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_clone_never_starts_the_agent() {
-        let mut held = vec![watch(When::Above, 100.0)];
-        held[0].alert.notify.agent = true;
-        let copies = clone(
-            &held,
-            &[held[0].id],
-            &Sets::new(),
-            true,
-            5,
-            &IndicatorHost::of(defs::DEFS),
-            DeskId::new(),
-        )
-        .expect("clones");
-        assert!(!copies[0].alert.notify.agent);
-        assert!(held[0].alert.notify.agent, "the source keeps its own");
-    }
-
-    #[test]
-    fn notify_agent_defaults_off_and_is_set_by_its_key() {
-        let body = json!({"symbol": "equity:SPY", "when": "crosses", "price": 778.1});
-        let (_, alert) = adding(&body, 10).expect("takes");
-        assert!(!alert.notify.agent);
-        let body = json!({"symbol": "equity:SPY", "when": "crosses", "price": 778.1,
-            "notify": {"agent": true}});
-        let (_, alert) = adding(&body, 10).expect("takes");
-        assert!(alert.notify.agent);
-        assert!(alert.notify.toast && alert.notify.sound, "the rest default");
-    }
-
-    #[test]
-    fn a_partial_notify_keeps_agent() {
-        let mut w = watch(When::Above, 100.0);
-        w.alert.notify.agent = true;
-        let patch = spec(&json!({"notify": {"toast": false}})).expect("an edit");
-        super::edit(&mut w, &patch, 0).expect("takes");
-        assert!(w.alert.notify.agent);
-        let patch = spec(&json!({"message": "look"})).expect("an edit");
-        super::edit(&mut w, &patch, 0).expect("takes");
-        assert!(w.alert.notify.agent, "an edit without notify keeps it");
-        let patch = spec(&json!({"notify": {"agent": false}})).expect("an edit");
-        super::edit(&mut w, &patch, 0).expect("takes");
-        assert!(!w.alert.notify.agent);
-    }
-
-    #[test]
-    fn a_desk_row_without_agent_loads_off() {
-        let row = json!({"id": Uuid::nil(), "symbol": "equity:AAPL", "when": "above", "price": 100.0,
-            "session": "regular", "notify": {"toast": true, "sound": true, "sound_secs": 0, "schedule": "24/7"},
-            "added_utc": 0});
-        let w: Watch = serde_json::from_value(row).expect("decodes");
-        assert!(!w.alert.notify.agent);
-    }
-
     fn rank_of(table: &str) -> Value {
         json!({"tool": {"table": table, "column": "rank"}})
     }
@@ -4006,7 +4000,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tables_value_on_a_when_reading_an_earlier_value_is_refused() {
+    fn a_tables_value_is_judged_alone_against_numbers_and_no_earlier_value() {
         for when in [
             When::Crosses,
             When::CrossesUp,
@@ -4025,10 +4019,6 @@ mod tests {
                 "price": 6, "upper": 9});
             assert_eq!(refused(body), None, "{when:?}");
         }
-    }
-
-    #[test]
-    fn a_tables_value_against_a_bound_that_is_no_number_is_refused() {
         let rsi = json!({"indicator": {"name": "rsi", "params": {}, "plot": "rsi"}});
         for (of, price) in [
             (rank_of("t"), json!("price")),
@@ -4040,10 +4030,6 @@ mod tests {
             let body = json!({"symbol": "equity:AAPL", "when": "below", "of": of, "price": price});
             assert_eq!(refused(body.clone()), Some(TOOL_BOUND.into()), "{body}");
         }
-    }
-
-    #[test]
-    fn a_tables_value_in_and_or_beside_it_is_refused() {
         let price = json!({"when": "above", "price": 100});
         let tool = json!({"when": "below", "of": rank_of("t"), "price": 6});
         for body in [
@@ -4209,7 +4195,7 @@ mod tests {
     }
 
     #[test]
-    fn an_instant_watch_fires_one_note_at_its_instant() {
+    fn an_instant_watch_fires_one_note_at_its_instant_and_logs_a_late_poll() {
         let trigger = instant(et_wall(9, 35), None).expect("a valid fire");
         // 2024-11-29 14:00 UTC is 09:00 ET on the half day; 09:35 ET is 14:35 UTC.
         let added = 1_732_888_800;
@@ -4223,9 +4209,10 @@ mod tests {
         assert_eq!(
             w.fires
                 .iter()
-                .map(|f| (f.at_utc, f.price))
+                .map(|f| (f.at_utc, f.price, f.logged_utc))
                 .collect::<Vec<_>>(),
-            [(added + 35 * 60, None)]
+            [(added + 35 * 60, None, Some(added + 40 * 60))],
+            "the fire is its instant's, logged when the late poll found it"
         );
         assert_eq!(w.state, State::Triggered);
         assert_eq!(next_utc(&w), None, "a fired watch has no next");
@@ -4244,6 +4231,10 @@ mod tests {
             ring(&mut named, added + 40 * 60, &ny()).as_deref(),
             Some("Check the open: 09:35 ET")
         );
+        let trigger = instant(et_wall(9, 35), None).expect("a valid fire");
+        let mut on_time = new(trigger, Alert::default(), added);
+        ring(&mut on_time, added + 35 * 60, &ny()).expect("rings");
+        assert_eq!(on_time.fires[0].logged_utc, None, "a poll on time");
         assert!(instant(et_wall(25, 0), None).is_err());
         assert!(
             spec(&json!({"fire": {"kind": "et_wall", "hour": 9, "minute": 0}, "calendar": "lse"}))
@@ -4303,39 +4294,77 @@ mod tests {
         let w: Watch = serde_json::from_value(unfired).expect("decodes");
         assert!(matches!(w.trigger, Trigger::Instant { .. }));
         assert_eq!((w.state, w.fires.len()), (State::Active, 0));
+        let agentless = json!({"id": Uuid::nil(), "symbol": "equity:AAPL", "when": "above", "price": 100.0,
+            "session": "regular", "notify": {"toast": true, "sound": true, "sound_secs": 0, "schedule": "24/7"},
+            "added_utc": 0});
+        let w: Watch = serde_json::from_value(agentless).expect("decodes");
+        assert!(!w.alert.notify.agent, "a row that names no agent");
+        let partial = json!({"id": Uuid::nil(), "symbol": "equity:AAPL", "when": "above", "price": 100.0,
+            "session": "regular", "notify": {"toast": false, "sound": true}, "added_utc": 0});
+        let w: Watch = serde_json::from_value(partial).expect("decodes");
+        let notify = &w.alert.notify;
+        assert_eq!(
+            notify.schedule,
+            Schedule::Named(Hours::Always),
+            "a notify that names no schedule is around the clock"
+        );
+        assert_eq!(
+            serde_json::to_value(&notify.schedule).expect("encodes"),
+            json!("24/7")
+        );
     }
 
+    /// A row reads back as it was written, says its condition, and an edit
+    /// that names nothing keeps its notify.
     #[test]
     fn a_row_round_trips() {
-        let row = json!({"id": Uuid::nil(), "symbol": "equity:AAPL", "when": "outside_channel", "price": 100.0,
-            "upper": 110.0, "session": "extended", "trigger": "every", "expires_utc": 9, "message": "m", "name": "n",
-            "notify": {"toast": false, "sound": true, "sound_secs": 0, "schedule": "24/7"},
-            "added_utc": 0, "state": "paused",
-            "fires": [{"at_utc": 1, "price": 101.0, "read": true}]});
-        let w: Watch = serde_json::from_value(row.clone()).expect("decodes");
-        assert_eq!(serde_json::to_value(&w).expect("encodes"), row);
-    }
-
-    #[test]
-    fn a_move_and_an_and_round_trip() {
-        let row = json!({"id": Uuid::nil(), "symbol": "equity:SPY", "when": "moving_down_pct", "value": 1.5,
-            "bars": 3, "interval": "D", "and": [{"when": "inside_channel", "price": 100.0, "upper": 110.0}],
-            "session": "regular", "trigger": "once", "expires_utc": null, "message": "", "name": null,
-            "notify": {"toast": true, "sound": true, "sound_secs": 0, "schedule": "24/7"},
-            "added_utc": 0, "state": "active", "fires": []});
-        let w: Watch = serde_json::from_value(row.clone()).expect("decodes");
-        assert!(matches!(
-            w.trigger,
-            Trigger::Level {
-                condition: Condition::Move { bars: 3, .. },
-                ..
-            }
-        ));
-        assert_eq!(serde_json::to_value(&w).expect("encodes"), row);
-        assert_eq!(
-            w.message(),
-            "SPY, 1D Moving Down 1.5% in 3 bars and Inside Channel (Upper Bound: 110.00, Lower Bound: 100.00)"
-        );
+        let scheduled = |schedule: Value| {
+            json!({"id": Uuid::nil(), "symbol": "equity:AAPL", "when": "above", "price": 100.0,
+                "session": "regular", "trigger": "once", "expires_utc": null, "message": "", "name": null,
+                "notify": {"toast": true, "sound": true, "sound_secs": 5, "schedule": schedule},
+                "added_utc": 0, "state": "active", "fires": [{"at_utc": 1, "price": 101.0, "read": false, "muted": true}]})
+        };
+        for (row, message) in [
+            (
+                json!({"id": Uuid::nil(), "symbol": "equity:AAPL", "when": "outside_channel", "price": 100.0,
+                    "upper": 110.0, "session": "extended", "trigger": "every", "expires_utc": 9, "message": "m", "name": "n",
+                    "notify": {"toast": false, "sound": true, "sound_secs": 0, "schedule": "24/7"},
+                    "added_utc": 0, "state": "paused",
+                    "fires": [{"at_utc": 1, "price": 101.0, "read": true}]}),
+                "m",
+            ),
+            (
+                json!({"id": Uuid::nil(), "symbol": "equity:SPY", "when": "moving_down_pct", "value": 1.5,
+                    "bars": 3, "interval": "D", "and": [{"when": "inside_channel", "price": 100.0, "upper": 110.0}],
+                    "session": "regular", "trigger": "once", "expires_utc": null, "message": "", "name": null,
+                    "notify": {"toast": true, "sound": true, "sound_secs": 0, "schedule": "24/7"},
+                    "added_utc": 0, "state": "active", "fires": []}),
+                "SPY, 1D Moving Down 1.5% in 3 bars and Inside Channel (Upper Bound: 110.00, Lower Bound: 100.00)",
+            ),
+            (scheduled(json!("weekdays")), "AAPL Greater Than 100.00"),
+            (
+                scheduled(json!({"days": ["mo", "fr"], "from": "09:00", "to": "18:00"})),
+                "AAPL Greater Than 100.00",
+            ),
+        ] {
+            let w: Watch = serde_json::from_value(row.clone()).expect("decodes");
+            assert_eq!(serde_json::to_value(&w).expect("encodes"), row);
+            assert_eq!(w.message(), message);
+            assert_eq!(
+                matches!(
+                    w.trigger,
+                    Trigger::Level {
+                        condition: Condition::Move { bars: 3, .. },
+                        ..
+                    }
+                ),
+                row["bars"] == 3,
+                "{row}"
+            );
+            let mut again = w.clone();
+            edit(&mut again, &Map::new(), 0).expect("an edit takes the row back");
+            assert_eq!(again.alert.notify, w.alert.notify, "{row}");
+        }
     }
 
     #[test]
@@ -4383,54 +4412,6 @@ mod tests {
     }
 
     #[test]
-    fn notify_sound_and_schedule_round_trip() {
-        for schedule in [
-            json!("weekdays"),
-            json!({"days": ["mo", "fr"], "from": "09:00", "to": "18:00"}),
-        ] {
-            let row = json!({"id": Uuid::nil(), "symbol": "equity:AAPL", "when": "above", "price": 100.0,
-                "session": "regular", "trigger": "once", "expires_utc": null, "message": "", "name": null,
-                "notify": {"toast": true, "sound": true, "sound_secs": 5, "schedule": schedule},
-                "added_utc": 0, "state": "active", "fires": [{"at_utc": 1, "price": 101.0, "read": false, "muted": true}]});
-            let w: Watch = serde_json::from_value(row.clone()).expect("decodes");
-            assert_eq!(serde_json::to_value(&w).expect("encodes"), row);
-            let mut again = w.clone();
-            edit(&mut again, &Map::new(), 0).expect("an edit takes the row back");
-            assert_eq!(again.alert.notify, w.alert.notify);
-        }
-    }
-
-    #[test]
-    fn a_partial_notify_is_around_the_clock() {
-        let row = json!({"id": Uuid::nil(), "symbol": "equity:AAPL", "when": "above", "price": 100.0,
-            "session": "regular", "notify": {"toast": false, "sound": true}, "added_utc": 0});
-        let w: Watch = serde_json::from_value(row).expect("decodes");
-        let notify = &w.alert.notify;
-        assert_eq!(notify.schedule, Schedule::Named(Hours::Always));
-        assert_eq!(
-            serde_json::to_value(&notify.schedule).expect("encodes"),
-            json!("24/7")
-        );
-    }
-
-    #[test]
-    fn a_bad_notify_is_refused() {
-        for bad in [
-            json!({"sound_secs": 7}),
-            json!({"toast": "yes"}),
-            json!({"schedule": "nights"}),
-            json!({"schedule": {"days": [], "from": "09:00", "to": "18:00"}}),
-            json!({"schedule": {"days": ["mo"], "from": "24:00", "to": "18:00"}}),
-            json!({"schedule": {"days": ["xx"], "from": "09:00", "to": "18:00"}}),
-            json!({"schedule": {"days": ["mo"], "from": "9", "to": "18:00"}}),
-        ] {
-            let body =
-                json!({"symbol": "equity:AAPL", "when": "above", "price": 100.0, "notify": bad});
-            assert!(adding(&body, 0).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
     fn a_schedule_opens_on_its_days_and_hours() {
         let utc = jiff::tz::TimeZone::UTC;
         // 2026-10-14 is a Wednesday; 2026-10-17 a Saturday.
@@ -4468,17 +4449,28 @@ mod tests {
         let mut w = watch(When::Above, 100.0);
         w.alert.notify.sound = true;
         w.alert.notify.sound_secs = 10;
-        let patch = spec(&json!({"notify": {"toast": false}})).expect("an edit");
-        super::edit(&mut w, &patch, 0).expect("takes");
-        let notify = &w.alert.notify;
-        assert_eq!(
-            (notify.toast, notify.sound, notify.sound_secs),
-            (false, true, 10)
-        );
+        w.alert.notify.agent = true;
+        for (patch, want) in [
+            (json!({"notify": {"toast": false}}), (false, true, 10, true)),
+            (json!({"message": "look"}), (false, true, 10, true)),
+            (
+                json!({"notify": {"agent": false}}),
+                (false, true, 10, false),
+            ),
+        ] {
+            let changes = spec(&patch).expect("an edit");
+            super::edit(&mut w, &changes, 0).expect("takes");
+            let notify = &w.alert.notify;
+            assert_eq!(
+                (notify.toast, notify.sound, notify.sound_secs, notify.agent),
+                want,
+                "{patch}"
+            );
+        }
     }
 
     #[test]
-    fn a_schedule_is_read_in_the_display_zone() {
+    fn a_fire_outside_its_schedule_in_the_display_zone_logs_muted() {
         // Wednesday 12:30 UTC: 08:30 in New York, 13:30 in London.
         let at = 1_791_936_000 + 12 * 3600 + 30 * 60;
         let working = || {
@@ -4491,25 +4483,7 @@ mod tests {
         assert!(fired.muted, "before 09:00 in New York");
         let fired = trip(&mut working(), 101.0, &[], at, &london).expect("fires");
         assert!(!fired.muted, "after 09:00 in London");
-    }
 
-    #[test]
-    fn a_late_ring_says_when_it_was_logged() {
-        let trigger = instant(et_wall(9, 35), None).expect("a valid fire");
-        let added = 1_732_888_800;
-        let mut on_time = new(trigger.clone(), Alert::default(), added);
-        ring(&mut on_time, added + 35 * 60, &ny()).expect("rings");
-        assert_eq!(on_time.fires[0].logged_utc, None);
-        let mut late = new(trigger, Alert::default(), added);
-        ring(&mut late, added + 40 * 60, &ny()).expect("rings");
-        assert_eq!(
-            (late.fires[0].at_utc, late.fires[0].logged_utc),
-            (added + 35 * 60, Some(added + 40 * 60))
-        );
-    }
-
-    #[test]
-    fn a_fire_outside_its_schedule_logs_muted() {
         let mut w = watch(When::Above, 100.0);
         w.alert.repeat = Repeat::Every;
         // Monday's first minute alone: a Wednesday noon is outside it in every zone.
@@ -4689,63 +4663,59 @@ mod tests {
             }
         }
 
-        /// A drawing's line is in its chart's bar-index space: another
-        /// session is refused.
+        /// A drawing's line is in its chart's bar-index space: an alert on it
+        /// binds on that chart's session, named or not, and refuses another.
         #[test]
         fn a_drawing_reads_its_charts_session() {
-            let trend = line(tp(open(2, 29), 100.0), tp(open(3, 1), 101.0), false, true);
-            let sets = spy(&[&trend]);
-            let body = json!({"when": "crosses_up", "session": "extended"});
+            let regular = Some(EquitySession::Regular);
             assert_eq!(
-                on(&trend, body, &sets, FRI_1030).map(|_| ()),
-                Err("an alert on a drawing reads its chart's session".into())
+                chart_session(&item("equity:SPY"), Timeframe::FiveMinute, regular, None),
+                BarSession::Regular
             );
-            let body = json!({"when": "crosses_up", "session": "regular"});
-            assert!(on(&trend, body, &sets, FRI_1030).is_ok());
-        }
-
-        /// On a regular-session intraday pane a drawing defaults to regular,
-        /// binds named `regular`, and refuses `extended`.
-        #[test]
-        fn a_drawing_on_a_regular_intraday_pane_binds_regular() {
+            let trend = line(tp(open(2, 29), 100.0), tp(open(3, 1), 101.0), false, true);
             let flat = flat(100.0);
-            let sets = spy(&[&flat]);
-            let chart = chart_session(
-                &item("equity:SPY"),
-                Timeframe::FiveMinute,
-                Some(EquitySession::Regular),
-                None,
-            );
-            assert_eq!(chart, BarSession::Regular);
-            let bound = |session: Option<&str>| {
-                let mut body = json!({"drawing": flat.id.0, "when": "crosses", "interval": "5m"});
-                if let Some(word) = session {
-                    body["session"] = json!(word);
-                }
-                let named = session.is_some();
-                let (mut trigger, alert) = adding(&holder(body, &sets), FRI_1030)?;
-                bind(
-                    &mut trigger,
-                    &alert,
-                    &sets,
-                    true,
-                    FRI_1030,
-                    &IndicatorHost::of(defs::DEFS),
-                    DeskId::new(),
-                    chart,
-                    named,
-                )?;
-                Ok::<_, String>(match trigger {
+            let sets = spy(&[&trend, &flat]);
+            let refused: Result<BarSession, String> =
+                Err("an alert on a drawing reads its chart's session".into());
+            for (drawing, body, pick, want) in [
+                (
+                    &trend,
+                    json!({"when": "crosses_up", "session": "extended"}),
+                    None,
+                    refused.clone(),
+                ),
+                (
+                    &trend,
+                    json!({"when": "crosses_up", "session": "regular"}),
+                    None,
+                    Ok(BarSession::Regular),
+                ),
+                (
+                    &flat,
+                    json!({"when": "crosses", "interval": "5m"}),
+                    regular,
+                    Ok(BarSession::Regular),
+                ),
+                (
+                    &flat,
+                    json!({"when": "crosses", "interval": "5m", "session": "regular"}),
+                    regular,
+                    Ok(BarSession::Regular),
+                ),
+                (
+                    &flat,
+                    json!({"when": "crosses", "interval": "5m", "session": "extended"}),
+                    regular,
+                    refused,
+                ),
+            ] {
+                let case = format!("{body} on a pane that picked {pick:?}");
+                let bound = on_in(drawing, body, &sets, FRI_1030, pick).map(|w| match w.trigger {
                     Trigger::Level { session, .. } => session,
                     Trigger::Instant { .. } => unreachable!("a level"),
-                })
-            };
-            assert_eq!(bound(None), Ok(BarSession::Regular));
-            assert_eq!(bound(Some("regular")), Ok(BarSession::Regular));
-            assert_eq!(
-                bound(Some("extended")),
-                Err("an alert on a drawing reads its chart's session".into())
-            );
+                });
+                assert_eq!(bound, want, "{case}");
+            }
         }
 
         #[test]
