@@ -27539,6 +27539,35 @@ mod tests {
         assert_eq!(model.orders_of("AMD"), [id], "the plan holds its entry");
     }
 
+    /// Of the brackets that reach one symbol's seat at once, one seats its plan and every other is
+    /// refused, however their looks for a plan and their writes interleave.
+    #[tokio::test]
+    async fn brackets_seating_one_symbol_at_once_write_one_plan() {
+        const AT_ONCE: usize = 4;
+        let dir = tempfile::tempdir().unwrap();
+        let model = model(dir.path()).await;
+        let bracket = built(vec![pair(d(21000, 2), d(20000, 2))]);
+        let legs = drawn(&bracket.pairs);
+        for round in 0..20 {
+            let start = std::sync::Barrier::new(AT_ONCE);
+            let seat = || {
+                start.wait();
+                let from = Drafted::Built { asked: None };
+                model.open_claimed(&bracket.symbol, &legs, false, &bracket, from)
+            };
+            let seats: Vec<_> = std::thread::scope(|scope| {
+                let racing: Vec<_> = (0..AT_ONCE).map(|_| scope.spawn(seat)).collect();
+                (racing.into_iter())
+                    .map(|racer| racer.join().expect("a seat ends"))
+                    .collect()
+            });
+            let seated = seats.iter().filter(|seat| seat.is_ok()).count();
+            assert_eq!(seated, 1, "round {round}");
+            drop(seats);
+            model.discard_plan("AMD").expect("let go, it is discarded");
+        }
+    }
+
     /// A built stop nothing streams is judged by a quote the hub is asked for,
     /// waited on for two seconds; none, a late or an old one leaves it to the
     /// venue. A staged one, which its ticket streams, asks nothing.
