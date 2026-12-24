@@ -2,10 +2,10 @@
 //! each a column its answer gains. [`Calc::parse`] reads the text once,
 //! [`Calc::reads`] names the other reads it needs, [`Calc::check`] judges its
 //! names, columns and units against schemas with nothing read, and
-//! [`Calc::apply`] works it out. Every figure carries what it counts, and the
-//! check is the same walk as the working out, over one row of no figures. A
-//! refusal is a sentence holding its place in the text, a character counted
-//! from 1.
+//! [`Calc::apply`] works it out. Every figure carries what it counts, and every
+//! column one more of no row, counting what the schema says: the check is the
+//! same walk as the working out, over no rows. A refusal is a sentence holding
+//! its place in the text, a character counted from 1.
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -205,7 +205,7 @@ enum Counts {
     Plain,
     /// A column that states no unit, or a sum that has none.
     Unstated,
-    /// Its row's to say: unread as yet, or a null whose row is not there.
+    /// Its row's to say: of a schema, or a null whose row is not there.
     ByRow,
     Stated(Unit),
 }
@@ -241,6 +241,7 @@ fn per(a: Counts, b: Counts) -> (Counts, bool, bool) {
         (ByRow, _) | (_, ByRow) => (ByRow, false, false),
         (_, Plain) => (a, false, false),
         (Stated(x), Stated(y)) if x == y => (RATIO, false, false),
+        (PERCENT, RATIO) | (RATIO, PERCENT) => (RATIO, a == PERCENT, b == PERCENT),
         (Stated(money), PRICE) if money.money() => (SHARES, false, false),
         (Stated(money), SHARES) if money.money() => (PRICE, false, false),
         _ => (Unstated, a == PERCENT, b == PERCENT),
@@ -255,17 +256,28 @@ struct Cell {
     counts: Counts,
 }
 
-const ABSENT: Cell = Cell {
-    value: None,
-    counts: ByRow,
-};
-
 impl Cell {
     /// Its value beside figures that count `counts`: a percent among ratios
     /// is one.
     fn among(self, counts: Counts) -> Option<f64> {
         hundredth(self.value, self.counts == PERCENT && counts == RATIO)
     }
+}
+
+/// What figures of many rows count, those only a row not there could say left
+/// out; the first two that differ, else. A plain number goes with any but a
+/// percent.
+fn agreed(rows: impl Iterator<Item = Counts>) -> Result<Counts, (Counts, Counts)> {
+    let mut held = ByRow;
+    for next in rows {
+        held = match (held, next) {
+            (ByRow, one) | (one, ByRow) => one,
+            (held, next) if held == next => held,
+            (Plain, one) | (one, Plain) if one != PERCENT => one,
+            differ => return Err(differ),
+        };
+    }
+    Ok(held)
 }
 
 fn hundredth(value: Option<f64>, percent: bool) -> Option<f64> {
@@ -979,8 +991,7 @@ impl Parser<'_> {
     }
 }
 
-/// A read a sum works on: its rows, or its schema alone and one row of no
-/// figures.
+/// A read a sum works on: its rows, or its schema alone.
 struct Table<'a> {
     read: &'a Read,
     schema: SchemaRef,
@@ -1013,6 +1024,7 @@ struct Group {
 }
 
 /// What a row finds of another read.
+#[derive(Clone, Copy)]
 enum Found {
     Group(usize),
     /// A read that has no row of its symbol.
@@ -1035,7 +1047,7 @@ impl<'a> Table<'a> {
     }
 
     fn len(&self) -> usize {
-        self.rows.map_or(1, |rows| rows.batch.num_rows())
+        self.rows.map_or(0, |rows| rows.batch.num_rows())
     }
 
     /// Whether a row finds its own symbol's rows here, not all of them: a read
@@ -1060,19 +1072,16 @@ impl<'a> Table<'a> {
             index: BTreeMap::new(),
             refused: BTreeSet::new(),
         };
-        let whole = !self.own && !self.by_symbol();
-        if whole || self.rows.is_none() {
-            grouped.of = vec![Some(0); self.len()];
+        let Some(rows) = self.rows else {
+            return Ok(grouped);
+        };
+        if !self.own && !self.by_symbol() {
             grouped.groups.push(Group {
                 name: String::new(),
                 rows: (0..self.len()).collect(),
                 timed: true,
             });
-        }
-        let Some(rows) = self.rows else {
-            return Ok(grouped);
-        };
-        if !whole {
+        } else {
             for (row, name) in named(rows)?.into_iter().enumerate() {
                 let group = name.map(|name| {
                     let next = grouped.groups.len();
@@ -1130,11 +1139,11 @@ impl<'a> Table<'a> {
         Ok(times)
     }
 
-    /// What `row` of this table finds of `other`.
-    fn finds(&self, other: &Self, row: usize) -> Result<Found, Why> {
+    /// What each row of this table finds of `other`.
+    fn finds(&self, other: &Self) -> Result<Vec<Found>, Why> {
         let groups = other.grouped()?;
         if !other.by_symbol() {
-            return Ok(Found::Group(0));
+            return Ok(vec![Found::Group(0); self.len()]);
         }
         if !names_symbols(&self.schema) && self.asked == 0 {
             let (product, own) = (&other.read.product, &self.read.product);
@@ -1144,17 +1153,17 @@ impl<'a> Table<'a> {
             ));
         }
         let own = self.grouped()?;
-        if self.rows.is_none() {
-            return Ok(Found::Group(0));
-        }
-        let Some(name) = own.of[row].map(|group| &own.groups[group].name) else {
-            return Ok(Found::Unknown);
-        };
-        Ok(match groups.index.get(name) {
-            Some(group) => Found::Group(*group),
-            None if groups.refused.contains(name) => Found::Unknown,
-            None => Found::Nothing,
-        })
+        let found = own.of.iter().map(|group| {
+            let Some(name) = group.map(|group| &own.groups[group].name) else {
+                return Found::Unknown;
+            };
+            match groups.index.get(name) {
+                Some(group) => Found::Group(*group),
+                None if groups.refused.contains(name) => Found::Unknown,
+                None => Found::Nothing,
+            }
+        });
+        Ok(found.collect())
     }
 
     /// Column `name`'s cells and whether they are tests; else what refuses it
@@ -1162,11 +1171,18 @@ impl<'a> Table<'a> {
     fn column(&self, name: &str) -> Result<(Vec<Cell>, bool), Why> {
         let product = &self.read.product;
         if let Some((_, counts)) = self.sums.iter().find(|(sum, _)| sum == name) {
-            let cell = Cell {
-                value: None,
-                counts: *counts,
+            // As it is read back: off its field, which states one unit or none.
+            let counts = match counts {
+                ByRow => {
+                    let what = format!("{product}.{name} counts what its row says");
+                    let how = "state one unit in its brackets, as usd(value)";
+                    return Err((what, how.into()));
+                }
+                Plain => Unstated,
+                counts => *counts,
             };
-            return Ok((vec![cell], false));
+            let value = None;
+            return Ok((vec![Cell { value, counts }], false));
         }
         let Some((at, field)) = self.schema.column_with_name(name) else {
             let names = (self.schema.fields().iter().map(|f| f.name().as_str()))
@@ -1203,9 +1219,10 @@ impl<'a> Table<'a> {
             None if by_row => ByRow,
             None => Unstated,
         };
+        let value = None;
+        let absent = Cell { value, counts };
         let Some(rows) = self.rows else {
-            let value = None;
-            return Ok((vec![Cell { value, counts }], test));
+            return Ok((vec![absent], test));
         };
         let units = (by_row.then(|| rows.batch.column_by_name("unit")).flatten())
             .and_then(|units| units.as_string_opt::<i32>());
@@ -1218,6 +1235,7 @@ impl<'a> Table<'a> {
                         .map_or(Unstated, Stated)
                 }),
             })
+            .chain([absent])
             .collect();
         Ok((cells, test))
     }
@@ -1248,14 +1266,22 @@ fn values(column: &ArrayRef) -> Vec<Option<f64>> {
     )
 }
 
-/// What a step leaves: a figure a row, and the text it is of.
+/// What a step leaves: its figures, and the text they are of.
 #[derive(Clone)]
 struct Held {
+    /// One a row, then [`Self::absent`].
     cells: Vec<Cell>,
     test: bool,
     text: (usize, usize),
     /// A column as `product.column`.
     name: Option<String>,
+}
+
+impl Held {
+    /// Its figure where there is no row: null, and what the schema says it counts.
+    fn absent(&self) -> Cell {
+        *self.cells.last().expect("the figure of no row")
+    }
 }
 
 impl Calc {
@@ -1346,7 +1372,7 @@ impl Calc {
         }
         let held = self.work(&Table::new(own, base, asked, true), &others)?;
         Ok((self.sums.iter().zip(held))
-            .map(|(sum, held)| (sum.name.clone(), held.cells[0].counts))
+            .map(|(sum, held)| (sum.name.clone(), held.absent().counts))
             .collect())
     }
 
@@ -1354,6 +1380,9 @@ impl Calc {
     /// field's metadata the sum's `unit`, where it has one, and `calc`, its
     /// formula as asked. `others` are the answers to [`Self::reads`], in order,
     /// a bracketed read's own `calc` worked out on its.
+    ///
+    /// Its schemas are to have passed [`Self::check`]: a bracketed sum's field
+    /// cannot say that its rows count different things.
     ///
     /// # Errors
     /// As [`Self::check`], and what only the rows show: a unit a row carries,
@@ -1369,11 +1398,11 @@ impl Calc {
             .map_err(|why| format!("calc: {why}"))
     }
 
-    fn applied(
-        &self,
-        own: &Read,
-        rows: Rows<'_>,
-        others: &[Rows<'_>],
+    fn applied<'a>(
+        &'a self,
+        own: &'a Read,
+        rows: Rows<'a>,
+        others: &[Rows<'a>],
     ) -> Result<RecordBatch, String> {
         if others.len() != self.others.len() {
             return Err(format!(
@@ -1382,49 +1411,27 @@ impl Calc {
                 self.others.len()
             ));
         }
-        let tables = |read: bool| {
-            let table = |of, rows: Rows<'_>, own| {
-                Table::new(of, rows.batch.schema(), rows.asked.len(), own)
-            };
-            let mut mine = table(own, rows, true);
-            let mut theirs = (self.others.iter().zip(others))
-                .map(|(other, rows)| table(&other.read, *rows, false))
-                .collect::<Vec<_>>();
-            if read {
-                mine.rows = Some(rows);
-                for (table, rows) in theirs.iter_mut().zip(others) {
-                    table.rows = Some(*rows);
-                }
-            }
-            (mine, theirs)
+        let table = |of, rows: Rows<'a>, own| Table {
+            rows: Some(rows),
+            ..Table::new(of, rows.batch.schema(), rows.asked.len(), own)
         };
-        let (mine, theirs) = tables(false);
-        let judged = self.work(&mine, &theirs)?;
-        let (mine, theirs) = tables(true);
-        let held = self.work(&mine, &theirs)?;
-        let counts = judged.iter().zip(&held).map(|(judged, held)| {
-            match judged.cells[0].counts {
-                // One unit where every row that says has the one.
-                ByRow => {
-                    let mut said = (held.cells.iter().map(|c| c.counts)).filter(|c| *c != ByRow);
-                    let first = said.next().unwrap_or(ByRow);
-                    if said.all(|c| c == first) {
-                        first
-                    } else {
-                        ByRow
-                    }
-                }
-                counts => counts,
-            }
+        let theirs = (self.others.iter().zip(others))
+            .map(|(other, rows)| table(&other.read, *rows, false))
+            .collect::<Vec<_>>();
+        let held = self.work(&table(own, rows, true), &theirs)?;
+        let n = rows.batch.num_rows();
+        let counts = held.iter().map(|held| match held.absent().counts {
+            ByRow => agreed(held.cells[..n].iter().map(|cell| cell.counts)).unwrap_or(ByRow),
+            counts => counts,
         });
         let schema = self.widened(&rows.batch.schema(), counts);
         let columns = (rows.batch.columns().iter().cloned())
             .chain(held.iter().map(|held| {
-                let values = held.cells.iter().map(|cell| cell.value);
+                let values = held.cells[..n].iter().map(|cell| cell.value);
                 Arc::new(values.collect::<Float64Array>()) as ArrayRef
             }))
             .collect();
-        let options = RecordBatchOptions::new().with_row_count(Some(rows.batch.num_rows()));
+        let options = RecordBatchOptions::new().with_row_count(Some(n));
         RecordBatch::try_new_with_options(schema, columns, &options).map_err(|e| e.to_string())
     }
 
@@ -1500,10 +1507,12 @@ impl Calc {
         };
         let one = |value: f64, counts| {
             let value = Some(value);
-            Ok(held(vec![Cell { value, counts }; n], false))
+            let mut cells = vec![Cell { value, counts }; n + 1];
+            cells[n].value = None;
+            Ok(held(cells, false))
         };
         let each = |of: &dyn Fn(usize) -> Result<Cell, String>| {
-            (0..n).map(of).collect::<Result<Vec<_>, _>>()
+            (0..=n).map(of).collect::<Result<Vec<_>, _>>()
         };
         match &step.act {
             Act::Number(value) => one(*value, Plain),
@@ -1519,14 +1528,12 @@ impl Calc {
             Act::Latest(read, column) => {
                 let other = &others[*read];
                 let of = self.column(step, other, column)?;
-                let cells = self.found(step, own, other, |found| match found {
-                    None => Ok(ABSENT),
-                    Some(group) => {
-                        if !group.timed {
-                            return Err(self.untimed(step, other, group));
-                        }
-                        Ok(group.rows.last().map_or(ABSENT, |row| of.cells[*row]))
+                let absent = of.absent();
+                let cells = self.found(step, own, other, absent, |group| {
+                    if !group.timed {
+                        return Err(self.untimed(step, other, group));
                     }
+                    Ok(group.rows.last().map_or(absent, |row| of.cells[*row]))
                 })?;
                 Ok(Held { cells, ..of })
             }
@@ -1634,12 +1641,16 @@ impl Calc {
                 let (b, a) = (self.number(step, pop())?, self.number(step, pop())?);
                 let asked = self.test(step, pop())?;
                 let cells = each(&|row| {
-                    let counts = self.joined(step, &[&a, &b], row)?;
-                    // The side not taken is no part of the figure, so its null is not either.
-                    let value = asked.cells[row].value.and_then(|holds| {
-                        let side = if holds == 1.0 { &a } else { &b };
-                        side.cells[row].among(counts)
-                    });
+                    let joined = self.joined(step, &[&a, &b], row)?;
+                    let Some(holds) = asked.cells[row].value else {
+                        let (value, counts) = (None, joined);
+                        return Ok(Cell { value, counts });
+                    };
+                    // The side not taken is no part of the figure, so its null is not either,
+                    // nor a unit only its row could say.
+                    let side = if holds == 1.0 { &a } else { &b }.cells[row];
+                    let counts = if joined == ByRow { side.counts } else { joined };
+                    let value = side.among(counts);
                     Ok(Cell { value, counts })
                 })?;
                 Ok(held(cells, false))
@@ -1676,17 +1687,21 @@ impl Calc {
                     }
                 };
                 let over = |group: &Group| self.over(step, *how, *skip, table, &of, group);
+                let absent = match how {
+                    Over::Count => Cell {
+                        value: None,
+                        counts: COUNT,
+                    },
+                    _ => of.absent(),
+                };
                 if read.is_some() {
-                    let cells = self.found(step, own, table, |found| match found {
-                        Some(group) => over(group),
-                        None => Ok(ABSENT),
-                    })?;
+                    let cells = self.found(step, own, table, absent, over)?;
                     return Ok(held(cells, false));
                 }
                 self.uncut(step, own)?;
                 let groups =
                     (own.grouped()).map_err(|(what, how)| self.refuse(step.at, &what, &how))?;
-                let mut cells = vec![ABSENT; n];
+                let mut cells = vec![absent; n + 1];
                 for group in &groups.groups {
                     if let Over::Prev(back) = how {
                         if !group.timed {
@@ -1694,10 +1709,7 @@ impl Calc {
                         }
                         for (i, row) in group.rows.iter().enumerate() {
                             let before = i.checked_sub(*back).map(|i| of.cells[group.rows[i]]);
-                            cells[*row] = before.unwrap_or(Cell {
-                                value: None,
-                                ..of.cells[*row]
-                            });
+                            cells[*row] = before.unwrap_or(absent);
                         }
                         continue;
                     }
@@ -1722,16 +1734,18 @@ impl Calc {
     }
 
     /// A figure a row of `own` off what it finds of `other`, each group's
-    /// worked out once: `of` is given `None` where nothing is known.
+    /// worked out once, and `absent` where nothing is known.
     fn found(
         &self,
         step: &Step,
         own: &Table<'_>,
         other: &Table<'_>,
-        of: impl Fn(Option<&Group>) -> Result<Cell, String>,
+        absent: Cell,
+        of: impl Fn(&Group) -> Result<Cell, String>,
     ) -> Result<Vec<Cell>, String> {
         let refuse = |(what, how): Why| self.refuse(step.at, &what, &how);
         self.uncut(step, other)?;
+        let found = own.finds(other).map_err(refuse)?;
         let groups = &other.grouped().map_err(refuse)?.groups;
         let none = Group {
             name: String::new(),
@@ -1739,19 +1753,20 @@ impl Calc {
             timed: true,
         };
         let mut worked = vec![None; groups.len()];
-        (0..own.len())
-            .map(|row| match own.finds(other, row).map_err(refuse)? {
-                Found::Unknown => of(None),
-                Found::Nothing => of(Some(&none)),
+        (found.into_iter())
+            .map(|found| match found {
+                Found::Unknown => Ok(absent),
+                Found::Nothing => of(&none),
                 Found::Group(group) => {
                     if let Some(cell) = worked[group] {
                         return Ok(cell);
                     }
-                    let cell = of(Some(&groups[group]))?;
+                    let cell = of(&groups[group])?;
                     worked[group] = Some(cell);
                     Ok(cell)
                 }
             })
+            .chain([Ok(absent)])
             .collect()
     }
 
@@ -1807,24 +1822,20 @@ impl Calc {
             _ => None,
         };
         if let Some(picked) = picked {
-            let none = group.rows.last().map_or(ABSENT, |row| Cell {
-                value: None,
-                ..cell(row)
-            });
-            return Ok(picked.map_or(none, cell));
+            return Ok(picked.map_or(of.absent(), cell));
         }
-        let mut units = (group.rows.iter().map(|row| cell(row).counts)).filter(|c| *c != ByRow);
-        let counts = units.next().unwrap_or(ByRow);
-        if let Some(other) = units.find(|c| *c != counts) {
+        if group.rows.is_empty() {
+            return Ok(of.absent());
+        }
+        let counts = agreed(group.rows.iter().map(|row| cell(row).counts)).map_err(|(a, b)| {
             let word = |counts: Counts| match counts {
                 Stated(unit) => unit.word().to_owned(),
                 _ => "no stated unit".into(),
             };
-            let (a, b) = (word(counts), word(other));
+            let (a, b) = (word(a), word(b));
             let what = format!("{} counts {a} and {b} in one symbol's rows", self.said(of));
-            let how = format!("{} takes one unit", step.word);
-            return Err(self.refuse(step.at, &what, &how));
-        }
+            self.refuse(step.at, &what, &format!("{} takes one unit", step.word))
+        })?;
         let values = rows.iter().map(|row| cell(row).value);
         let value = (values.collect::<Option<Vec<_>>>()).and_then(|values| folded(how, &values));
         Ok(Cell { value, counts })
@@ -2142,9 +2153,16 @@ mod tests {
         held(&read.product).map(|rows| rows.schema())
     }
 
-    /// `of`'s answer for `asked`, its own `calc` worked out, as a kernel reads it.
+    /// Every row of a product a kernel holds.
+    type Kernel<'a> = &'a dyn Fn(&str) -> Option<RecordBatch>;
+
     fn answer(of: &Read, asked: &[Subject]) -> Result<RecordBatch, String> {
-        let rows = held(&of.product).unwrap();
+        answer_of(&held, of, asked)
+    }
+
+    /// `of`'s answer for `asked`, its own `calc` worked out, as a kernel reads it.
+    fn answer_of(kernel: Kernel<'_>, of: &Read, asked: &[Subject]) -> Result<RecordBatch, String> {
+        let rows = kernel(&of.product).unwrap();
         let rows = match rows.column_by_name("symbol") {
             None => rows,
             Some(symbols) => {
@@ -2156,11 +2174,21 @@ mod tests {
         };
         match of.word("calc") {
             None => Ok(rows),
-            Some(calc) => worked(calc, of, &rows, asked),
+            Some(calc) => worked_of(kernel, calc, of, &rows, asked),
         }
     }
 
     fn worked(
+        text: &str,
+        own: &Read,
+        rows: &RecordBatch,
+        asked: &[Subject],
+    ) -> Result<RecordBatch, String> {
+        worked_of(&held, text, own, rows, asked)
+    }
+
+    fn worked_of(
+        kernel: Kernel<'_>,
         text: &str,
         own: &Read,
         rows: &RecordBatch,
@@ -2173,7 +2201,7 @@ mod tests {
                 None if other.words.is_none() => asked.to_vec(),
                 None => Vec::new(),
             };
-            answer(other, &asked).map(|batch| (batch, asked))
+            answer_of(kernel, other, &asked).map(|batch| (batch, asked))
         });
         let others = others.collect::<Result<Vec<_>, _>>()?;
         let others = (others.iter())
@@ -2185,20 +2213,37 @@ mod tests {
     /// `text` on `product` for `symbols`, checked with nothing read and then
     /// worked out.
     fn got(product: &str, symbols: &str, text: &str) -> Result<RecordBatch, String> {
+        got_of(&held, product, symbols, text)
+    }
+
+    fn got_of(
+        kernel: Kernel<'_>,
+        product: &str,
+        symbols: &str,
+        text: &str,
+    ) -> Result<RecordBatch, String> {
         let words: &[(&str, &str)] = &[("symbols", symbols)];
         let own = read(product, if symbols.is_empty() { &[] } else { words });
+        let schema = |read: &Read| kernel(&read.product).map(|rows| rows.schema());
         let checked = Calc::parse(text)?.check(&own, &schema)?;
         let asked = if symbols.is_empty() {
             Vec::new()
         } else {
             parse_symbols(symbols).unwrap()
         };
-        let rows = worked(text, &own, &answer(&own, &asked)?, &asked)?;
+        let rows = worked_of(
+            kernel,
+            text,
+            &own,
+            &answer_of(kernel, &own, &asked)?,
+            &asked,
+        )?;
         for (checked, field) in checked.fields().iter().zip(rows.schema().fields()) {
             assert_eq!(checked.name(), field.name());
-            if let Some(unit) = checked.metadata().get("unit") {
-                assert_eq!(field.metadata().get("unit"), Some(unit), "{text}");
-            }
+            let [said, held] = [checked, field].map(|field| field.metadata().get("unit"));
+            // What a `value` counts, its rows say.
+            let by_row = said.is_none() && text.contains("value");
+            assert!(said == held || by_row, "{text}: {said:?}, {held:?}");
         }
         Ok(rows)
     }
@@ -2328,6 +2373,8 @@ mod tests {
             ("usd(40) / shares(10)", 4.0, "price"),
             ("price(4) / price(2)", 2.0, "ratio"),
             ("5% / 2%", 2.5, "ratio"),
+            ("5% / ratio(0.5)", 0.1, "ratio"),
+            ("ratio(0.5) / 5%", 10.0, "ratio"),
             // A plain number divides as it multiplies.
             ("(price(4) + price(5)) / 2", 4.5, "price"),
             ("6% / 2 * price(100)", 3.0, "price"),
@@ -2840,6 +2887,19 @@ mod tests {
     }
 
     #[test]
+    fn a_bracketed_sum_is_checked_as_its_field_will_say_it() {
+        let own = read("bars", &[("symbols", "equity:NVDA")]);
+        let sum = "bars[symbols=equity:SPY&calc=r = 2 * 3].r";
+        let checked = Calc::parse(&format!("x = close + {sum}")).unwrap();
+        assert_eq!(
+            checked.check(&own, &schema).unwrap_err(),
+            format!("calc: x: bars.r states no unit at 13: say what it counts, as price({sum})")
+        );
+        let rows = got("bars", "equity:NVDA", &format!("x = close + price({sum})")).unwrap();
+        assert_eq!(figures(&rows, "x"), [Some(16.0), Some(18.0), Some(15.0)]);
+    }
+
+    #[test]
     fn a_symbol_the_other_read_was_refused_is_unknown_not_none() {
         let own = read("quotes", &[("symbols", "equity:NVDA,equity:AMD")]);
         let asked = parse_symbols("equity:NVDA,equity:AMD").unwrap();
@@ -2856,6 +2916,32 @@ mod tests {
         });
         let out = calc.apply(&own, mine, &[theirs]).unwrap();
         assert_eq!(figures(&out, "n"), [Some(3.0), None]);
+    }
+
+    #[test]
+    fn a_side_not_there_still_says_what_the_figure_counts() {
+        // `details` has no row of SPY.
+        let symbols = "equity:NVDA,equity:SPY";
+        for side in ["details.beta", "avg(details.beta)"] {
+            let text = format!("x = if(last > 0, change_pct, {side})");
+            let rows = got("quotes", symbols, &text).unwrap();
+            assert_eq!(unit(&rows, "x"), "ratio", "{side}");
+            assert_eq!(figures(&rows, "x"), [Some(0.025), Some(0.005)], "{side}");
+        }
+        let before = "r = close / first(close); x = if(close > 0, 5%, prev(r))";
+        let rows = got("bars", "equity:NVDA", before).unwrap();
+        assert_eq!(unit(&rows, "x"), "ratio");
+        assert_eq!(figures(&rows, "x"), [Some(0.05); 3]);
+
+        // Where only its row could say, the side taken counts what it did.
+        let text = "x = last * if(last > 0, change_pct, fundamentals.value)";
+        let rows = got("quotes", "equity:SPY", text).unwrap();
+        assert_eq!(unit(&rows, "x"), "price");
+        assert_eq!(figures(&rows, "x"), [Some(2.04)]);
+        let text = "x = if(1 < 2, 1, fundamentals[symbols=equity:TM,equity:AMD].value)";
+        let rows = got("fundamentals", "equity:NVDA,equity:TM", text).unwrap();
+        assert_eq!(unit(&rows, "x"), "jpy");
+        assert_eq!(figures(&rows, "x"), [Some(1.0); 3]);
     }
 
     #[test]
@@ -2895,6 +2981,14 @@ mod tests {
             let why = format!("calc: x: {why}");
             assert_eq!(got("fundamentals", symbol, text).unwrap_err(), why);
         }
+        // A field states one unit, so what is read back off it has said which.
+        let sum = |r: &str| format!("x = avg(fundamentals[symbols=equity:NVDA&calc=r = {r}].r)");
+        assert_eq!(
+            got("details", "equity:NVDA", &sum("value * 2")).unwrap_err(),
+            "calc: x: fundamentals.r counts what its row says at 5: state one unit in its brackets, as usd(value)"
+        );
+        let rows = got("details", "equity:NVDA", &sum("number(value) * 2")).unwrap();
+        assert_eq!(figures(&rows, "x"), [Some(50.7)]);
         // Money of its own still prices shares.
         let rows = got("fundamentals", "equity:TM", "x = value / shares(3)").unwrap();
         assert_eq!(
@@ -3152,6 +3246,212 @@ mod tests {
                     }
                     Err(why) => prop_assert!(why.starts_with("calc: "), "{}", why),
                 }
+            }
+        }
+    }
+
+    const ALL: &str = "equity:NVDA,equity:AMD,equity:SPY";
+    const TICKERS: [&str; 3] = ["NVDA", "AMD", "SPY"];
+    const COLUMNS: [(&str, &str); 5] = [
+        ("close", "price"),
+        ("cap", "usd"),
+        ("volume", "shares"),
+        ("change", "percent"),
+        ("beta", "ratio"),
+    ];
+
+    /// A ticker, a day no other row is of, and a value a column.
+    type Row = (usize, i64, Vec<Option<i64>>);
+
+    fn rows(most: usize) -> impl Strategy<Value = Vec<Row>> {
+        let value = prop::option::weighted(0.9, -40..40_i64);
+        let row = (
+            0..TICKERS.len(),
+            prop::collection::vec(value, COLUMNS.len()),
+        );
+        prop::collection::vec(row, 0..most).prop_map(|rows| {
+            let days = (0..11).map(|i| i * 7 % 11);
+            let rows = days.zip(rows).map(|(day, (of, row))| (of, day, row));
+            rows.collect()
+        })
+    }
+
+    /// `bars` of every row and `quotes` of each ticker's first; `restated`, a
+    /// percent column holds the ratios it is.
+    fn random(product: &str, [bars, quotes]: [&[Row]; 2], restated: bool) -> Option<RecordBatch> {
+        let mut seen = BTreeSet::new();
+        let rows: Vec<&Row> = match product {
+            "bars" => bars.iter().collect(),
+            "quotes" => quotes.iter().filter(|row| seen.insert(row.0)).collect(),
+            _ => return None,
+        };
+        let tickers = rows.iter().map(|row| TICKERS[row.0]).collect::<Vec<_>>();
+        let mut columns = vec![
+            ("symbol", "", texts(&tickers)),
+            (
+                "start_dt",
+                "",
+                days(&rows.iter().map(|row| row.1).collect::<Vec<_>>()),
+            ),
+        ];
+        for (i, (name, unit)) in COLUMNS.into_iter().enumerate() {
+            let (unit, scale) = match unit {
+                "percent" if restated => ("ratio", 3),
+                unit => (unit, 1),
+            };
+            let values = rows.iter().map(|row| row.2[i]);
+            let values = values.map(|v| v.map(|v| rust_decimal::Decimal::new(v, scale)));
+            columns.push((name, unit, Arc::new(dec_array(values))));
+        }
+        Some(batch(&columns))
+    }
+
+    /// The choices a formula is built off, each its first once they run out.
+    struct Dice<'a>(std::slice::Iter<'a, u8>);
+
+    impl Dice<'_> {
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0.next().map_or(0, |byte| usize::from(*byte) % sides)
+        }
+
+        fn of<'t>(&mut self, all: &[&'t str]) -> &'t str {
+            all[self.roll(all.len())]
+        }
+    }
+
+    /// A formula that mostly counts [`COLUMNS`]' `kind`, 3 a percent or a ratio
+    /// and 4 a plain number.
+    fn mixed(d: &mut Dice<'_>, kind: usize) -> String {
+        const OVERS: [&str; 5] = ["sum", "avg", "highest", "lowest", "stdev"];
+        let kind = if d.roll(32) == 31 { d.roll(5) } else { kind };
+        match d.roll(16) {
+            0..=5 => {
+                let column = match kind {
+                    3 => d.of(&["change", "beta", "change", "beta", "5%", "ratio(0.5)"]),
+                    4 => d.of(&["2", "0.5", "3"]),
+                    kind => COLUMNS[kind].0,
+                };
+                if !COLUMNS.iter().any(|(name, _)| *name == column) {
+                    return column.to_owned();
+                }
+                let bars = format!("bars[symbols={ALL}");
+                match d.roll(8) {
+                    0 | 1 => column.to_owned(),
+                    2 => format!("quotes.{column}"),
+                    3 | 4 => format!("{}(quotes.{column})", d.of(&OVERS)),
+                    5 => format!("{bars}].{column}"),
+                    6 => format!("{}({bars}].{column})", d.of(&["first", "last", "prev"])),
+                    _ => format!("{}({bars}&calc=r = {}].r)", d.of(&OVERS), mixed(d, kind)),
+                }
+            }
+            6 => format!(
+                "({} {} {})",
+                mixed(d, kind),
+                d.of(&["+", "-"]),
+                mixed(d, kind)
+            ),
+            7 => format!(
+                "{}({}, {})",
+                d.of(&["min", "max"]),
+                mixed(d, kind),
+                mixed(d, kind)
+            ),
+            8..=10 => {
+                let of = d.roll(5);
+                let test = [mixed(d, of), d.of(&["<", ">=", "=="]).into(), mixed(d, of)].concat();
+                format!("if({test}, {}, {})", mixed(d, kind), mixed(d, kind))
+            }
+            11 => {
+                let [a, b] = [[kind, 3], [3, kind], [kind, 4], [4, kind]][d.roll(4)];
+                format!("({} * {})", mixed(d, a), mixed(d, b))
+            }
+            12 => format!("({} / {})", mixed(d, kind), mixed(d, 4)),
+            13 => format!("{}({})", d.of(&OVERS), mixed(d, kind)),
+            14 => {
+                let of = d.roll(5);
+                let (a, sign, b) = [
+                    (1, "/", 2),
+                    (0, "*", 2),
+                    (1, "/", 0),
+                    (of, "/", of),
+                    (4, "+", 4),
+                ][kind];
+                format!("({} {sign} {})", mixed(d, a), mixed(d, b))
+            }
+            _ => format!("prev({}, {})", mixed(d, kind), d.of(&["1", "2"])),
+        }
+    }
+
+    /// `x` in the unit its field states, a percent as the ratio it is.
+    fn stated(rows: &RecordBatch) -> (Vec<Option<f64>>, String) {
+        let (mut figures, unit) = (figures(rows, "x"), unit(rows, "x"));
+        if unit != "percent" {
+            return (figures, unit);
+        }
+        figures.iter_mut().flatten().for_each(|v| *v /= 100.0);
+        (figures, "ratio".into())
+    }
+
+    fn alike(a: &[Option<f64>], b: &[Option<f64>]) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0);
+        let pairs = || a.iter().zip(b);
+        a.len() == b.len()
+            && pairs().all(|(a, b)| a.is_some() == b.is_some())
+            && pairs().all(|(a, b)| a.zip(*b).is_none_or(|(a, b)| near(a, b)))
+    }
+
+    proptest! {
+        /// A percent is the ratio it is wherever it stands: with every percent
+        /// column restated so, each figure is the same in the unit its field
+        /// states, and what is refused is too, but for a plain number beside one.
+        #[test]
+        fn a_percent_restated_as_a_ratio_changes_no_figure(
+            bars in rows(9),
+            quotes in rows(3),
+            dice in prop::collection::vec(any::<u8>(), 0..60),
+        ) {
+            let text = format!("x = {}", mixed(&mut Dice(dice.iter()), 3));
+            let [percent, ratio] = [false, true].map(|restated| {
+                let kernel = |product: &str| random(product, [&bars, &quotes], restated);
+                got_of(&kernel, "bars", ALL, &text).map(|rows| stated(&rows))
+            });
+            match (percent, ratio) {
+                (Ok((a, unit)), Ok((b, other))) => {
+                    prop_assert_eq!(unit, other, "{}", text);
+                    prop_assert!(alike(&a, &b), "{}: {:?}, {:?}", text, a, b);
+                }
+                (Err(why), Ok(_)) => prop_assert!(why.contains("is a plain number"), "{}", why),
+                (percent, ratio) => prop_assert!(percent.is_err(), "{}: {:?}", text, ratio),
+            }
+        }
+
+        /// A symbol's figures are its own: another's rows, there or not, change none.
+        #[test]
+        fn another_symbols_rows_change_no_figure(
+            bars in rows(9),
+            quotes in rows(3),
+            dice in prop::collection::vec(any::<u8>(), 0..60),
+            gone in 0..TICKERS.len(),
+            of in 1..4_u8,
+        ) {
+            let text = format!("x = {}", mixed(&mut Dice(dice.iter()), 3));
+            let [whole, without] = [0, of].map(|of| {
+                let less = |rows: &[Row], bit| {
+                    let kept = rows.iter().filter(|row| of & bit == 0 || row.0 != gone);
+                    kept.cloned().collect::<Vec<_>>()
+                };
+                let (bars, quotes) = (less(&bars, 1), less(&quotes, 2));
+                let kernel = |product: &str| random(product, [&bars, &quotes], false);
+                let rows = got_of(&kernel, "bars", ALL, &text).ok()?;
+                let figures = figures(&rows, "x").into_iter();
+                let kept = figures.zip(rows["symbol"].as_string::<i32>());
+                let kept = kept.filter(|(_, of)| *of != Some(TICKERS[gone]));
+                Some((kept.map(|(v, _)| v).collect::<Vec<_>>(), unit(&rows, "x")))
+            });
+            prop_assert_eq!(whole.is_some(), without.is_some(), "{}", text);
+            if let Some(((a, unit), (b, other))) = whole.zip(without) {
+                prop_assert_eq!(unit, other, "{}", text);
+                prop_assert!(alike(&a, &b), "{}: {:?}, {:?}", text, a, b);
             }
         }
     }
