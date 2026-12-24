@@ -135,8 +135,6 @@ try:
     send({"method": "notifications/initialized"})
     tools = [t["name"] for t in rpc("tools/list", {})["result"]["tools"]]
     # The agent places only a staged draft, by its rev: a raw place route is refused.
-    # Cleared first: the last platform's draft, declined, staged again is that draft still.
-    tool("stage", {"route": "verb/trading/taji_sim/draft/clear", "body": {}})
     staged = tool("stage", {"route": "verb/trading/taji_sim/draft/stage", "body": {
         "symbol": "equity:AAPL", "price": "1.00", "spot": "1.00", "side": "buy", "qty": "1", "order_type": "limit"}})
     rev = None if staged["error"] else json.loads(staged["text"].splitlines()[0]).get("rev")

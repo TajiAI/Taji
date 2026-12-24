@@ -632,9 +632,10 @@ fn shown(route: &str, body: &Value) -> Value {
 }
 
 /// What asking again for the order `ask` names on `route` is answered: the
-/// approval under its `intent_id`, else the one on its staged draft, as it
-/// stands: a retry never undoes a no, nor asks for a second order. A draft
-/// whose place was refused is kept to place again, so it parks anew.
+/// approval under its `intent_id`, else the one its staged draft waits on, is
+/// being sent by or was sent by, as it stands: a retry never undoes a no, nor
+/// asks for a second order. A no ends that ask and not the draft, which parks
+/// anew under a new `intent_id`.
 fn again(held: &[Approval], route: &str, ask: &Ask, window: bool) -> Option<Reply> {
     let named = |a: &&Approval| {
         let id = a.ask.as_ref().and_then(|held| held.intent_id);
@@ -644,11 +645,12 @@ fn again(held: &[Approval], route: &str, ask: &Ask, window: bool) -> Option<Repl
         a.route == route && (a.ask.as_ref()).is_some_and(|held| held.asked == ask.asked)
     };
     let refused = |a: &Approval| a.result.as_ref().is_some_and(|sent| sent.status >= 400);
-    let staged = || {
-        (held.iter())
-            .filter(|a| ask.staged && !refused(a))
-            .find(same)
+    let stands = |a: &&Approval| match a.state {
+        State::Pending | State::Approved => true,
+        State::Done => !refused(a),
+        State::Declined | State::Expired => false,
     };
+    let staged = || (held.iter()).find(|a| ask.staged && stands(a) && same(a));
     let found = held.iter().find(named).or_else(staged)?;
     let id = found.id;
     let said = |code: Code, why: String| Some(Reply::refusal(code, why));
@@ -657,14 +659,8 @@ fn again(held: &[Approval], route: &str, ask: &Ask, window: bool) -> Option<Repl
             format!("that intent_id is approval {id}'s, of other terms or on another account");
         return said(Code::IntentIdReused, why);
     }
-    // The same terms staged over a draft are that draft still, under its `rev`.
-    let anew = if ask.staged {
-        "clear the draft, stage it again and send"
-    } else {
-        "send"
-    };
-    let ended = |became: &str, anew: &str| {
-        let why = format!("approval {id} {became}; {anew} a new intent_id to ask again");
+    let ended = |became: &str| {
+        let why = format!("approval {id} {became}; send a new intent_id to ask again");
         said(Code::State, why)
     };
     match (found.state, &found.result) {
@@ -678,9 +674,9 @@ fn again(held: &[Approval], route: &str, ask: &Ask, window: bool) -> Option<Repl
             let account = found.account.clone()?;
             Some(super::known(order, Known::Placed { account }))
         }
-        (State::Done, _) => ended("was refused", "send"),
-        (State::Declined, _) => ended("was declined", anew),
-        (State::Expired, _) => ended("expired", anew),
+        (State::Done, _) => ended("was refused"),
+        (State::Declined, _) => ended("was declined"),
+        (State::Expired, _) => ended("expired"),
     }
 }
 
@@ -930,9 +926,9 @@ mod tests {
     }
 
     /// Asked for again, an order is told what became of its approval, before its preview and as it
-    /// would park: under its `intent_id`, and a staged draft's `rev` under any. Its `intent_id`
-    /// with other terms or on another account is taken. None of these parks another, nor takes
-    /// what the agent read.
+    /// would park: under its `intent_id`, and a staged draft's `rev` under any until a no, its time
+    /// or a refusal ends that ask. Its `intent_id` with other terms or on another account is taken.
+    /// None of these parks another, nor takes what the agent read.
     #[test]
     fn an_order_asked_for_again_is_its_one_approval() {
         const HOME: &str = "trading/taji_sim/draft/place";
@@ -943,10 +939,6 @@ mod tests {
             let asks = |terms: u128, intent: u128| match staged {
                 true => json!({ "rev": id(terms), "intent_id": id(intent) }),
                 false => json!({ "draft": { "qty": terms.to_string() }, "intent_id": id(intent) }),
-            };
-            let stage = match staged {
-                true => "clear the draft, stage it again and ",
-                false => "",
             };
             for became in [
                 "waiting",
@@ -972,7 +964,8 @@ mod tests {
                 let first = body(&approvals.park(parking(HOME, asks(1, 2)), false, t0));
                 let held = first["approval"].as_str().expect("an id").to_string();
                 let state = |why: &str| {
-                    let reason = format!("approval {held} {why}send a new intent_id to ask again");
+                    let reason =
+                        format!("approval {held} {why}; send a new intent_id to ask again");
                     (409, json!({ "error": "state", "reason": reason }))
                 };
                 let stands = match became {
@@ -986,9 +979,9 @@ mod tests {
                         let node = format!("trading/taji_sim/orders/{}", id(2));
                         (200, json!({ "node": node, "intent_id": id(2) }))
                     }
-                    "refused" => state("was refused; "),
-                    "declined" => state(&format!("was declined; {stage}")),
-                    _ => state(&format!("expired; {stage}")),
+                    "refused" => state("was refused"),
+                    "declined" => state("was declined"),
+                    _ => state("expired"),
                 };
                 let reason = format!(
                     "that intent_id is approval {held}'s, of other terms or on another account"
@@ -997,8 +990,8 @@ mod tests {
                     422,
                     json!({ "error": "intent_id_reused", "reason": reason }),
                 );
-                // A refused draft is kept, and asks for approval anew.
-                let by_rev = (staged && became != "refused").then_some(&stands);
+                let ended = ["refused", "declined", "expired"].contains(&became);
+                let by_rev = (staged && !ended).then_some(&stands);
                 let again = |now: i64| {
                     for (what, route, asked, want) in [
                         ("the same", HOME, asks(1, 2), Some(&stands)),

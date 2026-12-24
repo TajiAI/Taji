@@ -3867,6 +3867,14 @@ struct Sent {
     asked: Option<Uuid>,
 }
 
+impl Sent {
+    /// The name of the terms it was asked in, a staged draft's its `rev`; `None`
+    /// for one that no `draft/place` sent.
+    fn asked(&self) -> Option<Uuid> {
+        self.asked.or(self.draft_rev)
+    }
+}
+
 /// Where who sent each of `account`'s orders is kept: beside its written plans.
 fn sent_path(root: &TradingRoot, account: &str) -> std::path::PathBuf {
     root.plans_dir(account).with_extension("sent.json")
@@ -3882,14 +3890,6 @@ fn sent_by(sent: &SentLog, id: Uuid) -> Option<String> {
 fn draft_rev(sent: &SentLog, id: Uuid) -> Option<Uuid> {
     let sent = sent.lock().unwrap_or_else(|e| e.into_inner());
     sent.get(&id.to_string())?.draft_rev
-}
-
-/// The name of the terms `id` was asked in, as recorded: a staged draft's its
-/// `rev`.
-fn asked_as(sent: &SentLog, id: Uuid) -> Option<Uuid> {
-    let sent = sent.lock().unwrap_or_else(|e| e.into_inner());
-    let sent = sent.get(&id.to_string())?;
-    sent.asked.or(sent.draft_rev)
 }
 
 /// Who sent `symbol`'s plan.
@@ -3918,7 +3918,7 @@ fn record_sent_by(log: &SentLog, path: &std::path::Path, id: Uuid, by: Option<St
 fn record_sent(log: &SentLog, path: &std::path::Path, id: Uuid, sent: Sent) {
     let mut log = log.lock().unwrap_or_else(|e| e.into_inner());
     if (log.get(&id.to_string()))
-        .is_some_and(|kept| sent.asked.is_none() || kept.asked == sent.asked)
+        .is_some_and(|kept| sent.asked().is_none() || kept.asked() == sent.asked())
     {
         return;
     }
@@ -5034,7 +5034,8 @@ impl TradingModel {
 
     /// Why [`Self::claim`] would hold nothing for `id`, holding nothing itself;
     /// `None` where it would. An order of this account asked in other terms than
-    /// `asked` is `Reused` too, while [`OUTCOMES_KEPT`] keeps what it was asked in.
+    /// `asked` is `Reused` too, while [`OUTCOMES_KEPT`] keeps what it was asked in;
+    /// so is one no terms were asked of, where no `legs` compare it.
     pub async fn known(
         &self,
         id: Uuid,
@@ -5045,9 +5046,13 @@ impl TradingModel {
     ) -> Option<Known> {
         let known = self.root.known(id, &by.source(), account, legs).await?;
         let here = matches!(&known, Known::Placed { account } if *account == self.account);
-        let other = asked
-            .zip(asked_as(&self.sent, id))
-            .is_some_and(|(asked, placed)| asked != placed);
+        let other = asked.is_some_and(|asked| {
+            let sent = self.sent.lock().unwrap_or_else(|e| e.into_inner());
+            (sent.get(&id.to_string())).is_some_and(|sent| match sent.asked() {
+                Some(placed) => placed != asked,
+                None => legs.is_none(),
+            })
+        });
         Some(match known {
             _ if here && other => Known::Reused(format!("{id} was placed with other terms")),
             known => known,
@@ -5298,13 +5303,14 @@ impl TradingModel {
         if let Err(err) = self.name_closes(&mut kind).await {
             return self.unsent(minted, kind, err).await;
         }
-        // The kernel's own price and its instant, never the sender's spot, which
-        // the sim would fill at; the spot only where nothing prices the symbol.
+        // The kernel's own price and its instant, never the sender's, which the sim
+        // would fill at; where nothing prices the symbol the price the order rests
+        // at, the sender's spot for one that rests at none.
         let order = draft.order(&self.account);
         let at_it = self.sim_fills_at(&kind);
         let (ref_price, ref_price_asof) = match self.ref_price(&priced_symbol(&kind), at_it).await {
             Err(err) if at_it => return self.unsent(minted, kind, err).await,
-            priced => priced.unwrap_or((order.ref_price, order.ref_price_asof)),
+            priced => priced.unwrap_or((draft.anchor(), order.ref_price_asof)),
         };
         let mut draft = draft;
         self.cancel_replaced(&draft, &cleared).await?;
@@ -27683,8 +27689,9 @@ mod tests {
     }
 
     /// What an id stands for is read without holding it. An order asked in
-    /// other terms is another order, after a relaunch too; one whose terms no
-    /// file kept is told by its instrument and side.
+    /// other terms is another order, after a relaunch too, and so is one no
+    /// terms were asked of; one whose terms no file kept is told by its
+    /// instrument and side, and by its id alone where the asker names neither.
     #[tokio::test]
     async fn an_order_asked_in_other_terms_is_reused() {
         let dir = tempfile::tempdir().expect("a temp state dir");
@@ -27695,18 +27702,20 @@ mod tests {
             taji_types::ids::mint("intent"),
             taji_types::ids::mint("intent"),
         );
-        let known = async |model: &TradingModel, id, asked, side| {
+        let known = async |model: &TradingModel, id, asked, side: Option<Side>| {
             let order = built(vec![]).order(ACCOUNT).kind;
-            let legs = [(order.instrument(), side)];
-            (model.known(id, &Actor::Human, Some(ACCOUNT), Some(&legs), asked)).await
+            let legs = side.map(|side| [(order.instrument(), side)]);
+            let legs = legs.as_ref().map(|legs| &legs[..]);
+            (model.known(id, &Actor::Human, Some(ACCOUNT), legs, asked)).await
         };
+        let (buy, sell) = (Some(Side::Buy), Some(Side::Sell));
         for _ in 0..2 {
-            let fresh = known(&first, id, Some(terms), Side::Buy).await;
+            let fresh = known(&first, id, Some(terms), buy).await;
             assert_eq!(fresh, None, "a fresh id is not held by a read");
         }
         let claim = first.claim(id, &Actor::Human, None, None).await;
         assert_eq!(
-            known(&first, id, Some(terms), Side::Buy).await,
+            known(&first, id, Some(terms), buy).await,
             Some(Known::InFlight),
             "a place under way"
         );
@@ -27719,7 +27728,7 @@ mod tests {
             .place_built(sizeless, false, Actor::Human, id, Some(other))
             .await)
             .expect_err("no size");
-        assert_eq!(known(&first, id, Some(terms), Side::Buy).await, None);
+        assert_eq!(known(&first, id, Some(terms), buy).await, None);
         (first
             .place_built(built(vec![]), false, Actor::Human, id, Some(terms))
             .await)
@@ -27727,7 +27736,19 @@ mod tests {
         first.stage(built(vec![])).expect("a staged limit");
         let draft = first.draft().expect("the staged limit");
         let rev = draft.rev;
+        let mut sizeless = draft.clone();
+        (sizeless.rev, sizeless.qty) = (other, Decimal::ZERO);
+        (first
+            .place_staged(sizeless, false, Actor::Human, staged)
+            .await)
+            .expect_err("no size");
         (first.place_staged(draft, false, Actor::Human, staged).await).expect("it rests");
+        let door = taji_types::ids::mint("intent");
+        let limit = built(vec![]).order(ACCOUNT).kind;
+        (first
+            .place_order(limit, None, Actor::Human, false, None, door)
+            .await)
+            .expect("another door's rests");
         let node = |model: &TradingModel, id: Uuid| {
             model
                 .read(&format!("trading/{ACCOUNT}/orders/{id}"))
@@ -27744,14 +27765,34 @@ mod tests {
         });
         let reused = |id| Some(Known::Reused(format!("{id} was placed with other terms")));
         let second = launch(dir.path(), &ops).await;
-        for (what, id, asked, expected) in [
-            ("its own terms", id, Some(terms), placed.clone()),
-            ("terms no one named", id, None, placed.clone()),
-            ("other terms", id, Some(other), reused(id)),
-            ("a staged draft's rev", staged, Some(rev), placed.clone()),
-            ("another draft's", staged, Some(other), reused(staged)),
+        for (what, id, asked, side, expected) in [
+            ("its own terms", id, Some(terms), buy, placed.clone()),
+            ("terms no one named", id, None, buy, placed.clone()),
+            ("other terms", id, Some(other), buy, reused(id)),
+            (
+                "a staged draft's rev",
+                staged,
+                Some(rev),
+                None,
+                placed.clone(),
+            ),
+            ("another draft's", staged, Some(other), None, reused(staged)),
+            (
+                "another door's, its side",
+                door,
+                Some(terms),
+                buy,
+                placed.clone(),
+            ),
+            (
+                "another door's, a draft gone",
+                door,
+                Some(rev),
+                None,
+                reused(door),
+            ),
         ] {
-            let answer = known(&second, id, asked, Side::Buy).await;
+            let answer = known(&second, id, asked, side).await;
             assert_eq!(answer, expected, "{what}");
         }
         drop(second);
@@ -27765,12 +27806,20 @@ mod tests {
         let third = launch(dir.path(), &ops).await;
         assert_eq!(sent_by(&third.sent, id).as_deref(), Some("you"), "it loads");
         assert_eq!(
-            known(&third, id, Some(other), Side::Buy).await,
+            known(&third, id, Some(other), buy).await,
             placed,
             "an order whose terms were not kept"
         );
-        let sold = known(&third, id, Some(terms), Side::Sell).await;
-        assert!(matches!(sold, Some(Known::Reused(_))), "its side: {sold:?}");
+        third.sent.lock().unwrap().clear();
+        for (what, id) in [("terms", id), ("draft", staged)] {
+            let sold = known(&third, id, Some(terms), sell).await;
+            assert!(matches!(sold, Some(Known::Reused(_))), "its side: {sold:?}");
+            let answer = known(&third, id, Some(other), None).await;
+            assert_eq!(
+                answer, placed,
+                "no record of its {what}, nor its side named"
+            );
+        }
     }
 
     /// A re-seat that changes nothing keeps the draft's rev: a Send of the
@@ -33533,6 +33582,33 @@ mod tests {
                 assert_eq!((sent.ref_price, sent.ref_price_asof), (fill.price, at));
             }
         }
+    }
+
+    /// A draft nothing prices goes out on a venue gated at the price it rests at,
+    /// never at the last trade its sender states; one that rests at none has only that.
+    #[tokio::test]
+    async fn a_draft_nothing_prices_is_gated_at_its_own_price() {
+        let mut gated = Vec::new();
+        let shapes = [Exec::Lmt, Exec::Stp, Exec::StpLmt, Exec::Mkt];
+        for exec in shapes {
+            let dir = tempfile::tempdir().unwrap();
+            let mut model = model(dir.path()).await;
+            model.arm = Arm::Venue {
+                venue: taji_alpaca::venue(),
+                env: crate::config::Env::Paper,
+            };
+            model.quotes = Quoting::nothing();
+            let mut order = Draft::human(item("equity:PFE"), d(3000, 2), d(1, 2), Side::Buy);
+            (order.inferred.exec, order.qty) = (exec, d(1, 0));
+            let id = taji_types::ids::mint("intent");
+            (model
+                .place_built(order, false, Actor::Human, id, None)
+                .await)
+                .expect("it goes out");
+            gated.push(model.order_view(id).expect("sent").intent.ref_price);
+        }
+        let (own, stated) = (d(3000, 2), d(1, 2));
+        assert_eq!(gated, [own, own, own, stated], "{shapes:?}");
     }
 
     /// `symbol` bought at `exec`, one unit, or `dollars` of it.
