@@ -16260,25 +16260,47 @@ mod tests {
         }
     }
 
+    /// One click on a chain's contract asks for one contract, as a spread's legs ask for one
+    /// combo, and so does one on a future; one on a coin asks for one coin, one on a share for the
+    /// clip.
     #[tokio::test]
-    async fn a_future_draft_defaults_to_one_contract_and_a_share_to_the_clip() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = points_model(dir.path(), None).await;
-        model
-            .stage(Draft::human(
-                item("future:MNQZ26"),
+    async fn a_draft_with_no_size_seats_one_contract_or_coin_and_a_shares_clip() {
+        let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let venue = points_model(dir.path(), None).await;
+        let sim = model(other.path()).await;
+        for (model, symbol, price, spot, qty) in [
+            (
+                &venue,
+                "future:MNQZ26",
                 d(21000, 0),
                 d(21010, 0),
-                Side::Buy,
-            ))
-            .expect("the future seats");
-        assert_eq!(model.draft().expect("the draft").qty, Decimal::ONE);
-        model.stage(draft()).expect("the share seats");
-        assert_eq!(model.draft().expect("the draft").qty, d(100, 0));
+                Decimal::ONE,
+            ),
+            (&venue, "equity:AMD", d(20500, 2), SPOT, d(100, 0)),
+            (
+                &sim,
+                "option:SPY261120P00500000",
+                d(300, 2),
+                d(300, 2),
+                Decimal::ONE,
+            ),
+            (
+                &sim,
+                "crypto:BTC/USD",
+                d(90000, 0),
+                d(90000, 0),
+                Decimal::ONE,
+            ),
+        ] {
+            model
+                .stage(Draft::human(item(symbol), price, spot, Side::Buy))
+                .expect("a staged draft");
+            assert_eq!(model.draft().expect("the draft").qty, qty, "{symbol}");
+        }
     }
 
     #[tokio::test]
-    async fn a_future_with_no_stated_multiplier_is_refused_by_name() {
+    async fn a_future_with_no_stated_multiplier_is_refused_by_name_but_a_listed_root_prices() {
         let dir = tempfile::tempdir().unwrap();
         let model = points_model(dir.path(), None).await;
         model.mark("XYZZ26", d(21000, 0), taji_types::clock::now());
@@ -16312,6 +16334,11 @@ mod tests {
                 "{refused}"
             );
         }
+        assert_eq!(
+            model.per_point(&item("future:MNQZ26")),
+            Some(d(2, 0)),
+            "a listed root's point value needs no venue"
+        );
     }
 
     #[tokio::test]
@@ -16336,13 +16363,6 @@ mod tests {
             .await
             .expect("the venue stated its point value");
         assert_eq!(model.per_point(&item("future:XYZZ26")), Some(d(2, 0)));
-    }
-
-    #[tokio::test]
-    async fn a_listed_root_prices_with_nothing_stated() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = points_model(dir.path(), None).await;
-        assert_eq!(model.per_point(&item("future:MNQZ26")), Some(d(2, 0)));
     }
 
     /// A future drawn above the spot on a buy is a stop, sent as the future's
@@ -16562,141 +16582,189 @@ mod tests {
         }
     }
 
-    /// A take rounds to the nearest tick; a stop floors.
+    /// A take rounds to the nearest tick; a stop floors in every unit, so it
+    /// never ends farther from the entry than typed, long or short.
     #[test]
-    fn an_exit_off_the_anchor_is_whole_ticks_on_its_side() {
-        let f = funds(Some(1), Some(10_000), None);
-        let at = |at, leg, side, qty| exit_from(at, leg, d(5000, 2), side, d(1, 2), qty, &f);
+    fn an_exit_is_whole_ticks_on_its_side_and_a_stop_never_farther_than_typed() {
         let by = ExitAt::By;
-        assert_eq!(
-            at(by(ExitUnit::Ticks, d(25, 0)), Leg::Stop, Side::Buy, d(3, 0)),
-            Ok(d(4975, 2))
-        );
-        assert_eq!(
-            at(by(ExitUnit::Ticks, d(75, 0)), Leg::Take, Side::Buy, d(3, 0)),
-            Ok(d(5075, 2))
-        );
-        assert_eq!(
-            at(
-                by(ExitUnit::Ticks, d(25, 0)),
-                Leg::Stop,
-                Side::Sell,
-                d(3, 0)
-            ),
-            Ok(d(5025, 2))
-        );
-        assert_eq!(
-            at(
-                by(ExitUnit::Ticks, d(245, 1)),
-                Leg::Stop,
-                Side::Buy,
-                d(3, 0)
-            ),
-            Ok(d(4976, 2))
-        );
-        assert_eq!(
-            at(by(ExitUnit::Pct, d(1, 0)), Leg::Take, Side::Buy, d(3, 0)),
-            Ok(d(5050, 2))
-        );
-        // $0.05 over 3 shares is 1.67 ticks: the stop floors to 1, the take rounds to 2.
-        assert_eq!(
-            at(by(ExitUnit::Usd, d(5, 2)), Leg::Stop, Side::Buy, d(3, 0)),
-            Ok(d(4999, 2))
-        );
-        assert_eq!(
-            at(by(ExitUnit::Usd, d(5, 2)), Leg::Take, Side::Buy, d(3, 0)),
-            Ok(d(5002, 2))
-        );
-        assert_eq!(
-            at(by(ExitUnit::Usd, d(100, 0)), Leg::Stop, Side::Buy, d(3, 0)),
-            Ok(d(1667, 2))
-        );
-        // 1% of $10,000 is the same $100.
-        assert_eq!(
-            at(
-                by(ExitUnit::BalancePct, d(1, 0)),
-                Leg::Stop,
-                Side::Buy,
-                d(3, 0)
-            ),
-            Ok(d(1667, 2))
-        );
-        assert_eq!(
-            at(ExitAt::Price(d(4900, 2)), Leg::Stop, Side::Buy, d(3, 0)),
-            Ok(d(4900, 2))
-        );
-        assert_eq!(
-            at(by(ExitUnit::Ticks, d(4, 1)), Leg::Stop, Side::Buy, d(3, 0)),
-            Err("stop is under one tick")
-        );
-        assert_eq!(
-            at(by(ExitUnit::Usd, d(2, 2)), Leg::Stop, Side::Buy, d(3, 0)),
-            Err("stop is under one tick")
-        );
-        assert_eq!(
-            at(by(ExitUnit::Pct, d(1, 3)), Leg::Take, Side::Buy, d(3, 0)),
-            Err("take is under one tick")
-        );
-        assert_eq!(
-            at(
-                by(ExitUnit::Usd, d(1, 0)),
-                Leg::Stop,
-                Side::Buy,
-                Decimal::ZERO
-            ),
-            Err("a pair with no size has no dollar distance")
-        );
-        let none = Funds::default();
-        let unknown = |unit| {
-            exit_from(
-                by(unit, d(1, 0)),
-                Leg::Stop,
-                d(50, 0),
-                Side::Buy,
-                d(1, 2),
+        for (anchor, qty, f, exits) in [
+            (
+                d(5000, 2),
                 d(3, 0),
-                &none,
-            )
-        };
-        assert_eq!(
-            unknown(ExitUnit::Usd),
-            Err("usd needs the contract's point value")
-        );
-        assert_eq!(
-            unknown(ExitUnit::BalancePct),
-            Err("balance_pct needs the account's equity")
-        );
-    }
-
-    /// A stop typed in ticks or percent never ends farther from the entry than
-    /// typed, long or short: 0.0734% of 340.56 is 24.997 ticks, a stop 24
-    /// ticks off where the nearest would be 25; a take still rounds.
-    #[test]
-    fn a_stop_in_any_unit_floors_to_whole_ticks() {
-        let f = funds(Some(1), Some(100_000), None);
-        let at = |at, leg, side| exit_from(at, leg, d(34056, 2), side, d(1, 2), d(10, 0), &f);
-        let by = ExitAt::By;
-        for (unit, value) in [(ExitUnit::Pct, d(734, 4)), (ExitUnit::Ticks, d(245, 1))] {
-            assert_eq!(
-                at(by(unit, value), Leg::Stop, Side::Buy),
-                Ok(d(34032, 2)),
-                "{unit:?}"
-            );
-            assert_eq!(
-                at(by(unit, value), Leg::Stop, Side::Sell),
-                Ok(d(34080, 2)),
-                "{unit:?}"
-            );
-            assert_eq!(
-                at(by(unit, value), Leg::Take, Side::Buy),
-                Ok(d(34081, 2)),
-                "{unit:?}"
-            );
+                funds(Some(1), Some(10_000), None),
+                &[
+                    (
+                        by(ExitUnit::Ticks, d(25, 0)),
+                        Leg::Stop,
+                        Side::Buy,
+                        Ok(d(4975, 2)),
+                    ),
+                    (
+                        by(ExitUnit::Ticks, d(75, 0)),
+                        Leg::Take,
+                        Side::Buy,
+                        Ok(d(5075, 2)),
+                    ),
+                    (
+                        by(ExitUnit::Ticks, d(25, 0)),
+                        Leg::Stop,
+                        Side::Sell,
+                        Ok(d(5025, 2)),
+                    ),
+                    (
+                        by(ExitUnit::Ticks, d(245, 1)),
+                        Leg::Stop,
+                        Side::Buy,
+                        Ok(d(4976, 2)),
+                    ),
+                    (
+                        by(ExitUnit::Pct, d(1, 0)),
+                        Leg::Take,
+                        Side::Buy,
+                        Ok(d(5050, 2)),
+                    ),
+                    // $0.05 over 3 shares is 1.67 ticks: the stop floors to 1, the take rounds to 2.
+                    (
+                        by(ExitUnit::Usd, d(5, 2)),
+                        Leg::Stop,
+                        Side::Buy,
+                        Ok(d(4999, 2)),
+                    ),
+                    (
+                        by(ExitUnit::Usd, d(5, 2)),
+                        Leg::Take,
+                        Side::Buy,
+                        Ok(d(5002, 2)),
+                    ),
+                    (
+                        by(ExitUnit::Usd, d(100, 0)),
+                        Leg::Stop,
+                        Side::Buy,
+                        Ok(d(1667, 2)),
+                    ),
+                    // 1% of $10,000 is the same $100.
+                    (
+                        by(ExitUnit::BalancePct, d(1, 0)),
+                        Leg::Stop,
+                        Side::Buy,
+                        Ok(d(1667, 2)),
+                    ),
+                    (
+                        ExitAt::Price(d(4900, 2)),
+                        Leg::Stop,
+                        Side::Buy,
+                        Ok(d(4900, 2)),
+                    ),
+                    (
+                        by(ExitUnit::Ticks, d(4, 1)),
+                        Leg::Stop,
+                        Side::Buy,
+                        Err("stop is under one tick"),
+                    ),
+                    (
+                        by(ExitUnit::Usd, d(2, 2)),
+                        Leg::Stop,
+                        Side::Buy,
+                        Err("stop is under one tick"),
+                    ),
+                    (
+                        by(ExitUnit::Pct, d(1, 3)),
+                        Leg::Take,
+                        Side::Buy,
+                        Err("take is under one tick"),
+                    ),
+                ][..],
+            ),
+            (
+                d(5000, 2),
+                Decimal::ZERO,
+                funds(Some(1), Some(10_000), None),
+                &[(
+                    by(ExitUnit::Usd, d(1, 0)),
+                    Leg::Stop,
+                    Side::Buy,
+                    Err("a pair with no size has no dollar distance"),
+                )][..],
+            ),
+            (
+                d(50, 0),
+                d(3, 0),
+                Funds::default(),
+                &[
+                    (
+                        by(ExitUnit::Usd, d(1, 0)),
+                        Leg::Stop,
+                        Side::Buy,
+                        Err("usd needs the contract's point value"),
+                    ),
+                    (
+                        by(ExitUnit::BalancePct, d(1, 0)),
+                        Leg::Stop,
+                        Side::Buy,
+                        Err("balance_pct needs the account's equity"),
+                    ),
+                ][..],
+            ),
+            // 0.0734% of 340.56 is 24.997 ticks, a stop 24 ticks off where the
+            // nearest would be 25; a take still rounds.
+            (
+                d(34056, 2),
+                d(10, 0),
+                funds(Some(1), Some(100_000), None),
+                &[
+                    (
+                        by(ExitUnit::Pct, d(734, 4)),
+                        Leg::Stop,
+                        Side::Buy,
+                        Ok(d(34032, 2)),
+                    ),
+                    (
+                        by(ExitUnit::Pct, d(734, 4)),
+                        Leg::Stop,
+                        Side::Sell,
+                        Ok(d(34080, 2)),
+                    ),
+                    (
+                        by(ExitUnit::Pct, d(734, 4)),
+                        Leg::Take,
+                        Side::Buy,
+                        Ok(d(34081, 2)),
+                    ),
+                    (
+                        by(ExitUnit::Ticks, d(245, 1)),
+                        Leg::Stop,
+                        Side::Buy,
+                        Ok(d(34032, 2)),
+                    ),
+                    (
+                        by(ExitUnit::Ticks, d(245, 1)),
+                        Leg::Stop,
+                        Side::Sell,
+                        Ok(d(34080, 2)),
+                    ),
+                    (
+                        by(ExitUnit::Ticks, d(245, 1)),
+                        Leg::Take,
+                        Side::Buy,
+                        Ok(d(34081, 2)),
+                    ),
+                    (
+                        by(ExitUnit::Ticks, d(6, 1)),
+                        Leg::Stop,
+                        Side::Buy,
+                        Err("stop is under one tick"),
+                    ),
+                ][..],
+            ),
+        ] {
+            for &(at, leg, side, price) in exits {
+                assert_eq!(
+                    exit_from(at, leg, anchor, side, d(1, 2), qty, &f),
+                    price,
+                    "{side:?} at {anchor} over {qty}: {leg:?} {at:?}"
+                );
+            }
         }
-        assert_eq!(
-            at(by(ExitUnit::Ticks, d(6, 1)), Leg::Stop, Side::Buy),
-            Err("stop is under one tick")
-        );
     }
 
     #[test]
@@ -16747,7 +16815,7 @@ mod tests {
     }
 
     #[test]
-    fn a_risk_percent_is_cents_of_equity_toward_zero() {
+    fn a_risk_percent_is_cents_of_equity_toward_zero_and_the_drafts_budget() {
         assert_eq!(
             risk_budget_of(d(1, 0), Some(d(30_000, 0))).map(|b| b.to_string()),
             Some("300.00".into())
@@ -16759,10 +16827,34 @@ mod tests {
         );
         assert_eq!(risk_budget_of(d(1, 4), Some(d(10, 0))), Some(Decimal::ZERO));
         assert_eq!(risk_budget_of(d(1, 0), None), None);
+
+        let pct = |pct, f: &Funds| {
+            applied(
+                draft(),
+                DraftPatch {
+                    risk_pct: Some(pct),
+                    ..DraftPatch::default()
+                },
+                f,
+            )
+            .map(|staged| staged.risk_budget)
+        };
+        assert_eq!(
+            pct(d(1, 0), &funds(None, Some(30_000), None)),
+            Ok(Some(d(30000, 2)))
+        );
+        assert_eq!(
+            pct(d(1, 0), &Funds::default()),
+            Err(Refusal::Shape("risk_pct needs the account's equity"))
+        );
+        assert_eq!(
+            pct(d(1, 4), &funds(None, Some(10), None)),
+            Err(Refusal::Shape("risk_pct risks under one cent"))
+        );
     }
 
     #[test]
-    fn a_funds_percent_buys_whole_steps() {
+    fn a_funds_percent_buys_whole_steps_and_is_the_drafts_size() {
         assert_eq!(
             funds_qty(d(25, 0), d(10_000, 0), d(5000, 2), Decimal::ONE, lot()),
             Some(d(50, 0))
@@ -16796,6 +16888,34 @@ mod tests {
             funds_pct(Decimal::ONE, d(50, 0), Decimal::ONE, Decimal::ZERO),
             None
         );
+
+        let mut staged = Draft::human(item("equity:AAPL"), d(5000, 2), d(5010, 2), Side::Buy);
+        staged.risk_budget = Some(d(100, 0));
+        let pct = |pct, f: &Funds| {
+            applied(
+                staged.clone(),
+                DraftPatch {
+                    funds_pct: Some(pct),
+                    ..DraftPatch::default()
+                },
+                f,
+            )
+        };
+        let sized = pct(d(25, 0), &funds(Some(1), None, Some(10_000))).expect("a size");
+        assert_eq!(
+            (sized.qty, sized.risk_budget, sized.notional),
+            (d(50, 0), None, None)
+        );
+        assert_eq!(
+            pct(d(25, 0), &funds(None, None, Some(10_000))),
+            Err(Refusal::Shape(
+                "funds_pct needs buying power and a point value"
+            ))
+        );
+        assert_eq!(
+            pct(d(1, 2), &funds(Some(1), None, Some(10_000))),
+            Err(Refusal::Shape("funds_pct buys under one unit"))
+        );
     }
 
     fn call(strike: &str, side: Side, ratio: u32) -> intent::Leg {
@@ -16809,7 +16929,7 @@ mod tests {
     }
 
     #[test]
-    fn a_spreads_sizes_are_its_ratios_and_combos() {
+    fn a_spreads_sizes_are_its_ratios_and_combos_and_its_drafts() {
         let legs = [call("500", Side::Buy, 1), call("505", Side::Sell, 1)];
         let (sized, qty) = spread_sizes(&legs, &[2, 4]).expect("two sizes");
         assert_eq!(sized.iter().map(|l| l.ratio).collect::<Vec<_>>(), [1, 2]);
@@ -16825,6 +16945,25 @@ mod tests {
             Err("sizes is one whole count ≥ 1 per leg")
         );
         assert_eq!(spread_sizes(&[], &[1]), Err("sizes are a spread's"));
+
+        let sizes = |staged: Draft, sizes: &[u32]| {
+            applied(
+                staged,
+                DraftPatch {
+                    sizes: Some(sizes.to_vec()),
+                    ..DraftPatch::default()
+                },
+                &Funds::default(),
+            )
+        };
+        let mut spread = Draft::human(item("equity:SPY"), Decimal::ZERO, d(500, 0), Side::Buy);
+        spread.legs = legs.to_vec();
+        let sized = sizes(spread, &[2, 4]).expect("sizes");
+        assert_eq!((sized.legs[1].ratio, sized.qty), (2, d(2, 0)));
+        assert_eq!(
+            sizes(draft(), &[1]),
+            Err(Refusal::Shape("sizes are a spread's"))
+        );
     }
 
     #[test]
@@ -17039,91 +17178,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_risk_percent_is_the_budget() {
-        let pct = |pct, f: &Funds| {
-            applied(
-                draft(),
-                DraftPatch {
-                    risk_pct: Some(pct),
-                    ..DraftPatch::default()
-                },
-                f,
-            )
-            .map(|staged| staged.risk_budget)
-        };
-        assert_eq!(
-            pct(d(1, 0), &funds(None, Some(30_000), None)),
-            Ok(Some(d(30000, 2)))
-        );
-        assert_eq!(
-            pct(d(1, 0), &Funds::default()),
-            Err(Refusal::Shape("risk_pct needs the account's equity"))
-        );
-        assert_eq!(
-            pct(d(1, 4), &funds(None, Some(10), None)),
-            Err(Refusal::Shape("risk_pct risks under one cent"))
-        );
-    }
-
-    #[test]
-    fn a_funds_percent_is_the_size() {
-        let mut staged = Draft::human(item("equity:AAPL"), d(5000, 2), d(5010, 2), Side::Buy);
-        staged.risk_budget = Some(d(100, 0));
-        let pct = |pct, f: &Funds| {
-            applied(
-                staged.clone(),
-                DraftPatch {
-                    funds_pct: Some(pct),
-                    ..DraftPatch::default()
-                },
-                f,
-            )
-        };
-        let sized = pct(d(25, 0), &funds(Some(1), None, Some(10_000))).expect("a size");
-        assert_eq!(
-            (sized.qty, sized.risk_budget, sized.notional),
-            (d(50, 0), None, None)
-        );
-        assert_eq!(
-            pct(d(25, 0), &funds(None, None, Some(10_000))),
-            Err(Refusal::Shape(
-                "funds_pct needs buying power and a point value"
-            ))
-        );
-        assert_eq!(
-            pct(d(1, 2), &funds(Some(1), None, Some(10_000))),
-            Err(Refusal::Shape("funds_pct buys under one unit"))
-        );
-    }
-
-    #[test]
-    fn a_spreads_sizes_apply_as_legs_and_combos() {
-        let mut spread = Draft::human(item("equity:SPY"), Decimal::ZERO, d(500, 0), Side::Buy);
-        spread.legs = vec![call("500", Side::Buy, 1), call("505", Side::Sell, 1)];
-        let sized = applied(
-            spread,
-            DraftPatch {
-                sizes: Some(vec![2, 4]),
-                ..DraftPatch::default()
-            },
-            &Funds::default(),
-        )
-        .expect("sizes");
-        assert_eq!((sized.legs[1].ratio, sized.qty), (2, d(2, 0)));
-        assert_eq!(
-            applied(
-                draft(),
-                DraftPatch {
-                    sizes: Some(vec![1]),
-                    ..DraftPatch::default()
-                },
-                &Funds::default()
-            ),
-            Err(Refusal::Shape("sizes are a spread's"))
-        );
-    }
-
     /// A pair's dollars are over its own share: $1 on each of two five-share
     /// pairs is 20 ticks, not the 10 the whole ten shares would make it.
     #[test]
@@ -17181,17 +17235,21 @@ mod tests {
     }
 
     #[test]
-    fn flat_opens_on_either_side() {
-        assert_eq!(direction_of(Side::Buy, d(0, 0)), Direction::Opens);
-        assert_eq!(direction_of(Side::Sell, d(0, 0)), Direction::Opens);
-    }
-
-    #[test]
-    fn direction_reads_the_position_not_the_screen() {
-        assert_eq!(direction_of(Side::Buy, d(600, 0)), Direction::Adds);
-        assert_eq!(direction_of(Side::Sell, d(600, 0)), Direction::Reduces);
-        assert_eq!(direction_of(Side::Sell, d(-600, 0)), Direction::Adds);
-        assert_eq!(direction_of(Side::Buy, d(-600, 0)), Direction::Reduces);
+    fn direction_reads_the_position_not_the_screen_and_flat_opens_on_either_side() {
+        for (side, held, direction) in [
+            (Side::Buy, 0, Direction::Opens),
+            (Side::Sell, 0, Direction::Opens),
+            (Side::Buy, 600, Direction::Adds),
+            (Side::Sell, 600, Direction::Reduces),
+            (Side::Sell, -600, Direction::Adds),
+            (Side::Buy, -600, Direction::Reduces),
+        ] {
+            assert_eq!(
+                direction_of(side, d(held, 0)),
+                direction,
+                "{side:?} over {held}"
+            );
+        }
     }
 
     /// The six cells, off the adapters themselves. `supports_replace` is keyed
@@ -18173,7 +18231,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn close_position_refuses_when_flat() {
+    async fn close_position_is_refused_when_flat_and_sent_live_on_a_paper_book() {
         let dir = tempfile::tempdir().unwrap();
         let model = model(dir.path()).await;
         let refused = model
@@ -18184,12 +18242,7 @@ mod tests {
             matches!(&refused, TradingError::Config(w) if w == "flat"),
             "{refused}"
         );
-    }
 
-    #[tokio::test]
-    async fn close_position_takes_rule_1() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
         model
             .place_at_market(&item("equity:AMD"), Side::Buy, d(10, 0), false)
             .await
@@ -18213,29 +18266,23 @@ mod tests {
         }
     }
 
-    /// Closed, an equity's day market queues to the open (read 2026-10-09).
+    /// Closed, an equity's day market queues to the open (read 2026-10-09). A
+    /// venue refuses an option market outside hours (422 `42210000`), and the
+    /// close withdraws the exits first, so it would leave the contract bare.
     #[tokio::test]
-    async fn closing_an_equity_while_closed_proceeds() {
+    async fn closing_while_closed_queues_an_equity_and_refuses_an_option() {
         let dir = tempfile::tempdir().unwrap();
         let model = model(dir.path()).await;
+        let shut = || {
+            (model.root.read_model().money()).set(ACCOUNT, None, None, Some(evening_clock()));
+        };
         model
             .place_at_market(&item("equity:AMD"), Side::Buy, d(10, 0), false)
             .await
             .expect("the sim fills at market");
-        model
-            .root
-            .read_model()
-            .money()
-            .set(ACCOUNT, None, None, Some(evening_clock()));
+        shut();
         assert_eq!(model.closing("AMD", false).expect("queued"), d(10, 0));
-    }
 
-    /// A venue refuses an option market outside hours (422 `42210000`), and the
-    /// close withdraws the exits first, so it would leave the contract bare.
-    #[tokio::test]
-    async fn closing_an_option_while_closed_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
         let occ = "AMD261218C00100000";
         model.mark(occ, d(250, 2), taji_types::clock::now());
         model
@@ -18248,11 +18295,7 @@ mod tests {
             )
             .await;
         model.settle().await;
-        model
-            .root
-            .read_model()
-            .money()
-            .set(ACCOUNT, None, None, Some(evening_clock()));
+        shut();
         let refused = model.closing(occ, false).expect_err("closed");
         assert!(
             matches!(&refused, TradingError::Config(w) if w == "venue closed"),
@@ -18263,65 +18306,105 @@ mod tests {
     /// A held option closes as that option with `effect: Close`: as an
     /// `Equity` on its OCC id it gated at multiplier 1, went to the venue
     /// without a close intent, and booked a second row beside the open (a venue's
-    /// paper account, 2026-10-08). The sim neither rests nor fills an option here, so
-    /// the open is a seeded fill and the close is the one the venue refuses.
+    /// paper account, 2026-10-08). A held pair closes as the pair, GTC: as an
+    /// `Equity` on `BTC/USD`, Day, it booked a second row beside the open, so
+    /// the DOM's Reverse left the pair long (taji_sim, 2026-10-13). The sim
+    /// neither rests nor fills an option here, so each open is a seeded fill
+    /// and the option's close is the one the venue refuses.
     #[tokio::test]
-    async fn close_position_closes_an_option_as_the_option() {
+    async fn close_position_closes_an_option_or_a_pair_as_itself() {
         use taji_brokerage::intent::PositionIntentEffect;
-        let dir = tempfile::tempdir().unwrap();
-        let model = model_over(dir.path(), crate::arms::Refuses::OptionMarket).await;
-        let occ = "AMD261218C00100000";
-        let contract = Instrument::of_symbol(occ).expect("an OCC id");
-        model.mark(occ, d(250, 2), taji_types::clock::now());
-        model
-            .seed_fill(
-                taji_types::ids::mint("intent"),
+        let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (occ, pair) = ("AMD261218C00100000", "BTC/USD");
+        for (model, symbol, px, unsent, instrument, effect, tif, underlying) in [
+            (
+                model_over(dir.path(), crate::arms::Refuses::OptionMarket).await,
                 occ,
-                d(1, 0),
                 d(250, 2),
-                "x-open",
-            )
-            .await;
-        model.settle().await;
-
-        let refused = model
-            .close_position(occ, false, &Actor::Human, taji_types::ids::mint("intent"))
-            .await
-            .expect_err("the sim sends no option market")
-            .to_string();
-        assert!(
-            refused.contains("does not send single-leg option market"),
-            "past the gate as an option: {refused}"
-        );
-
-        let view = model
-            .root
-            .read_model()
-            .account(ACCOUNT)
-            .expect("the account");
-        let close = view
-            .orders
-            .values()
-            .map(|o| &o.intent.kind)
-            .find(|k| {
-                matches!(
-                    k,
-                    OrderKind::Order {
-                        side: Side::Sell,
-                        ..
-                    }
+                Some("does not send single-leg option market"),
+                Instrument::of_symbol(occ).expect("an OCC id"),
+                Some(PositionIntentEffect::Close),
+                Tif::Day,
+                "AMD",
+            ),
+            (
+                model(other.path()).await,
+                pair,
+                d(83_000, 0),
+                None,
+                Instrument::Crypto { pair: pair.into() },
+                None,
+                Tif::Gtc,
+                pair,
+            ),
+        ] {
+            eprintln!("case: {symbol}");
+            model.mark(symbol, px, taji_types::clock::now());
+            model
+                .seed_fill(
+                    taji_types::ids::mint("intent"),
+                    symbol,
+                    d(1, 0),
+                    px,
+                    "x-open",
                 )
-            })
-            .expect("the close reached the gate");
-        let OrderKind::Order {
-            instrument, effect, ..
-        } = close
-        else {
-            unreachable!()
-        };
-        assert_eq!(*instrument, contract);
-        assert_eq!(*effect, Some(PositionIntentEffect::Close));
-        assert_eq!(stadium::projection::underlying_key(close), "AMD");
+                .await;
+            model.settle().await;
+            let closed = model
+                .close_position(
+                    symbol,
+                    false,
+                    &Actor::Human,
+                    taji_types::ids::mint("intent"),
+                )
+                .await;
+
+            let view = model
+                .root
+                .read_model()
+                .account(ACCOUNT)
+                .expect("the account");
+            let close = view
+                .orders
+                .values()
+                .map(|o| &o.intent.kind)
+                .find(|k| {
+                    matches!(
+                        k,
+                        OrderKind::Order {
+                            side: Side::Sell,
+                            ..
+                        }
+                    )
+                })
+                .expect("the close reached the gate");
+            let OrderKind::Order {
+                instrument: sent,
+                effect: said,
+                tif: until,
+                ..
+            } = close
+            else {
+                unreachable!()
+            };
+            assert_eq!(*sent, instrument, "{symbol}");
+            assert_eq!(*said, effect, "{symbol}");
+            assert_eq!(*until, tif, "{symbol}");
+            assert_eq!(
+                stadium::projection::underlying_key(close),
+                underlying,
+                "{symbol}"
+            );
+            if let Some(unsent) = unsent {
+                let refused = closed
+                    .expect_err("the sim sends no option market")
+                    .to_string();
+                assert!(
+                    refused.contains(unsent),
+                    "past the gate as an option: {refused}"
+                );
+            }
+        }
     }
 
     /// A stock's close and the opening half of its reverse say so to the venue,
@@ -18371,104 +18454,42 @@ mod tests {
         }
     }
 
-    /// A held pair closes as the pair, GTC: as an `Equity` on `BTC/USD`, Day, it
-    /// booked a second row beside the open, so the DOM's Reverse left the pair
-    /// long (taji_sim, 2026-10-13).
-    #[tokio::test]
-    async fn close_position_closes_a_pair_as_the_pair() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        let pair = "BTC/USD";
-        model.mark(pair, d(83_000, 0), taji_types::clock::now());
-        model
-            .seed_fill(
-                taji_types::ids::mint("intent"),
-                pair,
-                d(1, 0),
-                d(83_000, 0),
-                "x-open",
-            )
-            .await;
-        model.settle().await;
-        let _ = model
-            .close_position(pair, false, &Actor::Human, taji_types::ids::mint("intent"))
-            .await;
-
-        let view = model
-            .root
-            .read_model()
-            .account(ACCOUNT)
-            .expect("the account");
-        let close = view
-            .orders
-            .values()
-            .map(|o| &o.intent.kind)
-            .find(|k| {
-                matches!(
-                    k,
-                    OrderKind::Order {
-                        side: Side::Sell,
-                        ..
-                    }
-                )
-            })
-            .expect("the close reached the gate");
-        let OrderKind::Order {
-            instrument, tif, ..
-        } = close
-        else {
-            unreachable!()
-        };
-        assert_eq!(
-            *instrument,
-            Instrument::Crypto {
-                pair: pair.to_string()
-            }
-        );
-        assert_eq!(*tif, Tif::Gtc);
-    }
-
     /// A future or future option closes in Globex's session, whatever the
-    /// account's equity clock reads; outside it the close is refused.
+    /// account's equity clock reads; outside it the close is refused. Crypto
+    /// trades every hour: its close never reads the equity clock (measured
+    /// 2026-10-06, `positions/BTC%2FUSD/close` answered `venue closed`).
     #[test]
-    fn a_future_close_reads_its_own_session() {
-        let equity_closed = crate::read_model::VenueClock {
+    fn a_futures_close_reads_its_own_session_and_an_equitys_or_a_coins_no_clock() {
+        let wednesday = crate::read_model::VenueClock {
             is_open: false,
             next_open: "2026-09-16T09:30:00-04:00".to_string(),
             next_close: "2026-09-16T16:00:00-04:00".to_string(),
             asof_utc: 1_790_000_000,
         };
-        let at = |ts: &str| ts.parse::<jiff::Timestamp>().expect("an instant");
-        // Tue 2026-09-15 19:00 EDT: Globex trades, NYSE is shut.
-        let evening = at("2026-09-15T23:00:00Z");
-        for contract in ["MNQZ26", "NQZ26 C30500 Q1A"] {
-            assert!(
-                !closed_now(contract, Some(&equity_closed), evening),
-                "{contract}"
-            );
-            // Sat 2026-09-19 noon EDT.
-            assert!(
-                closed_now(contract, None, at("2026-09-19T16:00:00Z")),
-                "{contract}"
-            );
-        }
-        assert!(!closed_now("AMD", Some(&equity_closed), evening));
-        assert!(!closed_now("AMD", None, evening));
-    }
-
-    /// Crypto trades every hour: its close never reads the equity clock
-    /// (measured 2026-10-06, `positions/BTC%2FUSD/close` answered `venue closed`).
-    #[test]
-    fn a_crypto_close_ignores_the_equity_clock() {
-        let equity_closed = crate::read_model::VenueClock {
-            is_open: false,
+        let monday = crate::read_model::VenueClock {
             next_open: "2026-09-21T09:30:00-04:00".to_string(),
             next_close: "2026-09-21T16:00:00-04:00".to_string(),
-            asof_utc: 1_790_000_000,
+            ..wednesday.clone()
         };
+        // Tue 2026-09-15 19:00 EDT: Globex trades, NYSE is shut.
+        let evening = "2026-09-15T23:00:00Z";
         // Sat 2026-09-19 noon EDT.
-        let saturday = "2026-09-19T16:00:00Z".parse::<jiff::Timestamp>().unwrap();
-        assert!(!closed_now("BTC/USD", Some(&equity_closed), saturday));
+        let saturday = "2026-09-19T16:00:00Z";
+        for (symbol, equity_clock, now, closed) in [
+            ("MNQZ26", Some(&wednesday), evening, false),
+            ("MNQZ26", None, saturday, true),
+            ("NQZ26 C30500 Q1A", Some(&wednesday), evening, false),
+            ("NQZ26 C30500 Q1A", None, saturday, true),
+            ("AMD", Some(&wednesday), evening, false),
+            ("AMD", None, evening, false),
+            ("BTC/USD", Some(&monday), saturday, false),
+        ] {
+            assert_eq!(
+                closed_now(symbol, equity_clock, now.parse().expect("an instant")),
+                closed,
+                "{symbol} at {now}, the equity clock {equity_clock:?}"
+            );
+        }
     }
 
     /// The resting sell holds the shares at the venue (a 403
@@ -18522,12 +18543,29 @@ mod tests {
         assert_eq!(model.held("AMD"), Decimal::ZERO);
     }
 
-    /// A venue's `money` answer, seated as the driver seats it.
+    /// No venue is reachable from a lib test, so the read model is seated the
+    /// way the reconcile driver seats it and the node is read off that.
+    /// Unpolled, and forever on the sim arm, each reads `null` rather than a
+    /// zero that would draw as a funded account with nothing in it. The
+    /// strings are the venue's own, carried through untouched.
     #[tokio::test]
-    async fn the_account_node_carries_cash_and_buying_power() {
+    async fn the_account_node_is_null_until_the_venue_answers_then_carries_what_it_said() {
         let dir = tempfile::tempdir().unwrap();
         let model = model(dir.path()).await;
         let path = format!("trading/{ACCOUNT}/account");
+
+        // Present and `null`, not absent: a reader that finds no key cannot tell
+        // an unpolled arm from an older Taji.
+        let node = model.read(&path).expect("the account node");
+        assert_eq!(node.get("money"), Some(&Value::Null), "{node}");
+        assert_eq!(node.get("margin"), Some(&Value::Null), "{node}");
+        assert_eq!(node.get("clock"), Some(&Value::Null), "{node}");
+        assert_eq!(node.get("routes"), Some(&Value::Null), "{node}");
+        assert_eq!(
+            model.describe(&path).as_deref(),
+            Some(format!("{ACCOUNT} · 0 positions · 0 venue-held · trading").as_str()),
+            "no money, no `bp` clause",
+        );
 
         model.root.read_model().money().set(
             ACCOUNT,
@@ -18546,42 +18584,9 @@ mod tests {
             None,
             None,
         );
-
         let node = model.read(&path).expect("the account node");
         assert_eq!(node["money"]["cash"], "100000", "{node}");
         assert_eq!(node["money"]["buying_power"], "400000", "{node}");
-    }
-
-    /// The venue's route list, seated as the driver seats it off
-    /// `TsVenueReads::routes` (the OpenAPI example).
-    #[tokio::test]
-    async fn the_account_node_carries_the_venues_routes() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        let path = format!("trading/{ACCOUNT}/account");
-        assert_eq!(model.read(&path).unwrap()["routes"], Value::Null);
-        model.root.read_model().money().set_routes(
-            ACCOUNT,
-            Some(vec![taji_brokerage::VenueRoute {
-                id: "ARCA,".into(),
-                name: "ARCX".into(),
-                asset_types: vec!["STOCK".into()],
-            }]),
-        );
-        assert_eq!(
-            model.read(&path).unwrap()["routes"],
-            json!([{"id": "ARCA,", "name": "ARCX", "asset_types": ["STOCK"]}])
-        );
-    }
-
-    /// No venue is reachable from a lib test, so the read model is seated the
-    /// way the reconcile driver seats it and the node is read off that. The
-    /// strings are the venue's own, carried through untouched.
-    #[tokio::test]
-    async fn the_account_node_carries_money_and_the_clock_once_set() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        let path = format!("trading/{ACCOUNT}/account");
 
         model.root.read_model().money().set(
             ACCOUNT,
@@ -18616,7 +18621,6 @@ mod tests {
                 asof_utc: 1_788_465_400,
             }),
         );
-
         let node = model.read(&path).expect("the account node");
         assert_eq!(
             node["money"],
@@ -18659,26 +18663,19 @@ mod tests {
                 format!("{ACCOUNT} · 0 positions · 0 venue-held · trading · bp 197530.86").as_str()
             ),
         );
-    }
 
-    /// The sim arm has no venue to ask, so both read `null` rather than a zero
-    /// that would draw as a funded account with nothing in it.
-    #[tokio::test]
-    async fn a_sim_account_reads_null_money_and_clock() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        let path = format!("trading/{ACCOUNT}/account");
-
-        // Present and `null`, not absent: a reader that finds no key cannot tell
-        // an unpolled arm from an older Taji.
-        let node = model.read(&path).expect("the account node");
-        assert_eq!(node.get("money"), Some(&Value::Null), "{node}");
-        assert_eq!(node.get("margin"), Some(&Value::Null), "{node}");
-        assert_eq!(node.get("clock"), Some(&Value::Null), "{node}");
+        // As the driver seats them off `TsVenueReads::routes` (the OpenAPI example).
+        model.root.read_model().money().set_routes(
+            ACCOUNT,
+            Some(vec![taji_brokerage::VenueRoute {
+                id: "ARCA,".into(),
+                name: "ARCX".into(),
+                asset_types: vec!["STOCK".into()],
+            }]),
+        );
         assert_eq!(
-            model.describe(&path).as_deref(),
-            Some(format!("{ACCOUNT} · 0 positions · 0 venue-held · trading").as_str()),
-            "no money, no `bp` clause",
+            model.read(&path).unwrap()["routes"],
+            json!([{"id": "ARCA,", "name": "ARCX", "asset_types": ["STOCK"]}])
         );
     }
 
@@ -18695,14 +18692,18 @@ mod tests {
         );
     }
 
-    /// The four quadrants, row for row.
+    /// The four quadrants, row for row, and the spot itself: there is nothing
+    /// to wait for there, so either side is a marketable limit, not a stop that
+    /// triggers where price already is.
     #[test]
-    fn the_four_quadrants() {
+    fn the_four_quadrants_and_the_spot_name_the_shape() {
         let rows = [
             (Side::Buy, SPOT - d(25, 2), Exec::Lmt),
             (Side::Buy, SPOT + d(25, 2), Exec::StpLmt),
             (Side::Sell, SPOT + d(25, 2), Exec::Lmt),
             (Side::Sell, SPOT - d(25, 2), Exec::StpLmt),
+            (Side::Buy, SPOT, Exec::Lmt),
+            (Side::Sell, SPOT, Exec::Lmt),
         ];
         for (armed, price, exec) in rows {
             let got = infer_order_type(armed, price, SPOT);
@@ -18711,49 +18712,28 @@ mod tests {
         }
     }
 
-    /// At the spot there is nothing to wait for: either side is a marketable
-    /// limit, not a stop that triggers where price already is.
-    #[test]
-    fn a_draft_at_the_spot_is_a_limit() {
-        assert_eq!(infer_order_type(Side::Buy, SPOT, SPOT).exec, Exec::Lmt);
-        assert_eq!(infer_order_type(Side::Sell, SPOT, SPOT).exec, Exec::Lmt);
-    }
-
     /// A buy above spot waits for price to prove it can get there, and rests
     /// as a stop limit at its own line rather than filling anywhere on a gap.
+    /// It sends the limit it was given, not its stop: the limit rides a moved
+    /// stop by the same delta, and a cleared one rests at the stop.
     #[test]
-    fn an_entry_above_spot_for_a_buy_is_a_stop_limit() {
-        let draft = Draft::human(item("equity:AMD"), SPOT + Decimal::ONE, SPOT, Side::Buy);
-        assert_eq!(draft.inferred.exec, Exec::StpLmt);
-        let OrderKind::Order {
-            instrument: Instrument::Equity { .. },
-            entry: Some(exec),
-            ..
-        } = draft.order(ACCOUNT).kind
-        else {
-            panic!("an equity entry");
-        };
-        assert_eq!(
-            exec,
-            intent::Exec::StopLimit {
-                stop: SPOT + Decimal::ONE,
-                limit: SPOT + Decimal::ONE,
-            }
-        );
-    }
-
-    /// A stop limit sends the limit it was given, not its stop: the limit
-    /// rides a moved stop by the same delta, and a cleared one rests at the stop.
-    #[test]
-    fn a_stop_limit_sends_its_own_limit() {
+    fn a_buy_above_the_spot_is_a_stop_limit_and_sends_its_own_limit() {
         let entry = |draft: &Draft| match draft.order(ACCOUNT).kind {
             OrderKind::Order {
-                entry: Some(exec), ..
+                instrument: Instrument::Equity { .. },
+                entry: Some(exec),
+                ..
             } => exec,
-            other => panic!("an entry, not {other:?}"),
+            other => panic!("an equity entry, not {other:?}"),
         };
         let stop = SPOT + Decimal::ONE;
         let mut draft = Draft::human(item("equity:AMD"), stop, SPOT, Side::Buy);
+        assert_eq!(draft.inferred.exec, Exec::StpLmt);
+        assert_eq!(
+            entry(&draft),
+            intent::Exec::StopLimit { stop, limit: stop },
+            "with no limit stated it rests at the stop"
+        );
         let patch = |patch: DraftPatch, draft: &mut Draft| {
             draft
                 .apply(&patch, &Funds::default())
@@ -18836,71 +18816,83 @@ mod tests {
         );
     }
 
-    /// The paper arm's repro, now unrepeatable: a budget exactly one stop
-    /// distance wide sized zero shares, because `64.01 - 59.01` is
-    /// `5.000000000000007` in f64. At two decimals the subtraction is exact.
     #[test]
-    fn a_budget_one_stop_distance_wide_sizes_one_share() {
-        for (price, stop) in [(d(6401, 2), d(5901, 2)), (d(6361, 2), d(5861, 2))] {
-            let mut draft =
-                Draft::human(item("equity:AMD"), price, price + Decimal::ONE, Side::Buy);
+    fn a_draft_is_sized_by_its_budget_over_the_stop_distance_else_as_typed() {
+        let budgeted = |symbol, price, spot, stop, budget| {
+            let mut draft = Draft::human(item(symbol), price, spot, Side::Buy);
             draft.pairs = vec![stop_only(stop)];
-
-            draft.risk_budget = Some(Decimal::from(5));
-            assert_eq!(
-                size_draft(&draft, Some(Decimal::ONE)).unwrap().qty,
-                Decimal::ONE,
-                "{price} over {stop}"
-            );
-
-            draft.risk_budget = Some(d(499, 2));
-            assert_eq!(
-                size_draft(&draft, Some(Decimal::ONE)).unwrap().qty,
-                Decimal::ZERO,
-                "the floor is still the floor at {price} over {stop}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_typed_size_is_the_size_sent() {
-        let mut draft = Draft::human(item("equity:AAPL"), d(100, 0), d(100, 0), Side::Buy);
-        draft.qty = d(10_000, 0);
-        assert_eq!(
-            size_draft(&draft, Some(Decimal::ONE)).unwrap().qty,
-            d(10_000, 0)
-        );
-        let mut draft = Draft::human(item("future:MNQZ26"), d(21000, 0), d(21000, 0), Side::Buy);
-        draft.qty = d(50, 0);
-        assert_eq!(
-            size_draft(&draft, Some(Decimal::ONE)).unwrap().qty,
-            d(50, 0)
-        );
-    }
-
-    #[test]
-    fn a_budget_over_the_stop_distance_derives_the_size() {
-        let mut draft = Draft::human(item("equity:AMD"), d(21240, 2), d(6000, 2), Side::Buy);
-        draft.risk_budget = Some(d(450, 0));
-        draft.pairs = vec![stop_only(d(21185, 2))];
-        // 450 / 0.55 = 818.18 -> 818.
-        assert_eq!(
-            size_draft(&draft, Some(Decimal::ONE)).unwrap().qty,
-            d(818, 0)
-        );
-    }
-
-    /// A coin sized by risk floors to the pair's step, not to a whole coin.
-    #[test]
-    fn a_budget_sizes_a_coin_to_its_step() {
-        let mut draft = Draft::human(item("crypto:BTC/USD"), d(90000, 0), d(90000, 0), Side::Buy);
-        draft.pairs = vec![stop_only(d(89000, 0))];
-        for (budget, qty) in [(d(500, 0), d(5, 1)), (d(1500, 0), d(15, 1))] {
             draft.risk_budget = Some(budget);
+            draft
+        };
+        let typed = |symbol, price, qty| {
+            let mut draft = Draft::human(item(symbol), price, price, Side::Buy);
+            draft.qty = qty;
+            draft
+        };
+        let mut cases = vec![
+            // 450 / 0.55 = 818.18 -> 818.
+            (
+                "the distance divides the budget",
+                budgeted(
+                    "equity:AMD",
+                    d(21240, 2),
+                    d(6000, 2),
+                    d(21185, 2),
+                    d(450, 0),
+                ),
+                d(818, 0),
+            ),
+            (
+                "typed shares",
+                typed("equity:AAPL", d(100, 0), d(10_000, 0)),
+                d(10_000, 0),
+            ),
+            (
+                "typed contracts",
+                typed("future:MNQZ26", d(21000, 0), d(50, 0)),
+                d(50, 0),
+            ),
+        ];
+        // The paper arm's repro, now unrepeatable: a budget exactly one stop
+        // distance wide sized zero shares, because `64.01 - 59.01` is
+        // `5.000000000000007` in f64. At two decimals the subtraction is exact.
+        for (price, stop) in [(d(6401, 2), d(5901, 2)), (d(6361, 2), d(5861, 2))] {
+            let one_wide =
+                |budget| budgeted("equity:AMD", price, price + Decimal::ONE, stop, budget);
+            cases.extend([
+                (
+                    "a budget one stop distance wide",
+                    one_wide(Decimal::from(5)),
+                    Decimal::ONE,
+                ),
+                (
+                    "a cent under it: the floor is still the floor",
+                    one_wide(d(499, 2)),
+                    Decimal::ZERO,
+                ),
+            ]);
+        }
+        // A coin sized by risk floors to the pair's step, not to a whole coin.
+        for (budget, qty) in [(d(500, 0), d(5, 1)), (d(1500, 0), d(15, 1))] {
+            cases.push((
+                "a coin's own step",
+                budgeted(
+                    "crypto:BTC/USD",
+                    d(90000, 0),
+                    d(90000, 0),
+                    d(89000, 0),
+                    budget,
+                ),
+                qty,
+            ));
+        }
+        for (case, draft, qty) in cases {
             assert_eq!(
                 size_draft(&draft, Some(Decimal::ONE)).unwrap().qty,
                 qty,
-                "{budget} over a 1000 stop"
+                "{case}: {:?} at {}",
+                draft.risk_budget,
+                draft.price
             );
         }
     }
@@ -18937,27 +18929,6 @@ mod tests {
             model.snapshot(),
             model.read(&format!("trading/{ACCOUNT}")).unwrap()
         );
-    }
-
-    /// One click on a chain's contract asks for one contract, as a spread's legs ask for one
-    /// combo; one on a coin asks for one coin.
-    #[tokio::test]
-    async fn an_option_or_crypto_draft_with_no_size_seats_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        for (symbol, price) in [
-            ("option:SPY261120P00500000", d(300, 2)),
-            ("crypto:BTC/USD", d(90000, 0)),
-        ] {
-            model
-                .stage(Draft::human(item(symbol), price, price, Side::Buy))
-                .expect("a staged draft");
-            assert_eq!(
-                model.draft().expect("the draft").qty,
-                Decimal::ONE,
-                "{symbol}"
-            );
-        }
     }
 
     #[tokio::test]
@@ -19012,11 +18983,28 @@ mod tests {
         );
     }
 
+    /// The chips move the session, and `null` gives it back to the clock — the
+    /// same "back to the default" `null` means for the TIF.
     #[tokio::test]
     async fn an_edit_clears_a_field_with_clear_and_keeps_it_with_keep() {
         let dir = tempfile::tempdir().unwrap();
         let model = model(dir.path()).await;
         model.stage(draft()).expect("a staged draft");
+        for (session, held) in [
+            (Field::Set(EquitySession::H24), Some(EquitySession::H24)),
+            (Field::Clear, None),
+        ] {
+            edit_staged(
+                &model,
+                &DraftPatch {
+                    session,
+                    ..DraftPatch::default()
+                },
+            )
+            .expect("the edit seats");
+            assert_eq!(model.draft().expect("the draft").session, held);
+        }
+
         edit_staged(
             &model,
             &DraftPatch {
@@ -19130,79 +19118,16 @@ mod tests {
 
     /// The clock is a limit's default: a limit sent at 21:00 ET goes in the
     /// `24h` session, because the trader then meant the session they are
-    /// in, not the one that closed five hours ago. `draft()` is a limit.
+    /// in, not the one that closed five hours ago. Off the regular session a
+    /// venue takes a limit alone, so the clock's session defaults a limit and
+    /// nothing else: a stop, stop-limit or market with no session chosen rests
+    /// for the regular session and passes `validate()`. A session the chips
+    /// chose is the trader's and is the order's, as chosen.
     #[test]
-    fn a_draft_defaults_to_the_clocks_session() {
-        let draft = draft();
-        assert_eq!((draft.inferred.exec, draft.session), (Exec::Lmt, None));
-        assert_eq!(draft.entry_session(), session());
-    }
-
-    /// The chips move the session, and `null` gives it back to the clock — the
-    /// same "back to the default" `null` means for the TIF.
-    #[tokio::test]
-    async fn an_edit_moves_the_session_and_null_returns_it_to_the_clock() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        model.stage(draft()).expect("a staged draft");
-
-        edit_staged(
-            &model,
-            &DraftPatch {
-                session: Field::Set(EquitySession::H24),
-                ..DraftPatch::default()
-            },
-        )
-        .expect("the edit seats");
-        assert_eq!(
-            model.draft().expect("the draft").session,
-            Some(EquitySession::H24)
-        );
-
-        edit_staged(
-            &model,
-            &DraftPatch {
-                session: Field::Clear,
-                ..DraftPatch::default()
-            },
-        )
-        .expect("the edit seats");
-        assert_eq!(model.draft().expect("the draft").session, None);
-    }
-
-    /// The draft's session is the order's, all three by name.
-    #[test]
-    fn a_draft_composes_its_own_session() {
-        for s in [
-            EquitySession::Regular,
-            EquitySession::Extended,
-            EquitySession::H24,
-        ] {
-            // A limit, so every session is one `validate()` takes.
-            let mut draft = draft();
-            assert_eq!(draft.inferred.exec, Exec::Lmt);
-            draft.session = Some(s);
-            let OrderKind::Order {
-                instrument: Instrument::Equity { .. },
-                session,
-                ..
-            } = draft.order(ACCOUNT).kind
-            else {
-                panic!("a bare draft composes a plain equity order")
-            };
-            assert_eq!(session, s);
-        }
-    }
-
-    /// Off the regular session a venue takes a limit alone, so the clock's
-    /// session defaults a limit and nothing else: a stop, stop-limit or market
-    /// with no session chosen rests for the regular session and passes
-    /// `validate()`. A session the chips chose is the trader's and is sent as
-    /// chosen.
-    #[test]
-    fn the_clocks_session_defaults_a_limit_alone() {
+    fn the_clocks_session_defaults_a_limit_alone_and_a_chosen_one_is_the_orders() {
         for exec in [Exec::Lmt, Exec::Stp, Exec::StpLmt, Exec::Mkt] {
             let mut staged = draft();
+            assert_eq!((staged.inferred.exec, staged.session), (Exec::Lmt, None));
             staged.qty = d(1, 0);
             staged.inferred.exec = exec;
             let sent = if exec == Exec::Lmt {
@@ -19228,96 +19153,125 @@ mod tests {
                     )
                     .expect("a session applies");
                 assert_eq!(chosen.entry_session(), chose, "{exec:?} chose {chose:?}");
+                let OrderKind::Order {
+                    instrument: Instrument::Equity { .. },
+                    session,
+                    ..
+                } = chosen.order(ACCOUNT).kind
+                else {
+                    panic!("a bare draft composes a plain equity order")
+                };
+                assert_eq!(session, chose, "{exec:?} chose {chose:?}");
             }
         }
     }
 
-    /// A limit with pairs staged while the clock is off the regular session,
-    /// in the extended hours or the night, goes in the regular session: no
-    /// venue sends a bracket beside an off-hours session, so it waits for the
-    /// 09:30 ET open with its legs.
+    /// The session a limit goes in, each hour of the clock. With pairs, staged
+    /// while the clock is off the regular session, it goes in the regular one:
+    /// no venue sends a bracket beside an off-hours session, so it waits for
+    /// the 09:30 ET open with its legs. A future has no extended-hours session
+    /// (CME Globex is its own), so its draft holds the regular session the
+    /// venue gets and nothing folds. A venue that sends no extended session for
+    /// a class takes its limit in the regular one whatever the clock says, and
+    /// the ticket says it queues for the open; a chosen session is still the
+    /// trader's.
     #[test]
-    fn a_clock_defaulted_off_hours_limit_with_pairs_goes_regular() {
-        let mut bracket = draft();
-        bracket.pairs = ladder(d(20000, 2), &[d(21000, 2)], false);
-        assert_eq!((bracket.inferred.exec, bracket.session), (Exec::Lmt, None));
-        for clock in [EquitySession::Extended, EquitySession::H24] {
-            assert_eq!(
-                bracket.session_for(true, clock),
-                EquitySession::Regular,
-                "the clock in {clock:?}"
-            );
-            assert_eq!(draft().session_for(true, clock), clock, "no pairs");
-        }
-    }
-
-    /// A future has no extended-hours session (CME Globex is its own), so its
-    /// draft holds the regular session the venue gets and nothing folds; an
-    /// equity's or an option's bracket still waits for the open.
-    #[test]
-    fn a_future_bracket_staged_off_hours_waits_for_no_open() {
-        let mut future = Draft::human(
+    fn a_limit_goes_in_the_clocks_session_where_its_pairs_class_and_venue_allow() {
+        let (regular, extended, night) = (
+            EquitySession::Regular,
+            EquitySession::Extended,
+            EquitySession::H24,
+        );
+        let equity = draft();
+        assert_eq!((equity.inferred.exec, equity.session), (Exec::Lmt, None));
+        let option = Draft::human(
+            item("option:SPY261120P00500000"),
+            d(500, 2),
+            d(510, 2),
+            Side::Buy,
+        );
+        let future = Draft::human(
             item("future:NQZ26"),
             d(2_770_000, 2),
             d(2_771_000, 2),
             Side::Buy,
         );
-        future.pairs = ladder(d(2_770_000, 2), &[d(2_780_000, 2)], false);
-        let mut equity = draft();
-        equity.pairs = ladder(d(20000, 2), &[d(21000, 2)], false);
-        let mut option = Draft::human(
-            item("option:SPY261120P00500000"),
-            d(500, 2),
-            d(510, 2),
-            Side::Buy,
-        );
-        option.pairs = ladder(d(500, 2), &[d(600, 2)], false);
-        for clock in [EquitySession::Extended, EquitySession::H24] {
-            assert!(!future.waits_for_open(clock), "future, clock {clock:?}");
-            assert_eq!(future.asked_session(true, clock), EquitySession::Regular);
-            assert_eq!(future.session_for(true, clock), EquitySession::Regular);
-            assert!(equity.waits_for_open(clock), "equity, clock {clock:?}");
-            assert!(option.waits_for_open(clock), "option, clock {clock:?}");
-        }
-    }
-
-    /// A venue that sends no extended session for a class takes its limit in
-    /// the regular one whatever the clock says, and the ticket says it queues
-    /// for the open; a chosen session is still the trader's.
-    #[test]
-    fn a_draft_defaults_to_the_clocks_session_only_where_the_venue_sends_it() {
-        let mut option = Draft::human(
-            item("option:SPY261120P00500000"),
-            d(500, 2),
-            d(510, 2),
-            Side::Buy,
-        );
-        for clock in [EquitySession::Extended, EquitySession::H24] {
-            assert_eq!(option.session_for(true, clock), clock);
-            assert!(!option.queues_for_open(clock), "clock {clock:?}");
-        }
-        option.orders.sessions = SessionSet::regular_only();
-        for clock in [EquitySession::Extended, EquitySession::H24] {
-            assert_eq!(option.session_for(true, clock), EquitySession::Regular);
-            assert!(option.queues_for_open(clock), "clock {clock:?}");
-        }
-        assert!(!option.queues_for_open(EquitySession::Regular));
+        let paired = |draft: &Draft, stop, take| Draft {
+            pairs: ladder(stop, &[take], false),
+            ..draft.clone()
+        };
+        let equity_pair = paired(&equity, d(20000, 2), d(21000, 2));
+        let option_pair = paired(&option, d(500, 2), d(600, 2));
+        let future_pair = paired(&future, d(2_770_000, 2), d(2_780_000, 2));
+        let mut regular_only = option.clone();
+        regular_only.orders.sessions = SessionSet::regular_only();
         // Extended alone: the 24h clock is not the venue's.
-        option.orders.sessions.extended = true;
-        assert_eq!(
-            option.session_for(true, EquitySession::Extended),
-            EquitySession::Extended
-        );
-        assert_eq!(
-            option.session_for(true, EquitySession::H24),
-            EquitySession::Regular
-        );
-        option.session = Some(EquitySession::H24);
-        assert_eq!(
-            option.session_for(true, EquitySession::Extended),
-            EquitySession::H24
-        );
-        assert!(!option.queues_for_open(EquitySession::Extended));
+        let mut no_night = regular_only.clone();
+        no_night.orders.sessions.extended = true;
+        let mut chosen = no_night.clone();
+        chosen.session = Some(night);
+        // Each: the clock, the session it goes in, whether its pairs moved it
+        // there, and whether the ticket says it queues for the open.
+        for (case, draft, clock, goes, waits, queues) in [
+            ("an equity", &equity, extended, extended, false, false),
+            ("an equity", &equity, night, night, false, false),
+            (
+                "an equity pair",
+                &equity_pair,
+                extended,
+                regular,
+                true,
+                true,
+            ),
+            ("an equity pair", &equity_pair, night, regular, true, true),
+            (
+                "an option pair",
+                &option_pair,
+                extended,
+                regular,
+                true,
+                true,
+            ),
+            ("an option pair", &option_pair, night, regular, true, true),
+            (
+                "a future pair",
+                &future_pair,
+                extended,
+                regular,
+                false,
+                false,
+            ),
+            ("a future pair", &future_pair, night, regular, false, false),
+            ("an option", &option, extended, extended, false, false),
+            ("an option", &option, night, night, false, false),
+            (
+                "regular only",
+                &regular_only,
+                extended,
+                regular,
+                false,
+                true,
+            ),
+            ("regular only", &regular_only, night, regular, false, true),
+            (
+                "regular only",
+                &regular_only,
+                regular,
+                regular,
+                false,
+                false,
+            ),
+            ("no 24h", &no_night, extended, extended, false, false),
+            ("no 24h", &no_night, night, regular, false, true),
+            ("a chosen 24h", &chosen, extended, night, false, false),
+        ] {
+            let case = format!("{case}, the clock in {clock:?}");
+            assert_eq!(draft.session_for(true, clock), goes, "{case}");
+            assert_eq!(draft.waits_for_open(clock), waits, "{case}");
+            assert_eq!(draft.queues_for_open(clock), queues, "{case}");
+            let asked = if waits { clock } else { goes };
+            assert_eq!(draft.asked_session(true, clock), asked, "{case}");
+        }
     }
 
     /// Pairs and an asked extended or `24h` session are refused in either
@@ -19413,61 +19367,70 @@ mod tests {
         }
     }
 
-    #[test]
-    fn unrealized_is_mark_less_basis_times_net() {
-        assert_eq!(
-            book_row("AMD", 400, Some(21300), Some(21370)).unrealized(),
-            Some(d(28000, 2)),
-            "400 × 0.70"
-        );
-        assert!(
-            book_row("AMD", 400, None, Some(21370))
-                .unrealized()
-                .is_none()
-        );
-        assert!(
-            book_row("AMD", 400, Some(21300), None)
-                .unrealized()
-                .is_none()
-        );
-    }
-
     /// A short reads the same way a long does: price below basis is a gain.
     #[test]
-    fn a_short_gains_when_the_mark_falls() {
-        let short = book_row("SMCI", -200, Some(4150), Some(4100));
-        assert_eq!(short.unrealized(), Some(d(10000, 2)));
+    fn unrealized_is_mark_less_basis_times_net_long_or_short() {
+        for (symbol, net, basis, mark, unrealized) in [
+            // 400 × 0.70.
+            ("AMD", 400, Some(21300), Some(21370), Some(d(28000, 2))),
+            ("AMD", 400, None, Some(21370), None),
+            ("AMD", 400, Some(21300), None, None),
+            ("SMCI", -200, Some(4150), Some(4100), Some(d(10000, 2))),
+        ] {
+            assert_eq!(
+                book_row(symbol, net, basis, mark).unrealized(),
+                unrealized,
+                "{net} {symbol}, basis {basis:?}, mark {mark:?}"
+            );
+        }
     }
 
+    /// A row lacking either is left out, and so is a venue-held one, even with
+    /// the venue's basis on it; with no row counted the risk is absent rather
+    /// than zero.
     #[test]
     fn open_risk_counts_only_rows_with_a_basis_and_a_stop() {
         let amd = book_row("AMD", 400, Some(21300), Some(21370));
-        // A basis but no stop.
-        let smci = book_row("SMCI", -200, Some(4150), Some(4100));
-        // A stop but no basis.
-        let nvda = book_row("NVDA", 50, None, Some(18000));
-        let rows = [
-            (&amd, vec![cover(d(21240, 2), 400)]),
-            (&smci, vec![]),
-            (&nvda, vec![cover(d(17500, 2), 400)]),
-        ];
-        assert_eq!(open_risk(&rows), Some(d(24000, 2)), "400 × 0.60");
-    }
-
-    #[test]
-    fn open_risk_leaves_out_a_venue_held_row() {
-        let mpc = BookRow {
+        let no_stop = book_row("SMCI", -200, Some(4150), Some(4100));
+        let no_basis = book_row("NVDA", 50, None, Some(18000));
+        let bare = book_row("AMD", 400, None, Some(21370));
+        let venue_held = BookRow {
             venue_held: true,
             ..book_row("MPC", 25, Some(38705), Some(39043))
         };
-        assert_eq!(open_risk(&[(&mpc, vec![cover(d(38000, 2), 400)])]), None);
+        for (case, rows, risk) in [
+            (
+                "400 × 0.60, and neither other row",
+                vec![
+                    (&amd, vec![cover(d(21240, 2), 400)]),
+                    (&no_stop, vec![]),
+                    (&no_basis, vec![cover(d(17500, 2), 400)]),
+                ],
+                Some(d(24000, 2)),
+            ),
+            (
+                "a venue-held row alone",
+                vec![(&venue_held, vec![cover(d(38000, 2), 400)])],
+                None,
+            ),
+            (
+                "a row with no basis alone",
+                vec![(&bare, vec![cover(d(21240, 2), 400)])],
+                None,
+            ),
+            ("no row", vec![], None),
+        ] {
+            assert_eq!(open_risk(&rows), risk, "{case}");
+        }
     }
 
     /// Risk is dollars: an option row ×100, a future row its point value, and
     /// a row whose multiplier is not known makes the whole figure unknown
-    /// rather than counting it as nothing.
+    /// rather than counting it as nothing. Each stop counts over its own size,
+    /// capped where the stops before it already cover the position, and a stop
+    /// past the basis on the profit side risks nothing.
     #[test]
-    fn open_risk_applies_the_contract_multiplier() {
+    fn open_risk_is_each_stops_loss_over_its_own_size_times_the_multiplier() {
         let amd = book_row("AMD", 400, Some(21300), Some(21370));
         let option = BookRow {
             multiplier: Some(Decimal::ONE_HUNDRED),
@@ -19477,54 +19440,54 @@ mod tests {
             multiplier: Some(Decimal::TWO),
             ..book_row("MNQZ26", 1, Some(2500000), None)
         };
-        let rows = [
-            (&amd, vec![cover(d(21240, 2), 400)]),
-            (&option, vec![cover(d(200, 2), 400)]),
-            (&future, vec![cover(d(2499000, 2), 400)]),
-        ];
-        assert_eq!(
-            open_risk(&rows),
-            Some(d(36000, 2)),
-            "400 × 0.60 + 2 × 0.50 × 100 + 1 × 10 × 2"
-        );
-
         let unknown = BookRow {
             multiplier: None,
             ..future.clone()
         };
-        let rows = [rows[0].clone(), (&unknown, rows[2].1.clone())];
-        assert_eq!(open_risk(&rows), None);
-    }
-
-    /// Each stop counts over its own size, capped where the stops before it
-    /// already cover the position, and a stop past the basis on the profit
-    /// side risks nothing.
-    #[test]
-    fn open_risk_counts_each_stop_over_its_own_size() {
         let long = book_row("AMD", 100, Some(5000), None);
         let short = book_row("AMD", -100, Some(5000), None);
-        let risk = |row, stops: &[(i64, i64)]| {
-            let stops = (stops.iter())
-                .map(|&(price, qty)| cover(d(price, 2), qty))
+        for (case, rows, risk) in [
+            (
+                "400 × 0.60 + 2 × 0.50 × 100 + 1 × 10 × 2",
+                vec![
+                    (&amd, vec![(21240, 400)]),
+                    (&option, vec![(200, 400)]),
+                    (&future, vec![(2499000, 400)]),
+                ],
+                Some(d(36000, 2)),
+            ),
+            (
+                "a multiplier not known",
+                vec![(&amd, vec![(21240, 400)]), (&unknown, vec![(2499000, 400)])],
+                None,
+            ),
+            (
+                "profit locked",
+                vec![(&long, vec![(5500, 100)])],
+                Some(d(0, 0)),
+            ),
+            ("10 × 1", vec![(&long, vec![(4900, 10)])], Some(d(10, 0))),
+            (
+                "50 × 1 + 50 × 2, the third over shares already stopped",
+                vec![(&long, vec![(4900, 50), (4800, 50), (4700, 50)])],
+                Some(d(150, 0)),
+            ),
+            (
+                "a short, 100 × 1",
+                vec![(&short, vec![(5100, 100)])],
+                Some(d(100, 0)),
+            ),
+        ] {
+            let rows: Vec<_> = (rows.into_iter())
+                .map(|(row, stops)| {
+                    let stops: Vec<StopCover> = (stops.into_iter())
+                        .map(|(price, qty)| cover(d(price, 2), qty))
+                        .collect();
+                    (row, stops)
+                })
                 .collect();
-            open_risk(&[(row, stops)])
-        };
-
-        assert_eq!(risk(&long, &[(5500, 100)]), Some(d(0, 0)), "profit locked");
-        assert_eq!(risk(&long, &[(4900, 10)]), Some(d(10, 0)), "10 × 1");
-        assert_eq!(
-            risk(&long, &[(4900, 50), (4800, 50), (4700, 50)]),
-            Some(d(150, 0)),
-            "50 × 1 + 50 × 2, the third over shares already stopped"
-        );
-        assert_eq!(risk(&short, &[(5100, 100)]), Some(d(100, 0)), "100 × 1");
-    }
-
-    #[test]
-    fn open_risk_is_absent_rather_than_zero() {
-        let amd = book_row("AMD", 400, None, Some(21370));
-        assert_eq!(open_risk(&[(&amd, vec![cover(d(21240, 2), 400)])]), None);
-        assert_eq!(open_risk(&[]), None);
+            assert_eq!(open_risk(&rows), risk, "{case}");
+        }
     }
 
     /// Two stops over the same shares cover them once: `stopped` never reads

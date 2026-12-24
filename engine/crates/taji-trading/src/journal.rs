@@ -565,64 +565,55 @@ mod tests {
     }
 
     /// A crash mid-append leaves an unterminated half line: it is dropped, and
-    /// the account binds on the lines before it.
+    /// the account binds on the lines before it. A complete event whose newline
+    /// never landed is a real event: kept, and terminated so the next append is
+    /// its own line.
     #[tokio::test]
-    async fn a_torn_tail_is_dropped_and_the_account_binds() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let path = dir.path().join("a.jsonl");
-        let good = format!("{}\n{}\n", line("A"), line("A"));
-        std::fs::write(
-            &path,
-            format!("{good}{{\"stream_id\":\"A\",\"ts\":\"2026-10-09T05:5"),
-        )
-        .expect("the file");
+    async fn a_torn_tail_is_dropped_and_a_complete_one_kept_and_the_account_binds() {
+        let one = format!("{}\n", line("A"));
+        let two = format!("{one}{}\n", line("A"));
+        for (case, written, held, rows, appended) in [
+            (
+                "a half line",
+                format!("{two}{{\"stream_id\":\"A\",\"ts\":\"2026-10-09T05:5"),
+                &two,
+                2,
+                3,
+            ),
+            (
+                "a complete line",
+                one.trim_end_matches('\n').to_string(),
+                &one,
+                1,
+                2,
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("a temp dir");
+            let path = dir.path().join("a.jsonl");
+            std::fs::write(&path, written).expect("the file");
 
-        let (journal, unreadable) = NotifyingJournal::on_disk(
-            &BTreeMap::from([("A".to_string(), path.clone())]),
-            &BTreeMap::new(),
-        )
-        .await;
-        assert!(unreadable.is_empty(), "{unreadable:?}");
-        assert_eq!(replayed(&journal, "A").await, 2);
-        assert_eq!(std::fs::read_to_string(&path).expect("the file"), good);
+            let (journal, unreadable) = NotifyingJournal::on_disk(
+                &BTreeMap::from([("A".to_string(), path.clone())]),
+                &BTreeMap::new(),
+            )
+            .await;
+            assert!(unreadable.is_empty(), "{case}: {unreadable:?}");
+            assert_eq!(replayed(&journal, "A").await, rows, "{case}");
+            assert_eq!(
+                &std::fs::read_to_string(&path).expect("the file"),
+                held,
+                "{case}"
+            );
 
-        journal.append_money(&[halted("A")]).await.expect("appends");
-        let text = std::fs::read_to_string(&path).expect("the file");
-        assert_eq!(text.lines().count(), 3);
-        assert!(
-            text.lines()
-                .all(|l| serde_json::from_str::<Line>(l).is_ok())
-        );
-    }
-
-    /// A complete event whose newline never landed is a real event: kept, and
-    /// terminated so the next append is its own line.
-    #[tokio::test]
-    async fn an_unterminated_complete_line_is_kept() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let path = dir.path().join("a.jsonl");
-        std::fs::write(&path, line("A")).expect("the file");
-
-        let (journal, unreadable) = NotifyingJournal::on_disk(
-            &BTreeMap::from([("A".to_string(), path.clone())]),
-            &BTreeMap::new(),
-        )
-        .await;
-        assert!(unreadable.is_empty(), "{unreadable:?}");
-        assert_eq!(replayed(&journal, "A").await, 1);
-        assert!(
-            std::fs::read_to_string(&path)
-                .expect("the file")
-                .ends_with('\n')
-        );
-
-        journal.append_money(&[halted("A")]).await.expect("appends");
-        let text = std::fs::read_to_string(&path).expect("the file");
-        assert_eq!(text.lines().count(), 2);
-        assert!(
-            text.lines()
-                .all(|l| serde_json::from_str::<Line>(l).is_ok())
-        );
+            journal.append_money(&[halted("A")]).await.expect("appends");
+            let text = std::fs::read_to_string(&path).expect("the file");
+            assert_eq!(text.lines().count(), appended, "{case}");
+            assert!(
+                text.lines()
+                    .all(|l| serde_json::from_str::<Line>(l).is_ok()),
+                "{case}: {text}"
+            );
+        }
     }
 
     /// Half a ledger is a wrong book, so a bad line inside a file refuses that
@@ -1109,49 +1100,97 @@ mod tests {
         }
     }
 
-    /// A file an older build wrote may hold an intent another account's file
-    /// holds too: neither account binds, whichever sorts first, and both files
-    /// are left as they were.
+    /// Files an older build wrote may share an intent. Every bound account
+    /// whose file shares one is refused, whichever sorts first, whether the
+    /// other is bound too or read beside, its venue not bound this boot: it
+    /// folds no row and no file changes. An account sharing none binds.
     #[tokio::test]
-    async fn an_intent_on_two_accounts_files_binds_neither_in_either_order() {
+    async fn an_intent_two_files_hold_binds_neither_account_whatever_the_names() {
+        let (i, j) = (equity_intent("b"), equity_intent("q"));
+        // Each case: every file's lines, those read beside, and each account
+        // refused with the intent it shares and who with.
+        let mut cases = Vec::new();
         for (placed, stray) in [("b", "a"), ("a", "b")] {
+            cases.push((
+                format!("placed on {placed}, copied on {stray}"),
+                vec![
+                    (placed, vec![received(placed, &i), acked(placed, &i)]),
+                    (stray, vec![received(stray, &i)]),
+                    ("c", vec![halted("c")]),
+                ],
+                vec![],
+                vec![(placed, &i, stray), (stray, &i, placed)],
+            ));
+        }
+        for (p, q, r) in [("a", "b", "c"), ("b", "a", "c")] {
+            cases.push((
+                format!("a chain of P {p}, Q {q}, R {r}"),
+                vec![
+                    (p, vec![received(p, &i)]),
+                    (q, vec![received(q, &i), received(q, &j)]),
+                    (r, vec![received(r, &j)]),
+                ],
+                vec![],
+                vec![(p, &i, q), (q, &i, p), (r, &j, q)],
+            ));
+        }
+        cases.push((
+            "held by a file read beside".to_string(),
+            vec![
+                ("q", vec![received("q", &i), acked("q", &i)]),
+                ("p", vec![received("p", &i)]),
+            ],
+            vec!["q"],
+            vec![("p", &i, "q")],
+        ));
+        for (case, files, beside, refused) in cases {
             let dir = tempfile::tempdir().expect("a temp dir");
             let path = |account: &str| dir.path().join(format!("{account}.jsonl"));
-            let intent = equity_intent(placed);
-            let held = format!(
-                "{}\n{}\n",
-                line_of(&received(placed, &intent)),
-                line_of(&acked(placed, &intent))
-            );
-            let copy = format!("{}\n", line_of(&received(stray, &intent)));
-            std::fs::write(path(placed), &held).expect("the placed file");
-            std::fs::write(path(stray), &copy).expect("the stray file");
-            std::fs::write(path("c"), format!("{}\n", line("c"))).expect("c");
+            let mut held = Vec::new();
+            for (account, lines) in &files {
+                let text: String = lines.iter().map(|e| line_of(e) + "\n").collect();
+                std::fs::write(path(account), &text).expect("a file");
+                held.push((*account, text));
+            }
+            let at = |read: bool| -> BTreeMap<String, PathBuf> {
+                (files.iter())
+                    .filter(|(account, _)| beside.contains(account) == read)
+                    .map(|(account, _)| ((*account).to_string(), path(account)))
+                    .collect()
+            };
 
-            let (journal, unreadable) = NotifyingJournal::on_disk(
-                &BTreeMap::from([
-                    ("a".to_string(), path("a")),
-                    ("b".to_string(), path("b")),
-                    ("c".to_string(), path("c")),
-                ]),
-                &BTreeMap::new(),
-            )
-            .await;
-            assert_eq!(unreadable.keys().collect::<Vec<_>>(), ["a", "b"]);
-            for (account, other) in [(placed, stray), (stray, placed)] {
+            let (journal, unreadable) = NotifyingJournal::on_disk(&at(false), &at(true)).await;
+
+            let mut names: Vec<&str> = refused.iter().map(|(account, ..)| *account).collect();
+            names.sort_unstable();
+            assert_eq!(unreadable.keys().collect::<Vec<_>>(), names, "{case}");
+            for (account, intent, other) in refused {
                 let why = &unreadable[account];
+                let shared = format!("intent {} is also in {other}'s journal", intent.intent_id);
+                assert!(why.contains(&shared), "{case}: {account}: {why}");
                 assert!(
-                    why.contains(&intent.intent_id.to_string()) && why.contains(other),
-                    "{account}: {why}"
+                    rows(&journal, account).await.is_empty(),
+                    "{case}: {account}"
                 );
             }
-            assert_eq!(replayed(&journal, "c").await, 1);
-            journal
-                .append_money(&[halted("a"), halted("b")])
-                .await
-                .expect("in memory alone");
-            assert_eq!(std::fs::read_to_string(path(placed)).expect("a"), held);
-            assert_eq!(std::fs::read_to_string(path(stray)).expect("b"), copy);
+            for (account, lines) in &files {
+                if !names.contains(account) && !beside.contains(account) {
+                    assert_eq!(
+                        replayed(&journal, account).await,
+                        lines.len(),
+                        "{case}: {account} binds"
+                    );
+                }
+            }
+            let halts: Vec<NewEvent> = names.iter().map(|account| halted(account)).collect();
+            journal.append_money(&halts).await.expect("in memory alone");
+            for (account, text) in held {
+                assert_eq!(
+                    std::fs::read_to_string(path(account)).expect("a file"),
+                    text,
+                    "{case}: {account}"
+                );
+            }
         }
     }
 
@@ -1222,72 +1261,6 @@ mod tests {
         let (reopened, unreadable) = NotifyingJournal::on_disk(&paths, &BTreeMap::new()).await;
         assert!(unreadable.is_empty(), "{unreadable:?}");
         assert_eq!(rows(&reopened, "a").await, ["Halted a1", "Halted refused"]);
-    }
-
-    /// Files an older build wrote, P = [I], Q = [a copy of I, J], R = [a copy
-    /// of J]: none binds, whichever way the names sort, since each shares an
-    /// intent with another, and R folds no order it never placed.
-    #[tokio::test]
-    async fn a_chain_of_shared_intents_binds_none_whatever_the_names() {
-        for (p, q, r) in [("a", "b", "c"), ("b", "a", "c")] {
-            let dir = tempfile::tempdir().expect("a temp dir");
-            let path = |account: &str| dir.path().join(format!("{account}.jsonl"));
-            let (i, j) = (equity_intent(p), equity_intent(q));
-            let file =
-                |lines: &[NewEvent]| lines.iter().map(|e| line_of(e) + "\n").collect::<String>();
-            std::fs::write(path(p), file(&[received(p, &i)])).expect("P");
-            std::fs::write(path(q), file(&[received(q, &i), received(q, &j)])).expect("Q");
-            std::fs::write(path(r), file(&[received(r, &j)])).expect("R");
-
-            let (journal, unreadable) = NotifyingJournal::on_disk(
-                &["a", "b", "c"]
-                    .map(|account| (account.to_string(), path(account)))
-                    .into(),
-                &BTreeMap::new(),
-            )
-            .await;
-
-            assert_eq!(
-                unreadable.keys().collect::<Vec<_>>(),
-                ["a", "b", "c"],
-                "P {p}, Q {q}, R {r}"
-            );
-            assert!(rows(&journal, r).await.is_empty(), "P {p}, Q {q}, R {r}");
-        }
-    }
-
-    /// A file read beside the bound ones, an account whose venue did not bind
-    /// this boot, holds an intent a bound account's file holds too: the bound
-    /// account is refused, as it is on the boot where both bind.
-    #[tokio::test]
-    async fn an_intent_an_unbound_accounts_file_holds_too_refuses_the_bound_one() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let path = |account: &str| dir.path().join(format!("{account}.jsonl"));
-        let intent = equity_intent("q");
-        std::fs::write(
-            path("q"),
-            format!(
-                "{}\n{}\n",
-                line_of(&received("q", &intent)),
-                line_of(&acked("q", &intent))
-            ),
-        )
-        .expect("q");
-        std::fs::write(path("p"), format!("{}\n", line_of(&received("p", &intent)))).expect("p");
-
-        let (journal, unreadable) = NotifyingJournal::on_disk(
-            &BTreeMap::from([("p".to_string(), path("p"))]),
-            &BTreeMap::from([("q".to_string(), path("q"))]),
-        )
-        .await;
-
-        assert_eq!(unreadable.keys().collect::<Vec<_>>(), ["p"]);
-        assert!(
-            unreadable["p"].contains(&intent.intent_id.to_string())
-                && unreadable["p"].contains("q"),
-            "{unreadable:?}"
-        );
-        assert!(rows(&journal, "p").await.is_empty());
     }
 
     /// An intent an unbound account's file holds is that account's: a bound
