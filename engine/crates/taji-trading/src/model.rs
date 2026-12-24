@@ -157,7 +157,7 @@ impl Exec {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Inferred {
     pub side: Side,
     pub exec: Exec,
@@ -285,7 +285,10 @@ impl Actor {
 /// Every price is a `Decimal`: sizing a budget over an f64 stop distance made
 /// `64.01 - 59.01` into `5.000000000000007`, and a budget exactly one stop wide
 /// floored to zero shares. The app converts at the gesture boundary.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Its serde is an order held whole, `rev` included; the staged draft's file is
+/// [`SavedDraft`].
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Draft {
     /// The item drafted; its order names the item's key.
     pub symbol: Subject,
@@ -298,8 +301,8 @@ pub struct Draft {
     /// kernel marks nothing, the quadrant's ([`TradingModel::stage`]) and the
     /// placed order's reference.
     pub spot: Decimal,
-    /// What [`size_draft`] answered. Never written directly — [`TradingModel::stage`]
-    /// is the only door.
+    /// What [`size_draft`] answered. Never written directly: [`TradingModel::stage`]
+    /// and [`TradingModel::fitted`] are the only doors.
     pub qty: Decimal,
     pub inferred: Inferred,
     /// The exits, each its own take profit and stop over an even share of the
@@ -350,7 +353,7 @@ pub struct Draft {
     /// The side of its quote the limit follows until the place: a limit's or a spread's.
     pub track: Option<Track>,
     /// The terms' name: the seat mints one whenever a field changes; a place
-    /// names it. Not persisted.
+    /// names it. Not in the staged draft's file.
     pub rev: Uuid,
 }
 
@@ -793,15 +796,19 @@ impl Draft {
         split_qty(self.qty, self.pairs.len(), lot())
     }
 
-    /// A spread's exits as its order's tranches: whole combos, the remainder
-    /// on the first.
+    /// A spread's exits as its order's tranches.
     fn exit_tranches(&self) -> Vec<intent::Tranche> {
-        if self.exits.is_empty() {
+        self.tranches(&self.exits)
+    }
+
+    /// `exits` as an order's tranches: whole units, the remainder on the first.
+    fn tranches(&self, exits: &[ExitPair]) -> Vec<intent::Tranche> {
+        if exits.is_empty() {
             return Vec::new();
         }
-        split_qty(self.qty, self.exits.len(), Decimal::ONE)
+        split_qty(self.qty, exits.len(), lot())
             .into_iter()
-            .zip(&self.exits)
+            .zip(exits)
             .map(|(qty, e)| intent::Tranche {
                 qty,
                 take: e.take,
@@ -895,6 +902,18 @@ impl Draft {
             ref_price: self.spot,
             ref_price_asof: taji_types::clock::now(),
         }
+    }
+
+    /// [`Self::order`]'s kind with each pair that covers a unit on it as an
+    /// exit, whoever will hold it: the whole order, as a card shows it.
+    #[must_use]
+    pub fn kind(&self) -> OrderKind {
+        let mut kind = self.order("").kind;
+        if let OrderKind::Order { exits, .. } = &mut kind {
+            *exits = self.tranches(&self.pairs);
+            exits.retain(|exit| exit.qty > Decimal::ZERO);
+        }
+        kind
     }
 
     /// Write `patch` over this draft. Prices land on the instrument's grid
@@ -3156,8 +3175,8 @@ impl SavedDraft {
         }
     }
 
-    /// The draft back, unsized: [`TradingModel::stage`] is the only door that
-    /// ever writes `qty`, and it re-derives it from what is held now.
+    /// The draft back, unsized: [`TradingModel::stage`] re-derives `qty` from
+    /// what is held now.
     fn draft(self) -> Draft {
         Draft {
             symbol: self.symbol,
@@ -4505,7 +4524,29 @@ impl TradingModel {
 
     /// The seat itself. `how` decides whether the quadrant names the shape and
     /// whether the rev is minted ([`Seat`]).
-    fn seat(&self, mut draft: Draft, how: Seat) -> Result<Uuid, Refusal> {
+    fn seat(&self, draft: Draft, how: Seat) -> Result<Uuid, Refusal> {
+        let draft = self.fit(draft, how, |unpriced| self.price_draft(unpriced.clone()))?;
+        self.seated(draft, how == Seat::Tracked)
+            .ok_or(Refusal::Stale)
+    }
+
+    /// `draft` as [`Self::stage_shaped`] would seat it, checked, snapped and
+    /// sized, with nothing written: an order that never sits in the slot.
+    ///
+    /// # Errors
+    /// The seat's own refusals, as [`Self::stage`].
+    pub fn fitted(&self, draft: Draft) -> Result<Draft, Refusal> {
+        self.fit(draft, Seat::Stated, |_| ())
+    }
+
+    /// The seat's checks, snapping and sizing, writing nothing; `unpriced`
+    /// hears the symbol of a draft sized with no point value known.
+    fn fit(
+        &self,
+        mut draft: Draft,
+        how: Seat,
+        unpriced: impl FnOnce(&Subject),
+    ) -> Result<Draft, Refusal> {
         self.live_intent(draft.live)
             .map_err(|refusal| Refusal::Live(refusal.word, refusal.detail))?;
         let Some(class) = draft.symbol.class() else {
@@ -4536,9 +4577,7 @@ impl TradingModel {
                 return Err(Refusal::Shape("more exits than combos"));
             }
             self.sendable_chase(&draft)?;
-            return self
-                .seated(draft, how == Seat::Tracked)
-                .ok_or(Refusal::Stale);
+            return Ok(draft);
         }
         if !draft.exits.is_empty() {
             return Err(Refusal::Shape(
@@ -4619,15 +4658,14 @@ impl TradingModel {
         }
         let per_point = self.per_point(&draft.symbol);
         if per_point.is_none() {
-            self.price_draft(draft.symbol.clone());
+            unpriced(&draft.symbol);
         }
         draft.qty = size_draft(&draft, per_point)?.qty;
         self.sendable_chase(&draft)?;
         if let Some(why) = draft.replaces.and_then(|id| self.unmodifiable(id, &draft)) {
             return Err(Refusal::NotWorking(why));
         }
-        self.seated(draft, how == Seat::Tracked)
-            .ok_or(Refusal::Stale)
+        Ok(draft)
     }
 
     /// A chase this row cannot replace is refused at the seat, so neither the
@@ -26067,6 +26105,289 @@ mod tests {
         );
         let staged = model.draft().expect("the market draft stays");
         assert_eq!((staged.inferred.exec, staged.qty), (Exec::Mkt, d(2, 0)));
+    }
+
+    /// What only the ticket's own doors may move: the seated draft, the place
+    /// out on it, every seed, and the draft's file.
+    type Slot = (
+        Option<Draft>,
+        Option<Uuid>,
+        BTreeMap<String, PlanSeed>,
+        Option<Vec<u8>>,
+    );
+
+    fn slot(model: &TradingModel) -> Slot {
+        let state = model.read_state();
+        (
+            state.draft.clone(),
+            state.placing,
+            state.seeds.clone(),
+            std::fs::read(model.root.draft_path(ACCOUNT)).ok(),
+        )
+    }
+
+    /// The trader's own bracket of AMD in the ticket.
+    fn traders() -> Draft {
+        let mut draft = draft();
+        draft.qty = d(7, 0);
+        draft.pairs = vec![pair(d(22000, 2), d(19000, 2))];
+        draft
+    }
+
+    /// `fitted` answers what staging the same draft seats, or its refusal, and
+    /// writes nothing while the ticket holds the trader's.
+    #[tokio::test]
+    async fn a_fitted_draft_is_the_one_a_stage_seats_and_nothing_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model(dir.path()).await;
+        let on = |symbol: &str, price, exec, set: &dyn Fn(&mut Draft)| {
+            let mut draft = Draft::human(item(symbol), price, SPOT, Side::Buy);
+            draft.inferred.exec = exec;
+            set(&mut draft);
+            draft
+        };
+        let amd = |exec, set: &dyn Fn(&mut Draft)| on("equity:AMD", d(205_004, 3), exec, set);
+        let spread = |set: &dyn Fn(&mut Draft)| {
+            on("equity:SPY", Decimal::ZERO, Exec::Mkt, &|draft| {
+                draft.legs = vec![
+                    call_leg("SPY261016C00500000", Side::Buy),
+                    call_leg("SPY261016C00505000", Side::Sell),
+                ];
+                draft.net = Some(NetPrice::Debit(d(200, 2)));
+                set(draft);
+            })
+        };
+        let chase = intent::Chase {
+            every_secs: 15,
+            step: d(1, 2),
+            cap: d(20600, 2),
+            then: intent::ChaseEnd::default(),
+        };
+        let rows: Vec<(&str, Draft, Result<Decimal, &str>)> = vec![
+            (
+                "a price off its tick is snapped, a left-out size the clip",
+                amd(Exec::Lmt, &|_| ()),
+                Ok(d(100, 0)),
+            ),
+            (
+                "a stop limit's limit is snapped too",
+                amd(Exec::StpLmt, &|draft| draft.limit = Some(d(205_506, 3))),
+                Ok(d(100, 0)),
+            ),
+            (
+                "a budget over its stops sizes it",
+                amd(Exec::Lmt, &|draft| {
+                    draft.risk_budget = Some(d(100, 0));
+                    draft.pairs = vec![pair(d(210_004, 3), d(200_004, 3))];
+                }),
+                Ok(d(20, 0)),
+            ),
+            (
+                "dollars size a pair",
+                on("crypto:DOGE/USD", d(25, 2), Exec::Lmt, &|draft| {
+                    draft.notional = Some(d(10, 0));
+                }),
+                Ok(d(40, 0)),
+            ),
+            (
+                "a spread is a limit of one combo",
+                spread(&|_| ()),
+                Ok(Decimal::ONE),
+            ),
+            (
+                "a price at zero",
+                on("equity:AMD", Decimal::ZERO, Exec::Lmt, &|_| ()),
+                Err("0 is not a price a draft can be sized against"),
+            ),
+            (
+                "a stop past the entry",
+                amd(Exec::Lmt, &|draft| {
+                    draft.pairs = vec![stop_only(d(20600, 2))];
+                }),
+                Err("a stop rests past the entry"),
+            ),
+            (
+                "live on a paper row",
+                amd(Exec::Lmt, &|draft| draft.live = true),
+                Err("first_paper_xxxx is not a live account; send live: false or name a live one"),
+            ),
+            (
+                "a trailing stop of a pair",
+                on(
+                    "crypto:DOGE/USD",
+                    d(25, 2),
+                    Exec::Trail(Trail::Amount(d(1, 2))),
+                    &|_| (),
+                ),
+                Err("crypto takes limit, stop or market"),
+            ),
+            (
+                "a chase beside a bracket",
+                amd(Exec::Lmt, &|draft| {
+                    draft.chase = Some(chase.clone());
+                    draft.pairs = vec![pair(d(21000, 2), d(20000, 2))];
+                }),
+                Err("a chase takes no bracket"),
+            ),
+            (
+                "more exits than combos",
+                spread(&|draft| {
+                    let exit = |stop| ExitPair {
+                        take: None,
+                        stop,
+                        on: None,
+                    };
+                    draft.exits = vec![exit(d(100, 2)), exit(d(90, 2))];
+                }),
+                Err("more exits than combos"),
+            ),
+        ];
+
+        for (what, asked, expected) in rows {
+            model.clear_draft();
+            model.stage_shaped(traders()).expect("the trader's bracket");
+            let before = slot(&model);
+            let mut heard = model.subscribe();
+
+            let fitted = model.fitted(asked.clone());
+
+            assert_eq!(slot(&model), before, "{what}: the slot moved");
+            assert!(heard.try_recv().is_err(), "{what}: something was framed");
+            assert_eq!(
+                (fitted.as_ref().map(|draft| draft.qty)).map_err(ToString::to_string),
+                expected.map_err(ToString::to_string),
+                "{what}"
+            );
+            let staged = model.stage_shaped(asked.clone()).map(|_| Draft {
+                rev: asked.rev,
+                ..model.draft().expect("the staged draft")
+            });
+            assert_eq!(fitted, staged, "{what}: a stage differs");
+        }
+    }
+
+    /// A stage asks the venue a contract's unknown point value and seats the
+    /// ticket's draft again with it; `fitted` asks nothing.
+    #[tokio::test]
+    async fn a_fitted_future_asks_no_point_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = points_model(dir.path(), Some(d(2, 0))).await;
+        let future = item("future:XYZZ26");
+        let draft = Draft::human(future.clone(), d(21000, 0), d(21010, 0), Side::Buy);
+        let learnt = async || {
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+            model.per_point(&future)
+        };
+
+        model.fitted(draft.clone()).expect("the future fits");
+        assert_eq!(learnt().await, None, "nothing was asked");
+        model.stage(draft).expect("the future seats");
+        assert_eq!(learnt().await, Some(d(2, 0)), "a stage's ask lands by then");
+    }
+
+    /// A draft held as JSON and read back is the same order: every field,
+    /// `rev` included, and so the kind it sends.
+    #[test]
+    fn a_held_draft_reads_back_as_the_same_order() {
+        let mut bracket = traders();
+        bracket.inferred.exec = Exec::StpLmt;
+        bracket.limit = Some(d(20600, 2));
+        bracket.risk_budget = Some(d(100, 0));
+        bracket.notional = Some(d(5000, 0));
+        bracket.tif = Tif::Gtc;
+        bracket.session = Some(EquitySession::Regular);
+        bracket.resting = Some(EquitySession::Extended);
+        bracket.actor = Actor::Agent {
+            session_id: "s".into(),
+            rationale: "r".into(),
+        };
+        bracket.live = true;
+        bracket.object = Some("line-1".into());
+        bracket.replaces = Some(Uuid::from_u128(1));
+        bracket.track = Some(Track::Mid);
+        bracket.rev = Uuid::from_u128(2);
+        let mut trailing = draft();
+        trailing.inferred = Inferred {
+            side: Side::Sell,
+            exec: Exec::Trail(Trail::Percent(d(15, 1))),
+        };
+        trailing.chase = Some(intent::Chase {
+            every_secs: 15,
+            step: d(1, 2),
+            cap: d(20600, 2),
+            then: intent::ChaseEnd::default(),
+        });
+        let mut spread = vertical(
+            NetPrice::Credit(d(200, 2)),
+            d(2, 0),
+            vec![pair(d(100, 2), d(300, 2))],
+        );
+        spread.orders = OrderCoverage::default();
+
+        for (what, held) in [
+            ("a bracket", bracket),
+            ("a trailing stop", trailing),
+            ("a spread", spread),
+        ] {
+            let bytes = serde_json::to_vec(&held).expect("a draft serializes");
+            let read: Draft = serde_json::from_slice(&bytes).expect("and reads back");
+            assert_eq!(read, held, "{what}");
+            assert_eq!(read.kind(), held.kind(), "{what}'s order");
+        }
+    }
+
+    /// A draft's kind is its order with every exit on it: a pair the size
+    /// gives no share is none.
+    #[test]
+    fn a_drafts_kind_carries_every_exit() {
+        let pairs = vec![pair(d(21000, 2), d(20000, 2)), stop_only(d(19900, 2))];
+        let sized = |qty: i64, pairs: &[ExitPair]| {
+            let mut draft = draft();
+            draft.qty = d(qty, 0);
+            draft.pairs = pairs.to_vec();
+            draft
+        };
+        let exit = |qty: i64, take: Option<i64>, stop: i64| {
+            (d(qty, 0), take.map(|cents| d(cents, 2)), d(stop, 2))
+        };
+        let spread = vertical(
+            NetPrice::Debit(d(200, 2)),
+            d(3, 0),
+            vec![pair(d(300, 2), d(100, 2)), stop_only(d(90, 2))],
+        );
+        for (what, draft, exits) in [
+            ("no pair", sized(3, &[]), vec![]),
+            (
+                "the remainder on the first pair",
+                sized(3, &pairs),
+                vec![exit(2, Some(21000), 20000), exit(1, None, 19900)],
+            ),
+            (
+                "one share, two pairs",
+                sized(1, &pairs),
+                vec![exit(1, Some(21000), 20000)],
+            ),
+            (
+                "a spread's on its net",
+                spread,
+                vec![exit(2, Some(300), 100), exit(1, None, 90)],
+            ),
+        ] {
+            let mut kind = draft.kind();
+            let (OrderKind::Order { exits: on_it, .. } | OrderKind::Spread { exits: on_it, .. }) =
+                &mut kind;
+            let carried: Vec<_> = (on_it.iter())
+                .map(|t| (t.qty, t.take, t.stop.price))
+                .collect();
+            assert_eq!(carried, exits, "{what}");
+            // The pairs are not on the order itself; a spread's exits are.
+            if draft.legs.is_empty() {
+                on_it.clear();
+            }
+            assert_eq!(kind, draft.order(ACCOUNT).kind, "{what}: the entry");
+        }
     }
 
     /// A re-seat that changes nothing keeps the draft's rev: a Send of the
