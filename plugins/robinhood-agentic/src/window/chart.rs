@@ -347,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn main_priority_prefers_future_ticks_then_bars_then_crypto_depth_then_equity_depth() {
+    fn main_priority_is_future_ticks_bars_crypto_depth_equity_depth_then_implied_volatility() {
         let all = ChartHolds {
             future_quotes: set(&["/MES"]),
             bars: set(&["BTC/USD:CXBITS"]),
@@ -355,67 +355,45 @@ mod tests {
             equity_depth: set(&["AAPL"]),
             ..Default::default()
         };
-        let mut c = Chart::default();
-        assert_eq!(c.want(&all, 0), Some(Steer::Main("/MES".into())));
-
-        let mut c = Chart::default();
         let no_ftick = ChartHolds {
             future_quotes: BTreeSet::new(),
             ..all.clone()
         };
-        assert_eq!(
-            c.want(&no_ftick, 0),
-            Some(Steer::Main("BTC/USD:CXBITS".into()))
-        );
-
-        let mut c = Chart::default();
         let no_bars = ChartHolds {
             bars: BTreeSet::new(),
-            ..no_ftick
+            ..no_ftick.clone()
         };
-        assert_eq!(
-            c.want(&no_bars, 0),
-            Some(Steer::Main("ETH/USD:CXBITS".into()))
-        );
-
-        let mut c = Chart::default();
         let only_eq = ChartHolds {
             crypto_depth: BTreeSet::new(),
-            ..no_bars
+            ..no_bars.clone()
         };
-        assert_eq!(c.want(&only_eq, 0), Some(Steer::Main("AAPL".into())));
-    }
-
-    #[test]
-    fn an_equitys_implied_volatility_history_steers_the_chart_last() {
-        let iv = ChartHolds {
+        let eq_and_iv = ChartHolds {
             implied: set(&["SPY"]),
-            ..Default::default()
+            ..only_eq.clone()
         };
-        let mut c = Chart::default();
-        assert_eq!(c.want(&iv, 0), Some(Steer::Main("SPY".into())));
-
-        let mut c = Chart::default();
-        let depth = ChartHolds {
-            equity_depth: set(&["AAPL"]),
-            ..iv.clone()
+        let iv = ChartHolds {
+            equity_depth: BTreeSet::new(),
+            ..eq_and_iv.clone()
         };
-        assert_eq!(c.want(&depth, 0), Some(Steer::Main("AAPL".into())));
-
-        // Kept while asked, and dropped for a future's quotes.
-        let mut c = Chart::default();
-        c.want(&iv, 0);
-        assert_eq!(c.want(&iv, 1), None);
-        assert_eq!(c.main(), Some("SPY"));
-        let future = ChartHolds {
-            future_quotes: set(&["/MES"]),
-            ..iv
-        };
-        assert_eq!(c.want(&future, 2), Some(Steer::Main("/MES".into())));
+        for (holds, main) in [
+            (all, "/MES"),
+            (no_ftick, "BTC/USD:CXBITS"),
+            (no_bars, "ETH/USD:CXBITS"),
+            (only_eq, "AAPL"),
+            (eq_and_iv, "AAPL"),
+            (iv, "SPY"),
+        ] {
+            let mut c = Chart::default();
+            assert_eq!(
+                c.want(&holds, 0),
+                Some(Steer::Main(main.into())),
+                "{holds:?}"
+            );
+        }
     }
 
     #[test]
-    fn first_held_wins_except_equity_depth_yields_only_to_future_ticks() {
+    fn first_held_wins_except_an_equity_yields_to_future_ticks_alone() {
         // Crypto depth main stays when future quotes arrive.
         let mut c = Chart::default();
         let crypto = ChartHolds {
@@ -454,22 +432,35 @@ mod tests {
         assert_eq!(c.want(&holds, 2_000), Some(Steer::Compare("/MNQ".into())));
         assert_eq!(c.main.as_deref(), Some("AAPL"));
 
-        // Equity depth main DOES yield at once to future quote, trade or depth.
-        for (fq, ft, fd, sym) in [
-            (set(&["/MES"]), set(&[]), set(&[]), "/MES"),
-            (set(&[]), set(&["/ES"]), set(&[]), "/ES"),
-            (set(&[]), set(&[]), set(&["/NQ"]), "/NQ"),
+        // An equity main, its book's or its implied volatility history's, is kept while held and DOES yield at once to
+        // future quote, trade or depth.
+        let depth = ChartHolds {
+            equity_depth: set(&["AAPL"]),
+            ..Default::default()
+        };
+        let iv = ChartHolds {
+            implied: set(&["SPY"]),
+            ..Default::default()
+        };
+        for (held, main, fq, ft, fd, sym) in [
+            (&depth, "AAPL", set(&["/MES"]), set(&[]), set(&[]), "/MES"),
+            (&depth, "AAPL", set(&[]), set(&["/ES"]), set(&[]), "/ES"),
+            (&depth, "AAPL", set(&[]), set(&[]), set(&["/NQ"]), "/NQ"),
+            (&iv, "SPY", set(&["/MES"]), set(&[]), set(&[]), "/MES"),
         ] {
             let mut c = Chart::default();
-            let mut h = ChartHolds {
-                equity_depth: set(&["AAPL"]),
-                ..Default::default()
-            };
-            assert_eq!(c.want(&h, 0), Some(Steer::Main("AAPL".into())));
+            let mut h = held.clone();
+            assert_eq!(c.want(&h, 0), Some(Steer::Main(main.into())));
+            assert_eq!(c.want(&h, 1), None, "{main} kept while held");
+            assert_eq!(c.main(), Some(main));
             h.future_quotes = fq;
             h.future_trades = ft;
             h.future_depth = fd;
-            assert_eq!(c.want(&h, 1_000), Some(Steer::Main(sym.into())));
+            assert_eq!(
+                c.want(&h, 1_000),
+                Some(Steer::Main(sym.into())),
+                "{main} yields to {sym}"
+            );
         }
     }
 

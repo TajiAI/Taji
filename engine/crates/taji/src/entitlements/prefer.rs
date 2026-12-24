@@ -329,26 +329,47 @@ mod tests {
         assert_eq!(node.data["index"], Vec::<String>::new());
     }
 
-    /// A file written before the list: its one `data` word reads as `[]`.
+    /// A file that is there and does not read (emptied, torn, not JSON) is not
+    /// an unanswered question: it reads `explicit`, so no order is routed on a
+    /// guess. A missing file is still `auto`, and one written before the list
+    /// has its one `data` word read as `[]`.
     #[test]
-    fn a_file_from_before_the_list_reads_as_none() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
+    fn a_prefer_file_that_does_not_read_fails_closed_and_one_from_before_the_list_holds_none() {
         let word = equity_readers()[0].wire();
         let before = json!({
             "orders": {"equity": PAPER},
             "data": {"equity": word, "index": "intelligent"},
             "routing": "auto",
-        });
-        std::fs::write(dir.path().join(FILE), before.to_string()).expect("the old file");
-        let node = read_at(dir.path());
-        assert_eq!(node.data["equity"], Vec::<String>::new());
-        assert_eq!(node.data["index"], Vec::<String>::new());
-        assert_eq!(node.orders["equity"], PAPER);
-        assert_eq!(node.products, BTreeMap::new());
-        let wire = crate::wire::to_wire(node);
-        assert_eq!(wire.get("products"), None);
-        let classes: Vec<&String> = wire["data"].as_object().expect("a map").keys().collect();
-        assert_eq!(classes.len(), InstrumentClass::ALL.len());
+        })
+        .to_string();
+        for (case, file, routing, equity) in [
+            ("missing", None, Routing::Auto, INTELLIGENT),
+            ("emptied", Some(""), Routing::Explicit, INTELLIGENT),
+            ("torn", Some("{not json"), Routing::Explicit, INTELLIGENT),
+            ("blank", Some("  \n"), Routing::Explicit, INTELLIGENT),
+            (
+                "before the list",
+                Some(before.as_str()),
+                Routing::Auto,
+                PAPER,
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("a temp state dir");
+            if let Some(file) = file {
+                std::fs::write(dir.path().join(FILE), file).expect("the file");
+            }
+            let node = read_at(dir.path());
+            assert_eq!(node.routing, routing, "{case}");
+            assert_eq!(node.orders["equity"], equity, "{case}");
+            for class in ["equity", "index"] {
+                assert_eq!(node.data[class], Vec::<String>::new(), "{case}: {class}");
+            }
+            assert_eq!(node.products, BTreeMap::new(), "{case}");
+            let wire = crate::wire::to_wire(node);
+            assert_eq!(wire.get("products"), None, "{case}");
+            let classes: Vec<&String> = wire["data"].as_object().expect("a map").keys().collect();
+            assert_eq!(classes.len(), InstrumentClass::ALL.len(), "{case}");
+        }
     }
 
     /// A list may order any class's data: crypto, forex and future options too.
@@ -417,21 +438,6 @@ mod tests {
         assert_eq!(read_at(dir.path()).products, BTreeMap::new());
         assert_eq!(set(news, json!([a]), &linked), Ok(json!({ "news": [a] })));
         assert_eq!(set(news, json!([]), &linked), Ok(Value::Null));
-    }
-
-    /// A file that is there and does not read (emptied, torn, not JSON) is not
-    /// an unanswered question: it reads `explicit`, so no order is routed on a
-    /// guess. A missing file is still `auto`.
-    #[test]
-    fn a_prefer_file_that_does_not_read_fails_closed() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        assert_eq!(read_at(dir.path()).routing, Routing::Auto);
-        for body in ["", "{not json", "  \n"] {
-            std::fs::write(dir.path().join(FILE), body).expect("the bad file");
-            let node = read_at(dir.path());
-            assert_eq!(node.routing, Routing::Explicit, "{body:?}");
-            assert_eq!(node.orders["equity"], INTELLIGENT);
-        }
     }
 
     /// A write that fails leaves the file whole: temp file, then rename.

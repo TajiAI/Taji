@@ -69,7 +69,7 @@ A plugin your agent writes takes the same checks before its version is stored, b
 
 ## What keeps a process plugin running?
 
-A process starts at its first call, or, when its manifest declares `start = "boot"`, as soon as it is seated, with no call; concurrent starts share one. Its first line must be the hello, within 30 s, or it is off until the next boot. After that, the host supervises it:
+A process starts at its first call, or, when its manifest declares `start = "boot"`, as soon as it is seated, with no call; concurrent starts share one. Its first line must be the hello: any other first line, or an end before one, turns it off until the next boot, and 30 s of silence counts as an exit. The host supervises it:
 
 - A call unanswered in `call_timeout_s` answers `504 timeout`, and the process keeps running.
 - An exit answers every call in flight `502 plugin_exited`. The next call restarts it after 1, 2, 4, then 8 s; a seated `start = "boot"` process restarts at the wait's end, with no call.

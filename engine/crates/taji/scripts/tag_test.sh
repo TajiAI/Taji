@@ -2,7 +2,7 @@
 # tag.sh in a --no-hardlinks clone of a local bare upstream, signing with a throwaway key set as `~/...`:
 # it exits 0 and prints release.yml's draft flow with all seven assets; an unreadable key, a Cargo.toml or package.json at
 # another version, a CHANGELOG link for another version, an Electron pin behind its line's latest, or a commit ci.yml's tests
-# or any part of platforms.yml has not passed on, is refused before any tag exists.
+# or any part of platforms.yml has not passed on, or whose packages have expired, is refused before any tag exists.
 #   bash engine/crates/taji/scripts/tag_test.sh
 set -euo pipefail
 
@@ -24,15 +24,21 @@ ssh-keygen -q -t ed25519 -N '' -f "$HOME/release_key"
 mkdir -p "$tmp/bin"
 printf '#!/bin/sh\n[ "$*" = "view electron dist-tags.45-x-y" ] && echo 45.6.2\n' > "$tmp/bin/npm"
 chmod +x "$tmp/bin/npm"
-# curl stands in for the Actions API: at the commit, CI_PASSES runs of ci.yml passed on main, and one of platforms.yml for each of PARTS.
+# curl stands in for the Actions API: at the commit, CI_PASSES runs of ci.yml passed on main, and one of platforms.yml for each of PARTS,
+# whose package is EXPIRED or not and whose test archive always is.
 cat > "$tmp/bin/curl" <<'STUB'
 #!/bin/sh
 case "$*" in
   *"/ci.yml/runs?branch=main&"*) echo "{\"total_count\": ${CI_PASSES-1}}" ;;
   *"/platforms.yml/runs?branch=main&"*)
     echo '{"total_count": 1, "workflow_runs": ['
-    for part in ${PARTS-all}; do echo "{ \"display_title\": \"platforms ($part)\" },"; done
-    echo '{}]}' ;;
+    for part in ${PARTS-all}; do echo "{ \"id\": 7, \"display_title\": \"platforms ($part)\" },"; done
+    echo '{ "id": 8, "display_title": "platforms (none)" }]}' ;;
+  *"/runs/7/artifacts?"*)
+    echo '{"artifacts": ['
+    for file in ${KEPT-Taji-mac-unsigned.tar Taji-linux-x64.deb.unattested Taji-windows-unsigned.tar}; do echo "{ \"name\": \"$file\", \"expired\": false },"; done
+    # An earlier attempt's, beside the rerun's.
+    echo '{ "name": "Taji-windows-unsigned.tar", "expired": true }]}' ;;
 esac
 STUB
 chmod +x "$tmp/bin/curl"
@@ -62,7 +68,8 @@ grep -q -F 'gh release create' <<< "$steps" && fail "the printed steps create a 
 grep -q -F 'gpg.minTrustLevel=fully' "$tmp/out/notes.md" || fail "notes.md's tag check lacks minTrustLevel"
 grep -q '^\[0\.1\.0\]: ' "$tmp/out/notes.md" && fail "notes.md carries the section's link definition"
 for want in '## Install' 'releases/download/v0.1.0/Taji-macos-arm64.dmg' 'releases/download/v0.1.0/Taji-windows-x64-setup.exe' \
-  'releases/download/v0.1.0/Taji-linux-x64.deb' 'gh attestation verify' SHA256SUMS.sig; do
+  'releases/download/v0.1.0/Taji-linux-x64.deb' 'gh attestation verify' SHA256SUMS.sig \
+  'https://docs.taji.is/guide/app/#verify-the-download' 'shasum -a 256 --ignore-missing -c SHA256SUMS' 'gh auth login'; do
   grep -q -F -e "$want" "$tmp/out/notes.md" || fail "notes.md does not name $want"
 done
 
@@ -79,6 +86,11 @@ for missing in $parts; do
   said="$(cd "$tmp/red" && PARTS="${parts/$missing/}" bash "$here/tag.sh" 0.1.0 "$tmp/out-$missing" 2>&1)" && fail "a commit platforms.yml's $missing has not passed on was accepted"
   grep -q -F "gh workflow run platforms.yml --ref main -f part=$missing," <<< "$said" || fail "the refusal does not name $missing's command: $said"
   git -C "$tmp/red" rev-parse -q --verify refs/tags/v0.1.0 >/dev/null && fail "the tag exists after a missing $missing was refused"
+done
+for kept in "" "Taji-mac-unsigned.tar Taji-linux-x64.deb.unattested" "Taji-linux-x64.deb.unattested Taji-windows-unsigned.tar"; do
+  said="$(cd "$tmp/red" && KEPT="$kept" bash "$here/tag.sh" 0.1.0 "$tmp/out-expired" 2>&1)" && fail "a commit whose packages have expired but '$kept' was accepted"
+  grep -q -F "gh run rerun 7," <<< "$said" || fail "the refusal does not name the rerun: $said"
+  git -C "$tmp/red" rev-parse -q --verify refs/tags/v0.1.0 >/dev/null && fail "the tag exists after expired packages were refused"
 done
 (cd "$tmp/red" && PARTS="$parts" bash "$here/tag.sh" 0.1.0 "$tmp/out-parts") >/dev/null || fail "a commit platforms.yml passed on in three parts was refused"
 # main may move on while a release's runs finish; a commit off it is no release.

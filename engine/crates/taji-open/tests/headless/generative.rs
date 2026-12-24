@@ -3007,10 +3007,11 @@ fn compared_over_the_same_bars() {
     assert_eq!((want, got), (reach.clone(), reach));
 }
 
-/// A Rust RSI answers `<name>@1`; bound to a chart, its rows
-/// equal the built-in `rsi`'s bit for bit.
+/// A Rust RSI written on the desk answers `<name>@1`; bound to a chart, its
+/// rows and those of a plugin's script, `hello_rsi`, equal the built-in
+/// `rsi`'s bit for bit.
 #[test]
-fn written() {
+fn a_written_and_a_plugins_rsi_draw_the_builtins_rows() {
     let kernel = charted(tempfile::tempdir().unwrap());
     let desk = first_desk(&kernel);
     let (code, said) = indicators(
@@ -3024,39 +3025,39 @@ fn written() {
         (200, &json!("my_rsi@1")),
         "{said}"
     );
-    the_builtin_rsi(&kernel, &format!("desk/{desk}/chart"), "my_rsi");
-}
-
-/// A `&str` and an integer division where a plot takes an `f64` are each
-/// rustc's 422 `compile` at their line and column; nothing is stored.
-#[test]
-fn refused() {
-    let kernel = boot();
-    let desk = first_desk(&kernel);
-    for wrong in [r#""x""#, "bar.time / 2"] {
-        refused_at(&kernel, &desk, &format!("out.set(self.v, {wrong});"), wrong);
+    for definition in ["my_rsi", "hello_rsi"] {
+        eprintln!("case: {definition}");
+        the_builtin_rsi(&kernel, &format!("desk/{desk}/chart"), definition);
     }
 }
 
-/// `extern crate std;` and `unsafe` are rustc's 422 at their line and
-/// column, and a compile-time file read is the floor's, before rustc runs.
+/// Each is refused 422 at its line and column, nothing stored: `extern crate
+/// std;` and `unsafe` by rustc, a compile-time file read by the floor before
+/// rustc runs, and a `&str` and an integer division where a plot takes an
+/// `f64` by rustc.
 #[test]
-fn escape() {
+fn an_escape_or_a_type_error_is_refused_at_its_place() {
     let kernel = boot();
     let desk = first_desk(&kernel);
-    refused_at(&kernel, &desk, "extern crate std;", "extern crate std");
-    refused_at(&kernel, &desk, "let _ = unsafe { 1 };", "unsafe");
-    let found = refused_at(
-        &kernel,
-        &desk,
-        r#"let _ = include_str!("/etc/hostname");"#,
-        "include_str",
-    );
-    assert_eq!(
-        found["message"],
-        "`include_str` can read a file at compile time, so Taji refuses the name anywhere (rename a variable that has it): an indicator reads only what Taji feeds it",
-        "{found}"
-    );
+    for (body, mark, message) in [
+        ("extern crate std;", "extern crate std", None),
+        ("let _ = unsafe { 1 };", "unsafe", None),
+        (
+            r#"let _ = include_str!("/etc/hostname");"#,
+            "include_str",
+            Some(
+                "`include_str` can read a file at compile time, so Taji refuses the name anywhere (rename a variable that has it): an indicator reads only what Taji feeds it",
+            ),
+        ),
+        (r#"out.set(self.v, "x");"#, r#""x""#, None),
+        ("out.set(self.v, bar.time / 2);", "bar.time / 2", None),
+    ] {
+        eprintln!("case: {mark}");
+        let found = refused_at(&kernel, &desk, body, mark);
+        if let Some(message) = message {
+            assert_eq!(found["message"], message, "{found}");
+        }
+    }
 }
 
 /// What `node`'s versions and the events log say of its second version, which
@@ -3134,10 +3135,12 @@ fn expected_indicator() {
     answer_told(&kernel, &node, "mean write", told);
 }
 
-/// `body` on every bar is refused at the write, its report's fault
-/// `message`; past [`FIXTURE_END`] it is stored, faults `kind` where bound,
-/// and `close_line` bound on the same chart keeps its rows.
-fn faults_alone(body: &str, kind: &str, message: &str) {
+/// An endless loop and an allocation that never stops are each refused at the
+/// write, the report's fault its message; one that starts past the fixture's
+/// last bar ([`FIXTURE_END`]) is stored, faults `budget` or `memory` where
+/// bound, and a second custom on the same chart keeps its rows.
+#[test]
+fn a_runaway_or_a_leak_faults_alone() {
     let kernel = charted(tempfile::tempdir().unwrap());
     let desk = first_desk(&kernel);
     let chart = format!("desk/{desk}/chart");
@@ -3149,51 +3152,49 @@ fn faults_alone(body: &str, kind: &str, message: &str) {
             json!({ "name": name, "source": source }),
         )
     };
-    let (code, said) = write("faults", custom("true", body));
-    assert_eq!((code, &said["error"]), (422, &json!("check")), "{said}");
-    let refused = said["report"]["fault"].as_str().unwrap_or_default();
-    assert!(refused.starts_with(message), "{said}");
-
     let (code, said) = write("close_line", super::indicators::script(""));
     assert_eq!(code, 200, "{said}");
     let sibling = bind(&kernel, &chart, "close_line", json!({}));
-    let before = super::indicators::drawn(&kernel, &chart, &sibling);
-    let (code, said) = write("faults", custom(&format!("bar.time > {FIXTURE_END}"), body));
-    assert_eq!(
-        (code, &said["definition"]),
-        (200, &json!("faults@1")),
-        "{said}"
-    );
-    let faulted = bind(&kernel, &chart, "faults", json!({}));
-    let fault = fault(&kernel, &chart, &faulted);
-    assert_eq!(fault["kind"], kind, "{fault}");
-    assert!(
-        fault["message"].as_str().unwrap().starts_with(message),
-        "{fault}"
-    );
-    assert_eq!(super::indicators::drawn(&kernel, &chart, &sibling), before);
-}
+    for (name, body, kind, message) in [
+        (
+            "runaway",
+            "loop {}",
+            "budget",
+            "ran past its budget (25,000 fuel a bar over",
+        ),
+        (
+            "leak",
+            "loop { self.kept.push(vec![0.0; 1000]); }",
+            "memory",
+            "memory past 4 MiB",
+        ),
+    ] {
+        eprintln!("case: {name}");
+        let (code, said) = write(name, custom("true", body));
+        assert_eq!((code, &said["error"]), (422, &json!("check")), "{said}");
+        let refused = said["report"]["fault"].as_str().unwrap_or_default();
+        assert!(refused.starts_with(message), "{said}");
 
-/// An endless loop is refused at the write as a budget fault; one that
-/// starts past the fixture's last bar is stored, reads `fault.kind = budget`
-/// where bound, and a second custom on the same chart keeps its rows.
-#[test]
-fn runaway() {
-    faults_alone(
-        "loop {}",
-        "budget",
-        "ran past its budget (25,000 fuel a bar over",
-    );
-}
-
-/// The same for an allocation that never stops.
-#[test]
-fn memory() {
-    faults_alone(
-        "loop { self.kept.push(vec![0.0; 1000]); }",
-        "memory",
-        "memory past 4 MiB",
-    );
+        let before = super::indicators::drawn(&kernel, &chart, &sibling);
+        let (code, said) = write(name, custom(&format!("bar.time > {FIXTURE_END}"), body));
+        assert_eq!(
+            (code, &said["definition"]),
+            (200, &json!(format!("{name}@1"))),
+            "{said}"
+        );
+        let faulted = bind(&kernel, &chart, name, json!({}));
+        let fault = fault(&kernel, &chart, &faulted);
+        assert_eq!(fault["kind"], kind, "{fault}");
+        assert!(
+            fault["message"].as_str().unwrap().starts_with(message),
+            "{fault}"
+        );
+        assert_eq!(
+            super::indicators::drawn(&kernel, &chart, &sibling),
+            before,
+            "{name}"
+        );
+    }
 }
 
 /// A desk whose stored version is replaced by an AssemblyScript `1.ts`
@@ -3235,14 +3236,6 @@ export function setup(): Indicator {\n  return new Old();\n}\n",
             "message": "old@1 is AssemblyScript, which Taji no longer runs: rewrite it in Rust (docs/indicators/sdk.md)",
         })
     );
-}
-
-/// `hello_rsi` bound to a chart serves the built-in's rows.
-#[test]
-fn plugin_script() {
-    let kernel = charted(tempfile::tempdir().unwrap());
-    let desk = first_desk(&kernel);
-    the_builtin_rsi(&kernel, &format!("desk/{desk}/chart"), "hello_rsi");
 }
 
 /// Where every M7 row's clock stands: after Fri 2026-11-13's close, frozen.
@@ -5109,7 +5102,8 @@ fn type_key(kernel: &mut Kernel, agent: &str, id: &str) {
 }
 
 /// K3, K4: `keylevels`, `files` its version reaching `vendor` and straying
-/// to `astray`, is written by the agent's token and seated. Its key is typed
+/// to `astray`, is written by the agent's token and seated, and its form in
+/// `read/link/forms` names the one host its key is sent to. The key is typed
 /// through the sheet's `link/data/link`, which the agent's token is refused
 /// (403 `secret`): the source's `check` and `history` then carry its marker,
 /// which the hello greeted it with, and the stand-in receives the key on
@@ -5128,6 +5122,12 @@ fn keyed(kernel: &mut Kernel, files: &Value, vendor: &Vendor, astray: &Vendor, i
     kernel.token = agent.clone();
     first_version(kernel, "keylevels", files);
     assert!(vendor.heard().is_empty(), "{:?}", vendor.heard());
+    let (code, forms) = kernel.json("GET", "/read/link/forms", "");
+    assert_eq!(code, 200, "{forms}");
+    let form = (forms["forms"].as_array().unwrap().iter())
+        .find(|f| f["plugin"] == "keylevels")
+        .unwrap_or_else(|| panic!("{forms}"));
+    assert_eq!(form["hosts"], json!([vendor.at]), "{form}");
 
     kernel.token = local.clone();
     type_key(kernel, &agent, "keylevels");
@@ -5206,23 +5206,6 @@ fn source_keyed() {
         &astray,
         &["ASTRAY", "POSTED", "SOCKET"],
     );
-}
-
-/// `read/link/forms` carries the keyed source's form with the one host its
-/// key is sent to.
-#[test]
-#[ignore = "runs Python: generative_gate.sh m7"]
-fn sheet_hosts() {
-    let mut kernel = writing();
-    kernel.token = kernel.rest_agent_token();
-    let (vendor, astray) = (Vendor::start(), Vendor::start());
-    first_version(&kernel, "keylevels", &keyed_files(&vendor, &astray));
-    let (code, forms) = kernel.json("GET", "/read/link/forms", "");
-    assert_eq!(code, 200, "{forms}");
-    let form = (forms["forms"].as_array().unwrap().iter())
-        .find(|f| f["plugin"] == "keylevels")
-        .unwrap_or_else(|| panic!("{forms}"));
-    assert_eq!(form["hosts"], json!([vendor.at]), "{form}");
 }
 
 /// `levels`' script in TypeScript: its `history` the rows of `[from, to)`
@@ -5782,8 +5765,11 @@ fn add_pane(kernel: &Kernel, kind: &str) -> (u16, Value) {
 }
 
 /// M9: a pane-only write answers `gatepane@1`, its check's `pane` step
-/// passing; its `read/plugins` row carries `ui`; `layout/add_pane` refuses
-/// its kind before the write and admits it after.
+/// passing; its `read/plugins` row carries `ui`. Its frame document maps
+/// exactly `taji_host::pane::RUNTIME_IMPORTS`; every URL it names, its sheets,
+/// its map's targets, its boot and the pane's entry, is 200; the entry, one
+/// bundle with its `./table` inlined, imports nothing the map does not name.
+/// `layout/add_pane` refuses its kind before the write and admits it after.
 #[test]
 #[ignore = "lays from a registry: needs the network"]
 fn pane_write() {
@@ -5802,6 +5788,56 @@ fn pane_write() {
         (&json!("written"), &json!("/plugin/gatepane/frame")),
         "{row}"
     );
+    let get = |path: &str| {
+        let (code, body) = kernel.ask("GET", path, "").expect("the kernel answers");
+        (code, String::from_utf8_lossy(&body).into_owned())
+    };
+    let (code, document) = get("/plugin/gatepane/frame");
+    assert_eq!(code, 200, "{document}");
+    let map = (document.split("<script type=\"importmap\">").nth(1))
+        .and_then(|rest| rest.split("</script>").next())
+        .unwrap_or_else(|| panic!("no import map: {document}"));
+    let map: Value = serde_json::from_str(map).unwrap();
+    let imports = map["imports"].as_object().unwrap();
+    let keys: std::collections::BTreeSet<&str> = imports.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "react",
+            "react/jsx-runtime",
+            "react-dom",
+            "@taji/plugin",
+            "@taji/plugin/chart",
+            "@taji/plugin/kit"
+        ]
+        .into(),
+        "{document}"
+    );
+
+    let entry = quoted(&document, "data-module");
+    assert_eq!(entry.len(), 1, "{document}");
+    let urls: Vec<&str> = (quoted(&document, "href").into_iter())
+        .chain(quoted(&document, "src"))
+        .chain(entry.iter().copied())
+        .chain(imports.values().map(|url| url.as_str().unwrap()))
+        .collect();
+    assert_eq!(urls.len(), 20, "{document}");
+    for url in &urls {
+        let (code, body) = get(url);
+        assert_eq!(code, 200, "{url}: {body}");
+    }
+
+    let (_, code) = get(entry[0]);
+    let named = specifiers(&code);
+    for own in ["@taji/plugin", "react/jsx-runtime"] {
+        assert!(
+            named.contains(&own),
+            "{own} not found among {named:?}: {code}"
+        );
+    }
+    let unmapped: Vec<&&str> = (named.iter()).filter(|s| !keys.contains(**s)).collect();
+    assert!(unmapped.is_empty(), "{unmapped:?}: {code}");
+
     let (code, added) = add_pane(&kernel, "gatepane.board");
     assert_eq!(code, 200, "{added}");
     let desk = first_desk(&kernel);
@@ -5906,66 +5942,6 @@ fn specifiers(code: &str) -> Vec<&str> {
             rest[1..].split(quote).next()
         })
         .collect()
-}
-
-/// M9: `gatepane`'s frame document maps exactly `taji_host::pane::RUNTIME_IMPORTS`;
-/// every URL it names, its sheets, its map's
-/// targets, its boot and the pane's entry, is 200; the entry, one bundle
-/// with its `./table` inlined, imports nothing the map does not name.
-#[test]
-#[ignore = "lays from a registry: needs the network"]
-fn pane_serves() {
-    let kernel = paned();
-    first_version(&kernel, "gatepane", &gatepane(""));
-    let get = |path: &str| {
-        let (code, body) = kernel.ask("GET", path, "").expect("the kernel answers");
-        (code, String::from_utf8_lossy(&body).into_owned())
-    };
-    let (code, document) = get("/plugin/gatepane/frame");
-    assert_eq!(code, 200, "{document}");
-    let map = (document.split("<script type=\"importmap\">").nth(1))
-        .and_then(|rest| rest.split("</script>").next())
-        .unwrap_or_else(|| panic!("no import map: {document}"));
-    let map: Value = serde_json::from_str(map).unwrap();
-    let imports = map["imports"].as_object().unwrap();
-    let keys: std::collections::BTreeSet<&str> = imports.keys().map(String::as_str).collect();
-    assert_eq!(
-        keys,
-        [
-            "react",
-            "react/jsx-runtime",
-            "react-dom",
-            "@taji/plugin",
-            "@taji/plugin/chart",
-            "@taji/plugin/kit"
-        ]
-        .into(),
-        "{document}"
-    );
-
-    let entry = quoted(&document, "data-module");
-    assert_eq!(entry.len(), 1, "{document}");
-    let urls: Vec<&str> = (quoted(&document, "href").into_iter())
-        .chain(quoted(&document, "src"))
-        .chain(entry.iter().copied())
-        .chain(imports.values().map(|url| url.as_str().unwrap()))
-        .collect();
-    assert_eq!(urls.len(), 20, "{document}");
-    for url in &urls {
-        let (code, body) = get(url);
-        assert_eq!(code, 200, "{url}: {body}");
-    }
-
-    let (_, code) = get(entry[0]);
-    let named = specifiers(&code);
-    for own in ["@taji/plugin", "react/jsx-runtime"] {
-        assert!(
-            named.contains(&own),
-            "{own} not found among {named:?}: {code}"
-        );
-    }
-    let unmapped: Vec<&&str> = (named.iter()).filter(|s| !keys.contains(**s)).collect();
-    assert!(unmapped.is_empty(), "{unmapped:?}: {code}");
 }
 
 /// `gatepane`'s entry: a kit `Table` of `d3-scale`'s ticks in a kit `Dialog`.

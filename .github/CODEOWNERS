@@ -1,6 +1,10 @@
-# Changes here need a maintainer's review; everything else merges on ci-pass.
+# Changes here need a maintainer's review; a maintainer merges the rest once ci-pass is green.
 /.github/ @TajiAI/maintainers
 /.cargo/ @TajiAI/maintainers
 /supply-chain/ @TajiAI/maintainers
 /deny.toml @TajiAI/maintainers
 /engine/crates/taji/scripts/package.sh @TajiAI/maintainers
+# makensis runs it beside the Windows signing token.
+/window/taji.nsi @TajiAI/maintainers
+# Runs as root on install.
+/window/linux/ @TajiAI/maintainers

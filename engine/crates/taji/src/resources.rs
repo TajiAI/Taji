@@ -413,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn an_equal_digest_writes_nothing() {
+    fn an_equal_digest_or_a_bundle_with_none_lays_nothing() {
         let tmp = tempfile::tempdir().unwrap();
         let (from, home) = (tmp.path().join("resources"), tmp.path().join("home"));
         bundle(&from, "d1", taji_types::clock::system_now());
@@ -424,10 +424,24 @@ mod tests {
         assert!(home.join("extra").join("held").exists());
         assert!(!home.join("extra").join("one").exists());
         assert!(!home.join("skills").exists());
+        fs::write(from.join(DIGEST), "d2\n").unwrap();
+        assert!(lay(&from, &home).unwrap(), "another digest lays");
+
+        // A dev bundle: `Resources` holds the icon and no digest.
+        let tmp = tempfile::tempdir().unwrap();
+        let (resources, home) = (tmp.path().join("Resources"), tmp.path().join("home"));
+        fs::create_dir_all(&resources).unwrap();
+        fs::write(resources.join("taji.icns"), "icon").unwrap();
+        fs::create_dir_all(home.join("extra")).unwrap();
+        assert!(!lay(&resources, &home).unwrap());
+        assert!(home.join("extra").exists());
+        assert!(!home.join(DIGEST).exists() && !home.join("skills").exists());
+        fs::write(resources.join(DIGEST), "d1\n").unwrap();
+        assert!(lay(&resources, &home).unwrap(), "a digest lays");
     }
 
     #[test]
-    fn a_differing_digest_replaces_each_laid_tree_and_writes_it() {
+    fn a_home_under_another_digest_or_none_is_laid_whole() {
         let tmp = tempfile::tempdir().unwrap();
         let (from, home) = (tmp.path().join("resources"), tmp.path().join("home"));
         let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
@@ -453,16 +467,11 @@ mod tests {
         assert_eq!(fs::read_to_string(home.join(DIGEST)).unwrap(), "d2\n");
         // A directory the bundle does not carry is not its to touch.
         assert!(home.join("kept/cargo/file").exists());
-    }
 
-    #[test]
-    fn a_home_that_never_held_one_is_laid() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (from, home) = (tmp.path().join("resources"), tmp.path().join(".taji"));
-        bundle(&from, "d1", taji_types::clock::system_now());
-        assert!(lay(&from, &home).unwrap());
-        assert!(home.join("extra/one/Cargo.toml").exists());
-        assert_eq!(fs::read_to_string(home.join(DIGEST)).unwrap(), "d1\n");
+        let never = tmp.path().join(".taji");
+        assert!(lay(&from, &never).unwrap(), "a home that never held one");
+        assert!(never.join("extra/one/Cargo.toml").exists());
+        assert_eq!(fs::read_to_string(never.join(DIGEST)).unwrap(), "d2\n");
     }
 
     #[cfg(unix)]
@@ -476,24 +485,6 @@ mod tests {
         fs::write(home.join(DIGEST), "d1\n").unwrap();
         assert!(lay(&from, &home).is_err());
         assert!(!home.join(DIGEST).exists());
-    }
-
-    #[test]
-    fn no_bundle_leaves_the_home_alone() {
-        let tmp = tempfile::tempdir().unwrap();
-        let exe = tmp.path().join("bin").join("taji");
-        fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        // A dev launch: nothing beside the binary's directory.
-        assert_eq!(beside(&exe), None);
-        // A dev bundle: `Resources` holds the icon and no digest.
-        let resources = tmp.path().join("Resources");
-        fs::create_dir_all(&resources).unwrap();
-        fs::write(resources.join("taji.icns"), "icon").unwrap();
-        let home = tmp.path().join("home");
-        fs::create_dir_all(home.join("extra")).unwrap();
-        assert!(!lay(&resources, &home).unwrap());
-        assert!(home.join("extra").exists());
-        assert!(!home.join(DIGEST).exists() && !home.join("skills").exists());
     }
 
     #[test]
@@ -520,26 +511,27 @@ mod tests {
     }
 
     #[test]
-    fn the_bundle_is_the_resources_beside_the_binarys_directory() {
+    fn the_bundle_is_the_directory_holding_a_digest_beside_the_binarys_or_above_it() {
         let tmp = tempfile::tempdir().unwrap();
         let exe = tmp.path().join("bin").join("taji");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        assert_eq!(
+            beside(&exe),
+            None,
+            "a dev launch: nothing beside the binary's directory"
+        );
         fs::create_dir_all(tmp.path().join("resources")).unwrap();
-        // No digest, no bundle.
-        assert_eq!(beside(&exe), None);
+        assert_eq!(beside(&exe), None, "no digest, no bundle");
         fs::write(tmp.path().join("resources").join(DIGEST), "d\n").unwrap();
         let found = beside(&exe).unwrap();
         // `Resources` on a Mac's case-insensitive disk names the same directory.
         assert!(found == tmp.path().join("resources") || found == tmp.path().join("Resources"));
-    }
 
-    #[test]
-    fn the_app_bundle_is_the_directory_above_its_bin() {
-        let tmp = tempfile::tempdir().unwrap();
         let resources = tmp.path().join("Taji.app/Contents/Resources");
         let exe = resources.join("bin").join("taji");
         fs::create_dir_all(exe.parent().unwrap()).unwrap();
         fs::write(resources.join(DIGEST), "d\n").unwrap();
-        assert_eq!(beside(&exe), Some(resources));
+        assert_eq!(beside(&exe), Some(resources), "the app's own directory");
     }
 }
 
@@ -700,6 +692,8 @@ description = "waves"
         }
     }
 
+    /// A removal alone is answered too, so the agents' copies of the skill
+    /// are laid again without the folder its plugin no longer has.
     #[test]
     fn an_unseated_plugins_skill_folder_is_removed() {
         let dir = tempfile::tempdir().unwrap();
@@ -719,6 +713,10 @@ description = "waves"
         assert!(!gone.exists() && !hello.join("old").exists());
         assert!(hello.join("SKILL.md").is_file());
         assert!(skill.join("references/plugins/other/SKILL.md").is_file());
+        fs::create_dir_all(&gone).unwrap();
+        fs::write(gone.join("SKILL.md"), "## Gone\n").unwrap();
+        assert_eq!(lay_plugins_into(&skill, &registry), [gone]);
+        assert!(lay_plugins_into(&skill, &registry).is_empty());
         // With no plugin seated, every folder goes and the index lists none.
         lay_plugins_into(&skill, &Registry::default());
         assert_eq!(
@@ -730,19 +728,5 @@ description = "waves"
         let index = fs::read_to_string(skill.join("references/plugins.md")).unwrap();
         assert!(!index.contains("hello"), "{index}");
         assert!(skill.join("references/data.md").is_file());
-    }
-
-    /// A removal alone is answered too, so the agents' copies of the skill
-    /// are laid again without the folder its plugin no longer has.
-    #[test]
-    fn a_removed_skill_folder_is_answered() {
-        let dir = tempfile::tempdir().unwrap();
-        let skill = laid(dir.path());
-        lay_plugins_into(&skill, &registry());
-        let gone = skill.join("references/plugins/gone");
-        fs::create_dir_all(&gone).unwrap();
-        fs::write(gone.join("SKILL.md"), "## Gone\n").unwrap();
-        assert_eq!(lay_plugins_into(&skill, &registry()), [gone]);
-        assert!(lay_plugins_into(&skill, &registry()).is_empty());
     }
 }

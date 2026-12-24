@@ -842,16 +842,16 @@ mod tests {
     }
 
     #[test]
-    fn a_windowed_candle_is_dropped() {
+    fn a_deep_series_rows_are_history_until_its_snapshot_ends_and_a_windowed_series_is_dropped() {
         let mut tap = opened();
         assert!(sent(&mut tap, add(AAPL_M, 1_700_000_000_000)).is_empty());
-        assert!(received(&mut tap, vec![candle(AAPL_M, 0, BEGIN | END)]).is_empty());
-        assert!(received(&mut tap, vec![candle(AAPL_M, 60_000, 0)]).is_empty());
-    }
+        for (case, row) in [
+            ("a windowed snapshot", candle(AAPL_M, 0, BEGIN | END)),
+            ("a windowed row", candle(AAPL_M, 60_000, 0)),
+        ] {
+            assert!(received(&mut tap, vec![row]).is_empty(), "{case}");
+        }
 
-    #[test]
-    fn a_deep_snapshot_is_history_and_its_later_rows_are_live() {
-        let mut tap = opened();
         assert!(sent(&mut tap, add(AAPL_M, DEEP)).is_empty());
         let snapshot = received(
             &mut tap,
@@ -870,20 +870,12 @@ mod tests {
         );
         assert_eq!(out.len(), 1, "one frame's rows are one Bars");
         assert_eq!(bars(&out), vec![180_000, 240_000]);
-    }
 
-    #[test]
-    fn a_begin_flag_returns_a_series_to_its_snapshot() {
-        let mut tap = live(AAPL_M);
-        assert_eq!(
-            bars(&received(&mut tap, vec![candle(AAPL_M, 60_000, 0)])),
-            [60_000]
-        );
         let again = received(
             &mut tap,
             vec![candle(AAPL_M, 0, BEGIN), candle(AAPL_M, 60_000, 0)],
         );
-        assert_eq!(deep(&again), [0, 60_000]);
+        assert_eq!(deep(&again), [0, 60_000], "begun again");
         let end = received(&mut tap, vec![candle(AAPL_M, 120_000, END)]);
         assert_eq!(deep(&end), [120_000]);
         assert_eq!(
@@ -968,53 +960,69 @@ mod tests {
     }
 
     #[test]
-    fn a_remove_reset_or_cancel_ends_a_deep_series() {
-        let gone = |tap: &mut Tap| received(tap, vec![candle(AAPL_M, 60_000, 0)]).is_empty();
+    fn a_remove_reset_cancel_or_closed_socket_ends_a_deep_series() {
+        let gone = || vec![Out::Gone(vec![("AAPL".into(), Interval::OneMinute)])];
+        let remove =
+            |entry: Value| json!({"type": "FEED_SUBSCRIPTION", "channel": CH, "remove": [entry]});
+        for (case, frame, ends) in [
+            (
+                "a deep remove",
+                remove(json!({"type": "Candle", "symbol": AAPL_M, "fromTime": DEEP})),
+                true,
+            ),
+            (
+                "a remove without fromTime",
+                remove(json!({"type": "Candle", "symbol": AAPL_M})),
+                true,
+            ),
+            (
+                "a windowed remove leaves the deep series",
+                remove(
+                    json!({"type": "Candle", "symbol": AAPL_M, "fromTime": 1_700_000_000_000_i64}),
+                ),
+                false,
+            ),
+            (
+                "a reset",
+                json!({"type": "FEED_SUBSCRIPTION", "channel": CH, "reset": true}),
+                true,
+            ),
+            (
+                "a cancel",
+                json!({"type": "CHANNEL_CANCEL", "channel": CH}),
+                true,
+            ),
+            (
+                "another channel's cancel",
+                json!({"type": "CHANNEL_CANCEL", "channel": CH + 2}),
+                false,
+            ),
+        ] {
+            let mut tap = live(AAPL_M);
+            let out = sent(&mut tap, frame);
+            assert_eq!(out, if ends { gone() } else { Vec::new() }, "{case}");
+            let later = received(&mut tap, vec![candle(AAPL_M, 60_000, 0)]);
+            assert_eq!(later.is_empty(), ends, "{case}");
+        }
 
         let mut tap = live(AAPL_M);
-        sent(
-            &mut tap,
-            json!({"type": "FEED_SUBSCRIPTION", "channel": CH, "remove": [{"type": "Candle", "symbol": AAPL_M, "fromTime": DEEP}]}),
+        let out = tap.event(
+            &ev("Network.webSocketClosed", json!({"requestId": SOCKET})),
+            0,
         );
-        assert!(gone(&mut tap), "a deep remove");
-
-        let mut tap = live(AAPL_M);
-        sent(
-            &mut tap,
-            json!({"type": "FEED_SUBSCRIPTION", "channel": CH, "remove": [{"type": "Candle", "symbol": AAPL_M}]}),
+        assert_eq!(out, gone(), "a closed socket");
+        assert!(received(&mut tap, vec![candle(AAPL_M, 60_000, 0)]).is_empty());
+        tap.event(
+            &ev(
+                "Network.webSocketCreated",
+                json!({"requestId": SOCKET, "url": "wss://api.robinhood.com/marketdata/streaming/legend/"}),
+            ),
+            0,
         );
-        assert!(gone(&mut tap), "a remove without fromTime");
-
-        let mut tap = live(AAPL_M);
-        sent(
-            &mut tap,
-            json!({"type": "FEED_SUBSCRIPTION", "channel": CH, "remove": [{"type": "Candle", "symbol": AAPL_M, "fromTime": 1_700_000_000_000_i64}]}),
-        );
-        assert!(!gone(&mut tap), "a windowed remove leaves the deep series");
-
-        let mut tap = live(AAPL_M);
-        sent(
-            &mut tap,
-            json!({"type": "FEED_SUBSCRIPTION", "channel": CH, "reset": true}),
-        );
-        assert!(gone(&mut tap), "a reset");
-
-        let mut tap = live(AAPL_M);
-        assert_eq!(
-            sent(&mut tap, json!({"type": "CHANNEL_CANCEL", "channel": CH})),
-            vec![Out::Gone(vec![("AAPL".into(), Interval::OneMinute)])]
-        );
-        assert!(gone(&mut tap), "a cancel");
-
-        let mut tap = live(AAPL_M);
         assert!(
-            sent(
-                &mut tap,
-                json!({"type": "CHANNEL_CANCEL", "channel": CH + 2})
-            )
-            .is_empty()
+            received(&mut tap, vec![candle(AAPL_M, 60_000, 0)]).is_empty(),
+            "a new socket of the same id holds no series"
         );
-        assert!(!gone(&mut tap), "another channel's cancel");
     }
 
     #[test]
@@ -1095,31 +1103,6 @@ mod tests {
         assert_eq!(tap.subscribed(), Subscribed::default());
     }
 
-    #[test]
-    fn a_closed_socket_forgets_its_series() {
-        let mut tap = live(AAPL_M);
-        let out = tap.event(
-            &ev("Network.webSocketClosed", json!({"requestId": SOCKET})),
-            0,
-        );
-        assert_eq!(
-            out,
-            vec![Out::Gone(vec![("AAPL".into(), Interval::OneMinute)])]
-        );
-        assert!(received(&mut tap, vec![candle(AAPL_M, 60_000, 0)]).is_empty());
-        tap.event(
-            &ev(
-                "Network.webSocketCreated",
-                json!({"requestId": SOCKET, "url": "wss://api.robinhood.com/marketdata/streaming/legend/"}),
-            ),
-            0,
-        );
-        assert!(
-            received(&mut tap, vec![candle(AAPL_M, 60_000, 0)]).is_empty(),
-            "a new socket of the same id holds no series"
-        );
-    }
-
     fn poll(tap: &mut Tap, method: &str, path: &str, rid: &str, now_ms: u64) -> Vec<Out> {
         tap.event(
             &ev(
@@ -1144,29 +1127,24 @@ mod tests {
         (tap, now)
     }
 
+    /// The page waits 5 s after each answer, so a slow one spaces its polls as a hidden page's timer would.
     #[test]
-    fn visibility_reads_the_groups_poll_wait() {
-        let (tap, now) = polled(5, 5_000, 100);
-        assert_eq!(tap.visible(now), Some(true));
-        let (tap, now) = polled(5, 5_900, 100);
-        assert_eq!(tap.visible(now), Some(false));
-        let (tap, now) = polled(3, 5_000, 100);
-        assert_eq!(tap.visible(now), None, "two waits");
-        let (tap, now) = polled(5, 5_000, 100);
-        assert_eq!(tap.visible(now + 31_000), None, "older than 30 s");
+    fn visibility_reads_the_groups_poll_wait_however_slow_its_answers() {
+        for (case, (n, wait, answer), later, visible) in [
+            ("visible", (5, 5_000, 100), 0, Some(true)),
+            ("hidden", (5, 5_900, 100), 0, Some(false)),
+            ("visible, slow answers", (5, 5_000, 1_200), 0, Some(true)),
+            ("hidden, slow answers", (5, 5_300, 700), 0, Some(false)),
+            ("two waits", (3, 5_000, 100), 0, None),
+            ("older than 30 s", (5, 5_000, 100), 31_000, None),
+        ] {
+            let (tap, now) = polled(n, wait, answer);
+            assert_eq!(tap.visible(now + later), visible, "{case}");
+        }
 
         let (mut tap, now) = polled(3, 5_000, 100);
         poll(&mut tap, "PATCH", "/hippo/bw/groups/", "p", now + 5_100);
         assert_eq!(tap.visible(now + 5_100), None, "a PATCH is no poll");
-    }
-
-    /// The page waits 5 s after each answer, so a slow one spaces its polls as a hidden page's timer would.
-    #[test]
-    fn a_visible_page_whose_polls_are_answered_slowly_is_visible() {
-        let (tap, now) = polled(5, 5_000, 1_200);
-        assert_eq!(tap.visible(now), Some(true));
-        let (tap, now) = polled(5, 5_300, 700);
-        assert_eq!(tap.visible(now), Some(false), "hidden");
     }
 
     #[test]
@@ -1301,45 +1279,50 @@ mod tests {
     }
 
     #[test]
-    fn earnings_are_keyed_by_the_instrument_query_and_forex_by_its_path() {
+    fn a_body_is_keyed_by_the_id_or_words_its_url_names_and_an_unlisted_or_failed_read_is_not_kept()
+    {
         let mut tap = Tap::default();
-        for (rid, url) in [
+        let api = "https://api.robinhood.com";
+        let dora = "https://dora.robinhood.com";
+        let bonfire = "https://bonfire.robinhood.com";
+        let kinds = "instruments,market_indexes,currency_pairs,active_futures,non_active_futures,futures_products";
+        let search = |kinds: &str, query: &str| {
+            format!("{bonfire}/search/?content_types={kinds}&query={query}")
+        };
+        for (rid, url, prefix, key) in [
+            ("F1", format!("{dora}/feed/instrument/{ID}/"), FEED, ID),
             (
                 "E1",
-                format!("https://api.robinhood.com/marketdata/earnings/?instrument={ID}"),
+                format!("{api}/marketdata/earnings/?instrument={ID}"),
+                EARNINGS,
+                ID,
             ),
             (
                 "E2",
-                format!(
-                    "https://api.robinhood.com/marketdata/earnings/?range=1y&instrument=https://api.robinhood.com/instruments/{ID}/"
-                ),
+                format!("{api}/marketdata/earnings/?range=1y&instrument={api}/instruments/{ID}/"),
+                EARNINGS,
+                ID,
             ),
             (
                 "E3",
                 format!(
-                    "https://api.robinhood.com/marketdata/earnings/?instrument=https%3A%2F%2Fapi.robinhood.com%2Finstruments%2F{ID}%2F&range=1y"
+                    "{api}/marketdata/earnings/?instrument=https%3A%2F%2Fapi.robinhood.com%2Finstruments%2F{ID}%2F&range=1y"
                 ),
+                EARNINGS,
+                ID,
             ),
             (
                 "E4",
-                format!(
-                    "https://api.robinhood.com/marketdata/earnings/?instrument=%2Finstruments%2F{ID}%2f"
-                ),
+                format!("{api}/marketdata/earnings/?instrument=%2Finstruments%2F{ID}%2f"),
+                EARNINGS,
+                ID,
             ),
-        ] {
-            answered(&mut tap, rid, "Fetch", 200, &url);
-            assert_eq!(finished(&mut tap, rid), wants(&tap, rid, EARNINGS, ID));
-        }
-        let url = format!("https://api.robinhood.com/marketdata/forex/fundamentals/{ID}/");
-        answered(&mut tap, "X1", "Fetch", 200, &url);
-        assert_eq!(finished(&mut tap, "X1"), wants(&tap, "X1", FOREX, ID));
-    }
-
-    #[test]
-    fn symbol_load_bodies_are_keyed_by_their_query_or_path_id() {
-        let mut tap = Tap::default();
-        let api = "https://api.robinhood.com";
-        for (rid, url, prefix, key) in [
+            (
+                "X1",
+                format!("{api}/marketdata/forex/fundamentals/{ID}/"),
+                FOREX,
+                ID,
+            ),
             (
                 "I1",
                 format!("{api}/instruments/?ids={ID}"),
@@ -1370,6 +1353,17 @@ mod tests {
                 SESSIONS,
                 ID,
             ),
+            ("Q1", search(kinds, "mes"), SEARCH, "mes"),
+            ("Q2", search(kinds, "%2FMES"), SEARCH, "/mes"),
+            ("Q3", search(kinds, "es+h27"), SEARCH, "es h27"),
+            ("Q4", search(kinds, "me%"), SEARCH, "me%"),
+            // Legend sends the list's commas percent-encoded (measured 2026-12-21).
+            (
+                "Q5",
+                search(&kinds.replace(',', "%2C"), "mnq"),
+                SEARCH,
+                "mnq",
+            ),
         ] {
             answered(&mut tap, rid, "Fetch", 200, &url);
             assert_eq!(
@@ -1378,104 +1372,36 @@ mod tests {
                 "{url}"
             );
         }
-        for (rid, url) in [
-            ("N1", format!("{api}/instruments/{ID}/")),
-            ("N2", format!("{api}/instruments/?symbol=AAPL")),
-            (
-                "N3",
-                format!("https://bonfire.robinhood.com/instruments/{ID}/shorting/"),
-            ),
-        ] {
-            answered(&mut tap, rid, "Fetch", 200, &url);
-            assert!(finished(&mut tap, rid).is_empty(), "{url}");
-        }
-    }
-
-    #[test]
-    fn a_futures_search_body_is_keyed_by_its_query_as_typed() {
-        let mut tap = Tap::default();
-        let kinds = "instruments,market_indexes,currency_pairs,active_futures,non_active_futures,futures_products";
-        let api = "https://bonfire.robinhood.com/search/";
-        for (rid, query, key) in [
-            ("Q1", "mes", "mes"),
-            ("Q2", "%2FMES", "/mes"),
-            ("Q3", "es+h27", "es h27"),
-            ("Q4", "me%", "me%"),
-        ] {
-            let url = format!("{api}?content_types={kinds}&query={query}");
-            answered(&mut tap, rid, "Fetch", 200, &url);
-            assert_eq!(
-                finished(&mut tap, rid),
-                wants(&tap, rid, SEARCH, key),
-                "{url}"
-            );
-        }
-        // Legend sends the list's commas percent-encoded (measured 2026-12-21).
-        let (rid, query, key) = ("E1", "mnq", "mnq");
-        let url = format!(
-            "{api}?content_types={}&query={query}",
-            kinds.replace(',', "%2C")
-        );
-        answered(&mut tap, rid, "Fetch", 200, &url);
-        assert_eq!(
-            finished(&mut tap, rid),
-            wants(&tap, rid, SEARCH, key),
-            "{url}"
-        );
-        for (rid, url) in [
-            (
-                "N1",
-                format!("{api}?content_types=instruments,market_indexes&query=aapl"),
-            ),
-            ("N2", format!("{api}?content_types={kinds}&query=")),
-            ("N3", format!("{api}?content_types={kinds}")),
-            (
-                "N4",
-                format!("https://api.robinhood.com/search/?content_types={kinds}&query=mes"),
-            ),
-        ] {
-            answered(&mut tap, rid, "Fetch", 200, &url);
-            assert!(finished(&mut tap, rid).is_empty(), "{url}");
-        }
-    }
-
-    #[test]
-    fn an_unlisted_or_failed_read_is_not_kept() {
-        let mut tap = Tap::default();
         for (rid, status, url) in [
+            ("N1", 200, format!("{api}/instruments/{ID}/")),
+            ("N2", 200, format!("{api}/instruments/?symbol=AAPL")),
+            ("N3", 200, format!("{bonfire}/instruments/{ID}/shorting/")),
+            ("N4", 200, search("instruments,market_indexes", "aapl")),
+            ("N5", 200, search(kinds, "")),
             (
-                "U1",
+                "N6",
                 200,
-                format!("https://api.robinhood.com/marketdata/fundamentals/{ID}/"),
+                format!("{bonfire}/search/?content_types={kinds}"),
             ),
             (
-                "U2",
+                "N7",
                 200,
-                format!("https://api.robinhood.com/feed/instrument/{ID}/"),
+                format!("{api}/search/?content_types={kinds}&query=mes"),
             ),
-            (
-                "U3",
-                200,
-                "https://api.robinhood.com/marketdata/earnings/?symbol=X".into(),
-            ),
-            (
-                "U4",
-                200,
-                "https://dora.robinhood.com/feed/instrument/".into(),
-            ),
-            (
-                "U5",
-                404,
-                format!("https://dora.robinhood.com/feed/instrument/{ID}/"),
-            ),
+            ("U1", 200, format!("{api}/marketdata/fundamentals/{ID}/")),
+            ("U2", 200, format!("{api}/feed/instrument/{ID}/")),
+            ("U3", 200, format!("{api}/marketdata/earnings/?symbol=X")),
+            ("U4", 200, format!("{dora}/feed/instrument/")),
+            ("U5", 404, format!("{dora}/feed/instrument/{ID}/")),
         ] {
             answered(&mut tap, rid, "Fetch", status, &url);
             assert!(finished(&mut tap, rid).is_empty(), "{url} {status}");
         }
     }
 
+    /// Two reads of one key fetched in parallel: the later response's body is kept whichever fetch ends last.
     #[test]
-    fn the_newest_body_per_key_is_loaded() {
+    fn the_newest_responses_body_per_key_is_loaded() {
         let mut tap = Tap::default();
         assert_eq!(tap.loaded(FEED, ID), None);
         tap.body(FEED, ID.into(), 1, "{\"n\":1}".into(), 10);
@@ -1485,6 +1411,24 @@ mod tests {
         assert_eq!(tap.loaded(EARNINGS, ID), Some(("{\"e\":1}", 11)));
         assert_eq!(tap.loaded(FOREX, ID), None);
         assert_eq!(tap.loaded(FEED, "other"), None);
+
+        let mut tap = Tap::default();
+        let url = format!("https://dora.robinhood.com/feed/instrument/{ID}/");
+        answered(&mut tap, "F1", "Fetch", 200, &url);
+        answered(&mut tap, "F2", "Fetch", 200, &url);
+        let mut wanted = finished(&mut tap, "F1");
+        wanted.extend(finished(&mut tap, "F2"));
+        for want in wanted.into_iter().rev() {
+            let Out::WantBody {
+                request_id, answer, ..
+            } = &want
+            else {
+                panic!("{want:?}")
+            };
+            let body = format!("{{\"r\":\"{request_id}\"}}");
+            tap.body(FEED, ID.into(), *answer, body, 30);
+        }
+        assert_eq!(tap.loaded(FEED, ID), Some(("{\"r\":\"F2\"}", 30)));
     }
 
     /// A kept body past what any reader asks of it is dropped at the next body kept: a roll or a session row
@@ -1505,28 +1449,6 @@ mod tests {
         tap.body(EARNINGS, ID.into(), 6, "{}".into(), DAY + 1);
         assert_eq!(tap.loaded(ROLLS, "roll"), None);
         assert_eq!(tap.kept(FEED).count(), 0);
-    }
-
-    /// Two reads of one key fetched in parallel: the later response's body is kept whichever fetch ends last.
-    #[test]
-    fn an_older_responses_body_never_replaces_a_newer_ones() {
-        let mut tap = Tap::default();
-        let url = format!("https://dora.robinhood.com/feed/instrument/{ID}/");
-        answered(&mut tap, "F1", "Fetch", 200, &url);
-        answered(&mut tap, "F2", "Fetch", 200, &url);
-        let mut wanted = finished(&mut tap, "F1");
-        wanted.extend(finished(&mut tap, "F2"));
-        for want in wanted.into_iter().rev() {
-            let Out::WantBody {
-                request_id, answer, ..
-            } = &want
-            else {
-                panic!("{want:?}")
-            };
-            let body = format!("{{\"r\":\"{request_id}\"}}");
-            tap.body(FEED, ID.into(), *answer, body, 30);
-        }
-        assert_eq!(tap.loaded(FEED, ID), Some(("{\"r\":\"F2\"}", 30)));
     }
 
     /// Live Legend `Order` rows carry no `source` field: the tap attaches the `source` from the channel's

@@ -136,15 +136,15 @@ mod tests {
     const CANCEL_ALL: &str = "/verb/trading/taji_sim/orders/cancel_all";
     const CLOSE: &str = "/verb/trading/taji_sim/positions/AAPL/close";
 
-    /// Each held request's path as `drain` hands it over, `flies` naming the
-    /// one that starts a flight.
-    fn drained(held: &mut Held<()>, flies: Option<&str>) -> Vec<String> {
-        drained_for(held, &["taji_sim"], flies)
+    /// [`drained_for`] with `taji_sim` seated and no flight started.
+    fn drained(held: &mut Held<()>) -> Vec<String> {
+        drained_for(held, "taji_sim", None)
     }
 
-    /// [`drained`] with only `seated` rows seated.
-    fn drained_for(held: &mut Held<()>, seated: &[&str], flies: Option<&str>) -> Vec<String> {
-        let seated = seated.iter().map(|row| (*row).to_string()).collect();
+    /// Each held request's path as `drain` hands it over with the row `seated`
+    /// alone seated, `flies` naming the one that starts a flight.
+    fn drained_for(held: &mut Held<()>, seated: &str, flies: Option<&str>) -> Vec<String> {
+        let seated = std::iter::once(seated.to_string()).collect();
         let mut ran = Vec::new();
         held.drain_for(&seated, |request, ()| {
             ran.push(request.path.clone());
@@ -180,63 +180,64 @@ mod tests {
         assert!(!waits_out_a_flight(&read));
     }
 
-    /// A plugin's held verb, held before an exit, still runs after it: the
-    /// verb may boot the root again, and the exit would wait through that boot too.
+    /// A settle answers the seated rows' exits, then the exits on a row that did not come up (each
+    /// answers why), then the plugins' held verbs, on no row whatever their route, each in arrival
+    /// order: a verb may boot the root again, and an exit after it would wait through that boot
+    /// too. The rest wait for the settle of a flight a verb starts.
     #[test]
-    fn a_settle_answers_every_exit_before_any_plugin_verb() {
-        let mut held = Held::default();
-        for path in [ONE, CANCEL_ALL, TWO, CLOSE] {
-            held.hold(post(path), ());
-        }
-        assert_eq!(drained(&mut held, None), [CANCEL_ALL, CLOSE, ONE, TWO]);
-        assert!(drained(&mut held, None).is_empty());
-    }
-
-    #[test]
-    fn a_plugin_verb_that_starts_a_flight_leaves_the_rest_for_its_settle() {
-        let mut held = Held::default();
-        for path in [ONE, CANCEL_ALL, TWO] {
-            held.hold(post(path), ());
-        }
-        assert_eq!(drained(&mut held, Some(ONE)), [CANCEL_ALL, ONE]);
-        assert_eq!(drained(&mut held, None), [TWO]);
-    }
-
-    /// A landing that seats some rows answers
-    /// the exits on those first, then the exits on a row that did not come up
-    /// (each answers why), then the plugins' held verbs, each in arrival order.
-    #[test]
-    fn a_settle_answers_the_seated_rows_exits_first() {
+    fn a_settle_answers_the_seated_rows_exits_then_the_others_then_plugin_verbs_until_one_flies() {
+        const PLUGIN: &str = "/verb/deep/breakout/go";
         const PAPER_CANCEL: &str = "/verb/trading/alpaca_paper_1/orders/cancel_all";
         const PAPER_CLOSE: &str = "/verb/trading/alpaca_paper_1/positions/AAPL/close";
         let mut held = Held::default();
-        for path in [ONE, PAPER_CANCEL, CANCEL_ALL, TWO, PAPER_CLOSE, CLOSE] {
-            held.hold(post(path), ());
+        for (case, holds, seated, flies, answered, next) in [
+            (
+                "plugin verbs held before exits",
+                &[ONE, CANCEL_ALL, TWO, CLOSE][..],
+                "taji_sim",
+                None,
+                &[CANCEL_ALL, CLOSE, ONE, TWO][..],
+                &[][..],
+            ),
+            (
+                "a plugin verb that starts a flight",
+                &[ONE, CANCEL_ALL, TWO],
+                "taji_sim",
+                Some(ONE),
+                &[CANCEL_ALL, ONE],
+                &[TWO],
+            ),
+            (
+                "exits on a row that did not come up",
+                &[ONE, PAPER_CANCEL, CANCEL_ALL, TWO, PAPER_CLOSE, CLOSE],
+                "taji_sim",
+                None,
+                &[CANCEL_ALL, CLOSE, PAPER_CANCEL, PAPER_CLOSE, ONE, TWO],
+                &[],
+            ),
+            (
+                "the other row alone seated",
+                &[PAPER_CANCEL, CANCEL_ALL],
+                "alpaca_paper_1",
+                None,
+                &[PAPER_CANCEL, CANCEL_ALL],
+                &[],
+            ),
+            (
+                "a plugin verb under another product, held first",
+                &[PLUGIN, PAPER_CANCEL, CANCEL_ALL],
+                "taji_sim",
+                None,
+                &[CANCEL_ALL, PAPER_CANCEL, PLUGIN],
+                &[],
+            ),
+        ] {
+            for path in holds {
+                held.hold(post(path), ());
+            }
+            assert_eq!(drained_for(&mut held, seated, flies), answered, "{case}");
+            assert_eq!(drained(&mut held), next, "{case}: the next settle");
         }
-        assert_eq!(
-            drained_for(&mut held, &["taji_sim"], None),
-            [CANCEL_ALL, CLOSE, PAPER_CANCEL, PAPER_CLOSE, ONE, TWO]
-        );
-        for path in [PAPER_CANCEL, CANCEL_ALL] {
-            held.hold(post(path), ());
-        }
-        assert_eq!(
-            drained_for(&mut held, &["alpaca_paper_1"], None),
-            [PAPER_CANCEL, CANCEL_ALL]
-        );
-    }
-
-    /// A held request on no row (a plugin's held verb) runs after every
-    /// exit, the seated row's and any other's, whatever its route.
-    #[test]
-    fn a_request_with_no_row_runs_after_every_exit() {
-        const PLUGIN: &str = "/verb/deep/breakout/go";
-        const PAPER_CANCEL: &str = "/verb/trading/alpaca_paper_1/orders/cancel_all";
-        let mut held = Held::default();
-        for path in [PLUGIN, PAPER_CANCEL, CANCEL_ALL] {
-            held.hold(post(path), ());
-        }
-        assert_eq!(drained(&mut held, None), [CANCEL_ALL, PAPER_CANCEL, PLUGIN]);
     }
 
     #[test]
@@ -250,7 +251,7 @@ mod tests {
             Some(CANCEL_ALL.to_string())
         );
         assert!(held.outlasted(early).is_none());
-        assert_eq!(drained(&mut held, None), [CLOSE], "the drain skips it");
+        assert_eq!(drained(&mut held), [CLOSE], "the drain skips it");
         assert!(held.outlasted(late).is_none(), "the drain answered it");
     }
 }

@@ -641,16 +641,6 @@ mod tests {
         assert_eq!(s.ex_date, NaiveDate::from_ymd_opt(2026, 3, 2).unwrap());
     }
 
-    #[test]
-    fn drops_row_with_unparseable_ex_date() {
-        let json = r#"{"corporate_actions":{"cash_dividends":[
-            {"symbol":"BAD","ex_date":"not-a-date","process_date":"2026-01-01","rate":1.0}
-        ]},"next_page_token":null}"#;
-        let raw: RawCaResponse = serde_json::from_str(json).unwrap();
-        let ca = parse_corporate_actions(raw);
-        assert_eq!(ca.dividends.len(), 0);
-    }
-
     // Regression: a live `unit_splits` bucket (the shape of the Alpaca
     // `/v1/corporate-actions` response — AACI unit separation, effective
     // 2026-09-01) carries `old_symbol`/`new_symbol`/`alternate_symbol` +
@@ -840,27 +830,39 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_new_item_drops_alone() {
-        let json = r#"{"corporate_actions":{
+    fn a_malformed_row_drops_alone() {
+        for (case, json, dividends) in [
+            (
+                "a dividend's ex_date",
+                r#"{"corporate_actions":{"cash_dividends":[
+            {"symbol":"BAD","ex_date":"not-a-date","process_date":"2026-01-01","rate":1.0}
+        ]},"next_page_token":null}"#,
+                0,
+            ),
+            (
+                "a spin-off's ex_date",
+                r#"{"corporate_actions":{"spin_offs":[
+            {"source_symbol":"BAD","new_symbol":"CHILD","ex_date":"not-a-date",
+             "process_date":"2026-01-01","source_rate":1,"new_rate":0.5}
+        ]},"next_page_token":null}"#,
+                0,
+            ),
+            (
+                "a stock dividend's null rate and a rename's missing date, beside a whole dividend",
+                r#"{"corporate_actions":{
           "cash_dividends":[{"symbol":"AAPL","ex_date":"2026-05-11","process_date":"2026-05-14","rate":0.25}],
           "stock_dividends":[{"symbol":"SD","ex_date":"2024-03-01","process_date":"2024-03-05","rate":null}],
           "name_changes":[{"old_symbol":"FB","new_symbol":"META"}]
-        },"next_page_token":null}"#;
-        let raw: RawCaResponse = serde_json::from_str(json).unwrap();
-        let ca = parse_corporate_actions(raw);
-        assert_eq!(ca.dividends.len(), 1);
-        assert!(ca.stock_dividends.is_empty());
-        assert!(ca.name_changes.is_empty());
-    }
-
-    #[test]
-    fn drops_spin_off_with_unparseable_required_date() {
-        let json = r#"{"corporate_actions":{"spin_offs":[
-            {"source_symbol":"BAD","new_symbol":"CHILD","ex_date":"not-a-date",
-             "process_date":"2026-01-01","source_rate":1,"new_rate":0.5}
-        ]},"next_page_token":null}"#;
-        let raw: RawCaResponse = serde_json::from_str(json).unwrap();
-        let ca = parse_corporate_actions(raw);
-        assert_eq!(ca.spinoffs.len(), 0);
+        },"next_page_token":null}"#,
+                1,
+            ),
+        ] {
+            let raw: RawCaResponse = serde_json::from_str(json).unwrap();
+            let ca = parse_corporate_actions(raw);
+            assert_eq!(ca.dividends.len(), dividends, "{case}");
+            assert!(ca.spinoffs.is_empty(), "{case}");
+            assert!(ca.stock_dividends.is_empty(), "{case}");
+            assert!(ca.name_changes.is_empty(), "{case}");
+        }
     }
 }

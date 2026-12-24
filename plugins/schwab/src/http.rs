@@ -410,17 +410,21 @@ pub(crate) mod tests {
         }
     }
 
+    /// A 429 on a read is refused, sent once, and holds its own budget: the
+    /// next quote is refused unsent.
     #[tokio::test]
-    async fn a_429_on_a_read_is_refused_and_sent_once() {
+    async fn a_429_on_a_read_is_refused_and_holds_its_budget_from_the_next() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
+            .and(path("/marketdata/v1/quotes"))
             .respond_with(ResponseTemplate::new(429))
             .expect(1)
             .mount(&server)
             .await;
         let client = client(&server);
-        let Err(SchwabError::RateLimited(held)) = client.get("/marketdata/v1/quotes", &[]).await
-        else {
+        let symbols = [("symbols", "AAPL".to_string())];
+        let quote = || client.get("/marketdata/v1/quotes", &symbols);
+        let Err(SchwabError::RateLimited(held)) = quote().await else {
             panic!("a 429 answered");
         };
         assert_eq!(held.budget, "schwab-market");
@@ -441,6 +445,11 @@ pub(crate) mod tests {
                 .held_until
                 .is_none()
         );
+        let Err(SchwabError::RateLimited(held)) = quote().await else {
+            panic!("the held budget sent");
+        };
+        assert_eq!(held.budget, "schwab-market");
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -488,26 +497,6 @@ pub(crate) mod tests {
                 .held_until
                 .is_none()
         );
-    }
-
-    #[tokio::test]
-    async fn a_held_market_budget_refuses_the_next_quote_unsent() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/marketdata/v1/quotes"))
-            .respond_with(ResponseTemplate::new(429))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let client = client(&server);
-        let symbols = [("symbols", "AAPL".to_string())];
-        let quote = || client.get("/marketdata/v1/quotes", &symbols);
-        assert!(matches!(quote().await, Err(SchwabError::RateLimited(_))));
-        let Err(SchwabError::RateLimited(held)) = quote().await else {
-            panic!("the held budget sent");
-        };
-        assert_eq!(held.budget, "schwab-market");
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
     #[test]

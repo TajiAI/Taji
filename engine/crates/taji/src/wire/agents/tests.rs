@@ -171,10 +171,11 @@ fn a_connect_off_a_translocated_or_read_only_copy_is_move_first() {
     assert_eq!(verb(&at, &changes, "disconnect", "").status, 501);
 }
 
-/// `platforms` is a non-empty array of ids or nothing at all; anything else is
-/// 400 before a child runs.
+/// Each verb's body is its type: a valid one is no bad ask; `platforms` that
+/// is not a non-empty array of ids, or one more member, is 400 `bad_ask`
+/// naming it, before a child runs.
 #[test]
-fn a_body_whose_platforms_is_not_ids_is_400() {
+fn a_body_unlike_its_verbs_type_is_400_naming_the_member() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let at = agents(dir.path(), None, EXE);
     let changes = Stamper::booted();
@@ -201,17 +202,10 @@ fn a_body_whose_platforms_is_not_ids_is_400() {
     assert!(
         refused["reason"]
             .as_str()
-            .is_some_and(|reason| reason.starts_with("platforms"))
+            .is_some_and(|reason| reason.starts_with("platforms")),
+        "{refused}"
     );
-}
 
-/// Each verb's body is its type: a valid one is no bad ask, one more member is
-/// 400 `bad_ask` naming it.
-#[test]
-fn an_unknown_member_is_400() {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    let at = agents(dir.path(), None, EXE);
-    let changes = Stamper::booted();
     for (name, valid) in [
         ("detect", "{}"),
         ("connect", r#"{"platforms": ["claude-code"]}"#),
@@ -279,13 +273,15 @@ fn carry() -> crate::wire::carry::Carry {
 }
 
 #[test]
-fn read_agent_lists_hands_with_no_flow_and_reads_no_flows() {
-    let node = Reply::json(
-        200,
-        &json!({ "first_at": null, "bridge": EXE, "platforms": null }),
-    );
+fn read_agent_lists_every_hand_a_held_chats_as_its_flow_does_highest_first() {
+    let node = || {
+        Reply::json(
+            200,
+            &json!({ "first_at": null, "bridge": EXE, "platforms": null }),
+        )
+    };
     let read = super::read(
-        node,
+        node(),
         vec![hand("s1", "working"), hand("s2", "done")],
         &carry(),
         || panic!("no flow holds a chat"),
@@ -296,28 +292,22 @@ fn read_agent_lists_hands_with_no_flow_and_reads_no_flows() {
         json!({ "first_at": null, "bridge": EXE, "platforms": null,
             "hands": [hand("s1", "working"), hand("s2", "done")] })
     );
-}
 
-#[test]
-fn read_agent_serves_a_held_chats_hand_as_its_flow_does_highest_first() {
     let carry = carry();
     let (_tx, rx) = broadcast::channel::<String>(4);
     carry.hand("discord", "s2", rx);
     let lifted = json!({ "session": "s2", "agent": "claude", "name": "Claude Code", "state": "needs_you", "why": "Sign in to Discord", "last": null, "flow": "discord" });
     let served = lifted.clone();
-    let node = Reply::json(
-        200,
-        &json!({ "first_at": null, "bridge": EXE, "platforms": null }),
-    );
     let read = super::read(
-        node,
+        node(),
         vec![hand("s1", "working"), hand("s2", "working")],
         &carry,
         || json!({ "discord": { "hand": served } }),
     );
     assert_eq!(
         parsed(&read)["hands"],
-        json!([lifted, hand("s1", "working")])
+        json!([lifted, hand("s1", "working")]),
+        "discord holds s2"
     );
 }
 
@@ -390,52 +380,43 @@ fn repair_repoints_stale_rows_only_and_skips_when_translocated() {
     assert_eq!(std::fs::read_to_string(&log).expect("log"), "list\n");
 }
 
+/// A checkout kernel, and a packaged one started on throwaway folders, which
+/// repointed the person's agents at its scratch binary on boot (I-275).
 #[cfg(unix)]
 #[test]
-fn a_checkout_kernels_repair_writes_nothing() {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    let marker = dir.path().join("wrote");
-    let script = dir.path().join("taji-register");
-    taji_plugin::script::write_script(
-        &script,
-        &format!(
-            "#!/bin/sh\ncase \"$1\" in\n  list) echo '{}' ;;\n  *) : > '{}' ;;\nesac\n",
-            rows(),
-            marker.display(),
-        ),
-    );
-    let mut at = agents(dir.path(), Some(script), EXE);
-    at.rewrites = super::rewrites(false, |_| None);
-    let changes = Stamper::booted();
-    assert_eq!(at.detect(&changes).status, 200);
-    at.repair(&changes);
-    assert!(!marker.exists());
-}
-
-/// A packaged kernel started on throwaway folders repointed the person's
-/// agents at its scratch binary on boot (I-275).
-#[cfg(unix)]
-#[test]
-fn a_packaged_kernel_on_a_throwaway_state_dir_repairs_nothing() {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    let marker = dir.path().join("wrote");
-    let script = dir.path().join("taji-register");
-    taji_plugin::script::write_script(
-        &script,
-        &format!(
-            "#!/bin/sh\ncase \"$1\" in\n  list) echo '{}' ;;\n  *) : > '{}' ;;\nesac\n",
+fn a_checkout_kernel_or_one_on_a_throwaway_state_dir_repairs_nothing() {
+    for (case, rows, rewrites) in [
+        ("a checkout", rows(), super::rewrites(false, |_| None)),
+        (
+            "a throwaway state dir",
             json!([{"id": "cursor", "name": "Cursor", "config": "~/.cursor/mcp.json", "registered": true, "command": "/scratch/taji"}]),
-            marker.display(),
+            super::rewrites(true, |name| {
+                (name == "TAJI_STATE_DIR").then(|| "/tmp/scratch-state".into())
+            }),
         ),
-    );
-    let mut at = agents(dir.path(), Some(script), EXE);
-    at.rewrites = super::rewrites(true, |name| {
-        (name == "TAJI_STATE_DIR").then(|| "/tmp/scratch-state".into())
-    });
-    let changes = Stamper::booted();
-    assert_eq!(at.detect(&changes).status, 200);
-    at.repair(&changes);
-    assert!(!marker.exists());
+    ] {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let marker = dir.path().join("wrote");
+        let script = dir.path().join("taji-register");
+        taji_plugin::script::write_script(
+            &script,
+            &format!(
+                "#!/bin/sh\ncase \"$1\" in\n  list) echo '{}' ;;\n  *) : > '{}' ;;\nesac\n",
+                rows,
+                marker.display(),
+            ),
+        );
+        let mut at = agents(dir.path(), Some(script), EXE);
+        at.rewrites = rewrites;
+        let changes = Stamper::booted();
+        assert_eq!(at.detect(&changes).status, 200, "{case}");
+        at.repair(&changes);
+        assert!(!marker.exists(), "{case}");
+        // The person's own packaged kernel, over the same rows, writes.
+        at.rewrites = super::rewrites(true, |_| None);
+        at.repair(&changes);
+        assert!(marker.exists(), "{case}: its rows are stale");
+    }
     assert!(super::rewrites(true, |_| None));
 }
 

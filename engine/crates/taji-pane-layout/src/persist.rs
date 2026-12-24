@@ -1726,8 +1726,10 @@ mod tests {
 
     // ── (b) Round-trip ──────────────────────────────────────────────────
 
+    /// A v14 record has no answers and no props. A field with a sensible empty
+    /// value may be absent, in the desk's layout and a shelved one alike.
     #[test]
-    fn a_v14_record_loads_with_no_answers_and_null_props() {
+    fn decode_reads_a_v14_record_and_one_without_its_empty_fields() {
         let back = decode(14, V14).expect("a v14 record reads as the current shape");
         assert!(back.answers.is_empty());
         assert!(back.panes.iter().all(|p| p.props.is_null()));
@@ -1736,85 +1738,7 @@ mod tests {
             ..representative_record()
         };
         assert_eq!(back, current);
-    }
 
-    #[test]
-    fn round_trip_decode_encode_identity() {
-        let record = representative_record();
-        let json = encode(&record);
-        let back = decode(LAYOUT_SCHEMA_VERSION, &json).expect("decode v1");
-        assert_eq!(record, back);
-    }
-
-    #[test]
-    fn a_single_pane_record_with_a_popup_round_trips() {
-        let record = LayoutRecord {
-            layout: DeskLayoutRecord::Tree(Tree::single(1)),
-            popup: Some(2),
-            panes: vec![],
-            annotations: BTreeMap::new(),
-            agent_pane_provenance: BTreeMap::new(),
-            chart_pane_id: None,
-            sync: crate::desk::Sync::default(),
-            pane_views: BTreeMap::new(),
-            popup_rect: None,
-            layouts: LayoutSlot::first(),
-            answers: Vec::new(),
-        };
-        let back = decode(LAYOUT_SCHEMA_VERSION, &encode(&record)).expect("decode");
-        assert_eq!(record, back);
-    }
-
-    /// An [`DeskLayoutRecord::Empty`] desk round-trips as `Empty` — the
-    /// bare-desk round-trip contract. No panes,
-    /// no layout topology.
-    #[test]
-    fn empty_layout_record_round_trips() {
-        let record = LayoutRecord {
-            layout: DeskLayoutRecord::Empty,
-            popup: None,
-            panes: vec![],
-            annotations: BTreeMap::new(),
-            agent_pane_provenance: BTreeMap::new(),
-            chart_pane_id: None,
-            sync: crate::desk::Sync::default(),
-            pane_views: BTreeMap::new(),
-            popup_rect: None,
-            layouts: LayoutSlot::first(),
-            answers: Vec::new(),
-        };
-        let back = decode(LAYOUT_SCHEMA_VERSION, &encode(&record)).expect("decode");
-        assert_eq!(record, back);
-        assert!(matches!(back.layout, DeskLayoutRecord::Empty));
-    }
-
-    // ── (c) NewerSchema rejection ────────────────────────────────────────
-
-    #[test]
-    fn decode_rejects_newer_schema() {
-        let json = encode(&representative_record());
-        let err = decode(LAYOUT_SCHEMA_VERSION + 1, &json)
-            .expect_err("a newer schema version must be rejected");
-        match err {
-            PersistDecodeError::NewerSchema { found, known } => {
-                assert_eq!(found, LAYOUT_SCHEMA_VERSION + 1);
-                assert_eq!(known, LAYOUT_SCHEMA_VERSION);
-            }
-            other => panic!("expected NewerSchema, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn decode_rejects_malformed_json() {
-        let err = decode(LAYOUT_SCHEMA_VERSION, "{ not json")
-            .expect_err("malformed payload must be a typed error, not a panic");
-        assert!(matches!(err, PersistDecodeError::Malformed(_)));
-    }
-
-    /// A field with a sensible empty value may be absent, in the desk's layout
-    /// and a shelved one alike.
-    #[test]
-    fn a_record_without_its_empty_fields_reads_them_as_empty() {
         let bare = r#"{"layout":{"kind":"empty"},"panes":[]}"#;
         let shelved =
             r#"{"id":2,"name":"Layout 2","shelved":{"layout":{"kind":"empty"},"panes":[]}}"#;
@@ -1828,10 +1752,50 @@ mod tests {
     }
 
     #[test]
-    fn decode_a_grid_layout_is_malformed() {
+    fn each_layout_record_round_trips() {
+        for (case, record) in [
+            ("two panes", representative_record()),
+            (
+                "a single pane with a popup",
+                LayoutRecord {
+                    layout: DeskLayoutRecord::Tree(Tree::single(1)),
+                    popup: Some(2),
+                    ..bare_record()
+                },
+            ),
+            ("a bare desk", bare_record()),
+        ] {
+            let back = decode(LAYOUT_SCHEMA_VERSION, &encode(&record)).expect(case);
+            assert_eq!(record, back, "{case}");
+        }
+    }
+
+    // ── (c) Refusals ─────────────────────────────────────────────────────
+
+    #[test]
+    fn decode_refuses_a_newer_schema_and_a_payload_that_is_no_record() {
+        let json = encode(&representative_record());
+        let err = decode(LAYOUT_SCHEMA_VERSION + 1, &json)
+            .expect_err("a newer schema version must be rejected");
+        match err {
+            PersistDecodeError::NewerSchema { found, known } => {
+                assert_eq!(found, LAYOUT_SCHEMA_VERSION + 1);
+                assert_eq!(known, LAYOUT_SCHEMA_VERSION);
+            }
+            other => panic!("expected NewerSchema, got {other:?}"),
+        }
+
         let grid_json = r#"{"layout":{"kind":"grid","value":{"columns":[{"width":{"kind":"proportion","value":1.0},"tiles":[{"paneId":1,"heightFrac":1.0}],"activeTileIdx":0}],"focusedColumn":0}},"panes":[],"annotations":{},"agentPaneProvenance":{},"chartPaneId":null}"#;
-        let err = decode(12, grid_json).expect_err("a grid layout is not a record");
-        assert!(matches!(err, PersistDecodeError::Malformed(_)));
+        for (case, version, json) in [
+            ("no JSON", LAYOUT_SCHEMA_VERSION, "{ not json"),
+            ("a grid layout", 12, grid_json),
+        ] {
+            let read = decode(version, json);
+            assert!(
+                matches!(read, Err(PersistDecodeError::Malformed(_))),
+                "{case}: {read:?}"
+            );
+        }
     }
 
     // ── (d) Capture over a real Desk ───────────────────────────────────
@@ -2260,6 +2224,21 @@ mod tests {
             original.primary_chart_pane_id
         );
 
+        // Agent references survive a boot.
+        for (symbol, id) in [("RKLB", 0x01), ("NVDA", 0x02)] {
+            let set = restored.annotations.get(&item(symbol)).expect(symbol);
+            let ids: Vec<ObjectId> = AnnotationStore::new(set)
+                .annotations()
+                .into_iter()
+                .map(|a| a.id)
+                .collect();
+            assert_eq!(
+                ids,
+                [ObjectId::from_uuid(fixed_uuid(id))],
+                "{symbol}: annotation id verbatim"
+            );
+        }
+
         // The cardinal round-trip property: re-capturing the restored desk
         // reproduces the byte-identical record + meta.
         let (meta1, record1) = capture(&restored);
@@ -2340,167 +2319,102 @@ mod tests {
         assert!(read.symbol_notes.is_empty());
     }
 
-    // ── (b) next_pane_id = max(restored) + 1, incl. lower-persisted-counter ──
-
-    #[test]
-    fn from_records_next_pane_id_is_max_plus_one() {
-        // The representative desk has pane ids {1, 2, 5} and split ids
-        // {6, 7}; max+1 = 8.
-        let original = representative_desk();
-        let (meta, record) = capture(&original);
-        let panes = panes_from_record(&record);
-        let restored = Desk::from_record(meta, &record, panes, &mut stub_rebind).expect("restore");
-
-        let stack = Desks::from_records(vec![restored], None).expect("non-empty stack");
-        assert_eq!(
-            stack.next_pane_id(),
-            8,
-            "next_pane_id = max(restored pane and split ids) + 1, computed from the data"
-        );
-
-        // Lower-persisted-counter case: even if a (hypothetical) persisted
-        // counter said 3, the invariant recomputes from the live ids. We model
-        // this by asserting the constructor IGNORES any external counter — it
-        // takes none, so the only source is the data. A subsequent mint must
-        // not collide with the existing max id (7).
-        let mut stack = stack;
-        let next = stack.mint_pane_id();
-        assert_eq!(
-            next, 8,
-            "first mint after restore is max+1, never a live id"
-        );
-    }
-
-    // ── (c) Annotation id preservation through restore ───────────────────
-
-    #[test]
-    fn restore_preserves_annotation_ids() {
-        let original = representative_desk();
-        let (meta, record) = capture(&original);
-        let panes = panes_from_record(&record);
-        let restored = Desk::from_record(meta, &record, panes, &mut stub_rebind).expect("restore");
-
-        let rklb = restored
-            .annotations
-            .get(&item("RKLB"))
-            .expect("RKLB set restored");
-        let rklb_store = AnnotationStore::new(rklb);
-        let anns = rklb_store.annotations();
-        assert_eq!(anns.len(), 1);
-        assert_eq!(
-            anns[0].id,
-            ObjectId::from_uuid(fixed_uuid(0x01)),
-            "annotation id preserved verbatim through restore (agent references survive a boot)"
-        );
-
-        let nvda = restored
-            .annotations
-            .get(&item("NVDA"))
-            .expect("NVDA set restored");
-        let nvda_store = AnnotationStore::new(nvda);
-        let anns = nvda_store.annotations();
-        assert_eq!(anns.len(), 1);
-        assert_eq!(anns[0].id, ObjectId::from_uuid(fixed_uuid(0x02)));
-    }
-
     // ── (d) pane/layout mismatch → typed error ───────────────────────────
 
     #[test]
-    fn from_record_pane_set_mismatch_is_typed_error() {
-        let original = representative_desk();
-        let (meta, record) = capture(&original);
-
-        // Drop pane 5 from the supplied map — the layout still references it.
-        let mut panes = panes_from_record(&record);
-        panes.remove(&5);
-
-        // `Desk` is not `Debug`, so destructure the `Result` rather than
-        // `.expect_err()` (which requires `T: Debug`).
-        match Desk::from_record(meta, &record, panes, &mut stub_rebind) {
-            Err(RestoreError::PaneSetMismatch {
-                layout_only,
-                map_only,
-            }) => {
-                assert_eq!(layout_only, vec![5], "pane 5 is layout-only");
-                assert!(map_only.is_empty());
+    fn a_pane_in_the_layout_or_the_map_alone_is_a_typed_error() {
+        let (meta, record) = capture(&representative_desk());
+        let mut missing = panes_from_record(&record);
+        missing.remove(&5);
+        let mut extra = panes_from_record(&record);
+        extra.insert(
+            99,
+            Box::new(ChartPane::new(
+                99,
+                ChartEngine::new(800.0, 600.0),
+                ChartBinding::new(item("TSLA"), Timeframe::Daily),
+            )),
+        );
+        let empty = LayoutRecord {
+            layout: DeskLayoutRecord::Empty,
+            popup: None,
+            ..minimal_record()
+        };
+        let unplaced = panes_from_record(&empty);
+        for (case, meta, record, panes, want) in [
+            (
+                "a pane of the layout not supplied",
+                meta.clone(),
+                &record,
+                missing,
+                (vec![5], vec![]),
+            ),
+            (
+                "a pane supplied that the layout lacks",
+                meta,
+                &record,
+                extra,
+                (vec![], vec![99]),
+            ),
+            (
+                "a pane supplied to an empty layout",
+                minimal_meta(),
+                &empty,
+                unplaced,
+                (vec![], vec![1]),
+            ),
+        ] {
+            // `Desk` is not `Debug`, so destructure the `Result` rather than
+            // `.expect_err()` (which requires `T: Debug`).
+            match Desk::from_record(meta, record, panes, &mut stub_rebind) {
+                Err(RestoreError::PaneSetMismatch {
+                    layout_only,
+                    map_only,
+                }) => assert_eq!((layout_only, map_only), want, "{case}"),
+                Err(other) => panic!("{case}: expected PaneSetMismatch, got {other:?}"),
+                Ok(_) => panic!("{case}: expected a typed error, restore succeeded"),
             }
-            Err(other) => panic!("expected PaneSetMismatch, got {other:?}"),
-            Ok(_) => panic!("expected a typed error, restore succeeded"),
         }
     }
 
     // ── The persisted-`Empty` scenario ───────────────────────────────────
 
+    /// The popup is the desk's one pane, and its chart pane.
     #[test]
-    fn from_record_empty_layout_restores_as_empty() {
-        let meta = minimal_meta();
-        let record = LayoutRecord {
-            layout: DeskLayoutRecord::Empty,
-            popup: None,
-            panes: vec![],
-            annotations: BTreeMap::new(),
-            agent_pane_provenance: BTreeMap::new(),
-            chart_pane_id: None,
-            sync: crate::desk::Sync::default(),
-            pane_views: BTreeMap::new(),
-            popup_rect: None,
-            layouts: LayoutSlot::first(),
-            answers: Vec::new(),
-        };
-        let panes = panes_from_record(&record); // empty — no PaneRecords to build
-        let desk = Desk::from_record(meta, &record, panes, &mut stub_rebind)
-            .expect("an Empty layout record restores cleanly");
-        assert!(desk.layout.is_empty(), "restores as DeskLayout::Empty");
-        assert!(desk.layout.as_grid().is_none());
-        assert_eq!(desk.primary_chart_pane_id, None);
-    }
-
-    /// An `Empty` layout record paired with a non-empty caller-supplied pane
-    /// map is the same typed mismatch as any other layout's.
-    #[test]
-    fn from_record_empty_layout_with_panes_is_a_pane_set_mismatch() {
-        let meta = minimal_meta();
-        let record = LayoutRecord {
-            layout: DeskLayoutRecord::Empty,
-            popup: None,
-            ..minimal_record()
-        };
-        match Desk::from_record(meta, &record, panes_from_record(&record), &mut stub_rebind) {
-            Err(RestoreError::PaneSetMismatch {
-                layout_only,
-                map_only,
-            }) => {
-                assert_eq!((layout_only, map_only), (vec![], vec![1]));
-            }
-            Err(other) => panic!("expected PaneSetMismatch, got {other:?}"),
-            Ok(_) => panic!("expected a typed error, restore succeeded"),
+    fn an_empty_canvas_restores_as_empty_or_as_its_popup_alone() {
+        for (case, record, popup) in [
+            ("nothing on it", bare_record(), None),
+            (
+                "a popup on it",
+                LayoutRecord {
+                    layout: DeskLayoutRecord::Empty,
+                    popup: Some(1),
+                    ..minimal_record()
+                },
+                Some(1),
+            ),
+        ] {
+            let desk = Desk::from_record(
+                minimal_meta(),
+                &record,
+                panes_from_record(&record),
+                &mut stub_rebind,
+            )
+            .expect(case);
+            assert_eq!(desk.layout.is_empty(), popup.is_none(), "{case}");
+            assert_eq!(
+                desk.layout.as_grid().map(|g| (g.tree(), g.popup())),
+                popup.map(|id| (None, Some(id))),
+                "{case}"
+            );
+            assert_eq!(desk.primary_chart_pane_id, popup, "{case}");
+            let (_, recap) = capture(&desk);
+            assert_eq!(
+                (recap.layout, recap.popup),
+                (DeskLayoutRecord::Empty, popup),
+                "{case}"
+            );
         }
-    }
-
-    /// An empty canvas holding a popup restores as a layout of one pane, the
-    /// popup, which is its chart pane.
-    #[test]
-    fn a_popup_alone_restores_as_the_desks_one_pane() {
-        let record = LayoutRecord {
-            layout: DeskLayoutRecord::Empty,
-            popup: Some(1),
-            ..minimal_record()
-        };
-        let desk = Desk::from_record(
-            minimal_meta(),
-            &record,
-            panes_from_record(&record),
-            &mut stub_rebind,
-        )
-        .expect("restores");
-        let grid = desk.layout.as_grid().expect("the popup holds the desk");
-        assert_eq!((grid.tree(), grid.popup()), (None, Some(1)));
-        assert_eq!(desk.primary_chart_pane_id, Some(1));
-        let (_, recap) = capture(&desk);
-        assert_eq!(
-            (recap.layout, recap.popup),
-            (DeskLayoutRecord::Empty, Some(1))
-        );
     }
 
     /// A pane id that leaves no room to mint refuses its Desk at restore,
@@ -2528,31 +2442,6 @@ mod tests {
             "{:?}",
             restored.map(|desk| desk.id)
         );
-    }
-
-    #[test]
-    fn from_record_extra_pane_in_map_is_typed_error() {
-        let original = representative_desk();
-        let (meta, record) = capture(&original);
-
-        // Add an extra pane the layout never references.
-        let mut panes = panes_from_record(&record);
-        panes.insert(
-            99,
-            Box::new(ChartPane::new(
-                99,
-                ChartEngine::new(800.0, 600.0),
-                ChartBinding::new(item("TSLA"), Timeframe::Daily),
-            )),
-        );
-
-        match Desk::from_record(meta, &record, panes, &mut stub_rebind) {
-            Err(RestoreError::PaneSetMismatch { map_only, .. }) => {
-                assert_eq!(map_only, vec![99]);
-            }
-            Err(other) => panic!("expected PaneSetMismatch, got {other:?}"),
-            Ok(_) => panic!("expected a typed error, restore succeeded"),
-        }
     }
 
     // ── (e) rebind-None drops the indicator + the desk still restores ──
@@ -2659,67 +2548,49 @@ mod tests {
         assert_eq!(restored.annotations.len(), 1, "the bare key is skipped");
     }
 
-    // ── (g) active_id fallback to first when absent ───────────────
+    // ── (g) `Desks::from_records` ─────────────────────────────────────────
 
+    /// The next id is read off the data, never a persisted counter: the
+    /// representative desk has pane ids {1, 2, 5} and split ids {6, 7}.
     #[test]
-    fn from_records_active_fallback_to_first_when_absent() {
-        let t0 = representative_desk();
-        let id0 = t0.id;
-        let (m0, r0) = capture(&t0);
-        let restored0 =
-            Desk::from_record(m0, &r0, panes_from_record(&r0), &mut stub_rebind).unwrap();
+    fn restored_desks_keep_their_order_and_active_one_and_mint_past_every_id() {
+        // `named` and `active` are places in the list; a place past it is a stale id.
+        for (case, count, named, active, next) in [
+            ("no desk", 0, None, None, 1),
+            ("one desk, none named", 1, None, Some(0), 8),
+            ("one desk, a stale id named", 1, Some(9), Some(0), 8),
+            ("one desk, named", 1, Some(0), Some(0), 8),
+            ("two desks, the second named", 2, Some(1), Some(1), 8),
+        ] {
+            let desks: Vec<Desk> = (0..count).map(|_| representative_desk()).collect();
+            let ids: Vec<taji_types::DeskId> = desks.iter().map(|desk| desk.id).collect();
+            let restored: Vec<Desk> = desks
+                .iter()
+                .map(|desk| {
+                    let (meta, record) = capture(desk);
+                    let panes = panes_from_record(&record);
+                    Desk::from_record(meta, &record, panes, &mut stub_rebind).expect(case)
+                })
+                .collect();
+            let named =
+                named.map(|at: usize| ids.get(at).copied().unwrap_or_else(taji_types::DeskId::new));
 
-        // A persisted active id that is NOT in the set → fall back to first.
-        let stale = taji_types::DeskId::new();
-        let stack = Desks::from_records(vec![restored0], Some(stale)).expect("non-empty stack");
-        assert_eq!(
-            stack.active_id(),
-            Some(id0),
-            "stale persisted active id → fall back to the first desk, never panic"
-        );
-    }
-
-    #[test]
-    fn from_records_active_restored_when_present() {
-        let t0 = representative_desk();
-        let id0 = t0.id;
-        let (m0, r0) = capture(&t0);
-        let restored0 =
-            Desk::from_record(m0, &r0, panes_from_record(&r0), &mut stub_rebind).unwrap();
-
-        let stack = Desks::from_records(vec![restored0], Some(id0)).expect("non-empty stack");
-        assert_eq!(
-            stack.active_id(),
-            Some(id0),
-            "present active id restored verbatim"
-        );
-    }
-
-    #[test]
-    fn from_records_takes_zero_desks() {
-        let Ok(stack) = Desks::from_records(vec![], None) else {
-            panic!("zero desks restore");
-        };
-        assert!(stack.is_empty());
-        assert_eq!(stack.active_id(), None);
-    }
-
-    #[test]
-    fn from_records_orders_by_vec_position() {
-        // Two desks; from_records preserves vec order (== persisted position).
-        let t0 = representative_desk();
-        let t1 = representative_desk();
-        let (id0, id1) = (t0.id, t1.id);
-        let (m0, r0) = capture(&t0);
-        let (m1, r1) = capture(&t1);
-        let r0p = Desk::from_record(m0, &r0, panes_from_record(&r0), &mut stub_rebind).unwrap();
-        let r1p = Desk::from_record(m1, &r1, panes_from_record(&r1), &mut stub_rebind).unwrap();
-
-        let stack = Desks::from_records(vec![r0p, r1p], Some(id1)).expect("stack");
-        assert_eq!(stack.all()[0].id, id0, "vec order preserved");
-        assert_eq!(stack.all()[1].id, id1);
-        // next_pane_id spans BOTH desks' ids (both have max id 7 → 8).
-        assert_eq!(stack.next_pane_id(), 8);
+            let mut stack = Desks::from_records(restored, named).expect(case);
+            let held: Vec<taji_types::DeskId> = stack.all().iter().map(|desk| desk.id).collect();
+            assert_eq!(held, ids, "{case}: vec order preserved");
+            assert_eq!(stack.is_empty(), count == 0, "{case}");
+            assert_eq!(
+                stack.active_id(),
+                active.map(|at: usize| ids[at]),
+                "{case}: active"
+            );
+            assert_eq!(stack.next_pane_id(), next, "{case}: max + 1");
+            assert_eq!(
+                u64::from(stack.mint_pane_id()),
+                next,
+                "{case}: the first mint is never a live id"
+            );
+        }
     }
 
     // ── hostile-payload guards — degrade-not-crash ─────────────────────
@@ -2749,6 +2620,16 @@ mod tests {
             popup_rect: None,
             layouts: LayoutSlot::first(),
             answers: Vec::new(),
+        }
+    }
+
+    /// [`minimal_record`] with nothing on its canvas.
+    fn bare_record() -> LayoutRecord {
+        LayoutRecord {
+            layout: DeskLayoutRecord::Empty,
+            panes: vec![],
+            chart_pane_id: None,
+            ..minimal_record()
         }
     }
 

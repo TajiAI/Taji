@@ -3783,8 +3783,9 @@ mod tests {
         assert_eq!(held.held(), [(year(2021).0, holiday.1)]);
     }
 
+    /// A daily series, and a crypto pair, whose `/` is no path separator.
     #[test]
-    fn a_daily_series_is_found_and_read_back_whole() {
+    fn a_series_is_found_and_read_back_whole() {
         let (_tmp, store) = store();
         let (start, end) = (JAN_2_2024, JAN_2_2024 + 5 * DAY);
         let bars: Vec<OHLCV> = (0..5).map(|i| bar(start + i * DAY)).collect();
@@ -3831,9 +3832,7 @@ mod tests {
         let rows = store
             .read(&found, Timeframe::Daily, start, end)
             .expect("the reader reads it");
-        assert_eq!(rows.len(), 5);
-        assert_eq!(rows[4].time, start + 4 * DAY);
-        assert_eq!(rows[0].volume, d("100.0"));
+        assert_eq!(rows, bars);
         assert!(
             store
                 .read(&found, Timeframe::Daily, start - 10 * DAY, start)
@@ -3841,15 +3840,10 @@ mod tests {
                 .is_empty(),
             "held is the clip"
         );
-    }
 
-    /// A crypto pair's `/` is not a path separator: the series round-trips.
-    #[test]
-    fn a_pair_with_a_slash_round_trips() {
-        let (_tmp, store) = store();
         let bars: Vec<OHLCV> = (0..3).map(|i| bar(JAN_31_1430 + i * 60)).collect();
         let (start, end) = (JAN_31_1430, JAN_31_1430 + 180);
-        let key = Series {
+        let pair = Series {
             symbol: "BTC/USD".into(),
             class: InstrumentClass::Crypto,
             ..series(
@@ -3860,7 +3854,7 @@ mod tests {
         };
         store
             .seed(
-                &key,
+                &pair,
                 &bars,
                 (start, end),
                 false,
@@ -3868,7 +3862,7 @@ mod tests {
                 None,
                 None,
             )
-            .expect("written");
+            .expect("the pair written");
         let found = store
             .find(
                 "BTC/USD",
@@ -3877,11 +3871,11 @@ mod tests {
                 Some(taji_alpaca::provider()),
                 EquitySession::Regular,
             )
-            .expect("found");
+            .expect("the pair found");
         let rows = store
             .read(&found, Timeframe::OneMinute, start, end)
-            .expect("read");
-        assert_eq!(rows.len(), 3);
+            .expect("the pair read");
+        assert_eq!(rows, bars, "the pair");
     }
 
     #[test]
@@ -3976,7 +3970,8 @@ mod tests {
         }
     }
 
-    /// A write that fails part way leaves the rows and the ledger as they were.
+    /// A write that fails part way, on a delete or on rows appended through the
+    /// `Appender`, rolls back whole.
     #[test]
     fn a_failed_write_leaves_nothing() {
         let (_tmp, store) = store();
@@ -3994,24 +3989,47 @@ mod tests {
                 None,
             )
             .expect("written");
-        let refused: Result<(), String> = db::write_sync(
-            &store.root,
-            db::Applying::default(),
-            |c| {
-                c.execute("DELETE FROM bars_d", [])
-                    .map_err(|e| e.to_string())?;
-                Err("refused part way".into())
-            },
-            |_, ()| Ok(()),
-        );
-        assert!(refused.is_err());
-        assert_eq!(find_id(&store.root, &held.id), Some(held.clone()));
-        assert_eq!(
-            store
-                .read(&held, Timeframe::Daily, start, end)
-                .expect("reads"),
-            bars
-        );
+        let id = held.id.clone();
+        let more: Vec<OHLCV> = (0..3).map(|i| bar(end + i * DAY)).collect();
+        let failing: [(&str, Insert); 2] = [
+            (
+                "a delete",
+                Box::new(|c| {
+                    c.execute("DELETE FROM bars_d", [])
+                        .map_err(|e| e.to_string())?;
+                    Err("refused part way".into())
+                }),
+            ),
+            (
+                "an append",
+                Box::new(move |c| {
+                    db::append(c, "bars_d", bars::batch(&id, &more)?)?;
+                    Err("refused after the append".into())
+                }),
+            ),
+        ];
+        for (case, job) in failing {
+            let refused: Result<(), String> =
+                db::write_sync(&store.root, db::Applying::default(), job, |_, ()| Ok(()));
+            assert!(refused.is_err(), "{case}");
+            let rows: i64 = db::conn(&store.root)
+                .expect("the store")
+                .query_row(
+                    "SELECT count(*) FROM bars_d WHERE dataset = ?",
+                    [layout::dataset_id(&held.id)],
+                    |r| r.get(0),
+                )
+                .expect("a count");
+            assert_eq!(rows, 5, "{case}");
+            assert_eq!(find_id(&store.root, &held.id), Some(held.clone()), "{case}");
+            assert_eq!(
+                store
+                    .read(&held, Timeframe::Daily, start, end)
+                    .expect("reads"),
+                bars,
+                "{case}"
+            );
+        }
         let outside = Piece::new(
             key.clone(),
             &[bar(end + DAY)],
@@ -4047,37 +4065,37 @@ mod tests {
         assert_eq!(store.added(&id), []);
     }
 
-    /// A bar's trade count and up and down volume survive the store.
+    /// A price column carries 9 places under 1e9, a count 6 places under
+    /// 1e12: a bar inside reads back exactly, its counts with it, and one past
+    /// either bound is refused, named.
     #[test]
-    fn a_bar_keeps_its_counts() {
+    fn a_bars_figures_read_back_exactly_or_are_refused_by_name() {
         let (_tmp, store) = store();
         let (start, end) = (JAN_2_2024, JAN_2_2024 + DAY);
-        let key = series(
-            Interval::Daily,
-            Adjustment::Raw,
-            taji_tradestation::provider(),
-        );
+        let put = |provider, row: OHLCV, at, replace| {
+            store.seed(
+                &series(Interval::Daily, Adjustment::Raw, provider),
+                &[row],
+                (start, end),
+                replace,
+                fetch(at, start, end, Decimal::ZERO),
+                None,
+                None,
+            )
+        };
+        let read = |held: &Provenance| {
+            store
+                .read(held, Timeframe::Daily, start, end)
+                .expect("reads")
+        };
         let counted = OHLCV {
             trade_count: Some(d("534")),
             up_volume: Some(d("264")),
             down_volume: Some(d("316")),
             ..bar(start)
         };
-        let held = store
-            .seed(
-                &key,
-                &[counted],
-                (start, end),
-                false,
-                fetch(end, start, end, Decimal::ZERO),
-                None,
-                None,
-            )
-            .expect("written");
-        let read = store
-            .read(&held, Timeframe::Daily, start, end)
-            .expect("reads");
-        assert_eq!(read, [counted]);
+        let held = put(taji_tradestation::provider(), counted, end, false).expect("written");
+        assert_eq!(read(&held), [counted]);
         let unfit = OHLCV {
             up_volume: Some(Decimal::from(10u64.pow(19))),
             ..bar(start)
@@ -4086,6 +4104,34 @@ mod tests {
             bars::batch("id", &[unfit]).err().as_deref(),
             Some("id: bar 1704153600's up_volume is no store figure")
         );
+
+        let databento = taji_databento::provider();
+        let wide = OHLCV {
+            vwap: Some(d("100000000000000000000")),
+            ..bar(start)
+        };
+        let refused = put(databento, wide, start, false).expect_err("no store figure");
+        assert!(refused.contains("'s vwap "), "{refused}");
+        let priced = |price: &str, count: &str| OHLCV {
+            open: d(price),
+            high: d(price),
+            low: d(price),
+            close: d(price),
+            trade_count: Some(d(count)),
+            ..bar(start)
+        };
+        let inside = priced("999999999.999999999", "999999999999.999999");
+        let held = put(databento, inside, start, true).expect("inside");
+        assert_eq!(read(&held), [inside]);
+        for (field, past) in [
+            ("open", priced("1000000000", "1")),
+            ("open", priced("10.0000000001", "1")),
+            ("trade_count", priced("10", "1000000000000")),
+            ("trade_count", priced("10", "1.0000001")),
+        ] {
+            let refused = put(databento, past, start, true).expect_err(field);
+            assert!(refused.contains(&format!("'s {field} ")), "{refused}");
+        }
     }
 
     /// The file is attached at 30,720 rows a row group: 61,440 bars, two.
@@ -4110,47 +4156,6 @@ mod tests {
             )
             .expect("the storage info");
         assert_eq!(groups, 2);
-    }
-
-    /// Rows the Appender flushed inside a transaction that then fails are
-    /// rolled back with it.
-    #[test]
-    fn an_appended_batch_rolls_back_with_its_transaction() {
-        let (_tmp, store) = store();
-        let key = series(Interval::Daily, Adjustment::Raw, taji_databento::provider());
-        let held = store
-            .seed(
-                &key,
-                &[bar(JAN_2_2024)],
-                (JAN_2_2024, JAN_2_2024 + DAY),
-                false,
-                fetch(JAN_2_2024, JAN_2_2024, JAN_2_2024 + DAY, Decimal::ZERO),
-                None,
-                None,
-            )
-            .expect("written");
-        let more: Vec<OHLCV> = (1..4).map(|i| bar(JAN_2_2024 + i * DAY)).collect();
-        let id = held.id.clone();
-        let refused: Result<(), String> = db::write_sync(
-            &store.root,
-            db::Applying::default(),
-            move |c| {
-                db::append(c, "bars_d", bars::batch(&id, &more)?)?;
-                Err("refused after the append".into())
-            },
-            |_, ()| Ok(()),
-        );
-        assert!(refused.is_err());
-        let c = db::conn(&store.root).expect("the store");
-        let rows: i64 = c
-            .query_row(
-                "SELECT count(*) FROM bars_d WHERE dataset = ?",
-                [layout::dataset_id(&held.id)],
-                |r| r.get(0),
-            )
-            .expect("a count");
-        assert_eq!(rows, 1);
-        assert_eq!(find_id(&store.root, &held.id), Some(held));
     }
 
     /// `store`'s writer held inside a job until the sender sends or drops.
@@ -4299,29 +4304,29 @@ mod tests {
         })
     }
 
-    /// Writes queued while the writer is busy commit as one, each answered.
+    /// Writes queued while the writer is busy commit as one, each answered; one
+    /// that fails, on an error DuckDB aborts the transaction on, is refused
+    /// alone and the others are committed.
     #[test]
-    fn writes_queued_together_commit_together() {
-        let (_tmp, store) = store();
-        execute(&store.root, "CREATE TABLE t(a INTEGER)").expect("a table");
-        let before = db::commits(&store.root);
-        let answers = queue_all(&store, (0..8).map(insert).collect());
+    fn writes_queued_together_commit_together_and_a_failing_one_costs_them_nothing() {
+        let with_table = || {
+            let (tmp, store) = store();
+            execute(&store.root, "CREATE TABLE t(a INTEGER)").expect("a table");
+            (tmp, store)
+        };
+        let (_tmp, together) = with_table();
+        let before = db::commits(&together.root);
+        let answers = queue_all(&together, (0..8).map(insert).collect());
         assert_eq!(answers, (0..8).map(|i| (i, Ok(()))).collect::<Vec<_>>());
-        let after = db::commits(&store.root);
+        let after = db::commits(&together.root);
         assert_eq!(
             (after.0 - before.0, after.1 - before.1),
             (2, 2),
             "the busy job, then the eight in one, per file"
         );
-        assert_eq!(values(&store), (0..8).collect::<Vec<_>>());
-    }
+        assert_eq!(values(&together), (0..8).collect::<Vec<_>>());
 
-    /// A write that fails inside a batch, an error DuckDB aborts the
-    /// transaction on, is refused alone: the others are committed.
-    #[test]
-    fn a_failing_write_costs_its_batch_nothing() {
-        let (_tmp, store) = store();
-        execute(&store.root, "CREATE TABLE t(a INTEGER)").expect("a table");
+        let (_failing_tmp, store) = with_table();
         let failing: Insert = Box::new(|c| {
             c.execute("INSERT INTO t VALUES (2)", [])
                 .map_err(|e| e.to_string())?;
@@ -4603,9 +4608,10 @@ mod tests {
     }
 
     /// A run's reuse is keyed by the stamp: a series dumped and fetched anew never
-    /// repeats one, whatever it now holds.
+    /// repeats one, whatever it now holds, and a write or a restated forget
+    /// moves it.
     #[test]
-    fn a_stamp_is_never_repeated_after_a_dump() {
+    fn a_stamp_moves_with_each_write_and_is_never_repeated() {
         let (_tmp, store) = store();
         let piece = (JAN_2_2024, JAN_2_2024 + 2 * DAY);
         let series = named("AAPL");
@@ -4624,11 +4630,8 @@ mod tests {
             second,
             "a write moves it"
         );
-    }
 
-    #[test]
-    fn a_restated_forget_moves_the_stamp() {
-        let (_tmp, store) = store();
+        let (_forget_tmp, store) = self::store();
         let key = instrument(Some("AAPL"));
         let id = product_id(&key);
         store
@@ -4638,7 +4641,11 @@ mod tests {
         let held = version(&store.root, &id).expect("held");
         store.forget_restated(&key).expect("forgotten");
         store.settled().expect("landed");
-        assert_ne!(version(&store.root, &id).expect("its row stays"), held);
+        assert_ne!(
+            version(&store.root, &id).expect("its row stays"),
+            held,
+            "a restated forget moves it"
+        );
     }
 
     /// A restatement that answered nothing, and a metered one's wipe with no span,
@@ -4732,24 +4739,27 @@ mod tests {
         assert_eq!(rows[1].body.as_deref(), Some(&b"not json"[..]));
     }
 
-    /// The pulls of a second life: every one in `applied` before the first read,
-    /// an `empty` one's span held with no rows, `refused` and `lost` with no effect.
+    /// An `empty` pull's span is held, but not where a later pull no parser reads
+    /// answered it with rows: those are gone, so there it reads as a gap.
     #[test]
     fn every_pull_is_applied_before_the_first_read_on_reopen() {
         let (_tmp, store) = store();
         let log = Pulls::open_for_test(&store.root);
-        let series = named("EMPTY");
         let piece = (JAN_2_2024, JAN_2_2024 + 2 * DAY);
-        let begin = |status: &str, symbol: &str| {
+        let begin = |status: &str, symbol: &str, piece: (i64, i64)| {
             log.seed_status(status, &named(symbol), piece);
         };
-        begin("empty", "EMPTY");
-        begin("ok", "OK");
-        begin("refused", "REFUSED");
-        begin("pending", "LOST");
+        begin("empty", "EMPTY", piece);
+        begin("ok", "OK", piece);
+        begin("refused", "REFUSED", piece);
+        begin("pending", "LOST", piece);
+        let gapped = (JAN_2_2024, JAN_2_2024 + 3 * DAY);
+        let answered = (JAN_2_2024 + DAY, JAN_2_2024 + 2 * DAY);
+        begin("empty", "GAP", gapped);
+        begin("ok", "GAP", answered);
         drop(log);
-        assert_eq!(catalog_count(&store, "SELECT count(*) FROM applied"), 4);
-        let empty = find_id(&store.root, &series_id(&series)).expect("its coverage");
+        assert_eq!(catalog_count(&store, "SELECT count(*) FROM applied"), 6);
+        let empty = find_id(&store.root, &series_id(&named("EMPTY"))).expect("its coverage");
         assert_eq!(empty.held(), [piece]);
         assert_eq!(empty.rows, 0);
         assert_eq!(
@@ -4764,6 +4774,12 @@ mod tests {
         for symbol in ["OK", "REFUSED", "LOST"] {
             assert!(find_id(&store.root, &series_id(&named(symbol))).is_none());
         }
+        let cut = find_id(&store.root, &series_id(&named("GAP"))).expect("its coverage");
+        assert_eq!(
+            cut.held(),
+            [(gapped.0, answered.0), (answered.1, gapped.1)],
+            "the rows no parser reads"
+        );
     }
 
     /// A clipped provider's `empty` minute pull replays to the span its serve held:
@@ -4812,56 +4828,58 @@ mod tests {
         assert_eq!(held.held(), [(piece.0, JAN_31_1430 - 540)]);
     }
 
-    /// An `empty` pull's span, answered with rows by a later pull no parser reads,
-    /// is not held after a rebuild: the rows are gone, so the span reads as a gap.
-    #[test]
-    fn a_later_answer_no_parser_reads_cuts_an_earlier_empty_pulls_coverage_on_replay() {
-        let (_tmp, store) = store();
-        let log = Pulls::open_for_test(&store.root);
-        let series = named("GAP");
-        let piece = (JAN_2_2024, JAN_2_2024 + 3 * DAY);
-        log.seed_status("empty", &series, piece);
-        log.seed_status("ok", &series, (JAN_2_2024 + DAY, JAN_2_2024 + 2 * DAY));
-        drop(log);
-        let held = find_id(&store.root, &series_id(&series)).expect("its coverage");
-        assert_eq!(
-            held.held(),
-            [
-                (JAN_2_2024, JAN_2_2024 + DAY),
-                (JAN_2_2024 + 2 * DAY, piece.1)
-            ]
-        );
-    }
-
-    /// Delete the two derived files and reopen: the spend stands, and the catalog
-    /// is what the log holds, the `empty` pull's coverage and every pull applied.
+    /// Delete the two derived files, or `taji.duckdb` alone, as the newer-store
+    /// refusal says, and reopen: the log and its spend stand, and the catalog is
+    /// what the log holds, the `empty` pull's coverage and every pull applied. No
+    /// coverage names rows that are gone, so their range is fetched again.
     #[test]
     fn a_rebuild_keeps_the_spend_and_the_catalog_of_the_log() {
-        let tmp = tempfile::tempdir().expect("a root");
-        let root = tmp.path().join("store");
-        let first = std::process::Command::new(std::env::current_exe().expect("this test"))
-            .args(["--exact", "hub::store::tests::rebuild_child", "--ignored"])
-            .env("TAJI_STORE_CRASH_ROOT", &root)
-            .output()
-            .expect("the child");
-        assert!(first.status.success(), "{first:?}");
-        let spent = Store::new(root.clone());
-        let before = read_only_spend(&root);
-        for file in [catalog::FILE, FILE] {
-            for suffix in ["", "-wal", "-shm", ".wal"] {
-                let _ = fs::remove_file(root.join(format!("{file}{suffix}")));
+        for (case, files) in [
+            ("both files", &[catalog::FILE, FILE][..]),
+            ("the rows alone", &[FILE]),
+        ] {
+            let tmp = tempfile::tempdir().expect("a root");
+            let root = tmp.path().join("store");
+            let first = std::process::Command::new(std::env::current_exe().expect("this test"))
+                .args(["--exact", "hub::store::tests::rebuild_child", "--ignored"])
+                .env("TAJI_STORE_CRASH_ROOT", &root)
+                .output()
+                .expect("the child");
+            assert!(first.status.success(), "{case}: {first:?}");
+            let before = read_only_spend(&root);
+            assert_eq!(before, Decimal::new(3, 2), "{case}");
+            for file in files {
+                for suffix in ["", "-wal", "-shm", ".wal"] {
+                    let _ = fs::remove_file(root.join(format!("{file}{suffix}")));
+                }
             }
+            let store = Store::new(root.clone());
+            assert_eq!(store.spend(), before, "{case}");
+            let series = named("AAPL");
+            let id = series_id(&series);
+            assert!(
+                find_id(&root, &id).is_none(),
+                "{case}: coverage with no rows"
+            );
+            assert_eq!(
+                applied_errors(&store, &id),
+                [Some("no parser".to_string())],
+                "{case}"
+            );
+            assert_eq!(
+                catalog_count(&store, "SELECT count(*) FROM applied"),
+                3,
+                "{case}"
+            );
+            let empty = find_id(&root, &series_id(&named("EMPTY"))).expect("its coverage");
+            assert_eq!(empty.held().len(), 1, "{case}");
+            assert!(root.join(pulls::FILE).exists(), "{case}");
+            let piece = (JAN_2_2024, JAN_2_2024 + 2 * DAY);
+            answered_pull(&store, &series, piece, 1);
+            extended(&store, &series, &[bar(piece.0)], piece, piece.1);
+            let again = find_id(&root, &id).expect("held");
+            assert_eq!(again.held(), [piece], "{case}: fetched again");
         }
-        assert_eq!(spent.spend(), before);
-        assert_eq!(before, Decimal::new(3, 2));
-        assert_eq!(catalog_count(&spent, "SELECT count(*) FROM applied"), 3);
-        let empty = find_id(&spent.root, &series_id(&named("EMPTY"))).expect("its coverage");
-        assert_eq!(empty.held().len(), 1);
-        assert!(find_id(&spent.root, &series_id(&named("AAPL"))).is_none());
-        assert_eq!(
-            applied_errors(&spent, &series_id(&named("AAPL"))),
-            [Some("no parser".to_string())]
-        );
     }
 
     /// `meta.schema` of the store at `root` set to `schema`, the file closed.
@@ -4873,8 +4891,10 @@ mod tests {
 
     /// A store of an older schema is rebuilt from the log on open, not refused:
     /// the series reads to the bit under the same stamp and the spend stands.
+    /// Its old rows are set aside whole, the recorder's tape, which the log
+    /// cannot give back, among them.
     #[test]
-    fn a_store_of_an_older_schema_is_rebuilt_from_the_log() {
+    fn a_schema_upgrade_rebuilds_from_the_log_and_keeps_the_old_rows_aside() {
         let (_tmp, store) = store();
         let root = store.root.clone();
         let table = Table {
@@ -4897,6 +4917,8 @@ mod tests {
             0,
         );
         store.settled().expect("landed");
+        let quotes = tape("upgrade-toy", DataProduct::Quotes);
+        store.keep(&quotes, &seconds(100, 110), 110).expect("kept");
         store.checkpoint().expect("folded");
         let (spent, stamp) = (store.spend(), version(&root, &series.id).expect("a stamp"));
         assert_eq!(spent, Decimal::new(1, 2));
@@ -4909,12 +4931,19 @@ mod tests {
         assert_eq!(again.spend(), spent);
         assert_eq!(find_id(&root, &series.id).as_ref(), Some(&series));
         assert_eq!(version(&root, &series.id), Ok(stamp));
+        assert!(again.load(&quotes, 0, i64::MAX).expect("read").is_empty());
         drop(again);
         let c = duckdb::Connection::open(root.join(FILE)).expect("the rows");
         let held: i64 = c
             .query_row("SELECT max(schema) FROM meta", [], |r| r.get(0))
             .expect("a stamp");
         assert_eq!(held, db::SCHEMA);
+        let aside =
+            duckdb::Connection::open(root.join(format!("{FILE}.bad"))).expect("the old rows");
+        let rows: i64 = aside
+            .query_row("SELECT count(*) FROM products", [], |r| r.get(0))
+            .expect("a count");
+        assert_eq!(rows, 10);
     }
 
     /// What a damaged file holds in place of its bytes.
@@ -5135,29 +5164,6 @@ mod tests {
         assert!(!root.join(format!("{FILE}.bad")).exists());
     }
 
-    /// An older layout's rows are set aside whole, the recorder's tape, which the
-    /// log cannot give back, among them.
-    #[test]
-    fn a_schema_upgrade_keeps_the_old_rows_aside() {
-        let (_tmp, store) = store();
-        let root = store.root.clone();
-        let quotes = tape("upgrade-toy", DataProduct::Quotes);
-        store.keep(&quotes, &seconds(100, 110), 110).expect("kept");
-        store.checkpoint().expect("folded");
-        drop(store);
-        set_schema(&root, db::SCHEMA - 1);
-
-        let again = Store::new(root.clone());
-        assert!(again.load(&quotes, 0, i64::MAX).expect("read").is_empty());
-        drop(again);
-        let aside =
-            duckdb::Connection::open(root.join(format!("{FILE}.bad"))).expect("the old rows");
-        let rows: i64 = aside
-            .query_row("SELECT count(*) FROM products", [], |r| r.get(0))
-            .expect("a count");
-        assert_eq!(rows, 10);
-    }
-
     /// Nothing is set aside to be rebuilt from a log that does not open.
     #[test]
     fn a_damaged_log_sets_no_file_aside() {
@@ -5329,37 +5335,6 @@ mod tests {
             .to_string();
         assert!(why.contains("newer"), "{why}");
         assert_eq!(fs::read(root.join(FILE)).expect("the rows"), before);
-    }
-
-    /// Deleting `taji.duckdb` alone, as the newer-store refusal says, takes the
-    /// catalog with it, so no coverage names rows that are gone, the
-    /// range is fetched again, and the log and its spend stand.
-    #[test]
-    fn deleting_the_rows_alone_rebuilds_the_catalog_from_the_log() {
-        let tmp = tempfile::tempdir().expect("a root");
-        let root = tmp.path().join("store");
-        let first = std::process::Command::new(std::env::current_exe().expect("this test"))
-            .args(["--exact", "hub::store::tests::rebuild_child", "--ignored"])
-            .env("TAJI_STORE_CRASH_ROOT", &root)
-            .output()
-            .expect("the child");
-        assert!(first.status.success(), "{first:?}");
-        let before = read_only_spend(&root);
-        assert_eq!(before, Decimal::new(3, 2));
-        for suffix in ["", ".wal"] {
-            let _ = fs::remove_file(root.join(format!("{FILE}{suffix}")));
-        }
-        let store = Store::new(root.clone());
-        let series = named("AAPL");
-        let id = series_id(&series);
-        assert!(find_id(&root, &id).is_none(), "coverage with no rows");
-        assert_eq!(applied_errors(&store, &id), [Some("no parser".to_string())]);
-        assert_eq!(store.spend(), before);
-        assert!(root.join(pulls::FILE).exists());
-        let piece = (JAN_2_2024, JAN_2_2024 + 2 * DAY);
-        answered_pull(&store, &series, piece, 1);
-        extended(&store, &series, &[bar(piece.0)], piece, piece.1);
-        assert_eq!(find_id(&root, &id).expect("held").held(), [piece]);
     }
 
     /// The first life of [`a_rebuild_keeps_the_spend_and_the_catalog_of_the_log`]:
@@ -5811,10 +5786,17 @@ mod tests {
         assert_eq!(gone, 0);
     }
 
-    /// An in-memory store's catalog is a memdb database, no file under its root.
+    /// An in-memory store appends and reads as a file does; its catalog is a
+    /// memdb database, no file under its root.
     #[test]
-    fn a_memory_stores_catalog_is_no_file() {
+    fn a_memory_store_appends_and_reads_with_no_catalog_file() {
         let store = Store::memory();
+        let key = instrument(Some("memory=append"));
+        store
+            .append(&key, 7, &json!({"m": true}))
+            .expect("appended");
+        store.settled().expect("landed");
+        assert_eq!(store.newest(&key, 7), Some((7, json!({"m": true}))));
         extended(
             &store,
             &named("MEMORY"),
@@ -5955,30 +5937,32 @@ mod tests {
         assert_eq!(held(&core), (vec![row(5)], Some((5, 6))));
     }
 
-    /// A plugin's own product keeps every identical row a write carries, in
-    /// `ts_ms` order within a second; a write again of the same rows restates
-    /// them, and only a copy past those held is added.
-    #[test]
-    fn a_plugin_products_identical_rows_are_each_kept_in_instant_order() {
+    /// `provider`'s own product `word`, its rows' `columns` all integers.
+    fn own_product(provider: &str, word: &str, columns: &[&str]) -> ProductKey {
         use arrow::datatypes::{DataType, Field, Schema};
-        let (_tmp, store) = store();
-        let key = ProductKey {
-            provider: ProviderId::register("twin-toy").expect("an id"),
-            product: DataProduct::register(
-                "twin-toy.prints",
-                "",
-                &[],
-                Arc::new(Schema::new(vec![
-                    Field::new("ts_utc", DataType::Int64, false),
-                    Field::new("ts_ms", DataType::Int64, false),
-                ])),
-            )
-            .expect("registered"),
+        let fields: Vec<Field> = (columns.iter())
+            .map(|name| Field::new(*name, DataType::Int64, false))
+            .collect();
+        ProductKey {
+            provider: ProviderId::register(provider).expect("an id"),
+            product: DataProduct::register(word, "", &[], Arc::new(Schema::new(fields)))
+                .expect("registered"),
             class: InstrumentClass::Index,
             symbol: Some("$TOY".into()),
             session: EquitySession::Regular,
             asked: None,
-        };
+        }
+    }
+
+    /// A plugin's own product keeps every identical row a write carries, in
+    /// `ts_ms` order within a second; a write again of the same rows restates
+    /// them, and only a copy past those held is added. A push is new events: an
+    /// identical row pushed again at the same instant is a row of its own.
+    #[test]
+    fn a_plugin_products_identical_rows_are_each_kept_in_instant_order() {
+        let (_tmp, store) = store();
+        let columns = ["ts_utc", "ts_ms"];
+        let key = own_product("twin-toy", "twin-toy.prints", &columns);
         let row = |ms: i64, p: &str| {
             (
                 10,
@@ -5986,109 +5970,86 @@ mod tests {
             )
         };
         let (a, b) = (row(328, "1"), row(614, "1"));
-        let held = || {
+        let held = |key: &ProductKey| {
             store.settled().expect("landed");
-            store.load(&key, 0, 100).expect("loaded")
+            store.load(key, 0, 100).expect("loaded")
         };
         let write = |rows: &[(i64, String)]| {
             store.write(&key, rows, (10, 11), 0).expect("written");
         };
         write(&[b.clone(), a.clone(), b.clone()]);
-        assert_eq!(held(), [a.clone(), b.clone(), b.clone()]);
+        assert_eq!(held(&key), [a.clone(), b.clone(), b.clone()]);
         write(&[b.clone(), a.clone(), b.clone()]);
-        assert_eq!(held(), [a.clone(), b.clone(), b.clone()]);
+        assert_eq!(held(&key), [a.clone(), b.clone(), b.clone()]);
         write(&[b.clone(), b.clone(), b.clone()]);
-        assert_eq!(held(), [a, b.clone(), b.clone(), b]);
-    }
+        assert_eq!(held(&key), [a, b.clone(), b.clone(), b]);
 
-    /// A push is new events: an identical row pushed again at the same instant
-    /// is a row of its own, where a write of it restates the held one.
-    #[test]
-    fn a_pushed_twin_in_a_later_push_is_a_row_of_its_own() {
-        use arrow::datatypes::{DataType, Field, Schema};
-        let (_tmp, store) = store();
-        let key = ProductKey {
-            provider: ProviderId::register("push-twin-toy").expect("an id"),
-            product: DataProduct::register(
-                "push-twin-toy.prints",
-                "",
-                &[],
-                Arc::new(Schema::new(vec![
-                    Field::new("ts_utc", DataType::Int64, false),
-                    Field::new("ts_ms", DataType::Int64, false),
-                ])),
-            )
-            .expect("registered"),
-            class: InstrumentClass::Index,
-            symbol: Some("$TOY".into()),
-            session: EquitySession::Regular,
-            asked: None,
-        };
+        let key = own_product("push-twin-toy", "push-twin-toy.prints", &columns);
         let a = (10, "{\"ts_utc\":10,\"ts_ms\":328}".to_string());
-        let held = || {
-            store.settled().expect("landed");
-            store.load(&key, 0, 100).expect("loaded")
-        };
         store
             .extend_rows(&key, std::slice::from_ref(&a), (10, 11), 0)
             .expect("pushed");
         store
             .extend_rows(&key, std::slice::from_ref(&a), (10, 11), 0)
             .expect("pushed");
-        assert_eq!(held(), [a.clone(), a.clone()]);
+        assert_eq!(held(&key), [a.clone(), a.clone()], "pushed twice");
         store
             .write(&key, std::slice::from_ref(&a), (10, 11), 0)
             .expect("restated");
-        assert_eq!(held(), [a.clone(), a]);
+        assert_eq!(held(&key), [a.clone(), a], "written over the pushed");
     }
 
-    /// Adjacent pushes of a plugin's own product grow one pull, its newest
-    /// answer the last push's; a push past a gap logs a second.
+    /// Adjacent pushes of a plugin's own product, or keeps of one tape, grow one
+    /// free pull, its newest answer the last one's; a push past a gap logs a
+    /// second.
     #[test]
-    fn adjacent_pushes_of_an_own_product_are_one_pull() {
+    fn a_run_of_pushes_or_of_keeps_is_one_pull() {
         let (_tmp, store) = store();
-        let key = ProductKey {
-            provider: ProviderId::register("run-toy").expect("an id"),
-            product: DataProduct::register(
-                "run-toy.levels",
-                "",
-                &[],
-                Arc::new(arrow::datatypes::Schema::new(vec![
-                    arrow::datatypes::Field::new(
-                        "ts_utc",
-                        arrow::datatypes::DataType::Int64,
-                        false,
-                    ),
-                ])),
-            )
-            .expect("registered"),
-            class: InstrumentClass::Index,
-            symbol: Some("$TOY".into()),
-            session: EquitySession::Regular,
-            asked: None,
+        let logged = |key: &ProductKey| {
+            let dataset = layout::dataset_id(&product_id(key));
+            (store.pull_rows().expect("the log").into_iter())
+                .filter(|pull| pull.dataset == dataset)
+                .map(|pull| {
+                    (
+                        pull.rows,
+                        pull.cost_usd,
+                        pull.ask["from"].clone(),
+                        pull.ask["to"].clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
         };
-        let dataset = layout::dataset_id(&product_id(&key));
+        let own = own_product("run-toy", "run-toy.levels", &["ts_utc"]);
         let push = |ts: i64, from: i64| {
             let row = (ts, format!("{{\"ts_utc\":{ts}}}"));
             store
-                .write(&key, &[row], (from, ts + 1), ts)
+                .write(&own, &[row], (from, ts + 1), ts)
                 .expect("pushed");
             store.settled().expect("landed");
-            (store.pull_rows().expect("the log").into_iter())
-                .filter(|pull| pull.dataset == dataset)
-                .map(|pull| (pull.rows, pull.ask["from"].clone(), pull.ask["to"].clone()))
-                .collect::<Vec<_>>()
+            logged(&own)
         };
         push(10, 10);
         push(11, 10);
-        assert_eq!(push(12, 10), vec![(Some(3), json!(10), json!(13))]);
-        assert_eq!(store.range(&key).map(|h| h.fetched_at_utc), Some(12));
+        let run = (Some(3), Decimal::ZERO, json!(10), json!(13));
+        assert_eq!(push(12, 10), std::slice::from_ref(&run));
+        assert_eq!(store.range(&own).map(|h| h.fetched_at_utc), Some(12));
         assert_eq!(
             push(20, 20),
-            vec![
-                (Some(3), json!(10), json!(13)),
-                (Some(1), json!(20), json!(21))
-            ]
+            [run, (Some(1), Decimal::ZERO, json!(20), json!(21))]
+        );
+
+        let quotes = tape("tape-run-toy", DataProduct::Quotes);
+        for (s, row) in seconds(1_000, 1_120) {
+            store.keep(&quotes, &[(s, row)], s + 1).expect("kept");
+            store.settled().expect("landed");
+        }
+        assert_eq!(
+            logged(&quotes),
+            [(Some(120), Decimal::ZERO, json!(1_000), json!(1_120))]
+        );
+        assert_eq!(
+            store.load(&quotes, 0, i64::MAX).expect("loaded"),
+            seconds(1_000, 1_120)
         );
     }
 
@@ -6103,37 +6064,6 @@ mod tests {
 
     fn seconds(from: i64, to: i64) -> Vec<(i64, String)> {
         (from..to).map(|s| (s, format!("{{\"s\":{s}}}"))).collect()
-    }
-
-    /// 120 keeps of one tape, a second apart, are one free pull of 120 rows.
-    #[test]
-    fn tape_store_a_run_of_keeps_is_one_pull() {
-        let (_tmp, store) = store();
-        let key = tape("tape-run-toy", DataProduct::Quotes);
-        let dataset = layout::dataset_id(&product_id(&key));
-        for (s, row) in seconds(1_000, 1_120) {
-            store.keep(&key, &[(s, row)], s + 1).expect("kept");
-            store.settled().expect("landed");
-        }
-        let pulls: Vec<_> = (store.pull_rows().expect("the log").into_iter())
-            .filter(|pull| pull.dataset == dataset)
-            .map(|pull| {
-                (
-                    pull.rows,
-                    pull.cost_usd,
-                    pull.ask["from"].clone(),
-                    pull.ask["to"].clone(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            pulls,
-            [(Some(120), Decimal::ZERO, json!(1_000), json!(1_120))]
-        );
-        assert_eq!(
-            store.load(&key, 0, i64::MAX).expect("loaded"),
-            seconds(1_000, 1_120)
-        );
     }
 
     /// Holders list each provider's first instant and rows, the one whose rows
@@ -6171,13 +6101,16 @@ mod tests {
         assert_eq!(store.load(&late, 0, i64::MAX).expect("loaded"), across);
     }
 
-    /// A prune drops the tape's rows before the cut, moving each span's start
-    /// and count, and leaves every other dataset whole.
+    /// The tape's bytes are its row text alone. A prune drops its rows before
+    /// the cut, moving each span's start and count, and leaves every other
+    /// dataset whole.
     #[test]
     fn tape_store_prune_drops_only_tape_rows_before_the_cut() {
         let (_tmp, store) = store();
+        assert_eq!(store.tape_bytes(), 0);
         let quotes = tape("tape-prune-toy", DataProduct::Quotes);
         let trades = tape("tape-prune-toy", DataProduct::Trades);
+        let depth = tape("tape-prune-toy", DataProduct::Depth);
         let news = ProductKey {
             product: DataProduct::News,
             ..quotes.clone()
@@ -6185,9 +6118,19 @@ mod tests {
         store.keep(&quotes, &seconds(100, 110), 110).expect("kept");
         store.keep(&trades, &seconds(100, 103), 110).expect("kept");
         store
+            .keep(&depth, &[(100, "[1,2,3]".into())], 110)
+            .expect("kept");
+        store
             .write(&news, &seconds(100, 110), (100, 110), 110)
             .expect("written");
         store.settled().expect("landed");
+        let text = |from: i64, to: i64| -> usize {
+            seconds(from, to).iter().map(|(_, row)| row.len()).sum()
+        };
+        assert_eq!(
+            store.tape_bytes(),
+            u64::try_from(text(100, 110) + text(100, 103) + 7).unwrap()
+        );
         store.prune_tape(105).expect("pruned");
         store.settled().expect("landed");
         assert_eq!(
@@ -6207,29 +6150,11 @@ mod tests {
             seconds(100, 110)
         );
         assert_eq!(span(&news), Some((100, 110)));
-    }
-
-    /// The tape's bytes are its row text alone.
-    #[test]
-    fn tape_store_bytes_are_the_tapes_row_text() {
-        let (_tmp, store) = store();
-        assert_eq!(store.tape_bytes(), 0);
-        let quotes = tape("tape-bytes-toy", DataProduct::Quotes);
-        let depth = tape("tape-bytes-toy", DataProduct::Depth);
-        let news = ProductKey {
-            product: DataProduct::News,
-            ..quotes.clone()
-        };
-        store.keep(&quotes, &seconds(100, 110), 110).expect("kept");
-        store
-            .keep(&depth, &[(100, "[1,2,3]".into())], 110)
-            .expect("kept");
-        store
-            .write(&news, &seconds(100, 110), (100, 110), 110)
-            .expect("written");
-        store.settled().expect("landed");
-        let text: usize = seconds(100, 110).iter().map(|(_, row)| row.len()).sum();
-        assert_eq!(store.tape_bytes(), u64::try_from(text + 7).unwrap());
+        assert_eq!(
+            store.tape_bytes(),
+            u64::try_from(text(105, 110)).unwrap(),
+            "after the prune"
+        );
     }
 
     /// A trim runs once a hundredth of its cap is written since the last,
@@ -6282,9 +6207,11 @@ mod tests {
 
     /// A write past the newest held row appends, the held
     /// rows untouched (their `rowid`s kept); a repeated newest row is held once
-    /// and an earlier row is joined in order.
+    /// and an earlier row is joined in order. A row's `seq` counts within its
+    /// instant, so a write whose window holds the instant with more or fewer
+    /// neighbours numbers it as any other does.
     #[test]
-    fn a_write_past_the_newest_row_appends() {
+    fn a_write_past_the_newest_row_appends_and_a_rows_seq_counts_within_its_instant() {
         let (_tmp, store) = store();
         let key = ProductKey {
             provider: taji_alpaca::provider(),
@@ -6333,6 +6260,22 @@ mod tests {
             vec![(0, 10), (0, 15), (0, 20), (0, 30), (0, 40), (0, 50)]
         );
         assert_eq!(store.range(&key).map(|h| h.to_utc), Some(51));
+        let beside = (50, "{\"ts_utc\":50,\"n\":1}".to_string());
+        store
+            .write(&key, &[row(50), beside], (50, 51), 100)
+            .expect("one instant, two rows");
+        assert_eq!(
+            held(),
+            vec![
+                (0, 10),
+                (0, 15),
+                (0, 20),
+                (0, 30),
+                (0, 40),
+                (0, 50),
+                (1, 50)
+            ]
+        );
     }
 
     fn instrument(asked: Option<&str>) -> ProductKey {
@@ -6347,7 +6290,8 @@ mod tests {
     }
 
     /// A now answer appends; `newest` answers the latest fetched at or
-    /// before the instant, and nothing before the first.
+    /// before the instant, and nothing before the first. A range key of the
+    /// same product and symbol is another dataset: its write leaves the now rows.
     #[test]
     fn a_now_history_answers_the_newest_at_or_before() {
         let (_tmp, store) = store();
@@ -6371,26 +6315,8 @@ mod tests {
             "{}",
             product_id(&key)
         );
-    }
 
-    /// The in-memory store appends and reads as a file does.
-    #[test]
-    fn a_memory_store_appends_and_reads() {
-        let store = Store::memory();
-        let key = instrument(Some("memory=append"));
-        store
-            .append(&key, 7, &json!({"m": true}))
-            .expect("appended");
-        store.settled().expect("landed");
-        assert_eq!(store.newest(&key, 7), Some((7, json!({"m": true}))));
-    }
-
-    /// A range key and a now key of one product and symbol are two datasets:
-    /// a range write leaves the now rows.
-    #[test]
-    fn a_range_key_and_a_now_key_are_two_datasets() {
-        let (_tmp, store) = store();
-        let (range, now) = (instrument(None), instrument(Some(String::new().as_str())));
+        let (range, now) = (instrument(None), instrument(Some("")));
         assert_ne!(product_id(&range), product_id(&now));
         store
             .append(&now, 50, &json!({"now": 1}))
@@ -6404,71 +6330,6 @@ mod tests {
             store.load(&range, 0, 100).expect("loaded"),
             [(10, "{}".to_string())]
         );
-    }
-
-    /// A bar whose vwap no store column carries is refused, named, as its
-    /// prices are.
-    #[test]
-    fn an_unfit_vwap_is_refused() {
-        let (_tmp, store) = store();
-        let key = series(Interval::Daily, Adjustment::Raw, taji_databento::provider());
-        let mut wide = bar(JAN_2_2024);
-        wide.vwap = Some(d("100000000000000000000"));
-        let refused = store
-            .seed(
-                &key,
-                &[wide],
-                (JAN_2_2024, JAN_2_2024 + DAY),
-                false,
-                fetch(JAN_2_2024, JAN_2_2024, JAN_2_2024 + DAY, Decimal::ZERO),
-                None,
-                None,
-            )
-            .expect_err("no store figure");
-        assert!(refused.contains("vwap"), "{refused}");
-    }
-
-    /// A price column carries 9 places under 1e9, a count 6 places under
-    /// 1e12: a bar just inside reads back exactly, one just past either bound
-    /// is refused, named.
-    #[test]
-    fn a_bar_figure_past_its_column_is_refused() {
-        let (_tmp, store) = store();
-        let key = series(Interval::Daily, Adjustment::Raw, taji_databento::provider());
-        let put = |row: OHLCV| {
-            store.seed(
-                &key,
-                &[row],
-                (JAN_2_2024, JAN_2_2024 + DAY),
-                true,
-                fetch(JAN_2_2024, JAN_2_2024, JAN_2_2024 + DAY, Decimal::ZERO),
-                None,
-                None,
-            )
-        };
-        let priced = |price: &str, count: &str| OHLCV {
-            open: d(price),
-            high: d(price),
-            low: d(price),
-            close: d(price),
-            trade_count: Some(d(count)),
-            ..bar(JAN_2_2024)
-        };
-        let inside = priced("999999999.999999999", "999999999999.999999");
-        let p = put(inside).expect("inside");
-        let read = store
-            .read(&p, Timeframe::Daily, JAN_2_2024, JAN_2_2024 + DAY)
-            .expect("read");
-        assert_eq!(read, [inside]);
-        for (field, past) in [
-            ("open", priced("1000000000", "1")),
-            ("open", priced("10.0000000001", "1")),
-            ("trade_count", priced("10", "1000000000000")),
-            ("trade_count", priced("10", "1.0000001")),
-        ] {
-            let refused = put(past).expect_err(field);
-            assert!(refused.contains(&format!("'s {field} ")), "{refused}");
-        }
     }
 
     /// `held` is the truth, not its hull: an ask over a gap is a miss, and the
@@ -6559,111 +6420,65 @@ mod tests {
     }
 
     /// The spend is the sum over the FETCHES, each once, not over the series:
-    /// one growing series carries every fetch that grew it.
+    /// one growing series carries every fetch that grew it. It is exact where
+    /// `0.1 + 0.2` as doubles is `0.30000000000000004`. A product buy joins it;
+    /// the sidecar and the series row name a fetch's cost, not who paid.
     #[test]
-    fn spend_sums_the_fetches() {
-        let (_tmp, store) = store();
-        let key = series(Interval::Daily, Adjustment::Raw, taji_databento::provider());
-        for (i, cost) in [Decimal::new(25, 2), Decimal::new(5, 1), Decimal::from(9)]
-            .into_iter()
-            .enumerate()
-        {
-            let end = JAN_2_2024 + (i as i64 + 1) * DAY;
-            store
-                .seed(
-                    &key,
-                    &[bar(JAN_2_2024)],
-                    (JAN_2_2024, end),
-                    false,
-                    fetch(end, JAN_2_2024, end, cost),
-                    None,
-                    None,
-                )
-                .expect("written");
-        }
-        assert_eq!(store.spend(), Decimal::new(975, 2));
-        let listed = list(&store.root);
-        assert_eq!(listed.len(), 1, "one growing series, not three datasets");
-        assert_eq!(listed[0].fetches().len(), 3);
-        assert_eq!(listed[0].cost_usd, Decimal::new(975, 2));
-    }
+    fn spend_is_the_exact_sum_of_every_fetch_and_product_buy() {
+        for (costs, bars, with_product) in [
+            (&["0.25", "0.5", "9"][..], "9.75", "13.75"),
+            (&["0.1", "0.2", "0.105"], "0.405", "4.405"),
+            (&["0.25", "0.5", "1", "2"], "3.75", "7.75"),
+        ] {
+            let (_tmp, store) = store();
+            let key = series(Interval::Daily, Adjustment::Raw, taji_databento::provider());
+            for (i, cost) in costs.iter().enumerate() {
+                let end = JAN_2_2024 + (i as i64 + 1) * DAY;
+                store
+                    .seed(
+                        &key,
+                        &[bar(JAN_2_2024)],
+                        (JAN_2_2024, end),
+                        false,
+                        fetch(end, JAN_2_2024, end, d(cost)),
+                        None,
+                        None,
+                    )
+                    .expect("written");
+            }
+            assert_eq!(store.spend().to_string(), bars);
+            let listed = list(&store.root);
+            assert_eq!(listed.len(), 1, "one growing series, not three datasets");
+            assert_eq!(listed[0].fetches().len(), costs.len(), "{costs:?}");
+            assert_eq!(listed[0].cost_usd.to_string(), bars);
 
-    /// A DOUBLE column holds each cost; reading it back and summing in `Decimal` is exact where
-    /// `0.1 + 0.2` as doubles is `0.30000000000000004`.
-    #[test]
-    fn spend_is_exact_over_fractional_costs() {
-        let (_tmp, store) = store();
-        let key = series(Interval::Daily, Adjustment::Raw, taji_databento::provider());
-        for (i, cost) in ["0.1", "0.2", "0.105"].into_iter().enumerate() {
-            let end = JAN_2_2024 + (i as i64 + 1) * DAY;
+            let product = ProductKey {
+                provider: taji_databento::provider(),
+                product: DataProduct::Trades,
+                class: InstrumentClass::Equity,
+                symbol: Some("AAPL".into()),
+                session: EquitySession::Regular,
+                asked: None,
+            };
             store
-                .seed(
-                    &key,
-                    &[bar(JAN_2_2024)],
-                    (JAN_2_2024, end),
-                    false,
-                    fetch(end, JAN_2_2024, end, cost.parse().unwrap()),
-                    None,
-                    None,
+                .seed_pull(
+                    &product_id(&product),
+                    &fetch(100, 0, 60, Decimal::new(40, 1)),
                 )
-                .expect("written");
+                .expect("charged");
+            assert_eq!(store.spend(), d(with_product), "{costs:?}");
+            let listed = list(&store.root);
+            let sidecar = serde_json::to_value(provenance_row(&listed[0])).expect("a row");
+            assert_eq!(
+                sidecar["fetches"][0],
+                json!({ "at_utc": JAN_2_2024 + DAY, "from": JAN_2_2024, "to": JAN_2_2024 + DAY, "rows": 1, "cost_usd": costs[0] }),
+                "{sidecar}"
+            );
+            let row = series_row(&listed[0]);
+            assert_eq!(row["cost_usd"], bars, "{row}");
+            assert!(row.get("paid_by").is_none(), "{row}");
+            assert_eq!(row["timeframe"], "D", "{row}");
         }
-        assert_eq!(store.spend().to_string(), "0.405");
-        assert_eq!(list(&store.root)[0].cost_usd.to_string(), "0.405");
-    }
-
-    /// Bars fetches and a product buy sum into one spend; the sidecar and the
-    /// series row name a fetch's cost, not who paid.
-    #[test]
-    fn spend_is_the_ledgers_total() {
-        let (_tmp, store) = store();
-        let key = series(Interval::Daily, Adjustment::Raw, taji_databento::provider());
-        let rows = [
-            Decimal::new(25, 2),
-            Decimal::new(5, 1),
-            Decimal::ONE,
-            Decimal::TWO,
-        ];
-        for (i, cost) in rows.into_iter().enumerate() {
-            let end = JAN_2_2024 + (i as i64 + 1) * DAY;
-            store
-                .seed(
-                    &key,
-                    &[bar(JAN_2_2024)],
-                    (JAN_2_2024, end),
-                    false,
-                    fetch(end, JAN_2_2024, end, cost),
-                    None,
-                    None,
-                )
-                .expect("written");
-        }
-        let product = ProductKey {
-            provider: taji_databento::provider(),
-            product: DataProduct::Trades,
-            class: InstrumentClass::Equity,
-            symbol: Some("AAPL".into()),
-            session: EquitySession::Regular,
-            asked: None,
-        };
-        store
-            .seed_pull(
-                &product_id(&product),
-                &fetch(100, 0, 60, Decimal::new(40, 1)),
-            )
-            .expect("charged");
-
-        assert_eq!(store.spend(), Decimal::new(775, 2));
-        let sidecar = serde_json::to_value(provenance_row(&list(&store.root)[0])).expect("a row");
-        assert_eq!(
-            sidecar["fetches"][0],
-            json!({ "at_utc": JAN_2_2024 + DAY, "from": JAN_2_2024, "to": JAN_2_2024 + DAY, "rows": 1, "cost_usd": "0.25" }),
-            "{sidecar}"
-        );
-        let row = series_row(&list(&store.root)[0]);
-        assert_eq!(row["cost_usd"], "3.75", "{row}");
-        assert!(row.get("paid_by").is_none(), "{row}");
-        assert_eq!(row["timeframe"], "D", "{row}");
     }
 
     /// A lookup is the series id, not a scan: a boot asking history per roster
@@ -7131,7 +6946,9 @@ mod tests {
 
     /// A minute bar is kept where it OPENS inside the session: 09:30 through
     /// 15:59 regular, 04:00 through 19:59 extended, `24h` every one, and a
-    /// half day ends at 13:00.
+    /// half day ends at 13:00. Every provider's extended ask is a superset tape
+    /// this one cut trims: a whole ET day of minutes keeps exactly 04:00 to
+    /// 20:00, 17:00 on a half day.
     #[test]
     fn cut_keeps_the_sessions_own_minutes() {
         let day = jiff::civil::date(2026, 9, 1);
@@ -7163,24 +6980,13 @@ mod tests {
             )),
             vec![et(half, 12, 59)]
         );
-    }
-
-    /// Every provider's extended ask is a superset tape this one cut trims:
-    /// a whole ET day of minutes keeps exactly 04:00 to 20:00, 17:00 on a
-    /// half day.
-    #[test]
-    fn cut_extended_keeps_four_to_four_hours_past_the_close() {
         for (day, close) in [
             (jiff::civil::date(2026, 9, 25), 20),
             (jiff::civil::date(2026, 11, 27), 17),
         ] {
             let tape: Vec<OHLCV> = (0..24 * 60).map(|m| bar(et(day, 0, 0) + m * 60)).collect();
-            let kept: Vec<i64> = cut(tape, EquitySession::Extended)
-                .iter()
-                .map(|b| b.time)
-                .collect();
             let want: Vec<i64> = (et(day, 4, 0)..et(day, close, 0)).step_by(60).collect();
-            assert_eq!(kept, want, "{day}");
+            assert_eq!(times(cut(tape, EquitySession::Extended)), want, "{day}");
         }
     }
 
@@ -7258,44 +7064,6 @@ mod tests {
             all.iter().map(|r| r.0).collect::<Vec<_>>(),
             [1, 2, 3, 10, 11, 12]
         );
-    }
-
-    /// A row's `seq` counts within its instant, so a write whose window holds the
-    /// instant with more or fewer neighbours numbers it as any other does.
-    #[test]
-    fn a_rows_seq_counts_within_its_instant_whatever_the_window() {
-        let (_tmp, store) = store();
-        let key = ProductKey {
-            provider: taji_alpaca::provider(),
-            product: DataProduct::Trades,
-            class: InstrumentClass::Equity,
-            symbol: Some("AAPL".into()),
-            session: EquitySession::Regular,
-            asked: None,
-        };
-        let row = |ts: i64, n: i64| (ts, format!("{{\"ts_utc\":{ts},\"n\":{n}}}"));
-        let seqs = || -> Vec<(i64, i64)> {
-            db::read(&store.root, |c| {
-                let mut q = c
-                    .prepare("SELECT ts_utc, seq FROM products ORDER BY ts_utc, seq")
-                    .map_err(|e| e.to_string())?;
-                let rows = q
-                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-                    .map_err(|e| e.to_string())?;
-                rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
-            })
-            .expect("seqs")
-        };
-        store
-            .write(&key, &[row(1, 0), row(2, 0)], (1, 3), 100)
-            .expect("two instants");
-        store.settled().expect("landed");
-        assert_eq!(seqs(), [(1, 0), (2, 0)]);
-        store
-            .write(&key, &[row(2, 0), row(2, 1)], (2, 3), 100)
-            .expect("one instant, two rows");
-        store.settled().expect("landed");
-        assert_eq!(seqs(), [(1, 0), (2, 0), (2, 1)]);
     }
 
     /// What a product buy paid stays spent through a grown span and a
@@ -7445,15 +7213,6 @@ mod tests {
         assert_eq!(chain_day(&store).len(), 1);
     }
 
-    /// A listing, no row quoting a bid or ask, is held as given.
-    #[test]
-    fn an_unquoted_chain_is_held() {
-        let (_tmp, store) = store();
-        store.put_chain(&spy_chain(None), &spy()).expect("held");
-        assert_eq!(chain_day(&store).len(), 1);
-        assert!(layout::chain_day(&store.root, &spy(), "2024-01-02").is_some());
-    }
-
     /// Unpinned chain lookup checks the build's ties first, then any other
     /// provider in the catalog by wire id, then `SYNTHETIC` last.
     #[test]
@@ -7578,12 +7337,12 @@ mod tests {
         assert_eq!(read[0].volume.to_string(), "0.0001");
     }
 
-    /// A chain row comes back as it was held, every stated figure exact.
+    /// A chain row comes back as it was held, every stated figure exact, and a
+    /// listing quoting no bid or ask is held as given.
     #[test]
     fn a_chain_row_round_trips_exactly() {
-        let (_tmp, store) = store();
-        let mut chain = spy_chain(Some(2));
-        let row = &mut chain.rows[0];
+        let mut quoted = spy_chain(Some(2));
+        let row = &mut quoted.rows[0];
         row.ask = Some("2.051234567".parse().expect("9 dp"));
         row.volume = Some(12);
         row.open_interest = Some(3_400);
@@ -7606,15 +7365,22 @@ mod tests {
         row.vega = Some(d("0.2"));
         row.rho = Some(d("0.034"));
         row.breakeven = Some(d("472.351234567"));
-        row.ts = Some(chain.ts);
-        let want = chain.rows[0].clone();
-        store.put_chain(&chain, &spy()).expect("held");
-        let read = chain_day(&store);
-        assert_eq!(read.len(), 1);
-        let stamp = chain.ts.as_microsecond();
-        assert_eq!((read[0].0, read[0].1), (stamp, stamp));
-        assert_eq!(read[0].2.row, want);
-        assert_eq!(read[0].2.spot, chain.spot);
+        row.ts = Some(quoted.ts);
+        for (case, chain) in [("quoted", quoted), ("unquoted", spy_chain(None))] {
+            eprintln!("case: {case}");
+            let (_tmp, store) = store();
+            store.put_chain(&chain, &spy()).expect("held");
+            let read = chain_day(&store);
+            assert_eq!(read.len(), 1, "{case}");
+            let stamp = chain.ts.as_microsecond();
+            assert_eq!((read[0].0, read[0].1), (stamp, stamp), "{case}");
+            assert_eq!(read[0].2.row, chain.rows[0], "{case}");
+            assert_eq!(read[0].2.spot, chain.spot, "{case}");
+            assert!(
+                layout::chain_day(&store.root, &spy(), "2024-01-02").is_some(),
+                "{case}: the day is held"
+            );
+        }
     }
 
     /// A chain's price, IV and greek columns carry 9 places under 1e9, its
@@ -8001,7 +7767,7 @@ mod tests {
         assert!(!dir.exists());
     }
 
-    /// The memory store writes and lists, and leaves no file behind.
+    /// The memory store writes, logs and lists, and leaves no file behind.
     #[test]
     fn the_memory_store_writes_no_file() {
         let store = Store::memory();
@@ -8021,6 +7787,22 @@ mod tests {
             )
             .expect("written");
         assert!(list(&store.root).contains(&p));
+        store
+            .pull(&PullAsk {
+                at_utc: 100,
+                dataset: "bars:memory",
+                ask: json!({"from": 0, "to": 60}),
+                ..bought(Decimal::new(25, 2))
+            })
+            .expect("begun")
+            .answered(1);
+        let dataset = layout::dataset_id("bars:memory");
+        assert!(
+            (store.pull_rows().expect("the log").iter())
+                .any(|row| row.dataset == dataset && row.status == "ok"),
+            "the log holds the pull"
+        );
+        assert!(!store.root.join(pulls::FILE).exists());
         assert!(!store.root.exists());
     }
 
@@ -8162,13 +7944,6 @@ mod tests {
         (ids, writes.all > window.from)
     }
 
-    /// What `write` declared, queued past a window opened before it.
-    fn declares(store: &Store, write: impl FnOnce()) -> (Vec<i64>, bool) {
-        let window = store.window().expect("a window");
-        write();
-        declared(&window)
-    }
-
     /// `ids` declared, and no write undeclared.
     fn only(mut ids: Vec<i64>) -> (Vec<i64>, bool) {
         ids.sort_unstable();
@@ -8239,31 +8014,25 @@ mod tests {
         (registered("vix1d", 1, at_close), table)
     }
 
+    /// A write moves a window opened before it was queued, landed or not, and
+    /// leaves one opened once it has ended.
     #[test]
-    fn a_write_queued_after_a_window_opens_moves_it() {
-        let (_tmp, store) = store();
-        let window = store.window().expect("a window");
-        touching(&store, db::Touches::Some(vec![7]));
-        let moved = window.untouched(&[7]).expect_err("moved");
-        assert_eq!(moved.dataset, Some(7));
-        assert!(moved.seq > window.from);
-        store.settled().expect("landed");
-        assert_eq!(
-            window.untouched(&[7]),
-            Err(moved),
-            "landed, it still moved the window"
-        );
-    }
-
-    #[test]
-    fn a_write_ended_before_a_window_opens_leaves_it() {
+    fn a_write_moves_the_window_opened_before_it_alone() {
         let (_tmp, store) = store();
         let before = store.window().expect("a window");
         touching(&store, db::Touches::Some(vec![7]));
         let moved = before.untouched(&[7]).expect_err("moved");
-        let window = store.window().expect("a window");
-        assert!(window.from >= moved.seq, "the watermark is past the write");
-        assert_eq!(window.untouched(&[7]), Ok(()));
+        assert_eq!(moved.dataset, Some(7));
+        assert!(moved.seq > before.from);
+        let after = store.window().expect("a window");
+        assert!(after.from >= moved.seq, "the watermark is past the write");
+        assert_eq!(after.untouched(&[7]), Ok(()));
+        store.settled().expect("landed");
+        assert_eq!(
+            before.untouched(&[7]),
+            Err(moved),
+            "landed, it still moved the window"
+        );
     }
 
     /// A window opened after a write's rows committed and before its catalog
@@ -8329,217 +8098,212 @@ mod tests {
         assert_eq!(declared(&second), (Vec::new(), true));
     }
 
-    /// A settle takes its turn on the writer and ends past the watermark, but
-    /// moves no window.
+    /// A settle and a checkpoint take their turn on the writer and end past the
+    /// watermark, but move no window.
     #[test]
-    fn settled_moves_no_window() {
-        let (_tmp, store) = store();
-        let window = store.window().expect("a window");
-        store.settled().expect("landed");
-        assert_eq!(declared(&window), (Vec::new(), false));
-        assert_eq!(window.untouched(&[7]), Ok(()));
-        assert!(store.window().expect("a window").from > window.from);
-    }
-
-    #[test]
-    fn checkpoint_declares_only_what_it_writes() {
-        let (_tmp, store) = store();
-        let window = store.window().expect("a window");
-        store.checkpoint().expect("checkpointed");
-        assert_eq!(declared(&window), (Vec::new(), false));
-        assert!(store.window().expect("a window").from > window.from);
-    }
-
-    #[test]
-    fn a_tailed_write_moves_both_datasets() {
-        let (_tmp, store) = store();
-        let (key, tail) = (trades(), trades_tail());
-        let ids = [&key, &tail].map(|k| layout::dataset_id(&product_id(k)));
-        let window = store.window().expect("a window");
-        store
-            .write_with_tail(
-                &key,
-                Some((&[(1, "{}".into())], (1, 30))),
-                Some((&tail, &json!({"n": 1}))),
-                100,
-            )
-            .expect("queued");
-        assert_eq!(declared(&window), only(ids.to_vec()));
-        for id in ids {
-            assert_eq!(
-                window.untouched(&[id]).map_err(|m| m.dataset),
-                Err(Some(id))
+    fn a_settle_and_a_checkpoint_move_no_window() {
+        type Act = fn(&Store) -> Result<(), String>;
+        let acts: [(&str, Act); 2] = [
+            ("settled", Store::settled),
+            ("checkpoint", Store::checkpoint),
+        ];
+        for (case, act) in acts {
+            eprintln!("case: {case}");
+            let (_tmp, store) = store();
+            let window = store.window().expect("a window");
+            act(&store).expect(case);
+            assert_eq!(declared(&window), (Vec::new(), false), "{case}");
+            assert_eq!(window.untouched(&[7]), Ok(()), "{case}");
+            assert!(
+                store.window().expect("a window").from > window.from,
+                "{case}: past the watermark"
+            );
+            touching(&store, db::Touches::Some(vec![7]));
+            assert!(
+                window.untouched(&[7]).is_err(),
+                "{case}: a write that touches it moves it"
             );
         }
-        let none = layout::dataset_id(&product_id(&instrument(None)));
-        assert_eq!(window.untouched(&[none]), Ok(()));
     }
 
+    /// A write moves a window on each dataset it writes, as it is queued, and on
+    /// no other. A tail alone applies its pull under its range; a tail's dump
+    /// deletes its rows and catalog rows alone, so its range is not declared.
     #[test]
-    fn write_joined_declares_only_what_it_writes() {
-        let (_tmp, store) = store();
-        let key = trades();
-        let id = layout::dataset_id(&product_id(&key));
-        let declared = declares(&store, || {
+    fn a_write_declares_only_what_it_writes() {
+        type Act = fn(&Store);
+        const PIECE: (i64, i64) = (JAN_2_2024, JAN_2_2024 + 2 * DAY);
+        fn ranged(store: &Store) {
             store
-                .write(&key, &[(1, "{}".into())], (1, 30), 100)
+                .write(&trades(), &[(1, "{}".into())], (1, 30), 100)
                 .expect("queued");
-        });
-        assert_eq!(declared, only(vec![id]));
-        store.settled().expect("landed");
-        let tail = declares(&store, || {
-            store
-                .write_with_tail(&key, None, Some((&trades_tail(), &json!({"n": 1}))), 100)
-                .expect("queued");
-        });
-        let tail_id = layout::dataset_id(&product_id(&trades_tail()));
-        assert_eq!(
-            tail,
-            only(vec![id, tail_id]),
-            "a tail alone applies its pull under its range"
-        );
-    }
-
-    #[test]
-    fn a_dump_moves_its_dataset() {
-        let (_tmp, store) = store();
-        let piece = (JAN_2_2024, JAN_2_2024 + 2 * DAY);
-        held_aapl(&store, piece);
-        let aapl = layout::dataset_id(&series_id(&named("AAPL")));
-        let window = store.window().expect("a window");
-        store.dump(aapl).expect("dumped");
-        assert_eq!(
-            window.untouched(&[aapl]).map_err(|m| m.dataset),
-            Err(Some(aapl))
-        );
-        let msft = layout::dataset_id(&series_id(&named("MSFT")));
-        assert_eq!(window.untouched(&[msft]), Ok(()));
-    }
-
-    /// A tail's dump deletes its rows and catalog rows alone: its range is not
-    /// declared.
-    #[test]
-    fn dump_declares_only_what_it_writes() {
-        let (_tmp, store) = store();
-        let (key, tail) = (trades(), trades_tail());
-        store
-            .write_with_tail(
-                &key,
-                Some((&[(1, "{}".into())], (1, 30))),
-                Some((&tail, &json!({"n": 1}))),
-                100,
-            )
-            .expect("queued");
-        store.settled().expect("landed");
-        let tail_id = layout::dataset_id(&product_id(&tail));
-        let declared = declares(&store, || store.dump(tail_id).expect("dumped"));
-        assert_eq!(declared, only(vec![tail_id]));
-    }
-
-    #[test]
-    fn a_write_to_one_dataset_leaves_another() {
-        let (_tmp, store) = store();
-        let piece = (JAN_2_2024, JAN_2_2024 + 2 * DAY);
-        let [aapl, msft] = ["AAPL", "MSFT"].map(|s| layout::dataset_id(&series_id(&named(s))));
-        let window = store.window().expect("a window");
-        held_aapl(&store, piece);
-        assert_eq!(
-            window.untouched(&[aapl]).map_err(|m| m.dataset),
-            Err(Some(aapl))
-        );
-        assert_eq!(window.untouched(&[msft]), Ok(()));
-        assert_eq!(
-            window.untouched(&[msft, aapl]).map_err(|m| m.dataset),
-            Err(Some(aapl))
-        );
-    }
-
-    #[test]
-    fn extend_declares_only_what_it_writes() {
-        let (_tmp, store) = store();
-        let piece = (JAN_2_2024, JAN_2_2024 + 2 * DAY);
-        let id = layout::dataset_id(&series_id(&named("AAPL")));
-        let declared = declares(&store, || {
-            let write = Piece::new(named("AAPL"), &[bar(piece.0)], piece, piece.1, None, None)
-                .expect("a piece");
-            store.extend(write).expect("queued");
-        });
-        assert_eq!(declared, only(vec![id]));
-    }
-
-    #[test]
-    fn append_declares_only_what_it_writes() {
-        let (_tmp, store) = store();
-        let key = instrument(Some("kind=x"));
-        let id = layout::dataset_id(&product_id(&key));
-        let declared = declares(&store, || {
-            store.append(&key, 100, &json!({"n": 1})).expect("queued");
-        });
-        assert_eq!(declared, only(vec![id]));
-    }
-
-    #[test]
-    fn forgetting_declares_only_what_it_writes() {
-        let (_tmp, store) = store();
-        let key = trades();
-        let id = layout::dataset_id(&product_id(&key));
-        store
-            .write(&key, &[(1, "{}".into())], (1, 30), 100)
-            .expect("queued");
-        store.settled().expect("landed");
-        let forgot = declares(&store, || store.forget(&key).expect("queued"));
-        assert_eq!(forgot, only(vec![id]));
-        store.settled().expect("landed");
-        let restated = declares(&store, || store.forget_restated(&key).expect("queued"));
-        assert_eq!(restated, only(vec![id]));
-    }
-
-    #[test]
-    fn taken_in_declares_only_what_it_writes() {
-        let (_tmp, store) = store();
-        let piece = (JAN_2_2024, JAN_2_2024 + 2 * DAY);
-        answered_pull(&store, &named("AAPL"), piece, 0);
-        let id = series_id(&named("AAPL"));
-        let declared = declares(&store, || store.taken_in(&id, None));
-        assert_eq!(declared, only(vec![layout::dataset_id(&id)]));
-    }
-
-    #[test]
-    fn put_chain_declares_only_what_it_writes() {
-        let (_tmp, store) = store();
-        let id = layout::dataset_id(&chain_id(&spy(), taji_schwab::provider()));
-        let declared = declares(&store, || {
-            store
-                .put_chain(&spy_chain(Some(2)), &spy())
-                .expect("queued");
-        });
-        assert_eq!(declared, only(vec![id]));
-    }
-
-    #[test]
-    fn write_table_declares_only_what_it_writes() {
-        let (_tmp, store) = store();
-        let (series, table) = vix1d();
-        let declared = declares(&store, || {
-            write_table(&store.root, &series, &table).expect("the table");
-        });
-        assert_eq!(declared, only(vec![layout::dataset_id(&series.id)]));
-    }
-
-    #[test]
-    fn write_bytes_declares_only_what_it_writes() {
-        let (_tmp, store) = store();
-        let (mut file, _) = vix1d();
-        file.rows = 0;
-        if let Origin::Custom(custom) = &mut file.origin {
-            custom.kind = Kind::File;
-            custom.columns = Vec::new();
-            custom.available = None;
         }
-        let declared = declares(&store, || {
-            write_bytes(&store.root, &file, "notes.txt", b"the bytes").expect("the file");
-        });
-        assert_eq!(declared, only(vec![layout::dataset_id(&file.id)]));
+        fn tailed(store: &Store) {
+            store
+                .write_with_tail(
+                    &trades(),
+                    Some((&[(1, "{}".into())], (1, 30))),
+                    Some((&trades_tail(), &json!({"n": 1}))),
+                    100,
+                )
+                .expect("queued");
+        }
+        fn landed(store: &Store) {
+            store.settled().expect("landed");
+        }
+        fn file() -> Provenance {
+            let (mut file, _) = vix1d();
+            file.rows = 0;
+            if let Origin::Custom(custom) = &mut file.origin {
+                custom.kind = Kind::File;
+                custom.columns = Vec::new();
+                custom.available = None;
+            }
+            file
+        }
+        let of = layout::dataset_id;
+        let [range, tail] = [trades(), trades_tail()].map(|key| of(&product_id(&key)));
+        let [aapl, msft] = ["AAPL", "MSFT"].map(|symbol| of(&series_id(&named(symbol))));
+        let nothing: Act = |_| {};
+        // Each row: what the store holds before the window opens, the write, what it declares.
+        let writes: [(&str, Act, Act, Vec<i64>); 14] = [
+            ("a range", nothing, ranged, vec![range]),
+            ("a range and its tail", nothing, tailed, vec![range, tail]),
+            (
+                "a tail alone",
+                |store| {
+                    ranged(store);
+                    landed(store);
+                },
+                |store| {
+                    store
+                        .write_with_tail(
+                            &trades(),
+                            None,
+                            Some((&trades_tail(), &json!({"n": 1}))),
+                            100,
+                        )
+                        .expect("queued");
+                },
+                vec![range, tail],
+            ),
+            (
+                "a series extended",
+                nothing,
+                |store| {
+                    let write =
+                        Piece::new(named("AAPL"), &[bar(PIECE.0)], PIECE, PIECE.1, None, None)
+                            .expect("a piece");
+                    store.extend(write).expect("queued");
+                },
+                vec![aapl],
+            ),
+            (
+                "a series pulled, extended and landed",
+                nothing,
+                |store| held_aapl(store, PIECE),
+                vec![aapl],
+            ),
+            (
+                "a series dumped",
+                |store| held_aapl(store, PIECE),
+                |store| {
+                    let aapl = layout::dataset_id(&series_id(&named("AAPL")));
+                    store.dump(aapl).expect("dumped");
+                },
+                vec![aapl],
+            ),
+            (
+                "a tail dumped",
+                |store| {
+                    tailed(store);
+                    landed(store);
+                },
+                |store| {
+                    let tail = layout::dataset_id(&product_id(&trades_tail()));
+                    store.dump(tail).expect("dumped");
+                },
+                vec![tail],
+            ),
+            (
+                "an answer appended",
+                nothing,
+                |store| {
+                    store
+                        .append(&instrument(Some("kind=x")), 100, &json!({"n": 1}))
+                        .expect("queued");
+                },
+                vec![of(&product_id(&instrument(Some("kind=x"))))],
+            ),
+            (
+                "a range forgotten",
+                |store| {
+                    ranged(store);
+                    landed(store);
+                },
+                |store| store.forget(&trades()).expect("queued"),
+                vec![range],
+            ),
+            (
+                "a range forgotten, then restated",
+                |store| {
+                    ranged(store);
+                    landed(store);
+                    store.forget(&trades()).expect("queued");
+                    landed(store);
+                },
+                |store| store.forget_restated(&trades()).expect("queued"),
+                vec![range],
+            ),
+            (
+                "a pull taken in",
+                |store| answered_pull(store, &named("AAPL"), PIECE, 0),
+                |store| store.taken_in(&series_id(&named("AAPL")), None),
+                vec![aapl],
+            ),
+            (
+                "a chain",
+                nothing,
+                |store| {
+                    store
+                        .put_chain(&spy_chain(Some(2)), &spy())
+                        .expect("queued");
+                },
+                vec![of(&chain_id(&spy(), taji_schwab::provider()))],
+            ),
+            (
+                "a registered table",
+                nothing,
+                |store| {
+                    let (series, table) = vix1d();
+                    write_table(&store.root, &series, &table).expect("the table");
+                },
+                vec![of(&vix1d().0.id)],
+            ),
+            (
+                "a registered file",
+                nothing,
+                |store| {
+                    write_bytes(&store.root, &file(), "notes.txt", b"the bytes").expect("the file");
+                },
+                vec![of(&file().id)],
+            ),
+        ];
+        let others = [msft, of(&product_id(&instrument(None)))];
+        for (case, before, write, ids) in writes {
+            eprintln!("case: {case}");
+            let (_tmp, store) = store();
+            before(&store);
+            let window = store.window().expect("a window");
+            write(&store);
+            let moved = |asked: &[i64]| window.untouched(asked).map_err(|m| m.dataset);
+            assert_eq!(declared(&window), only(ids.clone()), "{case}");
+            for id in ids {
+                assert_eq!(moved(&[id]), Err(Some(id)), "{case}");
+                assert_eq!(moved(&[msft, id]), Err(Some(id)), "{case}");
+            }
+            assert_eq!(moved(&others), Ok(()), "{case}: another dataset");
+        }
     }
 
     /// Where the write that moved a window fails alone, beside it in its batch.

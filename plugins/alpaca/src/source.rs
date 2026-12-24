@@ -3393,8 +3393,9 @@ pub(crate) mod tests {
     }
 
     /// `ppind` false is the non-penny ladder; true states nothing, so Taji's table (SPY's 0.01 at every price) decides.
+    /// The contract's `instrument` row states the ladder its chain row does.
     #[test]
-    fn contract_row_states_the_ladder_only_off_the_penny_program() {
+    fn a_contracts_chain_and_instrument_rows_state_the_ladder_off_ppind() {
         let ticks = |c: Value| contract_row("XYZ", &c).unwrap().facts.ticks;
         let contract = |extra: Value| {
             let mut c =
@@ -3407,8 +3408,23 @@ pub(crate) mod tests {
         let off = ticks(contract(json!({"ppind": false}))).expect("a stated ladder");
         let at = |px: &str| off.at(px.parse().unwrap()).to_string();
         assert_eq!((at("2.95"), at("3.00")), ("0.05".into(), "0.10".into()));
-        assert_eq!(ticks(contract(json!({"ppind": true}))), None);
-        assert_eq!(ticks(contract(json!({}))), None);
+        assert_eq!(ticks(contract(json!({"ppind": true}))), None, "penny");
+        assert_eq!(ticks(contract(json!({}))), None, "unstated");
+
+        let held = |ppind: bool| {
+            instrument(
+                json!({"symbol": "XYZ240426C00100000", "underlying_symbol": "XYZ",
+                       "multiplier": "100", "ppind": ppind}),
+                NOW,
+            )["facts"]
+                .clone()
+        };
+        assert_eq!(
+            held(false),
+            json!({"multiplier": "100",
+                   "ticks": [{"from": "0", "increment": "0.05"}, {"from": "3", "increment": "0.10"}]})
+        );
+        assert_eq!(held(true), json!({"multiplier": "100"}));
     }
 
     #[test]
@@ -3438,35 +3454,68 @@ pub(crate) mod tests {
         assert!(end.as_str() >= "2026-10-30", "the vendor is asked to {end}");
     }
 
-    /// The quarter past `to` answers later ex-dates too: only `[from, to]`'s are kept.
+    /// The quarter past `to` answers later ex-dates too: only `[from, to]`'s are
+    /// kept. A rename states no ex or effective date; its process date keys the
+    /// span. The wire's `from=D&to=D` is `[D, D+1)` at New York midnights: a row
+    /// whose ex-date is D is stamped in it, D-1's and D+1's out.
     #[test]
-    fn corporate_action_rows_keep_only_ex_dates_in_the_span() {
-        use crate::corporate_actions::{CashDividend, CorporateActions};
-        let dividend = |ex: &str, process: &str| CashDividend {
-            symbol: "SPY".into(),
-            ex_date: ex.parse().unwrap(),
-            record_date: None,
-            payable_date: None,
-            rate: 1.0,
-            special: false,
-            foreign: false,
-            process_date: process.parse().unwrap(),
-            cusip: None,
-        };
-        let actions = CorporateActions {
-            dividends: vec![
-                dividend("2026-12-18", "2027-01-30"),
-                dividend("2026-09-18", "2026-10-30"),
-                dividend("2026-03-20", "2026-04-30"),
-            ],
+    fn a_corporate_action_is_kept_and_stamped_by_its_ex_else_process_date() {
+        use crate::corporate_actions::{CashDividend, CorporateActions, NameChange};
+        let dividends = |dates: [(&str, &str); 3]| CorporateActions {
+            dividends: dates
+                .map(|(ex, process)| CashDividend {
+                    symbol: "SPY".into(),
+                    ex_date: ex.parse().unwrap(),
+                    record_date: None,
+                    payable_date: None,
+                    rate: 1.0,
+                    special: false,
+                    foreign: false,
+                    process_date: process.parse().unwrap(),
+                    cusip: None,
+                })
+                .into(),
             ..CorporateActions::default()
         };
+        let actions = dividends([
+            ("2026-12-18", "2027-01-30"),
+            ("2026-09-18", "2026-10-30"),
+            ("2026-03-20", "2026-04-30"),
+        ]);
         let rows = action_rows(&actions, "2026-03-26", "2026-10-08");
         let kept: Vec<&str> = rows
             .iter()
             .map(|row| row["ex_date"].as_str().unwrap())
             .collect();
         assert_eq!(kept, ["2026-09-18"]);
+
+        let actions = CorporateActions {
+            name_changes: vec![NameChange {
+                old_symbol: "FB".into(),
+                new_symbol: "META".into(),
+                process_date: "2026-08-03".parse().unwrap(),
+            }],
+            ..CorporateActions::default()
+        };
+        assert_eq!(action_rows(&actions, "2026-08-01", "2026-08-31").len(), 1);
+        assert!(action_rows(&actions, "2026-08-04", "2026-08-31").is_empty());
+
+        let ny = |date: &str| {
+            let day: jiff::civil::Date = date.parse().unwrap();
+            day.in_tz("America/New_York")
+                .unwrap()
+                .timestamp()
+                .as_second()
+        };
+        let actions = dividends(["2026-09-15", "2026-09-16", "2026-09-17"].map(|ex| (ex, ex)));
+        let rows = action_rows(&actions, "2026-09-15", "2026-09-17");
+        let day = (ny("2026-09-16"), ny("2026-09-17"));
+        let inside: Vec<&str> = rows
+            .iter()
+            .filter(|row| (day.0..day.1).contains(&row["ts_utc"].as_i64().unwrap()))
+            .map(|row| row["ex_date"].as_str().unwrap())
+            .collect();
+        assert_eq!(inside, ["2026-09-16"], "stamped in its New York day");
     }
 
     fn d(text: &str) -> rust_decimal::Decimal {
@@ -3532,7 +3581,8 @@ pub(crate) mod tests {
     /// The equity tape's frames, shaped as
     /// docs.alpaca.markets/docs/real-time-stock-pricing-data, as the socket
     /// hands them on with `feed`: a print, correction or cancel a trade at its
-    /// own second, a quote its book, a status or band one row.
+    /// own second, a quote its book, one the vendor dates not a tick with no
+    /// `ts_event`, a status or band one row.
     #[test]
     fn equity_stream_frames_are_events() {
         let event = |env: &Value| {
@@ -3563,6 +3613,12 @@ pub(crate) mod tests {
         assert!(
             matches!(event(&delayed), Some(TickEvent::Quote(tick)) if tick.delayed == Some(true))
         );
+        let undated = json!({"T":"q","S":"AMD","bx":"U","bp":50.5,"bs":1,"ax":"Q","ap":50.6,"as":4,"c":["R"],"z":"C","feed":"sip"});
+        let Some(TickEvent::Quote(tick)) = event(&undated) else {
+            panic!("an undated quote is a tick");
+        };
+        assert_eq!((tick.ts_event, tick.ts_init), (None, 7));
+        assert_eq!(tick.bid_price, Some(d("50.5")));
         let halt = json!({"T":"s","S":"AAPL","sc":"H","sm":"Trading Halt","rc":"T12","rm":"Trading Halted; For information requested by NASDAQ","t":"2021-02-22T19:15:00Z","z":"C","feed":"sip"});
         assert!(matches!(event(&halt), Some(TickEvent::Batch(b)) if b.num_rows() == 1));
         let [status] = status_rows(&halt, 7).try_into().expect("a status");
@@ -3620,21 +3676,33 @@ pub(crate) mod tests {
     /// A stock print is off-exchange where its `x` is `D` (FINRA ADF, which
     /// carries the TRFs), on-exchange for any other, unstated with no `x`; a
     /// history print reads it off its exchange; no print states an aggressor.
+    /// It sets the last only where Alpaca's condition table says it does: a
+    /// regular sale does, an odd lot does not.
     #[test]
-    fn a_stock_print_states_whether_it_was_reported_off_exchange() {
-        let socket = |x: Option<&str>| {
-            let mut env = json!({"T":"t","S":"AAPL","p":100.5,"s":100,"t":"2021-02-22T15:51:44Z","c":["@"],"feed":"sip"});
-            if let Some(x) = x {
-                env["x"] = json!(x);
-            }
-            match tick_event("AAPL", InstrumentClass::Equity, &env, 7) {
-                Some(TickEvent::Trade(t)) => (t.off_exchange, t.aggressor),
-                other => panic!("{env}: {other:?}"),
-            }
-        };
-        assert_eq!(socket(Some("D")), (Some(true), None));
-        assert_eq!(socket(Some("V")), (Some(false), None));
-        assert_eq!(socket(None), (None, None));
+    fn a_stock_print_states_its_venue_and_whether_it_sets_the_last() {
+        for (stated, off_exchange, last_eligible) in [
+            (json!({"s":100,"c":["@"],"x":"D"}), Some(true), true),
+            (json!({"s":100,"c":["@"],"x":"V"}), Some(false), true),
+            (json!({"s":100,"c":["@"]}), None, true),
+            (json!({"s":1,"c":["@"]}), None, true),
+            (json!({"s":1,"c":["@", "I"]}), None, false),
+            (json!({"s":1,"c":["@", "Z"]}), None, false),
+        ] {
+            let mut env =
+                json!({"T":"t","S":"AAPL","p":100.5,"t":"2021-02-22T15:51:44Z","feed":"sip"});
+            env.as_object_mut()
+                .unwrap()
+                .extend(stated.as_object().unwrap().clone());
+            let Some(TickEvent::Trade(t)) = tick_event("AAPL", InstrumentClass::Equity, &env, 7)
+            else {
+                panic!("{env}: no print");
+            };
+            assert_eq!(
+                (t.off_exchange, t.last_eligible, t.aggressor),
+                (off_exchange, Some(last_eligible), None),
+                "{env}"
+            );
+        }
 
         let of = ("AAPL", InstrumentClass::Equity, provider());
         let history = |exchange| {
@@ -3686,43 +3754,6 @@ pub(crate) mod tests {
         assert_eq!(print(None), (None, None));
     }
 
-    /// An equity print sets the last only where Alpaca's condition table says
-    /// it does: a regular sale does, an odd lot does not.
-    #[test]
-    fn an_equity_print_is_last_eligible_by_its_conditions() {
-        let eligible = |codes: Value| {
-            let env = json!({"T":"t","S":"AAPL","p":100.5,"s":1,"t":"2021-02-22T15:51:44Z","c":codes,"feed":"sip"});
-            match tick_event("AAPL", InstrumentClass::Equity, &env, 7) {
-                Some(TickEvent::Trade(t)) => t.last_eligible,
-                other => panic!("{env}: {other:?}"),
-            }
-        };
-        assert_eq!(eligible(json!(["@"])), Some(true));
-        assert_eq!(eligible(json!(["@", "I"])), Some(false));
-        assert_eq!(eligible(json!(["@", "Z"])), Some(false));
-    }
-
-    /// A correction is the corrected print; a quote the vendor dates not is a
-    /// tick with no `ts_event`, never dropped.
-    #[test]
-    fn a_correction_is_its_corrected_print_and_an_undated_quote_stays() {
-        let correction = json!({"T":"c","S":"EEM","x":"M","oi":10000000000001u64,"op":40.5,"os":1000,"oc":[" ","7"],"ci":10000000000002u64,"cp":40.6,"cs":1000,"cc":[" ","7"],"z":"B","t":"2023-04-06T14:25:06.100000001Z","feed":"sip"});
-        let Some(TickEvent::Trade(row)) =
-            tick_event("EEM", InstrumentClass::Equity, &correction, 7)
-        else {
-            panic!("a correction is a row");
-        };
-        assert_eq!(row.price, d("40.6"));
-
-        let undated = json!({"T":"q","S":"AMD","bx":"U","bp":50.5,"bs":1,"ax":"Q","ap":50.6,"as":4,"c":["R"],"z":"C","feed":"sip"});
-        let Some(TickEvent::Quote(tick)) = tick_event("AMD", InstrumentClass::Equity, &undated, 7)
-        else {
-            panic!("an undated quote is a tick");
-        };
-        assert_eq!((tick.ts_event, tick.ts_init), (None, 7));
-        assert_eq!(tick.bid_price, Some(d("50.5")));
-    }
-
     /// A live quote or print sized in a fraction of a share is rounded (10.5
     /// to 10, half to even); a coin's keeps its half.
     #[test]
@@ -3740,30 +3771,65 @@ pub(crate) mod tests {
         }
     }
 
-    /// The crypto socket's frames as read 2026-09-24 (`plugins/alpaca/README.md`).
+    /// The crypto socket's frames as read 2026-09-24 (`plugins/alpaca/README.md`),
+    /// and the option socket's, shaped as
+    /// docs.alpaca.markets/docs/real-time-option-data, `t` as the msgpack
+    /// decode renders it.
     #[test]
-    fn crypto_stream_frames_are_events() {
-        let event = |env: &Value| tick_event("BTC/USD", InstrumentClass::Crypto, env, 7);
-        let trade = json!({"S":"BTC/USD","T":"t","feed":"us-1","i":10000000000000001u64,"p":50000.5,"s":0.5,"t":"2026-09-24T08:16:28.100000001Z","tks":"B"});
-        assert_eq!(
-            event(&trade),
-            Some(print(
-                &trade,
-                InstrumentClass::Crypto,
-                ["50000.5", "0.5"],
-                (&[], 1_790_237_788_100_000_001, None)
-            ))
-        );
-        let book = json!({"S":"BTC/USD","T":"q","ap":50001,"as":0.5,"bp":50000,"bs":1.5,"feed":"us-1","t":"2026-09-24T08:14:45.100000001Z"});
-        assert_eq!(
-            event(&book),
-            Some(quote(
-                &book,
-                InstrumentClass::Crypto,
-                ["50000", "50001", "1.5", "0.5"],
-                1_790_237_685_100_000_001
-            ))
-        );
+    fn crypto_and_option_stream_frames_are_events() {
+        let (coin, option) = (InstrumentClass::Crypto, InstrumentClass::Option);
+        let coin_trade = json!({"S":"BTC/USD","T":"t","feed":"us-1","i":10000000000000001u64,"p":50000.5,"s":0.5,"t":"2026-09-24T08:16:28.100000001Z","tks":"B"});
+        let coin_book = json!({"S":"BTC/USD","T":"q","ap":50001,"as":0.5,"bp":50000,"bs":1.5,"feed":"us-1","t":"2026-09-24T08:14:45.100000001Z"});
+        let option_trade = json!({"T":"t","S":"AAPL240315C00172500","t":"2024-03-11T13:35:35.100000001Z","p":2.5,"s":1,"x":"N","c":"S","feed":"indicative"});
+        let option_book = json!({"T":"q","S":"SPXW240327P04925000","t":"2024-03-12T11:59:38.100000001Z","bx":"C","bp":5.5,"bs":10,"ax":"C","ap":5.6,"as":20,"c":"A","feed":"opra"});
+        for (symbol, class, env, event) in [
+            (
+                "BTC/USD",
+                coin,
+                &coin_trade,
+                print(
+                    &coin_trade,
+                    coin,
+                    ["50000.5", "0.5"],
+                    (&[], 1_790_237_788_100_000_001, None),
+                ),
+            ),
+            (
+                "BTC/USD",
+                coin,
+                &coin_book,
+                quote(
+                    &coin_book,
+                    coin,
+                    ["50000", "50001", "1.5", "0.5"],
+                    1_790_237_685_100_000_001,
+                ),
+            ),
+            (
+                "AAPL240315C00172500",
+                option,
+                &option_trade,
+                print(
+                    &option_trade,
+                    option,
+                    ["2.5", "1"],
+                    (&["S"], 1_710_164_135_100_000_001, None),
+                ),
+            ),
+            (
+                "SPXW240327P04925000",
+                option,
+                &option_book,
+                quote(
+                    &option_book,
+                    option,
+                    ["5.5", "5.6", "10", "20"],
+                    1_710_244_778_100_000_001,
+                ),
+            ),
+        ] {
+            assert_eq!(tick_event(symbol, class, env, 7), Some(event), "{env}");
+        }
         // The first book resets with every level; a delta sets one level and
         // a zero size removes one, each frame then the whole book.
         let mut held = Book::default();
@@ -3799,37 +3865,12 @@ pub(crate) mod tests {
         );
     }
 
-    /// The option socket's frames, shaped as
-    /// docs.alpaca.markets/docs/real-time-option-data, `t` as the msgpack
-    /// decode renders it.
-    #[test]
-    fn option_stream_frames_are_events() {
-        let trade = json!({"T":"t","S":"AAPL240315C00172500","t":"2024-03-11T13:35:35.100000001Z","p":2.5,"s":1,"x":"N","c":"S","feed":"indicative"});
-        assert_eq!(
-            tick_event("AAPL240315C00172500", InstrumentClass::Option, &trade, 7),
-            Some(print(
-                &trade,
-                InstrumentClass::Option,
-                ["2.5", "1"],
-                (&["S"], 1_710_164_135_100_000_001, None)
-            ))
-        );
-        let book = json!({"T":"q","S":"SPXW240327P04925000","t":"2024-03-12T11:59:38.100000001Z","bx":"C","bp":5.5,"bs":10,"ax":"C","ap":5.6,"as":20,"c":"A","feed":"opra"});
-        assert_eq!(
-            tick_event("SPXW240327P04925000", InstrumentClass::Option, &book, 7),
-            Some(quote(
-                &book,
-                InstrumentClass::Option,
-                ["5.5", "5.6", "10", "20"],
-                1_710_244_778_100_000_001
-            ))
-        );
-    }
-
     /// `status` holds statuses and bands as one upstream: both channels' rows
-    /// reach the one sender, and either channel ending lapses it with its words.
+    /// reach the one sender, and either channel ending lapses it with its words. A
+    /// symbol the venue refused past its plan's limit is a refusal, not a lapse:
+    /// the same `Refused` a capped TradeStation stream answers, 400.
     #[tokio::test]
-    async fn status_relays_both_channels_until_one_ends() {
+    async fn a_relay_carries_every_channel_until_one_ends_or_refuses() {
         let (statuses_tx, statuses) = broadcast::channel(8);
         let (lulds_tx, lulds) = broadcast::channel(8);
         let stream = |rx: broadcast::Receiver<TickFrame>| -> Frames {
@@ -3875,23 +3916,15 @@ pub(crate) mod tests {
         }
         actions.sort();
         assert_eq!(actions, [None, Some("H".to_string())], "the band, the halt");
-    }
 
-    /// A symbol the venue refused past its plan's limit is a refusal, not a
-    /// lapse: the same `Refused` a capped TradeStation stream answers, 400.
-    #[tokio::test]
-    async fn a_symbol_refused_for_the_plan_limit_is_a_refusal() {
-        let (frames_tx, rx) = broadcast::channel(2);
-        let frames: Frames = Box::pin(futures_util::stream::unfold(rx, |mut rx| async move {
-            Some((rx.recv().await, rx))
-        }));
+        let (frames_tx, frames) = broadcast::channel(2);
         frames_tx
             .send(TickFrame::Refused(
                 "Alpaca refused AAPL: 405 symbol limit exceeded on this plan".into(),
             ))
             .unwrap();
         let (tx, _rows) = taji_plugin::vendor::tick_channel(2);
-        let end = relay(frames, "AAPL", InstrumentClass::Equity, &tx).await;
+        let end = relay(stream(frames), "AAPL", InstrumentClass::Equity, &tx).await;
         assert_eq!(
             end,
             Some(TickEvent::Refused {
@@ -3914,9 +3947,9 @@ pub(crate) mod tests {
     }
 
     /// A refused `lulds` keeps the held statuses; a refused `statuses` is the
-    /// lapse.
+    /// lapse. Only the plan's words are a refusal; a closed socket lapses.
     #[tokio::test]
-    async fn a_refused_luld_keeps_the_statuses() {
+    async fn a_refused_luld_keeps_the_statuses_and_only_the_plans_words_are_a_refusal() {
         let subscribe = |refused: Channel| {
             move |channel: Channel| async move {
                 if channel == refused {
@@ -3936,11 +3969,6 @@ pub(crate) mod tests {
             ended(refused.unwrap_err()),
             TickEvent::PlanRefused("alpaca: insufficient subscription".into())
         );
-    }
-
-    /// Only the plan's words are a refusal; a closed socket lapses.
-    #[test]
-    fn a_closed_stream_still_lapses() {
         assert_eq!(
             ended("the Alpaca stream closed".into()),
             TickEvent::Lapsed("the Alpaca stream closed".into())
@@ -4089,43 +4117,46 @@ pub(crate) mod tests {
         );
     }
 
-    /// An underlying with no listed contract has no option rows, and no error.
-    #[test]
-    fn no_listed_contracts_are_no_option_rows() {
-        let pages = pages(&[
-            json!({"option_contracts": [], "next_page_token": null}),
-            json!({"option_volume": {"until": at("2024-12-04T15:00:00Z"), "unanswered": []}}),
-        ]);
-        assert!(statistics_of(&pages).is_empty());
-    }
-
-    /// A contract whose bars call failed voids the sessions it was alive in, and
+    /// An underlying with no listed contract has no option rows, and no error. A
+    /// contract whose bars call failed voids the sessions it was alive in, and
     /// no later one.
     #[test]
-    fn an_unanswered_contract_voids_the_sessions_it_was_alive_in() {
-        let pages = pages(&[
-            json!({"option_contracts": [
-                contract("SPY241202C00600000", "call", "2024-12-02"),
-                contract("SPY241205P00600000", "put", "2024-12-05")]}),
-            json!({"bars": {"SPY241205P00600000": [
-                {"t": "2024-12-02T05:00:00Z", "v": 7}, {"t": "2024-12-03T05:00:00Z", "v": 8}]}}),
-            json!({"option_volume": {"until": at("2024-12-04T15:00:00Z"),
-                                      "unanswered": ["SPY241202C00600000"]}}),
-        ]);
-        let rows = statistics_of(&pages);
-        assert_eq!(
-            (rows.iter())
-                .map(|r| (r.stat.unwrap().word(), r.price.unwrap()))
-                .collect::<Vec<_>>(),
-            [
-                ("call_volume", Decimal::ZERO),
-                ("put_volume", Decimal::from(8))
-            ]
-        );
-        assert!(
-            rows.iter()
-                .all(|r| r.ts_event == at("2024-12-03T00:00:00Z") * 1_000_000_000)
-        );
+    fn an_unlisted_or_unanswered_contract_sums_no_session() {
+        let day = at("2024-12-03T00:00:00Z") * 1_000_000_000;
+        for (case, answers, sums) in [
+            (
+                "none listed",
+                vec![
+                    json!({"option_contracts": [], "next_page_token": null}),
+                    json!({"option_volume": {"until": at("2024-12-04T15:00:00Z"), "unanswered": []}}),
+                ],
+                vec![],
+            ),
+            (
+                "one unanswered",
+                vec![
+                    json!({"option_contracts": [
+                        contract("SPY241202C00600000", "call", "2024-12-02"),
+                        contract("SPY241205P00600000", "put", "2024-12-05")]}),
+                    json!({"bars": {"SPY241205P00600000": [
+                        {"t": "2024-12-02T05:00:00Z", "v": 7}, {"t": "2024-12-03T05:00:00Z", "v": 8}]}}),
+                    json!({"option_volume": {"until": at("2024-12-04T15:00:00Z"),
+                                              "unanswered": ["SPY241202C00600000"]}}),
+                ],
+                vec![
+                    ("call_volume", day, Decimal::ZERO),
+                    ("put_volume", day, Decimal::from(8)),
+                ],
+            ),
+        ] {
+            assert_eq!(
+                (statistics_of(&pages(&answers)).iter())
+                    .map(|r| (r.stat.unwrap().word(), r.ts_event, r.price.unwrap()))
+                    .collect::<Vec<_>>(),
+                sums,
+                "{case}"
+            );
+        }
     }
 
     /// Rows shaped as `/v2/stocks/quotes` and `/v1beta3/crypto/{loc}/quotes`'
@@ -4218,77 +4249,69 @@ pub(crate) mod tests {
                    "qty_step": "0.000000001", "min_qty": "0.0001"})
         );
         assert!(row["easy_to_borrow"].is_null());
+
+        for (asset, shortable, easy_to_borrow) in [
+            (
+                json!({"symbol": "AAPL", "tradable": true, "shortable": true,
+                       "borrow_status": "hard_to_borrow", "fractionable": true}),
+                Some(true),
+                false,
+            ),
+            (
+                json!({"symbol": "SPY", "borrow_status": "easy_to_borrow"}),
+                None,
+                true,
+            ),
+        ] {
+            let body = json!({ "rows": [instrument(asset, NOW)] });
+            let [row] = instrument_rows(&body, NOW).try_into().unwrap();
+            assert_eq!(
+                (row.shortable, row.easy_to_borrow),
+                (shortable, Some(easy_to_borrow)),
+                "{body}"
+            );
+        }
     }
 
     /// `orders-at-alpaca`: "at most 2 decimals at or above $1.00 and 4 below";
-    /// `fractional-trading`: "up to 9 decimal places".
+    /// `fractional-trading`: "up to 9 decimal places"; `crypto-trading-1`: "For
+    /// USD pairs, the minimum order size calculation is: 10/USD asset price".
     #[test]
-    fn an_equity_row_states_alpacas_ladder_and_share_step() {
+    fn an_instrument_row_states_the_order_rules_alpaca_publishes() {
         let ladder =
             json!([{"from": "0", "increment": "0.0001"}, {"from": "1", "increment": "0.01"}]);
-        let held = |fractionable: bool| {
-            instrument(
-                json!({"symbol": "F", "class": "us_equity", "fractionable": fractionable,
+        for (case, asset, facts, min_notional) in [
+            (
+                "a fractionable share",
+                json!({"symbol": "F", "class": "us_equity", "fractionable": true,
                        "price_increment": "0.01"}),
-                NOW,
-            )
-        };
-        let fractional = held(true);
-        assert_eq!(
-            fractional["facts"],
-            json!({"ticks": ladder, "qty_step": "0.000000001", "min_qty": "0.000000001"})
-        );
-        let whole = held(false);
-        assert_eq!(
-            whole["facts"],
-            json!({"ticks": ladder, "qty_step": "1", "min_qty": "1"})
-        );
-        assert!(whole["min_notional"].is_null());
-    }
-
-    /// A contract's `instrument` row states the ladder its chain row does, off `ppind`.
-    #[test]
-    fn a_contracts_instrument_row_states_the_ladder_off_ppind() {
-        let held = |ppind: bool| {
-            instrument(
-                json!({"symbol": "XYZ240426C00100000", "underlying_symbol": "XYZ",
-                       "multiplier": "100", "ppind": ppind}),
-                NOW,
-            )["facts"]
-                .clone()
-        };
-        assert_eq!(
-            held(false),
-            json!({"multiplier": "100",
-                   "ticks": [{"from": "0", "increment": "0.05"}, {"from": "3", "increment": "0.10"}]})
-        );
-        assert_eq!(held(true), json!({"multiplier": "100"}));
-    }
-
-    /// `crypto-trading-1`: "For USD pairs, the minimum order size calculation
-    /// is: 10/USD asset price".
-    #[test]
-    fn a_usd_pair_states_its_ten_dollar_minimum_and_a_cross_none() {
-        let held = |symbol: &str| instrument(json!({"symbol": symbol, "class": "crypto"}), NOW);
-        assert_eq!(held("BTC/USD")["min_notional"], json!("10"));
-        assert!(held("ETH/BTC")["min_notional"].is_null());
-    }
-
-    #[test]
-    fn a_hard_to_borrow_asset_is_shortable_and_not_easy_to_borrow_in_its_row() {
-        let asset = json!({"symbol": "AAPL", "tradable": true, "shortable": true,
-                           "borrow_status": "hard_to_borrow", "fractionable": true});
-        let body = json!({ "rows": [instrument(asset, NOW)] });
-        let [row] = instrument_rows(&body, NOW).try_into().unwrap();
-        assert_eq!(
-            (row.shortable, row.easy_to_borrow),
-            (Some(true), Some(false))
-        );
-        let easy = json!({"symbol": "SPY", "borrow_status": "easy_to_borrow"});
-        let [row] = instrument_rows(&json!({ "rows": [instrument(easy, NOW)] }), NOW)
-            .try_into()
-            .unwrap();
-        assert_eq!(row.easy_to_borrow, Some(true));
+                json!({"ticks": ladder, "qty_step": "0.000000001", "min_qty": "0.000000001"}),
+                Value::Null,
+            ),
+            (
+                "a whole share",
+                json!({"symbol": "F", "class": "us_equity", "fractionable": false,
+                       "price_increment": "0.01"}),
+                json!({"ticks": ladder, "qty_step": "1", "min_qty": "1"}),
+                Value::Null,
+            ),
+            (
+                "a USD pair",
+                json!({"symbol": "BTC/USD", "class": "crypto"}),
+                json!({}),
+                json!("10"),
+            ),
+            (
+                "a cross",
+                json!({"symbol": "ETH/BTC", "class": "crypto"}),
+                json!({}),
+                Value::Null,
+            ),
+        ] {
+            let row = instrument(asset, NOW);
+            assert_eq!(row["facts"], facts, "{case}");
+            assert_eq!(row["min_notional"], min_notional, "{case}");
+        }
     }
 
     #[test]
@@ -4357,20 +4380,6 @@ pub(crate) mod tests {
         holds(InstrumentClass::Crypto, DataProduct::Details, &details);
     }
 
-    /// `News`' story shape (`market-data-api.json`), asked with `include_content`.
-    #[test]
-    fn a_news_row_carries_the_body() {
-        let row = news_row(&json!({
-            "id": 1001, "headline": "Example headline", "summary": "", "author": "Example Author",
-            "content": "<p>Example body</p>", "source": "example", "url": null,
-            "symbols": ["AAPL"], "created_at": "2026-01-02T00:00:00Z",
-            "updated_at": "2026-01-02T00:00:01Z", "images": [],
-        }))
-        .expect("a story");
-        assert_eq!(row["ts_utc"], 1_767_312_000, "{row}");
-        assert_eq!(row["content"], "<p>Example body</p>", "{row}");
-    }
-
     #[test]
     fn a_vendor_date_is_its_new_york_midnight() {
         assert_eq!(day_ny("2026-09-16"), Some(1_789_516_800 + 4 * 3600), "EDT");
@@ -4378,49 +4387,9 @@ pub(crate) mod tests {
         assert_eq!(day_ny("soon"), None);
     }
 
-    /// The wire's `from=D&to=D` is `[D, D+1)` at New York midnights: a row
-    /// whose ex-date is D is in it, D-1's and D+1's are out.
-    #[test]
-    fn a_corporate_action_is_stamped_inside_its_ex_dates_new_york_day() {
-        use crate::corporate_actions::{CashDividend, CorporateActions};
-        let ny = |date: &str| {
-            let day: jiff::civil::Date = date.parse().unwrap();
-            day.in_tz("America/New_York")
-                .unwrap()
-                .timestamp()
-                .as_second()
-        };
-        let dividend = |ex: &str| CashDividend {
-            symbol: "SPY".into(),
-            ex_date: ex.parse().unwrap(),
-            record_date: None,
-            payable_date: None,
-            rate: 1.0,
-            special: false,
-            foreign: false,
-            process_date: ex.parse().unwrap(),
-            cusip: None,
-        };
-        let actions = CorporateActions {
-            dividends: vec![
-                dividend("2026-09-15"),
-                dividend("2026-09-16"),
-                dividend("2026-09-17"),
-            ],
-            ..CorporateActions::default()
-        };
-        let rows = action_rows(&actions, "2026-09-15", "2026-09-17");
-        let day = (ny("2026-09-16"), ny("2026-09-17"));
-        let inside: Vec<&str> = rows
-            .iter()
-            .filter(|row| (day.0..day.1).contains(&row["ts_utc"].as_i64().unwrap()))
-            .map(|row| row["ex_date"].as_str().unwrap())
-            .collect();
-        assert_eq!(inside, ["2026-09-16"]);
-    }
-
-    /// A story updated after it was published is knowable at its update; its
-    /// HTML content is plain-text paragraphs.
+    /// A story (`News`' shape in `market-data-api.json`, asked with
+    /// `include_content`) keeps its body as sent; updated after it was published
+    /// it is knowable at its update; its HTML content is plain-text paragraphs.
     #[test]
     fn a_news_row_is_knowable_at_its_update() {
         let story = news_row(&json!({
@@ -4430,6 +4399,11 @@ pub(crate) mod tests {
             "updated_at": "2026-01-02T01:00:00Z",
         }))
         .unwrap();
+        assert_eq!(story["ts_utc"], 1_767_312_000, "{story}");
+        assert_eq!(
+            story["content"], "<p>AT&amp;T</p><p>b</p><script>x</script>",
+            "{story}"
+        );
         let [row] = news_rows(&json!({ "rows": [story] }), NOW)
             .try_into()
             .unwrap();
@@ -4675,22 +4649,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// A rename states no ex or effective date; its process date keys the span.
-    #[test]
-    fn a_dateless_action_is_kept_by_its_process_date() {
-        use crate::corporate_actions::{CorporateActions, NameChange};
-        let actions = CorporateActions {
-            name_changes: vec![NameChange {
-                old_symbol: "FB".into(),
-                new_symbol: "META".into(),
-                process_date: "2026-08-03".parse().unwrap(),
-            }],
-            ..CorporateActions::default()
-        };
-        assert_eq!(action_rows(&actions, "2026-08-01", "2026-08-31").len(), 1);
-        assert!(action_rows(&actions, "2026-08-04", "2026-08-31").is_empty());
-    }
-
     /// The corporate-actions query never asks `data_quality` beyond
     /// `complete`, so no unprocessed row reaches a past read.
     #[test]
@@ -4727,64 +4685,63 @@ pub(crate) mod tests {
     }
 
     /// `scan=most_actives` with `sort=TRADES` asks the vendor `by=trades`, and
-    /// the answer is the most actives alone.
+    /// the answer is the most actives alone; `scan=gainers` asks the movers and
+    /// answers the gainers alone.
     #[tokio::test]
-    async fn a_most_actives_scan_asks_by_trades() {
+    async fn a_scan_asks_its_screener_and_answers_its_list_alone() {
         use wiremock::matchers::{method, path, query_param};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v1beta1/screener/stocks/most-actives"))
-            .and(query_param("by", "trades"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "most_actives": [{"symbol": "SPY", "volume": 10, "trade_count": 9}],
-                "last_updated": "2026-10-26T14:00:00Z"
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let words = scan_words(&[("scan", "most_actives"), ("sort", "trades")]);
-        let raw = screener(&stubbed(&server), InstrumentClass::Equity, &words, 5)
-            .await
-            .unwrap();
-        let body = screener_body(&words, &raw.pages).unwrap();
-        assert_eq!(body["most_actives"][0]["symbol"], "SPY");
-        assert!(body.get("gainers").is_none() && body.get("losers").is_none());
-        assert_eq!(
-            screener_rows(&body, NOW)[0].list.as_deref(),
-            Some("trade_count_leaders")
-        );
-    }
-
-    /// `scan=gainers` asks the movers and answers the gainers alone.
-    #[tokio::test]
-    async fn a_gainers_scan_answers_gainers_alone() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v1beta1/screener/stocks/movers"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "gainers": [{"symbol": "UP", "price": 2, "change": 1, "percent_change": 100}],
-                "losers": [{"symbol": "DN", "price": 1, "change": -1, "percent_change": -50}],
-                "market_type": "stocks"
-            })))
-            .mount(&server)
-            .await;
-        let words = scan_words(&[("scan", "gainers")]);
-        let raw = screener(&stubbed(&server), InstrumentClass::Equity, &words, 5)
-            .await
-            .unwrap();
-        let body = screener_body(&words, &raw.pages).unwrap();
-        let rows = screener_rows(&body, NOW);
-        assert_eq!(
-            rows.iter()
-                .map(|r| (r.symbol.as_str(), r.rank))
-                .collect::<Vec<_>>(),
-            [("UP", 1)]
-        );
+        for (asked, screen, (key, value), answer, listed, left_out) in [
+            (
+                &[("scan", "most_actives"), ("sort", "trades")][..],
+                "/v1beta1/screener/stocks/most-actives",
+                ("by", "trades"),
+                json!({
+                    "most_actives": [{"symbol": "SPY", "volume": 10, "trade_count": 9}],
+                    "last_updated": "2026-10-26T14:00:00Z"
+                }),
+                ("SPY", 1, Some("trade_count_leaders")),
+                ["gainers", "losers"],
+            ),
+            (
+                &[("scan", "gainers")][..],
+                "/v1beta1/screener/stocks/movers",
+                ("top", "5"),
+                json!({
+                    "gainers": [{"symbol": "UP", "price": 2, "change": 1, "percent_change": 100}],
+                    "losers": [{"symbol": "DN", "price": 1, "change": -1, "percent_change": -50}],
+                    "market_type": "stocks"
+                }),
+                ("UP", 1, Some("percent_change_gainers")),
+                ["losers", "most_actives"],
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path(screen))
+                .and(query_param(key, value))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let words = scan_words(asked);
+            let raw = screener(&stubbed(&server), InstrumentClass::Equity, &words, 5)
+                .await
+                .unwrap();
+            let body = screener_body(&words, &raw.pages).unwrap();
+            assert!(
+                left_out.iter().all(|list| body.get(list).is_none()),
+                "{body}"
+            );
+            assert_eq!(
+                (screener_rows(&body, NOW).iter())
+                    .map(|r| (r.symbol.as_str(), r.rank, r.list.as_deref()))
+                    .collect::<Vec<_>>(),
+                [listed],
+                "{asked:?}"
+            );
+        }
     }
 
     /// A quote tail of one is one newest-first request whose page token is not

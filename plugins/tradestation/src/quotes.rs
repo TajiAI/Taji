@@ -1781,57 +1781,32 @@ mod tests {
         );
     }
 
-    /// The missing-`MarketFlags` decision (refuse the
-    /// whole batch), tested directly.
+    /// A missing required field refuses the whole batch by its name: a missing
+    /// `MarketFlags` never reads as not delayed. One the vendor adds is passed
+    /// over: `deny_unknown_fields` is not applied anywhere in this module.
     #[test]
-    fn a_quote_missing_market_flags_fails_the_whole_decode_rather_than_assuming_not_delayed() {
-        let body = json!({
-            "Quotes": [{
-                "Symbol": "MNQU26", "Bid": "1", "BidSize": "1", "Ask": "1", "AskSize": "1",
-                "Last": "1", "LastSize": "1", "Volume": "1", "DailyOpenInterest": "1",
-                "TradeTime": "2026-07-30T17:22:53Z"
-            }]
+    fn a_quote_decodes_with_an_added_vendor_field_and_never_without_a_required_one() {
+        let quote = json!({
+            "Symbol": "MNQU26", "Bid": "1", "BidSize": "1", "Ask": "1", "AskSize": "1",
+            "Last": "1", "LastSize": "1", "Volume": "1", "DailyOpenInterest": "1",
+            "TradeTime": "2026-07-30T17:22:53Z",
+            "MarketFlags": {"IsBats": false, "IsDelayed": false, "IsHalted": false, "IsHardToBorrow": false}
         });
-        let err = decode_quotes_response(&body).unwrap_err();
-        assert!(matches!(err, TsError::Json(_)), "got {err:?}");
-        assert!(
-            format!("{err}")
-                .to_ascii_lowercase()
-                .contains("marketflags"),
-            "the refusal must name the missing field: {err}"
-        );
-    }
+        for field in ["MarketFlags", "Bid"] {
+            let mut quote = quote.clone();
+            quote.as_object_mut().unwrap().remove(field);
+            let err = decode_quotes_response(&json!({ "Quotes": [quote] })).unwrap_err();
+            assert!(matches!(err, TsError::Json(_)), "{field}: {err:?}");
+            assert!(
+                format!("{err}").contains(&format!("`{field}`")),
+                "the refusal must name the missing field: {err}"
+            );
+        }
 
-    /// A different required field, missing, must also refuse -- proving the
-    /// loud-fail behavior is general, not special-cased to `MarketFlags`.
-    #[test]
-    fn a_quote_missing_bid_also_fails_the_whole_decode() {
-        let body = json!({
-            "Quotes": [{
-                "Symbol": "MNQU26", "BidSize": "1", "Ask": "1", "AskSize": "1",
-                "Last": "1", "LastSize": "1", "Volume": "1", "DailyOpenInterest": "1",
-                "TradeTime": "2026-07-30T17:22:53Z",
-                "MarketFlags": {"IsBats": false, "IsDelayed": false, "IsHalted": false, "IsHardToBorrow": false}
-            }]
-        });
-        assert!(decode_quotes_response(&body).is_err());
-    }
-
-    /// `deny_unknown_fields` is not applied anywhere
-    /// in this module -- an additive vendor field must not fail a decode.
-    #[test]
-    fn an_additive_vendor_field_is_tolerated() {
-        let body = json!({
-            "Quotes": [{
-                "Symbol": "MNQU26", "Bid": "1", "BidSize": "1", "Ask": "1", "AskSize": "1",
-                "Last": "1", "LastSize": "1", "Volume": "1", "DailyOpenInterest": "1",
-                "TradeTime": "2026-07-30T17:22:53Z",
-                "MarketFlags": {"IsBats": false, "IsDelayed": false, "IsHalted": false, "IsHardToBorrow": false},
-                "SomeFieldTradeStationAddedLater": 42,
-                "High52Week": "0"
-            }]
-        });
-        let batch = decode_quotes_response(&body).unwrap();
+        let mut added = quote;
+        added["SomeFieldTradeStationAddedLater"] = json!(42);
+        added["High52Week"] = json!("0");
+        let batch = decode_quotes_response(&json!({ "Quotes": [added] })).unwrap();
         assert_eq!(
             batch.resolved.len(),
             1,
@@ -1847,107 +1822,90 @@ mod tests {
 
     // --------------------------------------------------------------- urls --
 
-    /// The real captured option spelling, both builders, with the space encoded
-    /// for the path segment and the comma left as the batch separator.
+    /// A space (the real captured option spelling) and the `$` of an index
+    /// symbol are not legal raw in a path segment; the comma stays, as the batch
+    /// separator.
     #[test]
-    fn quotes_url_is_v3_comma_joins_and_encodes_the_option_symbol_space() {
-        let u = quotes_url(&[
-            "SPXW 260731C7500".to_string(),
-            "SPXW 260731P7300".to_string(),
-        ])
-        .unwrap();
-        assert_eq!(
-            u,
-            "https://api.tradestation.com/v3/marketdata/quotes/SPXW%20260731C7500,SPXW%20260731P7300"
-        );
-        assert!(
-            !u.contains("quotes/SPXW "),
-            "a raw space in a path segment is not a valid request"
-        );
-    }
-
-    #[test]
-    fn the_depth_and_chain_streams_are_v3_under_the_stream_path() {
-        assert_eq!(
-            depth_stream_url("MSFT"),
-            "https://api.tradestation.com/v3/marketdata/stream/marketdepth/aggregates/MSFT"
-        );
-        assert_eq!(
-            chain_stream_url("$SPX.X", None, None, (None, None)),
-            "https://api.tradestation.com/v3/marketdata/stream/options/chains/%24SPX.X"
-        );
-        assert_eq!(
-            chain_stream_url(
-                "SPY",
-                Some(jiff::civil::date(2026, 10, 2)),
-                None,
-                (None, None)
+    fn the_quote_urls_are_v3_comma_joined_and_encode_each_symbol() {
+        type Url = fn(&[String]) -> Result<String>;
+        for (url, symbols, want) in [
+            (
+                quotes_url as Url,
+                &["SPXW 260731C7500", "SPXW 260731P7300"][..],
+                "https://api.tradestation.com/v3/marketdata/quotes/SPXW%20260731C7500,SPXW%20260731P7300",
             ),
-            "https://api.tradestation.com/v3/marketdata/stream/options/chains/SPY?expiration=10-02-2026"
-        );
-        let strikes = (Some(Decimal::from(7400)), Some(Decimal::from(7420)));
-        assert_eq!(
-            chain_stream_url(
-                "$SPX.X",
-                Some(jiff::civil::date(2026, 12, 8)),
-                Some(taji_plugin::vendor::brokerage::OptionRight::Put),
-                strikes
+            (
+                quotes_url as Url,
+                &["$SPX.X"][..],
+                "https://api.tradestation.com/v3/marketdata/quotes/%24SPX.X",
             ),
-            "https://api.tradestation.com/v3/marketdata/stream/options/chains/%24SPX.X?expiration=12-08-2026&optionType=Put&priceCenter=7410&strikeProximity=50"
-        );
-        assert!(
-            chain_stream_url("SPY", None, None, (Some(Decimal::from(500)), None))
-                .ends_with("/SPY?priceCenter=500&strikeProximity=50")
-        );
+            (
+                stream_url as Url,
+                &["MNQU26"][..],
+                "https://api.tradestation.com/v3/marketdata/stream/quotes/MNQU26",
+            ),
+            (
+                stream_url as Url,
+                &["SPXW 260731C7500"][..],
+                "https://api.tradestation.com/v3/marketdata/stream/quotes/SPXW%20260731C7500",
+            ),
+        ] {
+            let symbols: Vec<String> = symbols.iter().map(|s| s.to_string()).collect();
+            assert_eq!(url(&symbols).unwrap(), want);
+        }
     }
 
+    /// The chain and pair URLs are the ones the SIM host answered 2026-09-24.
     #[test]
-    fn stream_url_is_v3_under_the_stream_path() {
-        let u = stream_url(&["MNQU26".to_string()]).unwrap();
-        assert_eq!(
-            u,
-            "https://api.tradestation.com/v3/marketdata/stream/quotes/MNQU26"
-        );
-    }
-
-    #[test]
-    fn the_stream_url_encodes_the_same_way_the_snapshot_url_does() {
-        let syms = ["SPXW 260731C7500".to_string()];
-        let s = stream_url(&syms).unwrap();
-        assert!(s.ends_with("/stream/quotes/SPXW%20260731C7500"), "{s}");
-    }
-
-    /// The chain and pair URLs the SIM host answered 2026-09-24.
-    #[test]
-    fn the_chain_and_pair_urls_are_the_specs() {
-        let base = "https://api.tradestation.com/v3/marketdata";
-        assert_eq!(
-            expirations_url("$SPX.X"),
-            format!("{base}/options/expirations/%24SPX.X")
-        );
-        assert_eq!(
-            strikes_url("SPY", Some(jiff::civil::date(2026, 9, 25))),
-            format!("{base}/options/strikes/SPY?expiration=09-25-2026")
-        );
-        assert_eq!(
-            strikes_url("SPY", None),
-            format!("{base}/options/strikes/SPY")
-        );
-        assert_eq!(
-            crypto_pairs_url(),
-            format!("{base}/symbollists/cryptopairs/symbolnames")
-        );
-    }
-
-    /// The index symbols this crate's other consumer carries. `$` is not legal
-    /// unencoded in a path segment either.
-    #[test]
-    fn a_dollar_prefixed_index_symbol_is_encoded_too() {
-        let u = quotes_url(&["$SPX.X".to_string()]).unwrap();
-        assert_eq!(
-            u,
-            "https://api.tradestation.com/v3/marketdata/quotes/%24SPX.X"
-        );
+    fn the_depth_chain_and_pair_urls_are_the_specs() {
+        use taji_plugin::vendor::brokerage::OptionRight;
+        let date = jiff::civil::date;
+        let strike = |price: i64| Some(Decimal::from(price));
+        for (url, want) in [
+            (
+                depth_stream_url("MSFT"),
+                "https://api.tradestation.com/v3/marketdata/stream/marketdepth/aggregates/MSFT",
+            ),
+            (
+                chain_stream_url("$SPX.X", None, None, (None, None)),
+                "https://api.tradestation.com/v3/marketdata/stream/options/chains/%24SPX.X",
+            ),
+            (
+                chain_stream_url("SPY", Some(date(2026, 10, 2)), None, (None, None)),
+                "https://api.tradestation.com/v3/marketdata/stream/options/chains/SPY?expiration=10-02-2026",
+            ),
+            (
+                chain_stream_url(
+                    "$SPX.X",
+                    Some(date(2026, 12, 8)),
+                    Some(OptionRight::Put),
+                    (strike(7400), strike(7420)),
+                ),
+                "https://api.tradestation.com/v3/marketdata/stream/options/chains/%24SPX.X?expiration=12-08-2026&optionType=Put&priceCenter=7410&strikeProximity=50",
+            ),
+            (
+                chain_stream_url("SPY", None, None, (strike(500), None)),
+                "https://api.tradestation.com/v3/marketdata/stream/options/chains/SPY?priceCenter=500&strikeProximity=50",
+            ),
+            (
+                expirations_url("$SPX.X"),
+                "https://api.tradestation.com/v3/marketdata/options/expirations/%24SPX.X",
+            ),
+            (
+                strikes_url("SPY", Some(date(2026, 9, 25))),
+                "https://api.tradestation.com/v3/marketdata/options/strikes/SPY?expiration=09-25-2026",
+            ),
+            (
+                strikes_url("SPY", None),
+                "https://api.tradestation.com/v3/marketdata/options/strikes/SPY",
+            ),
+            (
+                crypto_pairs_url(),
+                "https://api.tradestation.com/v3/marketdata/symbollists/cryptopairs/symbolnames",
+            ),
+        ] {
+            assert_eq!(url, want);
+        }
     }
 
     /// A literal `%` must not be able to forge an escape: encoding it first is
@@ -1976,8 +1934,8 @@ mod tests {
     /// Both quote endpoints are capped at 100, and the boundary is inclusive:
     /// exactly 100 builds a URL, 101 refuses. Exceeding the cap yields a vendor
     /// 400 rather than a silent truncation, so what this buys is an error that
-    /// names the cap and the count -- pinned here so a future edit cannot
-    /// quietly drop the guard.
+    /// names the count, the cap and its OWN endpoint: "they're both 100 anyway"
+    /// is true today, and not a fact this crate has evidence will stay true.
     #[test]
     fn a_quote_batch_over_one_hundred_refuses_at_the_boundary_on_both_endpoints() {
         assert!(
@@ -1986,43 +1944,22 @@ mod tests {
         );
         assert!(stream_url(&n_symbols(MAX_QUOTE_STREAM_SYMBOLS)).is_ok());
 
-        for (label, err) in [
-            (
-                "snapshot",
-                quotes_url(&n_symbols(MAX_QUOTE_SNAPSHOT_SYMBOLS + 1)).unwrap_err(),
-            ),
-            (
-                "stream",
-                stream_url(&n_symbols(MAX_QUOTE_STREAM_SYMBOLS + 1)).unwrap_err(),
-            ),
+        let snapshot = quotes_url(&n_symbols(MAX_QUOTE_SNAPSHOT_SYMBOLS + 1)).unwrap_err();
+        let stream = stream_url(&n_symbols(MAX_QUOTE_STREAM_SYMBOLS + 1)).unwrap_err();
+        for (err, endpoint) in [
+            (&snapshot, "/v3/marketdata/quotes/{symbols}"),
+            (&stream, "/v3/marketdata/stream/quotes/{symbols}"),
         ] {
             let msg = format!("{err}");
-            assert!(
-                msg.contains("101 symbols"),
-                "{label}: the refusal must name the actual count: {msg}"
-            );
-            assert!(
-                msg.contains("at most 100"),
-                "{label}: and the cap it exceeded: {msg}"
-            );
+            for said in ["101 symbols", "at most 100", endpoint] {
+                assert!(msg.contains(said), "{endpoint}: {msg}");
+            }
         }
-    }
-
-    /// The two quote endpoints name their OWN caps. This is the pin against
-    /// `stream_url` being re-pointed at the snapshot constant (or vice versa)
-    /// on the reasoning that "they're both 100 anyway" -- true today, and not a
-    /// fact this crate has evidence will stay true. The refusal must name the
-    /// endpoint it came from.
-    #[test]
-    fn each_quote_endpoint_refuses_under_its_own_name() {
-        let snap = format!("{}", quotes_url(&n_symbols(101)).unwrap_err());
-        let stream = format!("{}", stream_url(&n_symbols(101)).unwrap_err());
-        assert!(snap.contains("/v3/marketdata/quotes/{symbols}"), "{snap}");
-        assert!(
-            stream.contains("/v3/marketdata/stream/quotes/{symbols}"),
-            "{stream}"
+        assert_ne!(
+            format!("{snapshot}"),
+            format!("{stream}"),
+            "two endpoints, two messages"
         );
-        assert_ne!(snap, stream, "two endpoints, two messages");
     }
 
     /// The conflation this guard exists for, from the quotes side: a 51-symbol
@@ -2110,30 +2047,21 @@ mod spread_tests {
     use super::*;
     // -------------------------------------------------------- the request --
 
-    /// A short leg is a negative ratio and a long leg a positive one -- the one
-    /// mapping a caller can never be allowed to get wrong, since the venue
-    /// prices the flipped version rather than rejecting it.
+    /// The one mapping a caller can never be allowed to get wrong, since the
+    /// venue prices the flipped version rather than rejecting it. A leg's
+    /// quantity is its `Ratio`'s magnitude; zero is refused.
     #[test]
-    fn a_short_leg_is_a_negative_ratio_and_a_long_leg_a_positive_one() {
+    fn a_short_leg_is_a_negative_ratio_a_long_leg_a_positive_one_and_the_quantity_its_magnitude() {
         assert_eq!(SpreadLegDirection::Short.ratio(), -1);
         assert_eq!(SpreadLegDirection::Long.ratio(), 1);
-        let legs = SpreadLegs::new(vec![
-            SpreadLeg::new(SpreadLegDirection::Short, "SPXW 260803P7560").unwrap(),
-            SpreadLeg::new(SpreadLegDirection::Long, "SPXW 260803P7510").unwrap(),
-        ])
-        .unwrap();
+        let short = SpreadLeg::new(SpreadLegDirection::Short, "SPXW 260803P7560").unwrap();
+        assert_eq!(short.clone().times(2).unwrap().ratio(), -2);
+        assert!(short.clone().times(0).is_err());
+        let long = SpreadLeg::new(SpreadLegDirection::Long, "SPXW 260803P7510").unwrap();
+        let legs = SpreadLegs::new(vec![short, long]).unwrap();
         let url = spread_stream_url(&legs, SpreadGreeksRequest::Enabled);
         assert!(url.contains("legs[0].Ratio=-1"), "{url}");
         assert!(url.contains("legs[1].Ratio=1"), "{url}");
-    }
-
-    /// A leg's quantity is its `Ratio`'s magnitude, the sign its direction's;
-    /// zero is refused.
-    #[test]
-    fn a_legs_quantity_is_its_ratios_magnitude() {
-        let short = SpreadLeg::new(SpreadLegDirection::Short, "SPXW 260803P7560").unwrap();
-        assert_eq!(short.clone().times(2).unwrap().ratio(), -2);
-        assert!(short.times(0).is_err());
     }
 
     /// A non-sequential or non-zero-based leg index is

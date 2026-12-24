@@ -362,9 +362,10 @@ mod tests {
         row["ts_event"].as_str().unwrap().parse().unwrap()
     }
 
-    /// Every print of `[from, to)`, ascending, each a trades row at its own instant.
+    /// Every print of `[from, to)`, ascending, each a trades row at its own instant; past
+    /// [`CAP`] rows the read answers the first of them and says so.
     #[tokio::test]
-    async fn a_span_is_answered_ascending_and_whole() {
+    async fn a_span_is_answered_ascending_and_whole_or_clamped_past_the_cap() {
         let server = tape(30_000).await;
         let rest = Rest::new(server.uri());
         let (from, to) = (T0 + 600, T0 + 900);
@@ -403,12 +404,7 @@ mod tests {
             asked, 4,
             "no request for the end it knows: one probe, three pages"
         );
-    }
-
-    /// Past [`CAP`] rows the read answers the first of them and says so.
-    #[tokio::test]
-    async fn a_span_past_the_cap_is_answered_clamped() {
-        let server = tape(30_000).await;
+        // A client of its own, so no id is known.
         let rest = Rest::new(server.uri());
         let (rows, clamped) = rest.trades("BTC/USD", T0 + 100, T0 + 2_100).await.unwrap();
         assert!(clamped);

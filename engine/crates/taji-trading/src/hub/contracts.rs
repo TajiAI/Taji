@@ -817,47 +817,77 @@ mod tests {
             .collect()
     }
 
-    /// After one SPX chain answer, a search for one of its contracts is
-    /// answered from `contracts`, the vendor unasked.
+    /// A contract an SPX chain answer listed is found by a search of
+    /// `contracts`, the vendor unasked; a narrowed chain landing after the full
+    /// one keeps what only the full one held.
     #[test]
     fn a_chains_contract_is_found_without_the_vendor() {
+        type Vendor = fn(&str) -> (u16, &'static str);
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let (hub, seen) = super::super::tests::massive_hub_on(&rt, dir.path(), spx_chain);
-        let chain = products::chain_ask(&"index:SPX".parse().unwrap(), "expiry=2099-12-18");
-        let part = super::super::sole_part(rt.block_on(hub.fetch_cut(&chain, &Policy::default())))
-            .expect("massive's chain");
-        assert_eq!(part.count, 2, "{part:?}");
-        hub.store.settled().expect("landed");
-        let _ = seen.try_iter().count();
-        let now = taji_types::clock::now().as_second();
-        let g = Get {
-            class: Some(InstrumentClass::Option),
-            words: [("search".to_string(), "spxw991218c05000000".to_string())].into(),
-            ..Get::new(DataProduct::Search, Vec::new(), now)
-        };
-        let answer = rt
-            .block_on(hub.get(&g, &Policy::default(), now))
-            .expect("an answer")
-            .expect("no miss");
-        let batch = answer
-            .parts
-            .into_iter()
-            .find_map(|part| match part.rows {
-                Rows::Batch(batch) => Some(batch),
-                _ => None,
-            })
-            .expect("search rows");
-        assert_eq!(symbols(&batch)[0], "SPXW991218C05000000");
-        assert_eq!(
-            batch
-                .column_by_name("provider")
-                .unwrap()
-                .as_string::<i32>()
-                .value(0),
-            "massive"
-        );
-        assert_eq!(seen.try_iter().count(), 0, "no vendor call");
+        for (case, vendor, chains, search, contract) in [
+            (
+                "one chain",
+                spx_chain as Vendor,
+                &["expiry=2099-12-18"][..],
+                "spxw991218c05000000",
+                "SPXW991218C05000000",
+            ),
+            (
+                "a narrowed chain after a full one",
+                spx_full_and_narrow as Vendor,
+                &[
+                    "dte_from=0&dte_to=3660&strikes=all",
+                    "expiry=2036-06-20&strikes=5",
+                ][..],
+                "spxw360630p05000000",
+                "SPXW360630P05000000",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (hub, seen) = super::super::tests::massive_hub_on(&rt, dir.path(), vendor);
+            let mut parts = Vec::new();
+            for words in chains {
+                let ask = products::chain_ask(&"index:SPX".parse().unwrap(), words);
+                let part = rt.block_on(hub.fetch_cut(&ask, &Policy::default()));
+                parts.push(super::super::sole_part(part).expect("massive's chain"));
+            }
+            assert_eq!(parts[0].count, 2, "{case}: {parts:?}");
+            hub.store.settled().expect("landed");
+            assert_eq!(
+                seen.try_iter().count(),
+                chains.len(),
+                "{case}: each chain asked the vendor"
+            );
+            let now = taji_types::clock::now().as_second();
+            let g = Get {
+                class: Some(InstrumentClass::Option),
+                words: [("search".to_string(), search.to_string())].into(),
+                ..Get::new(DataProduct::Search, Vec::new(), now)
+            };
+            let answer = rt
+                .block_on(hub.get(&g, &Policy::default(), now))
+                .expect("an answer")
+                .expect("no miss");
+            let batch = answer
+                .parts
+                .into_iter()
+                .find_map(|part| match part.rows {
+                    Rows::Batch(batch) => Some(batch),
+                    _ => None,
+                })
+                .expect("search rows");
+            assert_eq!(symbols(&batch)[0], contract, "{case}");
+            assert_eq!(
+                batch
+                    .column_by_name("provider")
+                    .unwrap()
+                    .as_string::<i32>()
+                    .value(0),
+                "massive",
+                "{case}"
+            );
+            assert_eq!(seen.try_iter().count(), 0, "{case}: no vendor call");
+        }
     }
 
     /// A chain's contracts come back on a rebuild off its pull: a reused chain
@@ -900,46 +930,6 @@ mod tests {
         } else {
             super::super::tests::massive_products(line)
         }
-    }
-
-    /// A narrowed chain answer landing after the full one keeps the full
-    /// one's contracts: a search for one only the full answer held is
-    /// answered from `contracts`, the vendor unasked.
-    #[test]
-    fn a_narrowed_chain_after_a_full_one_keeps_the_full_ones_contracts() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let (hub, seen) = super::super::tests::massive_hub_on(&rt, dir.path(), spx_full_and_narrow);
-        for words in [
-            "dte_from=0&dte_to=3660&strikes=all",
-            "expiry=2036-06-20&strikes=5",
-        ] {
-            let ask = products::chain_ask(&"index:SPX".parse().unwrap(), words);
-            super::super::sole_part(rt.block_on(hub.fetch_cut(&ask, &Policy::default())))
-                .expect("massive's chain");
-        }
-        hub.store.settled().expect("landed");
-        assert_eq!(seen.try_iter().count(), 2, "each chain asked the vendor");
-        let now = taji_types::clock::now().as_second();
-        let g = Get {
-            class: Some(InstrumentClass::Option),
-            words: [("search".to_string(), "spxw360630p05000000".to_string())].into(),
-            ..Get::new(DataProduct::Search, Vec::new(), now)
-        };
-        let answer = rt
-            .block_on(hub.get(&g, &Policy::default(), now))
-            .expect("an answer")
-            .expect("no miss");
-        let batch = answer
-            .parts
-            .into_iter()
-            .find_map(|part| match part.rows {
-                Rows::Batch(batch) => Some(batch),
-                _ => None,
-            })
-            .expect("search rows");
-        assert_eq!(symbols(&batch)[0], "SPXW360630P05000000");
-        assert_eq!(seen.try_iter().count(), 0, "no vendor call");
     }
 
     /// Massive's AAPL chain: one call 30 days out.
@@ -1252,91 +1242,127 @@ mod tests {
     /// 18:00 New York on 2026-03-18 (EDT), Globex's next open after `MAR_18`.
     const MAR_18_OPEN: i64 = MAR_18 + 6 * 3_600;
 
-    /// The contract the provider states wins over the listing, unlisted, and
-    /// holds to the next Globex open.
+    /// The contract the provider states wins over the listing, unlisted: the
+    /// pinned provider's (the one drawing the caller's bars), else the one's
+    /// ranked first for its live bars. It is fresh to the next Globex open, or
+    /// to its last New York day's end where that comes first: Saturday's,
+    /// before Sunday's 18:00 open.
     #[tokio::test]
-    async fn a_stated_contract_wins_and_holds_to_the_next_open() {
-        let plane = Stated::new(at_nq(json!("future:NQU26"), json!("2026-09-18")));
-        let traded = traded(&plane, "continuous:@NQ", None)
-            .await
-            .expect("stated");
-        assert_eq!(traded.instrument.id(), "NQU26");
-        assert_eq!(traded.fresh_until, MAR_18_OPEN);
-        assert_eq!(
-            products::next_open(InstrumentClass::Future, MAR_18),
-            MAR_18_OPEN
-        );
-        assert_eq!(
-            plane.asked(),
-            [(DataProduct::Instrument, Some(taji_schwab::provider()))]
-        );
-    }
-
-    /// A statement past its last New York date, or none, falls to the
-    /// earliest unexpired contract the listing names.
-    #[tokio::test]
-    async fn a_statement_past_its_last_day_falls_to_the_listing() {
-        for stated in [
-            at_nq(json!("future:NQH26"), json!("2026-03-13")),
-            at_nq(Value::Null, Value::Null),
+    async fn a_stated_contract_holds_to_the_earlier_of_its_last_day_and_the_next_open() {
+        let (schwab, yahoo) = (taji_schwab::provider(), taji_yahoo::provider());
+        let saturday = MAR_18 + 3 * DAY;
+        let sunday_midnight = 1_774_152_000;
+        for (case, item, (contract, until), pinned, now, provider, fresh_until) in [
+            (
+                "to the next open",
+                "continuous:@NQ",
+                ("NQU26", "2026-09-18"),
+                None,
+                MAR_18,
+                schwab,
+                MAR_18_OPEN,
+            ),
+            (
+                "to its last day's end",
+                "continuous:@NQ",
+                ("NQM26", "2026-03-21"),
+                None,
+                saturday,
+                schwab,
+                sunday_midnight,
+            ),
+            (
+                "the pinned provider's",
+                "continuous:NQ.c.0",
+                ("NQM26", "2026-03-18"),
+                Some(yahoo),
+                MAR_18,
+                yahoo,
+                MAR_18_OPEN,
+            ),
+            (
+                "the first ranked's",
+                "continuous:NQ.c.0",
+                ("NQM26", "2026-03-18"),
+                None,
+                MAR_18,
+                schwab,
+                MAR_18_OPEN,
+            ),
         ] {
-            let plane = Stated::new(stated);
-            let traded = traded(&plane, "continuous:NQ1!", None)
-                .await
-                .expect("listed");
-            assert_eq!(traded.instrument.id(), "NQM26");
-            assert_eq!(plane.asked().len(), 2, "the instrument, then the listing");
+            let plane = Stated::new(at_nq(json!(format!("future:{contract}")), json!(until)));
+            let traded = traded_at(&plane, item, pinned, now).await.expect(case);
+            assert_eq!(traded.instrument.id(), contract, "{case}");
+            assert_eq!(traded.provider, Some(provider), "{case}");
+            assert_eq!(traded.fresh_until, fresh_until, "{case}");
+            assert_eq!(
+                plane.asked(),
+                [(DataProduct::Instrument, Some(provider))],
+                "{case}"
+            );
         }
+        let opens = |now| products::next_open(InstrumentClass::Future, now);
+        assert_eq!(opens(MAR_18), MAR_18_OPEN);
+        assert!(opens(saturday) > sunday_midnight);
     }
 
-    /// A transient failure of the pinned `instrument` read is the caller's to
-    /// re-ask: it propagates, the listing unread; a refusal of the item falls
-    /// to the listing.
+    /// A statement past its last New York date, none, or a refusal of the item
+    /// falls to the earliest unexpired contract the listing names; a transient
+    /// failure is the caller's to re-ask, the listing unread.
     #[tokio::test]
-    async fn a_transient_instrument_failure_propagates_unlisted() {
-        let failing = |refused| Stated {
-            stated: Err(refused),
-            ..Stated::new(Value::Null)
+    async fn an_item_with_no_live_statement_falls_to_the_listing_and_a_transient_failure_does_not()
+    {
+        let schwab = Some(taji_schwab::provider());
+        let reads = [
+            (DataProduct::Instrument, schwab),
+            (DataProduct::Search, schwab),
+        ];
+        let refused = ReadError::BadAsk {
+            reason: "no such".into(),
         };
         let vendor = ReadError::Vendor {
             tried: Vec::new(),
             provider: taji_schwab::provider(),
             reason: "502".into(),
         };
-        let plane = failing(vendor.clone());
-        assert_eq!(traded(&plane, "continuous:@NQ", None).await, Err(vendor));
-        assert_eq!(
-            plane.asked(),
-            [(DataProduct::Instrument, Some(taji_schwab::provider()))]
-        );
-        let refused = failing(ReadError::BadAsk {
-            reason: "no such".into(),
-        });
-        let listed = traded(&refused, "continuous:@NQ", None).await.unwrap();
-        assert_eq!(
-            (listed.instrument.id(), refused.asked().len()),
-            ("NQM26".into(), 2)
-        );
-    }
-
-    /// The pinned provider (the one drawing the caller's bars) is the one
-    /// read and stated; with none, the one ranked first for its live bars.
-    #[tokio::test]
-    async fn a_pinned_provider_is_honoured_over_the_ranking() {
-        let plane = Stated::new(at_nq(json!("future:NQM26"), json!("2026-03-18")));
-        let pinned = traded(&plane, "continuous:NQ.c.0", Some(taji_yahoo::provider()))
-            .await
-            .unwrap();
-        let ranked = traded(&plane, "continuous:NQ.c.0", None).await.unwrap();
-        assert_eq!(
-            (pinned.provider, ranked.provider),
-            (Some(taji_yahoo::provider()), Some(taji_schwab::provider()))
-        );
-        let asked: Vec<_> = plane.asked().into_iter().map(|(_, p)| p).collect();
-        assert_eq!(
-            asked,
-            [Some(taji_yahoo::provider()), Some(taji_schwab::provider())]
-        );
+        for (case, item, stated, want, asked) in [
+            (
+                "a statement past its last day",
+                "continuous:NQ1!",
+                Ok(at_nq(json!("future:NQH26"), json!("2026-03-13"))),
+                Ok("NQM26".to_string()),
+                2,
+            ),
+            (
+                "no contract stated",
+                "continuous:NQ1!",
+                Ok(at_nq(Value::Null, Value::Null)),
+                Ok("NQM26".to_string()),
+                2,
+            ),
+            (
+                "the item refused",
+                "continuous:@NQ",
+                Err(refused),
+                Ok("NQM26".to_string()),
+                2,
+            ),
+            (
+                "a transient failure",
+                "continuous:@NQ",
+                Err(vendor.clone()),
+                Err(vendor),
+                1,
+            ),
+        ] {
+            let plane = Stated {
+                stated,
+                ..Stated::new(Value::Null)
+            };
+            let traded = traded(&plane, item, None).await;
+            assert_eq!(traded.map(|t| t.instrument.id()), want, "{case}");
+            assert_eq!(plane.asked(), reads[..asked], "{case}");
+        }
     }
 
     /// A later rank, or an item naming no single instrument, is refused
@@ -1365,61 +1391,63 @@ mod tests {
         assert_eq!(unlinked.asked(), []);
     }
 
-    /// A statement whose last day ends before the next open is fresh only to
-    /// that day's end: Saturday's, before Sunday's 18:00 open.
-    #[tokio::test]
-    async fn a_statement_is_fresh_to_the_earlier_of_its_end_and_the_next_open() {
-        let saturday = MAR_18 + 3 * DAY;
-        let plane = Stated::new(at_nq(json!("future:NQM26"), json!("2026-03-21")));
-        let traded = traded_at(&plane, "continuous:@NQ", None, saturday)
-            .await
-            .unwrap();
-        let sunday_midnight = 1_774_152_000;
-        assert_eq!(traded.fresh_until, sunday_midnight);
-        assert!(products::next_open(InstrumentClass::Future, saturday) > sunday_midnight);
-    }
-
-    /// The earliest unexpired contract of the root: one expiring today still,
-    /// the next once its New York date passes; none once all have.
+    /// A root's earliest contract is one in its curated months, unexpired (one
+    /// expiring today still) and not yet at its first notice, through the day
+    /// before it: gold skips a serial month and one in delivery.
     #[test]
-    fn the_earliest_unexpired_contract_rolls_once_it_expires() {
-        let at = |root, now| {
-            earliest_unexpired(&nq_listing(), root, now).map(|(i, until)| (i.id(), until))
-        };
-        assert_eq!(
-            at("NQ", MAR_18),
-            Some(("NQM26".into(), Some("2026-03-18".into())))
-        );
-        assert_eq!(
-            at("NQ", MAR_18 + DAY),
-            Some(("NQU26".into(), Some("2026-09-18".into())))
-        );
-        assert_eq!(at("NQ", MAR_18 + 400 * DAY), None, "every contract expired");
-        assert_eq!(at("ES", MAR_18), None, "another root's");
-    }
-
-    /// A root's earliest contract is one in its curated months not yet at
-    /// its first notice, through the day before it: gold skips a serial
-    /// month and one in delivery.
-    #[test]
-    fn the_earliest_contract_is_an_active_month_before_first_notice() {
-        let listing = json!({"rows": [
+    fn the_earliest_contract_is_an_unexpired_active_month_before_first_notice() {
+        let gold = json!({"rows": [
             {"symbol": "@GC", "expiry": null},
             {"symbol": "GCH26", "expiry": "2026-03-27", "facts": {"first_notice": "2026-02-27"}},
             {"symbol": "GCJ26", "expiry": "2026-04-28", "facts": {"first_notice": "2026-03-31"}},
             {"symbol": "GCK26", "expiry": "2026-05-27", "facts": {"first_notice": "2026-04-30"}},
             {"symbol": "GCM26", "expiry": "2026-06-26"},
         ]});
-        let at = |now| earliest_unexpired(&listing, "GC", now).map(|(i, until)| (i.id(), until));
-        assert_eq!(
-            at(MAR_18),
-            Some(("GCJ26".into(), Some("2026-03-30".into())))
-        );
-        assert_eq!(
-            at(MAR_18 + 13 * DAY),
-            Some(("GCM26".into(), Some("2026-06-26".into()))),
-            "at GCJ26's first notice, past the serial GCK26"
-        );
+        let nq = nq_listing();
+        for (case, listing, root, now, want) in [
+            (
+                "one expiring today",
+                &nq,
+                "NQ",
+                MAR_18,
+                Some(("NQM26", "2026-03-18")),
+            ),
+            (
+                "the day after",
+                &nq,
+                "NQ",
+                MAR_18 + DAY,
+                Some(("NQU26", "2026-09-18")),
+            ),
+            (
+                "every contract expired",
+                &nq,
+                "NQ",
+                MAR_18 + 400 * DAY,
+                None,
+            ),
+            ("another root's", &nq, "ES", MAR_18, None),
+            (
+                "past one in delivery",
+                &gold,
+                "GC",
+                MAR_18,
+                Some(("GCJ26", "2026-03-30")),
+            ),
+            (
+                "at GCJ26's first notice, past the serial GCK26",
+                &gold,
+                "GC",
+                MAR_18 + 13 * DAY,
+                Some(("GCM26", "2026-06-26")),
+            ),
+        ] {
+            assert_eq!(
+                earliest_unexpired(listing, root, now).map(|(i, until)| (i.id(), until)),
+                want.map(|(id, until)| (id.to_string(), Some(until.to_string()))),
+                "{case}"
+            );
+        }
     }
 
     /// A strike its column cannot carry exactly is refused, named, not rounded.

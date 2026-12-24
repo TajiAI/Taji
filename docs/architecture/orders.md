@@ -52,7 +52,7 @@ A pane a plugin draws holds no token, and its frame refuses every order verb wit
 
 An account has one staged draft, its ticket, and the ticket is yours. Your agent's order is its own and says all of itself: `draft/place` with every term as `draft`, for which the kernel neither reads nor writes the ticket, so several agents and you can order on one account at once. A term left to Taji's choice (no `order_type`, a size as a percent, an exit as a distance) and one the order's type does not take are each refused `400 bad_ask` by name, before anything parks. Only `tif` and `session` may be left out: the class's default, and regular hours whatever the clock says. Your agent stages in the ticket only when you ask it to, and its `stage` or `clear` over a draft you or a pane staged, or its place of one, is refused `409 draft_occupied`. It may edit such a draft, short of flipping its side; the draft stays yours, and a press on the terms you saw before the edit is `409 stale_draft`.
 
-An agent's draft and order carry the `taji-agent` source (`AgentOrder` in `engine/crates/taji-trading/src/commands.rs`). They pass the same checks as yours, and the journal row says the agent sent them. The manual order and the approved proposal are exercised end to end on the sim in `engine/crates/taji/tests/trading_vs_code.rs`.
+An agent's draft and order carry the `taji-agent` source (`AgentOrder` in `engine/crates/taji-trading/src/commands.rs`). They pass the same checks as yours, and the journal row says the agent sent them. The manual order and the approved proposal are exercised end to end on the sim in `engine/crates/taji-open/tests/trading_vs_code.rs`.
 
 ## When does an order wait for your approval?
 

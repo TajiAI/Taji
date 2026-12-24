@@ -1058,16 +1058,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_parked_act_is_read_with_its_why() {
-        let approvals = Approvals::new(Stamper::booted());
-        assert_eq!(approvals.park(parked(), true, 0).status, 202);
-        assert_eq!(
-            body(&approvals.read(None, 0))[0]["why"],
-            "Approvals are on for this account."
-        );
-    }
-
     fn parked() -> Parked<'static> {
         Parked {
             route: "trading/taji_sim/draft/place".into(),
@@ -1097,76 +1087,18 @@ mod tests {
         serde_json::from_slice(&reply.body).expect("json")
     }
 
-    /// A parked link act is read without its secrets, and its approval sends
-    /// the body it parked with, unchanged.
+    /// Each link act the agent parks is read by its route and the fields that
+    /// name what it does, never a secret, and its approval sends the body it
+    /// parked with, unchanged.
     #[test]
-    fn a_parked_link_is_read_without_its_secrets() {
-        let approvals = Approvals::new(Stamper::booted());
-        let asked =
-            json!({ "venue": "acme", "env": "paper", "key": "PK-SECRET", "secret": "SK-SECRET" });
-        let parked = Parked {
-            route: "link/venue/link".into(),
-            body: asked.clone(),
-            sent: None,
-            account: None,
-            act: "link acme paper".into(),
-            summary: "link acme paper".into(),
-            preview: Value::Null,
-            stakes: stakes::of_act("link/venue/link", &asked, None, ""),
-            agent: None,
-            client: None,
-            pane: None,
-            item: None,
-            why: "Links and their settings are yours to approve.".into(),
-            origin: &Vec::new,
-            scope: Scope::Agent,
-            key: None,
-            order: None,
-            awaiting: None,
-            ask: None,
-            held: None,
-        };
-        let t0 = 1_800_000_000;
-        let id = body(&approvals.park(parked, false, t0))["approval"]
-            .as_str()
-            .expect("an id")
-            .to_string();
-        for read in [approvals.read(None, t0), approvals.read(Some(&id), t0)] {
-            let text = String::from_utf8(read.body).expect("utf-8");
-            assert!(!text.contains("SECRET"), "{text}");
-        }
-        assert_eq!(
-            body(&approvals.read(Some(&id), t0))["body"],
-            json!({ "venue": "acme", "env": "paper" })
-        );
-        let stakes = &body(&approvals.read(Some(&id), t0))["stakes"];
-        assert_eq!(
-            (&stakes["verb"], &stakes["sentence"], &stakes["details"]),
-            (
-                &json!("Link account"),
-                &json!("Link an Acme paper account"),
-                &json!([
-                    { "label": "Brokerage", "value": "Acme", "warn": false },
-                    { "label": "Account type", "value": "Paper", "warn": false }
-                ])
-            )
-        );
-        let mut sent = Value::Null;
-        approvals.approve(&id, Scope::Page, t0, |route, held, _| {
-            assert_eq!(route, "link/venue/link");
-            sent = held.clone();
-            Reply::json(200, &json!({}))
-        });
-        assert_eq!(sent, asked);
-    }
-
-    /// Each of the five link acts the agent parks is read by its route and
-    /// the fields that name what it does: a preference's kind, class or
-    /// product, and value, an alias's account and new name; the others carry none.
-    #[test]
-    fn a_parked_prefer_alias_lock_cancel_and_redetect_show_what_they_do() {
+    fn a_parked_link_act_is_read_without_its_secrets_and_sent_as_it_parked() {
         let t0 = 1_800_000_000;
         let cases = [
+            (
+                "link/venue/link",
+                json!({ "venue": "acme", "env": "paper", "key": "PK-SECRET", "secret": "SK-SECRET" }),
+                json!({ "venue": "acme", "env": "paper" }),
+            ),
             (
                 "link/prefer",
                 json!({ "kind": "orders", "class": "equity", "value": "acme_paper_1234" }),
@@ -1186,36 +1118,49 @@ mod tests {
             ("link/venue/cancel", json!({}), json!({})),
             ("link/venue/redetect", json!({}), json!({})),
         ];
-        for (route, asked, expected) in cases {
+        for (route, asked, shown) in cases {
             let approvals = Approvals::new(Stamper::booted());
             let parked = Parked {
                 route: route.into(),
-                body: asked,
-                sent: None,
+                body: asked.clone(),
                 account: None,
                 act: route.into(),
                 summary: route.into(),
-                preview: Value::Null,
-                stakes: stakes::of_act(route, &Value::Null, None, ""),
-                agent: None,
-                client: None,
-                pane: None,
-                item: None,
-                why: "Approvals are on for this account.".into(),
-                origin: &Vec::new,
-                scope: Scope::Agent,
-                key: None,
-                order: None,
-                awaiting: None,
-                ask: None,
-                held: None,
+                stakes: stakes::of_act(route, &asked, None, ""),
+                why: "Links and their settings are yours to approve.".into(),
+                ..parked()
             };
             let id = body(&approvals.park(parked, false, t0))["approval"]
                 .as_str()
                 .expect("an id")
                 .to_string();
+            for read in [approvals.read(None, t0), approvals.read(Some(&id), t0)] {
+                let text = String::from_utf8(read.body).expect("utf-8");
+                assert!(!text.contains("SECRET"), "{route}: {text}");
+            }
             let read = body(&approvals.read(Some(&id), t0));
-            assert_eq!((&read["route"], &read["body"]), (&json!(route), &expected));
+            assert_eq!((&read["route"], &read["body"]), (&json!(route), &shown));
+            let mut sent = Value::Null;
+            approvals.approve(&id, Scope::Page, t0, |to, held, _| {
+                assert_eq!(to, route);
+                sent = held.clone();
+                Reply::json(200, &json!({}))
+            });
+            assert_eq!(sent, asked, "{route}");
+            if route == "link/venue/link" {
+                let stakes = &read["stakes"];
+                assert_eq!(
+                    (&stakes["verb"], &stakes["sentence"], &stakes["details"]),
+                    (
+                        &json!("Link account"),
+                        &json!("Link an Acme paper account"),
+                        &json!([
+                            { "label": "Brokerage", "value": "Acme", "warn": false },
+                            { "label": "Account type", "value": "Paper", "warn": false }
+                        ])
+                    )
+                );
+            }
         }
     }
 
@@ -1878,10 +1823,11 @@ mod tests {
         }
     }
 
-    /// A parked act names the chat that parked it, `null` with none, and
-    /// that chat is waiting on it only while it is pending.
+    /// A parked act is read with why it waits and the chat that parked it,
+    /// `null` with none, and that chat is waiting on it only while it is
+    /// pending.
     #[test]
-    fn a_parked_act_names_its_chat_which_waits_on_it_while_pending() {
+    fn a_parked_act_is_read_with_its_why_and_its_chat_which_waits_on_it_while_pending() {
         let approvals = Approvals::new(Stamper::booted());
         let t0 = 1_800_000_000;
         let chat = ChatRef {
@@ -1897,8 +1843,9 @@ mod tests {
             .as_str()
             .expect("an id")
             .to_string();
-        approvals.park(parked(), false, t0);
+        assert_eq!(approvals.park(parked(), true, t0).status, 202);
         let rows = body(&approvals.read(None, t0));
+        assert_eq!(rows[1]["why"], "Approvals are on for this account.");
         assert_eq!(
             (&rows[0]["agent"], &rows[1]["agent"]),
             (&json!(chat), &Value::Null)

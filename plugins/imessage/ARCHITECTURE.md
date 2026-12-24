@@ -188,7 +188,7 @@ Inbound { id: "p2", sender: "iMessage;-;p1", at_utc: APPLE_EPOCH + 800_000_000, 
 
 `APPLE_EPOCH` is `978_307_200`, 2001-01-01 in Unix seconds.
 
-**A text in `attributedBody`.** `attributed_body_is_decoded_when_text_is_null` stores a null `text` and this blob, built by the test's `body`:
+**A text in `attributedBody`.** `a_rows_text_or_its_attributed_bodys_is_heard_but_never_a_marked_or_textless_one` stores a null `text` and this blob, built by the test's `body`:
 
 ```text
 04 0b "streamtyped" 81 e8 03 84 01 "@" 84 84 84 12 "NSAttributedString" 00 … 84 84 84 08 "NSString" 01 94 84 01 "+" 0a "buy 1 AAPL" 86 84 02 "iI" 01
@@ -218,7 +218,7 @@ Every test is offline. None needs a key, an Apple Account or Messages. The crate
 |---|---|
 | `cargo test -p taji-imessage` | The steps' `yours` flags; link order and hello; `access` and `no_chat`; an SMS self-chat never picked; the `osascript` words; the owner rule's database half; the mark; `attributedBody` with one-, two- and four-byte lengths; the watermark; `run` hearing only later rows, a rerun hearing the gap and a link starting afresh; argv sends |
 | `cargo test -p taji --lib -- channels` | The kernel side with fake arms: the owner rule table, cards, commands, the 120 s rule, Plain rendering and cutting, alerts, and a refusal word kept on its step (`a_standing_step_and_refusal_word_follow_link_run_and_send` uses iMessage's `no_chat` sentence) |
-| `cargo test --locked -p taji-open --test heavy_headless` | `channels` in `engine/crates/taji-open/tests/headless/surface.rs`: on macOS, `imessage` is among `GET /read/channels`' rows and reads `unlinked` |
+| `cargo test --locked -p taji-open --test heavy_headless` | `unlinked_channels_and_voice` in `engine/crates/taji-open/tests/headless/surface.rs`: on macOS, `imessage` is among `GET /read/channels`' rows and reads `unlinked` |
 | `cargo test -p taji --lib wire::fixture` | `the_wire_fixture_is_the_kernels`, which holds the `imessage` form in `link-forms.json` |
 
 There is no `tests/live.rs` and no walk script. Today the real round trip is a person on a Mac:

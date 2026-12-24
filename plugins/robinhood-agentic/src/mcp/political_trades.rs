@@ -112,7 +112,7 @@ mod tests {
     }
 
     #[test]
-    fn political_trades_map_each_field_to_its_column() {
+    fn political_trades_map_each_field_to_its_column_and_a_frame_without_them_is_refused() {
         let frame = frame();
         check(&frame).unwrap();
         let rows = rows(&frame, 99);
@@ -140,12 +140,9 @@ mod tests {
         assert_eq!(b.amount_min, Some(Decimal::from(50_000_001)));
         assert_eq!(b.amount_max, None);
         assert_eq!(b.party, None);
-    }
 
-    #[test]
-    fn political_trades_frame_without_trades_is_a_shape_error() {
-        let frame = json!({"result": {"structuredContent": {"data": {}}}});
-        assert!(check(&frame).is_err());
-        assert!(rows(&frame, 1).is_empty());
+        let without = json!({"result": {"structuredContent": {"data": {}}}});
+        assert!(check(&without).is_err(), "no trades");
+        assert!(super::rows(&without, 1).is_empty(), "no trades");
     }
 }

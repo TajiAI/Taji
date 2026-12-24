@@ -1992,14 +1992,15 @@ mod tests {
     }
 
     /// Every member of a bracket is a named leg of its parent: the entry, the
-    /// canceled take with no executions, and the filled stop with its own.
+    /// canceled take with no executions, and the filled stop with its own. Its live
+    /// exits terminal, nothing is left to cancel, a replaced leg still in `legs` or not.
     #[test]
-    fn a_brackets_parent_names_its_entry_take_and_stop() {
+    fn a_finished_bracket_names_its_entry_take_and_stop_and_is_not_cancelable() {
         let order: AlpacaOrder = serde_json::from_str(BRACKET_STOP_FILLED_FIXTURE).unwrap();
-        let snap = snap(&order).unwrap();
-        assert!(!snap.cancelable);
-        let [entry, take, stop] = snap.legs.as_slice() else {
-            panic!("the entry and both children: {:?}", snap.legs)
+        let done = snap(&order).unwrap();
+        assert!(!done.cancelable);
+        let [entry, take, stop] = done.legs.as_slice() else {
+            panic!("the entry and both children: {:?}", done.legs)
         };
         assert_eq!(
             (entry.role, entry.order_id.as_deref()),
@@ -2022,12 +2023,26 @@ mod tests {
             (ex.price, ex.quantity),
             (Decimal::new(895, 1), Decimal::from(10))
         );
+
+        let stop = r#"{"id":"child-stop","#;
+        let replaced = r#"{"id":"child-stop-old","replaced_by":"child-stop","#;
+        let start = BRACKET_STOP_FILLED_FIXTURE.find(stop).unwrap();
+        let old_leg = BRACKET_STOP_FILLED_FIXTURE[start..BRACKET_STOP_FILLED_FIXTURE.len() - 2]
+            .replacen(stop, replaced, 1)
+            .replace(r#""status":"filled""#, r#""status":"replaced""#);
+        let fixture = BRACKET_STOP_FILLED_FIXTURE.replacen(stop, &format!("{old_leg},{stop}"), 1);
+        let order: AlpacaOrder = serde_json::from_str(&fixture).unwrap();
+        assert!(
+            !snap(&order).unwrap().cancelable,
+            "a replaced leg is listed"
+        );
     }
 
     /// A bracket parent carries its children's executions as its own legs, and
-    /// reads cancelable while any child rests.
+    /// reads cancelable while any child rests. Each child leg carries the price it
+    /// rests at; the parent's own leg does not (its price is `asked`).
     #[test]
-    fn a_filled_bracket_carries_its_childrens_executions() {
+    fn a_filled_bracket_carries_its_childrens_executions_and_prices() {
         let order: AlpacaOrder = serde_json::from_str(BRACKET_CHILD_FILLED_FIXTURE).unwrap();
         let snap = snap(&order).unwrap();
         assert_eq!(snap.state, "filled");
@@ -2044,14 +2059,6 @@ mod tests {
         assert_eq!(ex.execution_id.as_deref(), Some("child-tp"));
         assert_eq!(ex.quantity, Decimal::from(5));
         assert_eq!(ex.price, Decimal::from(200));
-    }
-
-    /// Each child leg carries the price it rests at; the parent's own leg
-    /// does not (its price is `asked`).
-    #[test]
-    fn a_brackets_child_legs_carry_their_prices() {
-        let order: AlpacaOrder = serde_json::from_str(BRACKET_CHILD_FILLED_FIXTURE).unwrap();
-        let snap = snap(&order).unwrap();
         let prices: Vec<_> = snap.legs.iter().map(|l| (l.role, l.price)).collect();
         assert_eq!(
             prices,
@@ -2063,68 +2070,84 @@ mod tests {
         );
     }
 
-    /// A terminal parent has nothing left to cancel, so its cancel goes to the
-    /// children still resting.
+    /// A terminal parent has nothing left to cancel, so its cancel goes to the children still
+    /// resting, never to a replaced leg listed ahead of its successor. The venue takes a
+    /// bracket's exits down together, so one refused (422) with its cancel already under way is
+    /// down; one refused while it works is an error, after its sibling was tried.
     #[tokio::test]
-    async fn cancel_of_a_filled_bracket_cancels_its_resting_children() {
-        let server =
-            MockServer::start(vec![json(200, BRACKET_CHILD_FILLED_FIXTURE), json(204, "")]).await;
-        server
-            .broker()
-            .cancel_order("tok", "parent-1")
-            .await
-            .expect("the cancel");
-        assert_eq!(
-            server.request_lines(),
-            vec![
-                "GET /v2/orders/parent-1?nested=true HTTP/1.1",
-                "DELETE /v2/orders/child-tp HTTP/1.1",
-                "DELETE /v2/orders/child-stop HTTP/1.1",
-            ]
-        );
-    }
-
-    /// The venue takes a bracket's exits down together, so the second one's DELETE is refused
-    /// (422) with its cancel already under way: both are down.
-    #[tokio::test]
-    async fn cancel_of_a_filled_bracket_is_done_when_the_venue_took_the_sibling_down() {
-        let server = MockServer::start(vec![
-            json(200, BRACKET_CHILD_FILLED_FIXTURE),
-            json(204, ""),
-            json(422, r#"{"code":42210000,"message":"order pending cancel"}"#),
-            json(200, &child_stop("pending_cancel")),
-        ])
-        .await;
-        server
-            .broker()
-            .cancel_order("tok", "parent-1")
-            .await
-            .expect("both exits are down");
-    }
-
-    /// An exit whose cancel is refused while it works is an error, after its sibling was tried.
-    #[tokio::test]
-    async fn cancel_of_a_filled_bracket_tries_every_exit_and_names_one_still_working() {
-        let server = MockServer::start(vec![
-            json(200, BRACKET_CHILD_FILLED_FIXTURE),
-            json(
-                422,
-                r#"{"code":42210000,"message":"order pending replace"}"#,
+    async fn cancel_of_a_filled_bracket_cancels_each_exit_still_working() {
+        const PARENT: &str = "GET /v2/orders/parent-1?nested=true HTTP/1.1";
+        const TAKE: &str = "DELETE /v2/orders/child-tp HTTP/1.1";
+        const STOP: &str = "DELETE /v2/orders/child-stop HTTP/1.1";
+        let stop = r#"{"id":"child-stop","#;
+        let replaced = r#"{"id":"child-stop-old","replaced_by":"child-stop","#;
+        let start = BRACKET_CHILD_FILLED_FIXTURE.find(stop).unwrap();
+        let old_leg = BRACKET_CHILD_FILLED_FIXTURE[start..BRACKET_CHILD_FILLED_FIXTURE.len() - 2]
+            .replacen(stop, replaced, 1)
+            .replace(r#""status":"new""#, r#""status":"replaced""#);
+        let with_replaced =
+            BRACKET_CHILD_FILLED_FIXTURE.replacen(stop, &format!("{old_leg},{stop}"), 1);
+        for (case, replies, down, asked) in [
+            (
+                "both exits rest",
+                vec![json(200, BRACKET_CHILD_FILLED_FIXTURE), json(204, "")],
+                true,
+                vec![PARENT, TAKE, STOP],
             ),
-            json(200, &child_stop("pending_replace")),
-            json(204, ""),
-        ])
-        .await;
-        let got = server.broker().cancel_order("tok", "parent-1").await;
-        assert!(
-            matches!(got, Err(BrokerageError::Refused { status: 422, .. })),
-            "{got:?}"
-        );
-        let last = server.request_lines().pop();
-        assert_eq!(
-            last.as_deref(),
-            Some("DELETE /v2/orders/child-stop HTTP/1.1")
-        );
+            (
+                "a replaced stop is listed",
+                vec![json(200, &with_replaced), json(204, ""), json(204, "")],
+                true,
+                vec![PARENT, TAKE, STOP],
+            ),
+            (
+                "the venue took the stop down with the take",
+                vec![
+                    json(200, BRACKET_CHILD_FILLED_FIXTURE),
+                    json(204, ""),
+                    json(422, r#"{"code":42210000,"message":"order pending cancel"}"#),
+                    json(200, &child_stop("pending_cancel")),
+                ],
+                true,
+                vec![
+                    PARENT,
+                    TAKE,
+                    STOP,
+                    "GET /v2/orders/child-stop?nested=true HTTP/1.1",
+                ],
+            ),
+            (
+                "the take is refused and still works",
+                vec![
+                    json(200, BRACKET_CHILD_FILLED_FIXTURE),
+                    json(
+                        422,
+                        r#"{"code":42210000,"message":"order pending replace"}"#,
+                    ),
+                    json(200, &child_stop("pending_replace")),
+                    json(204, ""),
+                ],
+                false,
+                vec![
+                    PARENT,
+                    TAKE,
+                    "GET /v2/orders/child-tp?nested=true HTTP/1.1",
+                    STOP,
+                ],
+            ),
+        ] {
+            let server = MockServer::start(replies).await;
+            let got = server.broker().cancel_order("tok", "parent-1").await;
+            assert_eq!(server.request_lines(), asked, "{case}");
+            if down {
+                assert!(got.is_ok(), "{case}: {got:?}");
+            } else {
+                assert!(
+                    matches!(got, Err(BrokerageError::Refused { status: 422, .. })),
+                    "{case}: {got:?}"
+                );
+            }
+        }
     }
 
     /// A bracket's child read by itself, `status`.
@@ -2134,50 +2157,6 @@ mod tests {
             &format!(r#""status":"{status}""#),
             1,
         )
-    }
-
-    /// A replaced leg listed ahead of its successor is already done: cancelling
-    /// the filled bracket DELETEs only the two live exits, never the replaced leg.
-    #[tokio::test]
-    async fn cancel_of_a_filled_bracket_with_a_replaced_stop_cancels_only_live_legs() {
-        let stop = r#"{"id":"child-stop","#;
-        let replaced = r#"{"id":"child-stop-old","replaced_by":"child-stop","#;
-        let start = BRACKET_CHILD_FILLED_FIXTURE.find(stop).unwrap();
-        let old_leg = BRACKET_CHILD_FILLED_FIXTURE[start..BRACKET_CHILD_FILLED_FIXTURE.len() - 2]
-            .replacen(stop, replaced, 1)
-            .replace(r#""status":"new""#, r#""status":"replaced""#);
-        let fixture = BRACKET_CHILD_FILLED_FIXTURE.replacen(stop, &format!("{old_leg},{stop}"), 1);
-        let server =
-            MockServer::start(vec![json(200, &fixture), json(204, ""), json(204, "")]).await;
-        server
-            .broker()
-            .cancel_order("tok", "parent-1")
-            .await
-            .expect("the cancel");
-        assert_eq!(
-            server.request_lines(),
-            vec![
-                "GET /v2/orders/parent-1?nested=true HTTP/1.1",
-                "DELETE /v2/orders/child-tp HTTP/1.1",
-                "DELETE /v2/orders/child-stop HTTP/1.1",
-            ]
-        );
-    }
-
-    /// Once a bracket's live exits are terminal, a replaced leg still in `legs`
-    /// must not keep `cancelable` true.
-    #[test]
-    fn a_filled_bracket_with_a_replaced_leg_is_not_cancelable_once_live_legs_finish() {
-        let stop = r#"{"id":"child-stop","#;
-        let replaced = r#"{"id":"child-stop-old","replaced_by":"child-stop","#;
-        let start = BRACKET_STOP_FILLED_FIXTURE.find(stop).unwrap();
-        let old_leg = BRACKET_STOP_FILLED_FIXTURE[start..BRACKET_STOP_FILLED_FIXTURE.len() - 2]
-            .replacen(stop, replaced, 1)
-            .replace(r#""status":"filled""#, r#""status":"replaced""#);
-        let fixture = BRACKET_STOP_FILLED_FIXTURE.replacen(stop, &format!("{old_leg},{stop}"), 1);
-        let order: AlpacaOrder = serde_json::from_str(&fixture).unwrap();
-        let snap = snap(&order).unwrap();
-        assert!(!snap.cancelable);
     }
 
     // --- a MultiBracket fans out to one bracket per tranche ---
@@ -2316,23 +2295,83 @@ mod tests {
 
     /// The replaced order's 4 are reported under its own id, whichever order is read, so the
     /// journal's execution-id dedupe counts them once: before the reprice a pass may have read
-    /// them off the replaced order, or no pass did and only the replacement shows them.
+    /// them off the replaced order, or no pass did and only the replacement shows them. Repriced
+    /// twice, each order in the chain reports its own part under its own id; a replacement that
+    /// carries nothing needs no read of the order it replaced.
     #[tokio::test]
     async fn a_replacement_reports_its_carried_fills_as_the_replaced_orders() {
-        let body = format!("[{REPLACEMENT_WORKING},{REPLACED_PARTIAL}]");
-        let server = MockServer::start(vec![json(200, &body)]).await;
-        let out = server
-            .broker()
-            .orders_since("tok", "acct-test", jiff::Timestamp::UNIX_EPOCH)
-            .await
-            .unwrap();
-        let [replacement, replaced] = out.as_slice() else {
-            panic!("{out:?}")
-        };
+        let first = REPLACED_PARTIAL.replace(
+            r#""filled_qty":"4","filled_avg_price":"30.00""#,
+            r#""filled_qty":"3","filled_avg_price":"10""#,
+        );
+        let second = REPLACEMENT_WORKING
+            .replace(NEW, "b2")
+            .replace(
+                r#""filled_qty":"4","filled_avg_price":"30.00""#,
+                r#""filled_qty":"4","filled_avg_price":"10.25""#,
+            )
+            .replace("partially_filled", "replaced");
+        let third = REPLACEMENT_WORKING
+            .replace(OLD, "b2")
+            .replace(
+                r#""filled_qty":"4","filled_avg_price":"30.00""#,
+                r#""filled_qty":"5","filled_avg_price":"10.6""#,
+            )
+            .replace("partially_filled", "filled");
+        let unfilled = REPLACEMENT_WORKING
+            .replace(
+                r#""filled_qty":"4","filled_avg_price":"30.00""#,
+                r#""filled_qty":"0","filled_avg_price":null"#,
+            )
+            .replace(
+                r#""filled_at":"2026-06-04T14:05:20.000000Z""#,
+                r#""filled_at":null"#,
+            )
+            .replace("partially_filled", "new");
         let carried = (OLD.to_string(), Decimal::new(4, 0), Decimal::new(3000, 2));
-        assert_eq!(executed(replacement), vec![carried.clone()]);
-        assert_eq!(replacement.asked.as_ref().unwrap().qty, Decimal::new(5, 0));
-        assert_eq!(executed(replaced), vec![carried.clone()]);
+        let of_first = (OLD.to_string(), Decimal::new(3, 0), Decimal::new(10, 0));
+        let of_second = ("b2".to_string(), Decimal::ONE, Decimal::new(11, 0));
+        let of_third = (NEW.to_string(), Decimal::ONE, Decimal::new(12, 0));
+        for (case, listed, unlisted, want) in [
+            (
+                "both are listed",
+                format!("[{REPLACEMENT_WORKING},{REPLACED_PARTIAL}]"),
+                vec![],
+                vec![vec![carried.clone()], vec![carried.clone()]],
+            ),
+            (
+                "repriced twice, the first order unlisted",
+                format!("[{third},{second}]"),
+                vec![json(200, &first)],
+                vec![
+                    vec![of_first.clone(), of_second.clone(), of_third],
+                    vec![of_first, of_second],
+                ],
+            ),
+            (
+                "nothing carried, the replaced order unlisted",
+                format!("[{unfilled}]"),
+                vec![],
+                vec![vec![]],
+            ),
+        ] {
+            let reads = 1 + unlisted.len();
+            let mut replies = vec![json(200, &listed)];
+            replies.extend(unlisted);
+            let server = MockServer::start(replies).await;
+            let out = server
+                .broker()
+                .orders_since("tok", "acct-test", jiff::Timestamp::UNIX_EPOCH)
+                .await
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!(server.request_lines().len(), reads, "{case}");
+            assert_eq!(out.iter().map(executed).collect::<Vec<_>>(), want, "{case}");
+            assert_eq!(
+                out[0].asked.as_ref().unwrap().qty,
+                Decimal::new(5, 0),
+                "{case}"
+            );
+        }
 
         // Its own fifth share at 31.50: the venue's average over all five is 30.30.
         let filled = REPLACEMENT_WORKING
@@ -2353,134 +2392,33 @@ mod tests {
         );
     }
 
-    /// Repriced twice: each order in the chain reports its own part under its own id.
-    #[tokio::test]
-    async fn a_replacement_chain_reports_each_orders_own_part() {
-        let first = REPLACED_PARTIAL.replace(
-            r#""filled_qty":"4","filled_avg_price":"30.00""#,
-            r#""filled_qty":"3","filled_avg_price":"10""#,
-        );
-        let second = REPLACEMENT_WORKING
-            .replace(NEW, "b2")
-            .replace(
-                r#""filled_qty":"4","filled_avg_price":"30.00""#,
-                r#""filled_qty":"4","filled_avg_price":"10.25""#,
-            )
-            .replace("partially_filled", "replaced");
-        let third = REPLACEMENT_WORKING
-            .replace(OLD, "b2")
-            .replace(
-                r#""filled_qty":"4","filled_avg_price":"30.00""#,
-                r#""filled_qty":"5","filled_avg_price":"10.6""#,
-            )
-            .replace("partially_filled", "filled");
-        let body = format!("[{third},{second}]");
-        let server = MockServer::start(vec![json(200, &body), json(200, &first)]).await;
-        let out = server
-            .broker()
-            .orders_since("tok", "acct-test", jiff::Timestamp::UNIX_EPOCH)
-            .await
-            .unwrap();
-        assert_eq!(
-            executed(&out[0]),
-            vec![
-                (OLD.to_string(), Decimal::new(3, 0), Decimal::new(10, 0)),
-                ("b2".to_string(), Decimal::ONE, Decimal::new(11, 0)),
-                (NEW.to_string(), Decimal::ONE, Decimal::new(12, 0)),
-            ]
-        );
-        assert_eq!(
-            server.request_lines().len(),
-            2,
-            "the listing, then the unlisted first order"
-        );
-    }
-
-    /// A replacement that carries nothing needs no read of the order it replaced.
-    #[tokio::test]
-    async fn a_replacement_with_no_fills_reads_nothing_more() {
-        let unfilled = REPLACEMENT_WORKING
-            .replace(
-                r#""filled_qty":"4","filled_avg_price":"30.00""#,
-                r#""filled_qty":"0","filled_avg_price":null"#,
-            )
-            .replace(
-                r#""filled_at":"2026-06-04T14:05:20.000000Z""#,
-                r#""filled_at":null"#,
-            )
-            .replace("partially_filled", "new");
-        let server = MockServer::start(vec![json(200, &format!("[{unfilled}]"))]).await;
-        let out = server
-            .broker()
-            .orders_since("tok", "acct-test", jiff::Timestamp::UNIX_EPOCH)
-            .await
-            .unwrap();
-        assert_eq!(executed(&out[0]), vec![]);
-        assert_eq!(server.request_lines().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_fan_outs_cancel_cancels_every_member() {
-        let server = MockServer::start(vec![
-            json(200, &member_fixture("m0", &format!("{FAN_COID}-0"))),
-            json(204, ""),
-            json(200, &member_fixture("m1", &format!("{FAN_COID}-1"))),
-            json(204, ""),
-        ])
-        .await;
-        server
-            .broker()
-            .cancel_order("tok", "fan:m0,m1")
-            .await
-            .expect("the cancel");
-        assert_eq!(
-            server.request_lines(),
-            vec![
-                "GET /v2/orders/m0?nested=true HTTP/1.1",
-                "DELETE /v2/orders/m0 HTTP/1.1",
-                "GET /v2/orders/m1?nested=true HTTP/1.1",
-                "DELETE /v2/orders/m1 HTTP/1.1",
-            ]
-        );
-    }
-
     /// One member's error leaves none of the later members without its DELETE.
     #[tokio::test]
     async fn a_fan_outs_cancel_reaches_every_member_past_an_error() {
-        let server = MockServer::start(vec![
-            json(200, &member_fixture("m0", &format!("{FAN_COID}-0"))),
-            json(500, "boom"),
-            json(200, &member_fixture("m1", &format!("{FAN_COID}-1"))),
-            json(204, ""),
-        ])
-        .await;
-        let got = server.broker().cancel_order("tok", "fan:m0,m1").await;
-        assert!(got.is_err(), "the first member may still work");
-        let last = server.request_lines().pop();
-        assert_eq!(last.as_deref(), Some("DELETE /v2/orders/m1 HTTP/1.1"));
-    }
-
-    /// A member refused after another rested rolls back: a member that will not
-    /// cancel is named, not reported as cancelled.
-    #[tokio::test]
-    async fn a_rollback_names_the_member_it_could_not_cancel() {
-        let server = MockServer::start(vec![
-            json(200, &member_fixture("m0", &format!("{FAN_COID}-0"))),
-            json(403, r#"{"message":"insufficient buying power"}"#),
-            json(200, &member_fixture("m0", &format!("{FAN_COID}-0"))),
-            json(500, "boom"),
-        ])
-        .await;
-        let err = server
-            .broker()
-            .place_order("tok", &multibracket_intent())
-            .await
-            .expect_err("the second member is refused");
-        let BrokerageError::AckedUnconfirmed(words) = err else {
-            panic!("a rollback answers unconfirmed: {err:?}");
-        };
-        assert!(words.contains("m0 still working, not cancelled"), "{words}");
-        assert!(!words.contains("were cancelled"), "{words}");
+        for (case, first, done) in [
+            ("every member cancels", json(204, ""), true),
+            ("the first member may still work", json(500, "boom"), false),
+        ] {
+            let server = MockServer::start(vec![
+                json(200, &member_fixture("m0", &format!("{FAN_COID}-0"))),
+                first,
+                json(200, &member_fixture("m1", &format!("{FAN_COID}-1"))),
+                json(204, ""),
+            ])
+            .await;
+            let got = server.broker().cancel_order("tok", "fan:m0,m1").await;
+            assert_eq!(
+                server.request_lines(),
+                vec![
+                    "GET /v2/orders/m0?nested=true HTTP/1.1",
+                    "DELETE /v2/orders/m0 HTTP/1.1",
+                    "GET /v2/orders/m1?nested=true HTTP/1.1",
+                    "DELETE /v2/orders/m1 HTTP/1.1",
+                ],
+                "{case}"
+            );
+            assert_eq!(got.is_ok(), done, "{case}: {got:?}");
+        }
     }
 
     /// Member `m0` read back with its entry `status`, `filled` of its 2 shares executed, and
@@ -2519,140 +2457,133 @@ mod tests {
     const READ_M0: &str = "GET /v2/orders/m0?nested=true HTTP/1.1";
     const DELETE_M0: &str = "DELETE /v2/orders/m0 HTTP/1.1";
 
-    /// The exits of an entry that filled are its shares' only protection: the rollback leaves
-    /// them working and names them.
+    /// The exits of an entry that executed are its shares' only protection, and a DELETE of a
+    /// partly filled one takes them with it: the rollback leaves both working. Whether a member
+    /// that will not read has executed is unknown, so nothing of it is cancelled. Whatever is
+    /// left is named, never reported as cancelled.
     #[tokio::test]
-    async fn a_rollback_keeps_the_exits_of_a_filled_entry() {
-        let (words, asked) = rolled_back(vec![
-            json(200, &executed_member("filled", "2")),
-            json(204, ""),
-        ])
-        .await;
-        assert_eq!(asked, [READ_M0]);
-        assert!(
-            words.contains("m0 executed 2 AAPL, so m0-tp, m0-stop left working"),
-            "{words}"
-        );
-        assert!(!words.contains("were cancelled"), "{words}");
+    async fn a_rollback_leaves_what_executed_or_will_not_read_and_names_what_it_left() {
+        let resting = member_fixture("m0", &format!("{FAN_COID}-0"));
+        for (case, undo, asked, says) in [
+            (
+                "the DELETE fails",
+                vec![json(200, &resting), json(500, "boom")],
+                vec![READ_M0, DELETE_M0],
+                "m0 still working, not cancelled",
+            ),
+            (
+                "the entry filled",
+                vec![json(200, &executed_member("filled", "2")), json(204, "")],
+                vec![READ_M0],
+                "m0 executed 2 AAPL, so m0-tp, m0-stop left working",
+            ),
+            (
+                "the entry partly filled",
+                vec![
+                    json(200, &executed_member("partially_filled", "1")),
+                    json(204, ""),
+                ],
+                vec![READ_M0],
+                "m0 executed 1 AAPL, so m0, m0-tp, m0-stop left working",
+            ),
+            (
+                "the entry fills between the read and the DELETE",
+                vec![
+                    json(200, &resting),
+                    json(422, r#"{"message":"order is already in \"filled\" state"}"#),
+                    json(200, &executed_member("filled", "2")),
+                    json(204, ""),
+                ],
+                vec![READ_M0, DELETE_M0, READ_M0],
+                "m0-tp, m0-stop left working",
+            ),
+            (
+                "the entry ended partly filled, its exits gone with it",
+                vec![json(
+                    200,
+                    &executed_member("canceled", "1").replace("held", "canceled"),
+                )],
+                vec![READ_M0],
+                "m0 executed 1 AAPL and none of its exits is working",
+            ),
+            (
+                "the member will not read",
+                vec![json(403, r#"{"message":"forbidden"}"#), json(204, "")],
+                vec![READ_M0],
+                "m0 may be working",
+            ),
+        ] {
+            let (words, sent) = rolled_back(undo).await;
+            assert_eq!(sent, asked, "{case}");
+            assert!(words.contains(says), "{case}: {words}");
+            assert!(!words.contains("were cancelled"), "{case}: {words}");
+        }
     }
 
-    /// A DELETE of a partly filled entry cancels its group, exits included, so it is left whole.
+    /// A later member whose POST answered ambiguously is looked up by its coid, never resent:
+    /// found resting, it is cancelled with the members before it. One the lookup does not find
+    /// may still land, so the answer names it as maybe working instead of calling the group
+    /// cancelled.
     #[tokio::test]
-    async fn a_rollback_keeps_a_partly_filled_entry_and_its_exits() {
-        let (words, asked) = rolled_back(vec![
-            json(200, &executed_member("partially_filled", "1")),
-            json(204, ""),
-        ])
-        .await;
-        assert_eq!(asked, [READ_M0]);
-        assert!(
-            words.contains("m0 executed 1 AAPL, so m0, m0-tp, m0-stop left working"),
-            "{words}"
-        );
-    }
-
-    /// An entry that fills between the read and the DELETE refuses it: read again, its exits stay.
-    #[tokio::test]
-    async fn a_rollback_that_loses_the_race_to_a_fill_keeps_the_exits() {
-        let (words, asked) = rolled_back(vec![
-            json(200, &member_fixture("m0", &format!("{FAN_COID}-0"))),
-            json(422, r#"{"message":"order is already in \"filled\" state"}"#),
-            json(200, &executed_member("filled", "2")),
-            json(204, ""),
-        ])
-        .await;
-        assert_eq!(asked, [READ_M0, DELETE_M0, READ_M0]);
-        assert!(words.contains("m0-tp, m0-stop left working"), "{words}");
-    }
-
-    /// An entry that ended after part of it executed, its exits gone with it: its shares are bare,
-    /// and the error says so.
-    #[tokio::test]
-    async fn a_rollback_says_when_executed_shares_have_no_exit() {
-        let ended = executed_member("canceled", "1").replace("held", "canceled");
-        let (words, asked) = rolled_back(vec![json(200, &ended)]).await;
-        assert_eq!(asked, [READ_M0]);
-        assert!(
-            words.contains("m0 executed 1 AAPL and none of its exits is working"),
-            "{words}"
-        );
-    }
-
-    /// Whether a member that will not read has executed is unknown, so nothing of it is cancelled.
-    #[tokio::test]
-    async fn a_rollback_leaves_a_member_that_will_not_read() {
-        let (words, asked) =
-            rolled_back(vec![json(403, r#"{"message":"forbidden"}"#), json(204, "")]).await;
-        assert_eq!(asked, [READ_M0]);
-        assert!(words.contains("m0 may be working"), "{words}");
-        assert!(!words.contains("were cancelled"), "{words}");
-    }
-
-    /// A later member whose POST answered ambiguously is looked up by its coid,
-    /// never resent: found resting, it is cancelled with the members before it.
-    #[tokio::test]
-    async fn a_fan_out_rolls_back_an_ambiguous_member_found_resting() {
+    async fn a_fan_out_looks_up_an_ambiguous_member_and_never_resends_it() {
+        const POST: &str = "POST /v2/orders HTTP/1.1";
         let m0 = member_fixture("m0", &format!("{FAN_COID}-0"));
         let m1 = member_fixture("m1", &format!("{FAN_COID}-1"));
-        let server = MockServer::start(vec![
-            json(200, &m0),
-            json(500, "upstream timeout"),
-            json(200, &m1),
-            json(200, &m0),
-            json(204, ""),
-            json(200, &m1),
-            json(204, ""),
-        ])
-        .await;
-        let err = server
-            .broker()
-            .place_order("tok", &multibracket_intent())
-            .await
-            .expect_err("the second member was ambiguous");
-        let BrokerageError::AckedUnconfirmed(words) = err else {
-            panic!("a rollback answers unconfirmed: {err:?}");
-        };
-        assert!(words.contains("those were cancelled"), "{words}");
-        assert_eq!(
-            server.request_lines(),
-            vec![
-                "POST /v2/orders HTTP/1.1",
-                "POST /v2/orders HTTP/1.1",
-                &format!("GET /v2/orders:by_client_order_id?client_order_id={FAN_COID}-1 HTTP/1.1"),
-                "GET /v2/orders/m0?nested=true HTTP/1.1",
-                "DELETE /v2/orders/m0 HTTP/1.1",
-                "GET /v2/orders/m1?nested=true HTTP/1.1",
-                "DELETE /v2/orders/m1 HTTP/1.1",
-            ]
-        );
-    }
-
-    /// An ambiguous member the lookup does not find may still land: the answer
-    /// names it as maybe working instead of calling the group cancelled.
-    #[tokio::test]
-    async fn a_fan_out_names_an_ambiguous_member_the_lookup_did_not_find() {
-        let server = MockServer::start(vec![
-            json(200, &member_fixture("m0", &format!("{FAN_COID}-0"))),
-            json(500, "upstream timeout"),
-            json(404, r#"{"message":"order not found"}"#),
-            json(200, &member_fixture("m0", &format!("{FAN_COID}-0"))),
-            json(204, ""),
-        ])
-        .await;
-        let err = server
-            .broker()
-            .place_order("tok", &multibracket_intent())
-            .await
-            .expect_err("the second member was ambiguous");
-        let BrokerageError::AckedUnconfirmed(words) = err else {
-            panic!("a rollback answers unconfirmed: {err:?}");
-        };
-        assert!(
-            words.contains(&format!("{FAN_COID}-1 may be working")),
-            "{words}"
-        );
-        assert!(!words.contains("were cancelled"), "{words}");
-        assert_eq!(server.request_lines().len(), 5);
+        let lookup =
+            format!("GET /v2/orders:by_client_order_id?client_order_id={FAN_COID}-1 HTTP/1.1");
+        for (case, found, says, cancelled, asked) in [
+            (
+                "found resting",
+                vec![
+                    json(200, &m1),
+                    json(200, &m0),
+                    json(204, ""),
+                    json(200, &m1),
+                    json(204, ""),
+                ],
+                "those were cancelled".to_string(),
+                true,
+                vec![
+                    POST,
+                    POST,
+                    &lookup,
+                    READ_M0,
+                    DELETE_M0,
+                    "GET /v2/orders/m1?nested=true HTTP/1.1",
+                    "DELETE /v2/orders/m1 HTTP/1.1",
+                ],
+            ),
+            (
+                "not found",
+                vec![
+                    json(404, r#"{"message":"order not found"}"#),
+                    json(200, &m0),
+                    json(204, ""),
+                ],
+                format!("{FAN_COID}-1 may be working"),
+                false,
+                vec![POST, POST, &lookup, READ_M0, DELETE_M0],
+            ),
+        ] {
+            let mut replies = vec![json(200, &m0), json(500, "upstream timeout")];
+            replies.extend(found);
+            let server = MockServer::start(replies).await;
+            let err = server
+                .broker()
+                .place_order("tok", &multibracket_intent())
+                .await
+                .expect_err("the second member was ambiguous");
+            let BrokerageError::AckedUnconfirmed(words) = err else {
+                panic!("{case}: a rollback answers unconfirmed: {err:?}");
+            };
+            assert_eq!(server.request_lines(), asked, "{case}");
+            assert!(words.contains(&says), "{case}: {words}");
+            assert_eq!(
+                words.contains("were cancelled"),
+                cancelled,
+                "{case}: {words}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -2710,7 +2641,14 @@ mod tests {
         use taji_plugin::vendor::brokerage::residency::tier;
         use taji_plugin::vendor::brokerage::{InstrumentClass, SupervisedCause, Tier};
 
-        let declared = alpaca_protection();
+        let http = AlpacaHttpClient::new(
+            "https://paper-api.alpaca.markets".to_string(),
+            crate::test_login(),
+            30,
+            Arc::new(RateLimits::new()),
+        )
+        .unwrap();
+        let declared = AlpacaEquityBroker::new(http, "acct-1").protection();
         assert_eq!(
             tier(declared.get(InstrumentClass::Equity)),
             Tier::NativePair
@@ -2758,19 +2696,52 @@ mod tests {
             vec![OrderWord::Market, OrderWord::Limit, OrderWord::StopLimit]
         );
         assert_eq!(cap.crypto.orders.tifs, vec![TifWord::Gtc, TifWord::Ioc]);
+        assert_eq!(
+            (cap.option.orders.sessions, cap.crypto.orders.sessions),
+            (SessionSet::regular_only(), SessionSet::all())
+        );
         assert!(cap.crypto.orders.notional && cap.crypto.orders.fractional);
     }
 
-    /// A place whose connection is refused never left: `NotSent`, the one
-    /// transport failure a caller may treat as "no order exists".
+    /// Every offline guard runs before the wire. Against a port that refuses the connection an
+    /// order that passes them never left: `NotSent`, the one transport failure a caller may
+    /// treat as "no order exists". A future is refused by them, `Unsupported`.
     #[tokio::test]
-    async fn a_refused_connection_on_place_is_not_sent() {
-        let err = broker_on_closed_port()
-            .await
-            .place_order("tok", &human_intent(taji_plugin::ids::mint("intent")))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
+    async fn a_place_that_passes_every_offline_guard_fails_at_a_closed_port_as_not_sent() {
+        let mut extended = equity_intent("2026-08-28T20:05:00Z");
+        if let OrderKind::Order { entry, session, .. } = &mut extended.kind {
+            *entry = Some(Exec::Limit(Decimal::new(10000, 2)));
+            *session = EquitySession::Extended;
+        }
+        let future = OrderIntent {
+            ref_price: Decimal::new(2100000, 2),
+            kind: mnq_buy(6),
+            ..equity_intent("2026-06-30T01:15:00Z")
+        };
+        for (case, intent, reaches_the_wire) in [
+            (
+                "a market order",
+                human_intent(taji_plugin::ids::mint("intent")),
+                true,
+            ),
+            ("an extended-hours limit", extended, true),
+            ("a four-leg spread", spxw_condor_intent(), true),
+            ("a future", future, false),
+        ] {
+            let err = broker_on_closed_port()
+                .await
+                .place_order("tok", &intent)
+                .await
+                .unwrap_err();
+            if reaches_the_wire {
+                assert!(matches!(err, BrokerageError::NotSent(_)), "{case}: {err:?}");
+            } else {
+                assert!(
+                    matches!(err, BrokerageError::Unsupported(_)),
+                    "{case}: {err:?}"
+                );
+            }
+        }
     }
 
     /// A 2xx ack is an order at the venue, whatever the read after it says: a
@@ -2865,152 +2836,147 @@ mod tests {
         }
     }
 
-    /// The coid is a pure function of the INTENT: one id per intent, so two
-    /// market orders on one symbol in one session never collide at the venue.
+    /// A market buy of one MNQ contract of `month` 2026.
+    fn mnq_buy(month: u8) -> OrderKind {
+        OrderKind::Order {
+            instrument: Instrument::Future {
+                root: "MNQ".into(),
+                year: 2026,
+                month,
+            },
+            side: Side::Buy,
+            qty: Decimal::ONE,
+            entry: Some(Exec::Market),
+            exits: vec![],
+            tif: Tif::Day,
+            session: EquitySession::Regular,
+            notional: None,
+            effect: None,
+            constraints: None,
+            chase: None,
+        }
+    }
+
+    /// A one-share DELL order whose one exit takes at 120 and stops at 90: with
+    /// an `entry` a bracket, with none an OCO.
+    fn dell_group(side: Side, entry: Option<Exec>, tif: Tif) -> OrderKind {
+        OrderKind::Order {
+            instrument: Instrument::Equity {
+                symbol: "DELL".to_string(),
+            },
+            side,
+            qty: Decimal::ONE,
+            entry,
+            exits: vec![Tranche {
+                qty: Decimal::ONE,
+                take: Some(Decimal::new(12000, 2)),
+                stop: taji_plugin::vendor::brokerage::intent::Stop {
+                    price: Decimal::new(9000, 2),
+                    limit: None,
+                    adjust: None,
+                },
+                oca: OcaMode::default(),
+            }],
+            tif,
+            session: EquitySession::Regular,
+            notional: None,
+            effect: None,
+            constraints: None,
+            chase: None,
+        }
+    }
+
+    /// The coid is a pure function of the INTENT, whatever its source or kind: one
+    /// id per intent, so two market orders on one symbol in one session never
+    /// collide at the venue, and a repriced rung, a NEW intent, never reuses one. A
+    /// bracket/OCO parent stakes exactly what a simple order stakes, the
+    /// venue-minted legs none of their own. `expected_ref` stakes the SAME value the
+    /// wire gets. A futures intent derives none: the forgery guard skips it and
+    /// reconcile Phase A cannot adopt on it.
     ///
     /// Expectations are hardcoded literals, never recomputed through
     /// the function under test.
     #[test]
-    fn coid_intent_scoped() {
-        // (a) Two intents differing only in their ids.
-        let first = human_intent(taji_plugin::ids::mint("intent"));
-        let second = human_intent(taji_plugin::ids::mint("intent"));
+    fn every_intent_stakes_its_own_taji_coid_and_a_future_none() {
+        let http = AlpacaHttpClient::new(
+            "https://paper-api.alpaca.markets".to_string(),
+            crate::test_login(),
+            30,
+            Arc::new(RateLimits::new()),
+        )
+        .unwrap();
+        let broker = AlpacaEquityBroker::new(http, "acct-1");
+        let human = || human_intent(taji_plugin::ids::mint("intent"));
         assert_ne!(
-            coid_of(&first).unwrap(),
-            coid_of(&second).unwrap(),
+            coid_of(&human()).unwrap(),
+            coid_of(&human()).unwrap(),
             "two human orders on one symbol in one session must not stake one coid"
         );
 
-        // (b) The value is `taji-{intent_id}`, and `expected_ref` stakes the
-        // SAME value the wire gets.
-        let pinned: Uuid = "0198f6c1-1111-7abc-8def-0123456789ab".parse().unwrap();
-        let intent = human_intent(pinned);
-        assert_eq!(
-            coid_of(&intent).unwrap(),
-            "taji-0198f6c1-1111-7abc-8def-0123456789ab"
-        );
-        let http = AlpacaHttpClient::new(
-            "https://paper-api.alpaca.markets".to_string(),
-            crate::test_login(),
-            30,
-            Arc::new(RateLimits::new()),
-        )
-        .unwrap();
-        let broker = AlpacaEquityBroker::new(http, "acct-1");
-        assert_eq!(
-            broker.expected_ref(&intent),
-            Some("taji-0198f6c1-1111-7abc-8def-0123456789ab".to_string()),
-            "expected_ref is coid_of"
-        );
-        assert!(
-            coid_of(&intent).unwrap().len() <= 128,
-            "`taji-` + 36 UUID chars must stay inside Alpaca's client_order_id cap"
-        );
-    }
-
-    /// One intent, one coid, one POST -- for all three equity kinds. A
-    /// bracket/OCO parent stakes exactly what a simple equity order stakes; the
-    /// venue-minted legs are never given coids of their own, so `expected_ref`
-    /// stakes the parent alone and reconcile Phase A adopts by parent.
-    #[test]
-    fn protective_group_kinds_stake_the_parent_coid() {
-        let pinned: Uuid = "0198f6c1-2222-7abc-8def-0123456789ab".parse().unwrap();
-        let pair = Tranche {
-            qty: Decimal::ONE,
-            take: Some(Decimal::new(12000, 2)),
-            stop: taji_plugin::vendor::brokerage::intent::Stop {
-                price: Decimal::new(9000, 2),
-                limit: None,
-                adjust: None,
-            },
-            oca: OcaMode::default(),
+        let bracket = OrderIntent {
+            kind: dell_group(
+                Side::Buy,
+                Some(Exec::Limit(Decimal::new(10000, 2))),
+                Tif::Day,
+            ),
+            ..human()
         };
-        let kinds = [
-            OrderKind::Order {
-                instrument: Instrument::Equity {
-                    symbol: "DELL".to_string(),
-                },
-                side: Side::Buy,
-                qty: Decimal::ONE,
-                entry: Some(Exec::Limit(Decimal::new(10000, 2))),
-                exits: vec![pair.clone()],
-                tif: Tif::Day,
-                session: EquitySession::Regular,
-                notional: None,
-                effect: None,
-                constraints: None,
-                chase: None,
-            },
-            OrderKind::Order {
-                instrument: Instrument::Equity {
-                    symbol: "DELL".to_string(),
-                },
-                side: Side::Sell,
-                qty: Decimal::ONE,
-                entry: None,
-                exits: vec![pair],
-                tif: Tif::Gtc,
-                session: EquitySession::Regular,
-                notional: None,
-                effect: None,
-                constraints: None,
-                chase: None,
-            },
-        ];
-        for kind in kinds {
-            let label = format!("{kind:?}");
-            let mut intent = human_intent(pinned);
-            intent.kind = kind;
-            assert_eq!(
-                coid_of(&intent).unwrap(),
+        let oco = OrderIntent {
+            kind: dell_group(Side::Sell, None, Tif::Gtc),
+            ..human()
+        };
+        for (case, mut intent, id, want) in [
+            (
+                "a person's market order",
+                human(),
+                "0198f6c1-1111-7abc-8def-0123456789ab",
+                "taji-0198f6c1-1111-7abc-8def-0123456789ab",
+            ),
+            (
+                "a seat's market-on-close order",
+                equity_intent("2026-06-30T01:15:00Z"),
+                "0198f6c1-3333-7abc-8def-0123456789ab",
+                "taji-0198f6c1-3333-7abc-8def-0123456789ab",
+            ),
+            (
+                "a bracket",
+                bracket,
+                "0198f6c1-2222-7abc-8def-0123456789ab",
                 "taji-0198f6c1-2222-7abc-8def-0123456789ab",
-                "{label}"
+            ),
+            (
+                "an OCO",
+                oco,
+                "0198f6c1-2222-7abc-8def-0123456789ab",
+                "taji-0198f6c1-2222-7abc-8def-0123456789ab",
+            ),
+            (
+                "a seat's four-leg spread",
+                spxw_condor_intent(),
+                "0198f6c1-5555-7abc-8def-0123456789ab",
+                "taji-0198f6c1-5555-7abc-8def-0123456789ab",
+            ),
+        ] {
+            intent.intent_id = id.parse().unwrap();
+            let coid = coid_of(&intent).unwrap();
+            assert_eq!(coid, want, "{case}");
+            assert_eq!(
+                broker.expected_ref(&intent).as_deref(),
+                Some(want),
+                "{case}"
             );
         }
-    }
 
-    /// A futures intent derives no coid and stakes no ref: the forgery guard
-    /// skips it and reconcile Phase A cannot adopt on it.
-    #[test]
-    fn a_non_equity_intent_stakes_no_ref_whatever_its_source() {
-        let intent = OrderIntent {
-            hedge_ref: None,
-            intent_id: taji_plugin::ids::mint("intent"),
-            account: "acct-1".to_string(),
-            source: OrderSource::Human,
+        let future = OrderIntent {
             ref_price: Decimal::new(2000000, 2),
-            ref_price_asof: "2026-08-20T17:35:00Z".parse().unwrap(),
-            kind: OrderKind::Order {
-                instrument: Instrument::Future {
-                    root: "MNQ".into(),
-                    year: 2026,
-                    month: 12,
-                },
-                side: Side::Buy,
-                qty: Decimal::ONE,
-                entry: Some(Exec::Market),
-                exits: vec![],
-                tif: Tif::Day,
-                session: EquitySession::Regular,
-                notional: None,
-                effect: None,
-                constraints: None,
-                chase: None,
-            },
+            kind: mnq_buy(12),
+            ..human()
         };
         assert!(
-            matches!(coid_of(&intent), Err(BrokerageError::Unsupported(_))),
+            matches!(coid_of(&future), Err(BrokerageError::Unsupported(_))),
             "the equity guard still loud-fails first"
         );
-        let http = AlpacaHttpClient::new(
-            "https://paper-api.alpaca.markets".to_string(),
-            crate::test_login(),
-            30,
-            Arc::new(RateLimits::new()),
-        )
-        .unwrap();
-        let broker = AlpacaEquityBroker::new(http, "acct-1");
-        assert_eq!(broker.expected_ref(&intent), None);
+        assert_eq!(broker.expected_ref(&future), None);
     }
 
     #[test]
@@ -3062,30 +3028,6 @@ mod tests {
         assert!(!is_terminal(&normalize_alpaca_status("SomeBrandNewStatus")));
     }
 
-    #[test]
-    fn snapshot_maps_the_real_opg_fixture() {
-        let order: AlpacaOrder = serde_json::from_str(OPG_FIXTURE).unwrap();
-        let snap = snap(&order).unwrap();
-        assert_eq!(snap.order_id, "00000000-0000-0000-0000-000000000293");
-        // ref_id = the echoed client_order_id (reconcile Phase-A dedupe key).
-        assert_eq!(
-            snap.ref_id.as_deref(),
-            Some("00000000-0000-0000-0000-000000000324")
-        );
-        assert_eq!(snap.state, "accepted");
-        assert!(
-            snap.cancelable,
-            "an accepted (non-terminal) order is cancelable"
-        );
-        assert_eq!(snap.legs.len(), 1);
-        assert_eq!(snap.legs[0].instrument_id, "AAPL");
-        assert_eq!(snap.legs[0].side, Side::Buy);
-        assert!(
-            snap.legs[0].executions.is_empty(),
-            "unfilled order carries no executions"
-        );
-    }
-
     /// A CONSTRUCTED filled `AlpacaOrder` (all-pub-field struct literal) -- NOT a
     /// captured frame. A real filled-auction REST frame is still to be captured; this
     /// unit-tests the fill-synthesis logic only, while the WIRE shape stays pinned
@@ -3119,41 +3061,6 @@ mod tests {
             replaces: None,
             carried: Vec::new(),
         }
-    }
-
-    #[test]
-    fn snapshot_synthesizes_one_aggregate_execution_on_fill() {
-        let order = constructed_order("filled", "10", Some("150.25"));
-        let snap = snap(&order).unwrap();
-        assert_eq!(snap.state, "filled");
-        assert!(!snap.cancelable, "a filled order is not cancelable");
-        assert_eq!(snap.legs.len(), 1);
-        let execs = &snap.legs[0].executions;
-        assert_eq!(execs.len(), 1);
-        assert_eq!(execs[0].price, Decimal::new(15025, 2));
-        assert_eq!(execs[0].quantity, Decimal::new(10, 0));
-        assert_eq!(execs[0].execution_id.as_deref(), Some("srv-ord-1"));
-        assert_eq!(execs[0].timestamp, "2026-06-30T13:30:00Z");
-    }
-
-    /// Every leg states its cumulative `filled_qty`, at 0 too, a crypto leg that
-    /// lists each execution as well.
-    #[test]
-    fn every_leg_states_its_cumulative() {
-        let leg = |status: &str, filled_qty: &str, avg| {
-            snap(&constructed_order(status, filled_qty, avg))
-                .unwrap()
-                .legs[0]
-                .clone()
-        };
-        let none = leg("canceled", "0", None);
-        assert_eq!(none.filled, Some(Decimal::ZERO));
-        assert!(none.executions.is_empty());
-        let three = leg("partially_filled", "3", Some("150.25"));
-        assert_eq!(three.filled, Some(Decimal::new(3, 0)));
-        assert_eq!(three.executions.len(), 1);
-        let crypto = mapped(CRYPTO_BUY, CRYPTO_BUY_FILLS, "0.003").unwrap();
-        assert_eq!(crypto.legs[0].filled, Some(Decimal::new(3, 3)));
     }
 
     /// Paper shape, generated values: a 0.003 BTC/USD buy the venue filled in two
@@ -3234,42 +3141,56 @@ mod tests {
         assert_eq!(only_order.request_lines().len(), 1);
     }
 
+    /// A crypto leg lists each of the venue's executions up to its `filled_qty`, in the order they
+    /// filled and with no fee, and states its cumulative as well. Rows short of it refuse the read.
     #[test]
-    fn crypto_rows_short_of_filled_qty_refuse_the_read() {
+    fn a_crypto_orders_executions_are_the_venues_rows_up_to_its_filled_qty() {
+        for (case, order, fills, filled, want) in [
+            (
+                "a buy in two",
+                CRYPTO_BUY,
+                CRYPTO_BUY_FILLS,
+                "0.003",
+                vec![Decimal::new(1, 3), Decimal::new(2, 3)],
+            ),
+            (
+                "a row beyond filled_qty",
+                CRYPTO_BUY,
+                CRYPTO_BUY_FILLS,
+                "0.001",
+                vec![Decimal::new(1, 3)],
+            ),
+            (
+                "a sell in four",
+                CRYPTO_SELL,
+                CRYPTO_SELL_FILLS,
+                "0.003",
+                vec![
+                    Decimal::new(1, 3),
+                    Decimal::new(5, 4),
+                    Decimal::new(3, 4),
+                    Decimal::new(12, 4),
+                ],
+            ),
+        ] {
+            let snap = mapped(order, fills, filled).unwrap_or_else(|e| panic!("{case}: {e}"));
+            let leg = &snap.legs[0];
+            let quantities: Vec<_> = leg.executions.iter().map(|e| e.quantity).collect();
+            assert_eq!(quantities, want, "{case}");
+            assert!(
+                leg.executions
+                    .iter()
+                    .all(|e| e.fee.is_none() && e.fee_in_kind.is_none()),
+                "{case}"
+            );
+            assert_eq!(leg.filled, filled.parse::<Decimal>().ok(), "{case}");
+        }
+
         let one = &CRYPTO_BUY_FILLS[..CRYPTO_BUY_FILLS.find("},{").unwrap() + 1];
         let err = mapped(CRYPTO_BUY, &format!("{one}]"), "0.003").unwrap_err();
         assert!(
             matches!(&err, BrokerageError::Provider(m) if m.contains("cover 0.002 of filled_qty 0.003")),
             "{err}"
-        );
-    }
-
-    #[test]
-    fn crypto_rows_beyond_filled_qty_are_excluded() {
-        let snap = mapped(CRYPTO_BUY, CRYPTO_BUY_FILLS, "0.001").unwrap();
-        let [e] = snap.legs[0].executions.as_slice() else {
-            panic!("one execution: {:?}", snap.legs[0].executions)
-        };
-        assert_eq!(e.quantity, Decimal::new(1, 3));
-    }
-
-    #[test]
-    fn a_crypto_sell_carries_its_four_executions_and_no_fee() {
-        let snap = mapped(CRYPTO_SELL, CRYPTO_SELL_FILLS, "0.003").unwrap();
-        let execs = &snap.legs[0].executions;
-        assert_eq!(
-            execs.iter().map(|e| e.quantity).collect::<Vec<_>>(),
-            [
-                Decimal::new(1, 3),
-                Decimal::new(5, 4),
-                Decimal::new(3, 4),
-                Decimal::new(12, 4)
-            ]
-        );
-        assert!(
-            execs
-                .iter()
-                .all(|e| e.fee.is_none() && e.fee_in_kind.is_none())
         );
     }
 
@@ -3412,328 +3333,305 @@ mod tests {
         assert_eq!(server.request_lines().len(), 1);
     }
 
-    #[test]
-    fn snapshot_loud_fails_on_filled_qty_without_avg_price() {
-        // filled_qty > 0 but no filled_avg_price -> refuse (no zero-price fabrication).
-        let order = constructed_order("filled", "10", None);
-        assert!(matches!(snap(&order), Err(BrokerageError::Provider(_))));
-    }
-
     // ---- terminal partials ----
 
-    /// `status:"expired"` with `filled_qty` 30 of `qty` 40 is a venue-terminal
-    /// order that executed part of itself: it says expired, and its execution
-    /// rides on it or the fill is dropped downstream: one aggregate execution
-    /// keyed on the order id.
+    /// An order reports the venue's own word, its cumulative `filled_qty` at 0 too, and one
+    /// aggregate execution for whatever it executed, keyed on the order id: Alpaca reports no
+    /// per-execution id. A cancel or an expiry can carry fills (a cancel racing one, a closing
+    /// cross), which are dropped downstream unless they ride on it; a rejection cannot have
+    /// executed, so one over a fill is a terminal partial. A notional order has no share count
+    /// to compare. Alpaca's RAW `partially_filled` still WORKS, which is why stadium's terminal
+    /// word is spelled otherwise: terminalizing it would kill an order resting on the book.
     #[test]
-    fn an_expired_partial_reports_expired_with_its_execution() {
-        let order: AlpacaOrder = serde_json::from_str(EXPIRED_PARTIAL_NTAP).unwrap();
-        assert_eq!(order.status, "expired", "the RAW venue status is unchanged");
-        assert_eq!(order.qty.as_deref(), Some("40"));
-        assert_eq!(order.filled_qty, "30");
-
-        let snap = snap(&order).unwrap();
-        assert_eq!(snap.state, "expired");
-        assert!(
-            !snap.cancelable,
-            "the venue is DONE with it -- the unfilled 10 shares are gone, not resting"
-        );
+    fn an_order_reports_its_own_word_and_every_share_it_executed() {
+        let wire = |text: &str| serde_json::from_str::<AlpacaOrder>(text).unwrap();
+        let priced = |status: &str, filled: &str| constructed_order(status, filled, Some("150.25"));
+        let notional = |status: &str| AlpacaOrder {
+            qty: None,
+            notional: Some("100".to_string()),
+            ..priced(status, "0.5")
+        };
+        let one = |id: &str, at: &str, quantity: Decimal, price: Decimal| {
+            vec![Execution {
+                price,
+                quantity,
+                timestamp: at.to_string(),
+                execution_id: Some(id.to_string()),
+                fee: None,
+                fee_in_kind: None,
+                corrects: None,
+            }]
+        };
+        let shares = |quantity: Decimal| {
+            one(
+                "srv-ord-1",
+                "2026-06-30T13:30:00Z",
+                quantity,
+                Decimal::new(15025, 2),
+            )
+        };
+        let expired_partial = wire(EXPIRED_PARTIAL_NTAP);
         assert_eq!(
-            snap.ref_id.as_deref(),
-            Some("taji-00000008-0000-4000-8000-000000000008"),
-            "the echoed coid is still the dedupe key"
+            (
+                expired_partial.status.as_str(),
+                expired_partial.qty.as_deref(),
+                expired_partial.filled_qty.as_str()
+            ),
+            ("expired", Some("40"), "30"),
+            "the RAW venue status is unchanged"
         );
-        assert_eq!(snap.legs.len(), 1);
-        assert_eq!(snap.legs[0].instrument_id, "NTAP");
-        assert_eq!(snap.legs[0].side, Side::Buy);
-        let execs = &snap.legs[0].executions;
-        assert_eq!(
-            execs.len(),
-            1,
-            "one aggregate execution, per the wire shape"
-        );
-        assert_eq!(execs[0].quantity, Decimal::new(30, 0));
-        assert_eq!(execs[0].price, Decimal::new(10025, 2));
-        assert_eq!(
-            execs[0].execution_id.as_deref(),
-            Some("00000000-0000-0000-0000-000000000196"),
-            "= order.id; Alpaca reports no per-execution id"
-        );
-        assert_eq!(execs[0].timestamp, "2026-06-04T19:59:50.000000Z");
-    }
+        assert_ne!(TERMINAL_PARTIAL_STATE, "partially_filled");
 
-    /// The complete control from the same cross: a
-    /// `filled` row with `filled_qty == qty` must be untouched by the new
-    /// derivation. If this drifts, the fix has started re-labelling ordinary
-    /// fills.
-    #[test]
-    fn a_complete_fill_is_unchanged_by_the_partial_derivation() {
-        let order: AlpacaOrder = serde_json::from_str(FILLED_COMPLETE_ILMN).unwrap();
-        let snap = snap(&order).unwrap();
-        assert_eq!(snap.state, "filled");
-        assert!(!snap.cancelable);
-        assert_eq!(snap.legs[0].executions.len(), 1);
-        assert_eq!(snap.legs[0].executions[0].quantity, Decimal::new(12, 0));
-        assert_eq!(snap.legs[0].executions[0].price, Decimal::new(12050, 2));
-    }
-
-    /// The zero-fill control. An expiry that never traded stays `expired` with
-    /// no executions -- the shape the fix must not disturb.
-    #[test]
-    fn a_zero_fill_expiry_stays_expired_with_no_executions() {
-        let order: AlpacaOrder = serde_json::from_str(EXPIRED_ZEROFILL_DELL).unwrap();
-        let snap = snap(&order).unwrap();
-        assert_eq!(snap.state, "expired");
-        assert!(!snap.cancelable);
-        assert_eq!(snap.legs.len(), 1);
-        assert!(
-            snap.legs[0].executions.is_empty(),
-            "nothing executed -- synthesizing here would fabricate a fill"
-        );
-    }
-
-    /// The guard was never Alpaca-specific and is not expired-specific either:
-    /// a CANCELLED order can carry fills (it is what a cancel racing a partial
-    /// fill looks like, and it is the shape the CLS after-hours sweep's own
-    /// cancel leg will produce). Each keeps its word; a rejection, which cannot
-    /// have executed, is a terminal partial.
-    #[test]
-    fn every_terminal_status_with_a_short_fill_carries_its_execution() {
-        for (raw, word) in [
-            ("canceled", "canceled"),
-            ("cancelled", "canceled"),
-            ("expired", "expired"),
-            ("rejected", TERMINAL_PARTIAL_STATE),
+        for (case, order, word, cancelable, executions) in [
+            (
+                "filled whole",
+                priced("filled", "10"),
+                "filled",
+                false,
+                shares(Decimal::new(10, 0)),
+            ),
+            (
+                "filled whole at the cross",
+                wire(FILLED_COMPLETE_ILMN),
+                "filled",
+                false,
+                one(
+                    "00000000-0000-0000-0000-000000000381",
+                    "2026-06-04T19:59:50.000000Z",
+                    Decimal::new(12, 0),
+                    Decimal::new(12050, 2),
+                ),
+            ),
+            (
+                "expired at the cross, 30 of 40 filled",
+                expired_partial,
+                "expired",
+                false,
+                one(
+                    "00000000-0000-0000-0000-000000000196",
+                    "2026-06-04T19:59:50.000000Z",
+                    Decimal::new(30, 0),
+                    Decimal::new(10025, 2),
+                ),
+            ),
+            (
+                "expired at the cross, nothing filled",
+                wire(EXPIRED_ZEROFILL_DELL),
+                "expired",
+                false,
+                vec![],
+            ),
+            (
+                "canceled, nothing filled",
+                constructed_order("canceled", "0", None),
+                "canceled",
+                false,
+                vec![],
+            ),
+            (
+                "canceled, 4 of 10 filled",
+                priced("canceled", "4"),
+                "canceled",
+                false,
+                shares(Decimal::new(4, 0)),
+            ),
+            (
+                "cancelled, 4 of 10 filled",
+                priced("cancelled", "4"),
+                "canceled",
+                false,
+                shares(Decimal::new(4, 0)),
+            ),
+            (
+                "expired, 4 of 10 filled",
+                priced("expired", "4"),
+                "expired",
+                false,
+                shares(Decimal::new(4, 0)),
+            ),
+            (
+                "rejected, 4 of 10 filled",
+                priced("rejected", "4"),
+                TERMINAL_PARTIAL_STATE,
+                false,
+                shares(Decimal::new(4, 0)),
+            ),
+            (
+                "a notional order canceled",
+                notional("canceled"),
+                "canceled",
+                false,
+                shares(Decimal::new(5, 1)),
+            ),
+            (
+                "a notional order expired",
+                notional("expired"),
+                "expired",
+                false,
+                shares(Decimal::new(5, 1)),
+            ),
+            (
+                "working, 3 of 10 filled",
+                priced("partially_filled", "3"),
+                "partially_filled",
+                true,
+                shares(Decimal::new(3, 0)),
+            ),
+            (
+                "working, 4 of 10 filled",
+                priced("partially_filled", "4"),
+                "partially_filled",
+                true,
+                shares(Decimal::new(4, 0)),
+            ),
         ] {
-            let order = constructed_order(raw, "4", Some("150.25"));
-            let snap = snap(&order).unwrap();
-            assert_eq!(snap.state, word, "status={raw}");
-            assert!(!snap.cancelable, "status={raw}");
-            assert_eq!(snap.legs[0].executions.len(), 1, "status={raw}");
-            assert_eq!(snap.legs[0].executions[0].quantity, Decimal::new(4, 0));
+            let snap = snap(&order).unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!(snap.state, word, "{case}");
+            assert_eq!(snap.cancelable, cancelable, "{case}");
+            let [leg] = snap.legs.as_slice() else {
+                panic!("{case}: one leg: {:?}", snap.legs)
+            };
+            let filled: Decimal = executions.iter().map(|e| e.quantity).sum();
+            assert_eq!(leg.filled, Some(filled), "{case}");
+            assert_eq!(leg.executions, executions, "{case}");
         }
     }
 
-    /// Alpaca's RAW `"partially_filled"` is a still-WORKING order and must stay
-    /// non-terminal. This is the whole reason stadium's terminal word is spelled
-    /// `"terminal_partial"` instead: terminalizing this spelling would kill a
-    /// live order that is still resting on the book.
+    /// Prefer refusing to guessing: journaling either reading of these rows records a venue fact
+    /// the venue did not report. A cancelled, expired or rejected order that also claims a
+    /// COMPLETE fill contradicts itself, as does a `filled` one with a SHORT fill. Without `qty`
+    /// there is no way to tell a partial from a whole fill, and without a price the fill would be
+    /// journaled at zero.
     #[test]
-    fn a_working_partially_filled_order_is_still_non_terminal() {
-        let order = constructed_order("partially_filled", "4", Some("150.25"));
-        let snap = snap(&order).unwrap();
-        assert_eq!(snap.state, "partially_filled");
-        assert_ne!(snap.state, TERMINAL_PARTIAL_STATE);
-        assert!(snap.cancelable, "a working order is still cancelable");
-        assert_eq!(
-            snap.legs[0].executions.len(),
-            1,
-            "the executions it has so far are still reported -- the reconciler \
-             dedupes them by (broker, execution_id)"
-        );
-    }
-
-    /// Prefer refusing to guessing, direction 1: a non-`filled` terminal that
-    /// also claims a COMPLETE fill contradicts itself. `expired` says the
-    /// remainder was cancelled; `filled_qty == qty` says there was no remainder.
-    /// Journaling either reading records a venue fact the venue did not report.
-    #[test]
-    fn a_terminal_claiming_a_complete_fill_is_refused_not_guessed() {
-        for raw in ["canceled", "expired", "rejected"] {
-            let order = constructed_order(raw, "10", Some("150.25")); // qty is "10"
+    fn a_fill_that_contradicts_its_row_or_cannot_be_read_is_refused_not_guessed() {
+        // Its qty is "10".
+        let priced = |status: &str, filled: &str| constructed_order(status, filled, Some("150.25"));
+        let sized = |qty: Option<&str>| AlpacaOrder {
+            qty: qty.map(str::to_string),
+            ..priced("expired", "4")
+        };
+        for (case, order, why) in [
+            (
+                "canceled, yet whole",
+                priced("canceled", "10"),
+                "contradicts itself",
+            ),
+            (
+                "expired, yet whole",
+                priced("expired", "10"),
+                "contradicts itself",
+            ),
+            (
+                "rejected, yet whole",
+                priced("rejected", "10"),
+                "contradicts itself",
+            ),
+            (
+                "expired, over-filled",
+                priced("expired", "11"),
+                "contradicts itself",
+            ),
+            (
+                "filled, yet short",
+                priced("filled", "7"),
+                "contradicts itself",
+            ),
+            ("no qty", sized(None), "carries no qty"),
+            (
+                "a qty that is no number",
+                sized(Some("not-a-number")),
+                "is not a Decimal",
+            ),
+            (
+                "no price",
+                constructed_order("filled", "10", None),
+                "no filled_avg_price",
+            ),
+        ] {
             let err = snap(&order).unwrap_err();
             assert!(
-                matches!(err, BrokerageError::Provider(_)),
-                "status={raw}: {err}"
+                matches!(&err, BrokerageError::Provider(m) if m.contains(why)),
+                "{case}: {err}"
             );
-            assert!(format!("{err}").contains("contradicts itself"), "{err}");
         }
-        // And an over-fill takes the same arm -- `>=`, not `==`.
-        let over = constructed_order("expired", "11", Some("150.25"));
-        assert!(matches!(snap(&over), Err(BrokerageError::Provider(_))));
-    }
 
-    /// Prefer refusing to guessing, direction 2: `"filled"` with a SHORT fill.
-    /// The status word says complete, the quantities say partial. Same
-    /// contradiction class, opposite sign.
-    #[test]
-    fn a_filled_status_with_a_short_fill_is_refused_not_guessed() {
-        let order = constructed_order("filled", "7", Some("150.25")); // qty is "10"
-        let err = snap(&order).unwrap_err();
-        assert!(matches!(err, BrokerageError::Provider(_)), "{err}");
-        assert!(format!("{err}").contains("contradicts itself"), "{err}");
-    }
-
-    /// A terminal with fills whose ordered quantity cannot be read is refused:
-    /// without `qty` there is no way to tell a partial from a whole fill, and
-    /// the journal records one of them. Reachable for any notional order.
-    #[test]
-    fn a_terminal_with_fills_and_no_readable_qty_is_refused() {
-        let mut absent = constructed_order("expired", "4", Some("150.25"));
-        absent.qty = None;
-        let err = snap(&absent).unwrap_err();
-        assert!(format!("{err}").contains("carries no qty"), "{err}");
-
-        let mut unparseable = constructed_order("expired", "4", Some("150.25"));
-        unparseable.qty = Some("not-a-number".to_string());
-        let err = snap(&unparseable).unwrap_err();
-        assert!(format!("{err}").contains("is not a Decimal"), "{err}");
-
-        // A ZERO-fill terminal with no qty is NOT refused: nothing executed, so
-        // there is nothing to misattribute.
-        let mut zero = constructed_order("expired", "0", None);
-        zero.qty = None;
-        assert_eq!(snap(&zero).unwrap().state, "expired");
-    }
-
-    /// A notional order has no share count to compare, so a cancelled or
-    /// expired one that executed anything ended short of its dollars, by its
-    /// own word.
-    #[test]
-    fn a_notional_order_cancelled_with_fills_keeps_its_word() {
-        for raw in ["canceled", "expired"] {
-            let mut order = constructed_order(raw, "0.5", Some("150.25"));
-            order.qty = None;
-            order.notional = Some("100".to_string());
-            let snap = snap(&order).unwrap();
-            assert_eq!(snap.state, raw, "status={raw}");
-            assert_eq!(snap.legs[0].executions[0].quantity, Decimal::new(5, 1));
-        }
-    }
-
-    #[test]
-    fn position_signs_by_side() {
-        let long = AlpacaPosition {
-            symbol: "DELL".to_string(),
-            asset_class: "us_equity".to_string(),
-            asset_id: "a".to_string(),
-            qty: "10".to_string(),
-            side: "long".to_string(),
-            avg_entry_price: "150.00".to_string(),
-            current_price: None,
-            market_value: Some("1500.00".to_string()),
+        // Nothing executed, so there is nothing to misattribute.
+        let unfilled = AlpacaOrder {
+            qty: None,
+            ..constructed_order("expired", "0", None)
         };
-        assert_eq!(
-            position_from_alpaca(&long).unwrap().side_quantity,
-            Decimal::new(10, 0)
-        );
-        // Short: negative regardless of whether Alpaca signs `qty` (uses |qty|).
-        let short = AlpacaPosition {
-            symbol: "MSFT".to_string(),
-            asset_class: "us_equity".to_string(),
-            asset_id: "b".to_string(),
-            qty: "-4".to_string(),
-            side: "short".to_string(),
-            avg_entry_price: "400.00".to_string(),
-            current_price: None,
-            market_value: Some("-1600.00".to_string()),
+        assert_eq!(snap(&unfilled).unwrap().state, "expired");
+    }
+
+    /// The sign is `side`'s, whether or not Alpaca signs `qty`.
+    #[test]
+    fn a_position_is_signed_by_its_side_and_an_unknown_side_is_refused() {
+        let position = |symbol: &str, qty: &str, side: &str, avg: &str, value: Option<&str>| {
+            position_from_alpaca(&AlpacaPosition {
+                symbol: symbol.to_string(),
+                asset_class: "us_equity".to_string(),
+                asset_id: "a".to_string(),
+                qty: qty.to_string(),
+                side: side.to_string(),
+                avg_entry_price: avg.to_string(),
+                current_price: None,
+                market_value: value.map(str::to_string),
+            })
         };
-        assert_eq!(
-            position_from_alpaca(&short).unwrap().side_quantity,
-            Decimal::new(-4, 0)
+        let long = position("DELL", "10", "long", "150.00", Some("1500.00")).unwrap();
+        assert_eq!(long.side_quantity, Decimal::new(10, 0));
+        let short = position("MSFT", "-4", "short", "400.00", Some("-1600.00")).unwrap();
+        assert_eq!(short.side_quantity, Decimal::new(-4, 0));
+        let unknown = position("DELL", "10", "sideways", "150.00", None);
+        assert!(
+            matches!(unknown, Err(BrokerageError::Provider(_))),
+            "{unknown:?}"
         );
     }
 
-    #[test]
-    fn position_refuses_unknown_side() {
-        let bad = AlpacaPosition {
-            symbol: "DELL".to_string(),
-            asset_class: "us_equity".to_string(),
-            asset_id: "a".to_string(),
-            qty: "10".to_string(),
-            side: "sideways".to_string(),
-            avg_entry_price: "150.00".to_string(),
-            current_price: None,
-            market_value: None,
-        };
-        assert!(matches!(
-            position_from_alpaca(&bad),
-            Err(BrokerageError::Provider(_))
-        ));
-    }
-
-    /// The refusal a person reads is the venue's `message`, never the request line, the raw JSON or an Alpaca order id
-    /// (2026-11-24 trial: a limit sell behind a queued market sell).
-    #[test]
-    fn a_definitive_reject_reads_as_the_venues_message() {
-        let body = r#"{"available":"0","code":40310000,"existing_qty":"1","held_for_orders":"1","message":"insufficient qty available for order (requested: 1, available: 0)","related_orders":["d5fc8380-1111-2222-3333-444455556666"],"symbol":"NIO"}"#;
-        let BrokerageError::OrderRejected(words) = map_submit_error(
-            SubmitError::DefinitiveReject {
-                status: 403,
-                body: body.into(),
-            },
-            "taji-x",
-        ) else {
-            panic!("a definitive reject is a local reject");
-        };
-        assert_eq!(
-            words,
-            "insufficient qty available for order (requested: 1, available: 0)"
-        );
-        assert_eq!(super::super::http::venue_words("not json"), "not json");
-    }
-
+    /// Only a definitive reject is a local reject, and what a person reads is the venue's `message`, never the
+    /// request line, the raw JSON or an Alpaca order id (2026-11-24 trial: a limit sell behind a queued market sell).
+    /// Under a duplicate the venue holds an order, and an ambiguous one may be live.
     #[test]
     fn map_submit_error_only_definitive_reject_is_a_local_reject() {
-        assert!(matches!(
-            map_submit_error(
-                SubmitError::DefinitiveReject {
-                    status: 403,
-                    body: "insufficient buying power".into()
-                },
-                "taji-00000002-0000-4000-8000-000000000002"
+        let coid = "taji-00000002-0000-4000-8000-000000000002";
+        for (body, says) in [
+            (
+                r#"{"available":"0","code":40310000,"existing_qty":"1","held_for_orders":"1","message":"insufficient qty available for order (requested: 1, available: 0)","related_orders":["d5fc8380-1111-2222-3333-444455556666"],"symbol":"NIO"}"#,
+                "insufficient qty available for order (requested: 1, available: 0)",
             ),
-            BrokerageError::OrderRejected(_)
-        ));
-        // Duplicate: the venue holds an order under the coid -> AckedUnconfirmed, not OrderRejected.
-        assert!(matches!(
-            map_submit_error(
-                SubmitError::Duplicate {
-                    body: "client_order_id must be unique".into()
-                },
-                "taji-00000002-0000-4000-8000-000000000002"
-            ),
-            BrokerageError::AckedUnconfirmed(_)
-        ));
-        // Ambiguous: outcome unknown -> AckedUnconfirmed, NOT OrderRejected.
-        assert!(matches!(
-            map_submit_error(
-                SubmitError::Ambiguous {
-                    detail: "timeout".into()
-                },
-                "taji-00000002-0000-4000-8000-000000000002"
-            ),
-            BrokerageError::AckedUnconfirmed(_)
-        ));
-        assert!(matches!(
-            map_submit_error(
-                SubmitError::NotSent {
-                    detail: "connection refused".into()
-                },
-                "taji-00000002-0000-4000-8000-000000000002"
-            ),
-            BrokerageError::NotSent(_)
-        ));
-    }
+            ("insufficient buying power", "insufficient buying power"),
+        ] {
+            let reject = SubmitError::DefinitiveReject {
+                status: 403,
+                body: body.into(),
+            };
+            let err = map_submit_error(reject, coid);
+            assert!(
+                matches!(&err, BrokerageError::OrderRejected(words) if words == says),
+                "{err:?}"
+            );
+        }
+        assert_eq!(super::super::http::venue_words("not json"), "not json");
 
-    /// `expected_ref` for a Seat equity intent is `taji-{intent_id}` (RHS a
-    /// literal, not recomputed through `coid_of`).
-    #[test]
-    fn expected_ref_for_a_seat_equity_intent_is_its_taji_coid() {
-        let http = AlpacaHttpClient::new(
-            "https://paper-api.alpaca.markets".to_string(),
-            crate::test_login(),
-            30,
-            Arc::new(RateLimits::new()),
-        )
-        .unwrap();
-        let broker = AlpacaEquityBroker::new(http, "acct-1");
-        let mut intent = equity_intent("2026-06-30T01:15:00Z");
-        intent.intent_id = "0198f6c1-3333-7abc-8def-0123456789ab".parse().unwrap();
-        assert_eq!(
-            broker.expected_ref(&intent),
-            Some("taji-0198f6c1-3333-7abc-8def-0123456789ab".to_string())
-        );
+        let duplicate = SubmitError::Duplicate {
+            body: "client_order_id must be unique".into(),
+        };
+        let ambiguous = SubmitError::Ambiguous {
+            detail: "timeout".into(),
+        };
+        for retained in [duplicate, ambiguous] {
+            let err = map_submit_error(retained, coid);
+            assert!(
+                matches!(err, BrokerageError::AckedUnconfirmed(_)),
+                "{err:?}"
+            );
+        }
+        let unsent = SubmitError::NotSent {
+            detail: "connection refused".into(),
+        };
+        let err = map_submit_error(unsent, coid);
+        assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
     }
 
     // ---------------- server-backed async tests (fault injection) ----------------
@@ -3766,13 +3664,11 @@ mod tests {
 
     // --- a failed GET is NEVER a flat/empty Ok(vec![]) ---
 
+    /// Two fault modes: a mid-exchange connection reset, and malformed JSON on a 200.
+    /// NEITHER may yield `Ok(vec![])`. (The 5xx fail-closed arm shares the identical
+    /// exhaustion->Err path, untested here for its ~62s of real backoff.)
     #[tokio::test]
-    async fn failed_get_is_never_flat_positions() {
-        // Two fault modes: a mid-exchange
-        // connection reset, and malformed JSON on a 200 (decode error retried to
-        // exhaustion, then Err). NEITHER may yield Ok(vec![]). (The 5xx fail-closed
-        // arm shares the identical exhaustion->Err path, untested here for its
-        // ~62s of real backoff.)
+    async fn failed_get_is_never_flat_positions_or_orders() {
         for reply in [Reply::Drop, json(200, "{ this is not json")] {
             let server = MockServer::start(vec![reply]).await;
             let res = server.broker().positions("tok", "acct-test").await;
@@ -3780,13 +3676,6 @@ mod tests {
                 res.is_err(),
                 "a failed GET /v2/positions must Err, never Ok(vec![]) -- got {res:?}"
             );
-        }
-    }
-
-    #[tokio::test]
-    async fn failed_get_is_never_flat_orders_since() {
-        for reply in [Reply::Drop, json(200, "{ this is not json")] {
-            let server = MockServer::start(vec![reply]).await;
             let since: jiff::Timestamp = "1970-01-01T00:00:00Z".parse().unwrap();
             let res = server
                 .broker()
@@ -3874,82 +3763,95 @@ mod tests {
 
     // --- place_order end-to-end error mapping through submit_order ---
 
+    /// Only a definitive refusal is a reject. A duplicate coid means the venue holds an order
+    /// under it, and whether one landed before a 429 is unknown: `OrderRejected` would desync
+    /// either, so both are `AckedUnconfirmed`, retained for reconciliation. The duplicate's
+    /// lookup, refused too, cannot find it; the 429 holds the trading budget, which its lookup
+    /// then never passes.
     #[tokio::test]
-    async fn place_order_definitive_reject_maps_to_order_rejected() {
-        let server = MockServer::start(vec![json(
-            403,
-            r#"{"code":40310000,"message":"insufficient buying power"}"#,
-        )])
-        .await;
-        let res = server
-            .broker()
-            .place_order("tok", &equity_intent("2026-06-30T01:15:00Z"))
-            .await;
-        assert!(
-            matches!(res, Err(BrokerageError::OrderRejected(_))),
-            "got {res:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn place_order_duplicate_is_retained_not_rejected() {
-        // A duplicate coid means the venue holds an order under it -> must NOT map to
-        // OrderRejected (would desync). A lookup that cannot find it leaves it
-        // AckedUnconfirmed (retained for reconciliation).
-        let server = MockServer::start(vec![json(
-            422,
-            r#"{"code":40010001,"message":"client_order_id must be unique"}"#,
-        )])
-        .await;
-        let res = server
-            .broker()
-            .place_order("tok", &equity_intent("2026-06-30T01:15:00Z"))
-            .await;
-        match res {
-            Err(BrokerageError::AckedUnconfirmed(_)) => {}
-            other => panic!("duplicate must be AckedUnconfirmed, never a reject: {other:?}"),
+    async fn a_place_is_rejected_by_a_definitive_refusal_alone() {
+        for (case, reply, rejected, asked, held) in [
+            (
+                "insufficient buying power",
+                json(
+                    403,
+                    r#"{"code":40310000,"message":"insufficient buying power"}"#,
+                ),
+                true,
+                1,
+                false,
+            ),
+            (
+                "a duplicate coid",
+                json(
+                    422,
+                    r#"{"code":40010001,"message":"client_order_id must be unique"}"#,
+                ),
+                false,
+                2,
+                false,
+            ),
+            ("a 429", json(429, "slow down"), false, 1, true),
+        ] {
+            let server = MockServer::start(vec![reply]).await;
+            let limits = Arc::new(RateLimits::new());
+            let err = server
+                .broker_on(limits.clone())
+                .place_order("tok", &equity_intent("2026-06-30T01:15:00Z"))
+                .await
+                .unwrap_err();
+            let lines = server.request_lines();
+            assert_eq!(lines.len(), asked, "{case}: {lines:?}");
+            let posts = lines.iter().filter(|l| l.starts_with("POST ")).count();
+            assert_eq!(posts, 1, "{case}: never resent");
+            if rejected {
+                assert!(
+                    matches!(err, BrokerageError::OrderRejected(_)),
+                    "{case}: {err:?}"
+                );
+            } else {
+                assert!(
+                    matches!(err, BrokerageError::AckedUnconfirmed(_)),
+                    "{case}: {err:?}"
+                );
+            }
+            assert_eq!(
+                limits.budget(Scope::Trading).spend().held_until.is_some(),
+                held,
+                "{case}"
+            );
         }
     }
 
     // --- GET retry and write single-shot fault injection ---
 
+    /// A read answered a 5xx is sent again. A 429 is the venue's answer, `RateLimited` at once,
+    /// and a 200 whose body does not match the DTO will not match on a retry, `Provider`:
+    /// neither is resent, and neither is ever `Ok(vec![])`.
     #[tokio::test]
-    async fn get_retries_then_succeeds_on_5xx() {
-        // 503 once, then a valid empty positions array -> Ok (the 5xx retry arm).
-        let server = MockServer::start(vec![json(503, "boom"), json(200, "[]")]).await;
-        let res = server.broker().positions("tok", "acct-test").await;
-        assert_eq!(res.unwrap().len(), 0);
-    }
-
-    /// A 200 whose body does not match the DTO will not match on a retry:
-    /// `Provider` after one request.
-    #[tokio::test]
-    async fn a_get_that_does_not_decode_is_provider_without_a_retry() {
-        let server = MockServer::start(vec![json(200, "{ not json"), json(200, "[]")]).await;
-        let res = server.broker().positions("tok", "acct-test").await;
-        assert!(matches!(res, Err(BrokerageError::Provider(_))), "{res:?}");
-        assert_eq!(server.request_lines().len(), 1);
-    }
-
-    /// A 429 on a read is the venue's answer: `RateLimited` at once, never
-    /// resent, and never `Ok(vec![])`.
-    #[tokio::test]
-    async fn a_get_429_is_rate_limited_and_never_resent() {
-        let server = MockServer::start(vec![json(429, "slow down")]).await;
-        let res = server.broker().positions("tok", "acct-test").await;
-        assert!(
-            matches!(res, Err(BrokerageError::RateLimited { .. })),
-            "{res:?}"
-        );
-        assert_eq!(server.request_lines().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn cancel_order_404_is_ok_idempotent() {
-        // A 404 = already gone (filled/canceled/expired) -> success, not an error.
-        let server = MockServer::start(vec![json(404, "order not found")]).await;
-        let res = server.broker().cancel_order("tok", "srv-ord-1").await;
-        assert!(res.is_ok(), "cancel 404 must be Ok (idempotent): {res:?}");
+    async fn a_get_resends_a_5xx_and_never_a_429_or_a_body_that_does_not_decode() {
+        for (case, first, want, asked) in [
+            ("a 5xx", json(503, "boom"), "0 positions", 2),
+            ("no JSON", json(200, "{ not json"), "provider", 1),
+            (
+                "another shape",
+                json(200, r#"{"not":"an array"}"#),
+                "provider",
+                1,
+            ),
+            ("a 429", json(429, "slow down"), "rate limited", 1),
+        ] {
+            let server = MockServer::start(vec![first, json(200, "[]")]).await;
+            let res = server.broker().positions("tok", "acct-test").await;
+            let got = match &res {
+                Ok(positions) => format!("{} positions", positions.len()),
+                Err(BrokerageError::Provider(_)) => "provider".to_string(),
+                Err(BrokerageError::RateLimited { .. }) => "rate limited".to_string(),
+                Err(other) => format!("{other:?}"),
+            };
+            assert_eq!(got, want, "{case}: {res:?}");
+            assert_eq!(server.request_lines().len(), asked, "{case}");
+        }
     }
 
     /// A place whose POST never answers ends at the write bound and is settled by its
@@ -3972,14 +3874,17 @@ mod tests {
         );
     }
 
-    /// An acked place whose fills read never answers: the whole call, not the POST alone,
-    /// ends at the call's budget.
+    /// The whole call ends at its budget, not its first request alone: an acked place whose
+    /// fills read never answers, and a cancel.
     #[tokio::test]
-    async fn a_place_whose_fills_read_never_answers_ends_at_the_call_budget() {
+    async fn a_call_the_venue_never_answers_ends_at_its_budget() {
+        let budget = std::time::Duration::from_millis(200);
+
+        eprintln!("case: place");
         let ok_body = r#"{"id":"srv-ord-1","client_order_id":"taji-0198f6c1-4444-7abc-8def-0123456789ab","symbol":"BTC/USD","asset_class":"crypto","qty":"1","filled_qty":"1","filled_avg_price":"100","side":"buy","type":"market","time_in_force":"gtc","status":"filled","limit_price":null,"created_at":"2026-06-29T20:58:00Z","submitted_at":"2026-06-29T20:58:00Z","filled_at":"2026-06-29T20:58:01Z","canceled_at":null,"expired_at":null,"failed_at":null}"#;
         let server = MockServer::start(vec![json(200, ok_body), Reply::Hang]).await;
         let mut broker = server.broker();
-        broker.call_budget = std::time::Duration::from_millis(200);
+        broker.call_budget = budget;
         let err = broker
             .place_order("tok", &equity_intent("2026-06-30T01:02:24Z"))
             .await
@@ -3988,13 +3893,11 @@ mod tests {
             matches!(&err, BrokerageError::AckedUnconfirmed(why) if why.contains("place_order did not finish")),
             "{err:?}"
         );
-    }
 
-    #[tokio::test]
-    async fn a_cancel_the_venue_never_answers_ends_at_the_call_budget() {
+        eprintln!("case: cancel");
         let server = MockServer::start(vec![Reply::Hang]).await;
         let mut broker = server.broker();
-        broker.call_budget = std::time::Duration::from_millis(200);
+        broker.call_budget = budget;
         let err = broker.cancel_order("tok", "srv-ord-1").await.unwrap_err();
         assert!(
             matches!(&err, BrokerageError::AckedUnconfirmed(why) if why.contains("cancel_order did not finish")),
@@ -4011,104 +3914,96 @@ mod tests {
     const ILMN_GET: &str =
         "GET /v2/orders/00000000-0000-0000-0000-000000000381?nested=true HTTP/1.1";
 
-    /// `done_for_day` pauses an order until the next session; its cancel is sent.
+    /// A cancel is done when nothing of the order works any more: its DELETE is taken, a 404
+    /// says it is already gone, or a fill between the read and the DELETE drew a 422.
+    /// `done_for_day` only pauses an order until the next session, so its cancel is sent. A 422
+    /// on a `pending_replace` order, which still works, is an error.
     #[tokio::test]
-    async fn a_done_for_day_order_is_cancelled_at_the_venue() {
-        let server =
-            MockServer::start(vec![json(200, &ilmn_in("done_for_day")), json(204, "")]).await;
-        server
-            .broker()
-            .cancel_order("tok", "00000000-0000-0000-0000-000000000381")
-            .await
-            .expect("the cancel");
-        assert_eq!(server.request_lines(), vec![ILMN_GET, ILMN_DELETE]);
-    }
-
-    /// A fill between the read and the DELETE draws a 422: the order is done.
-    #[tokio::test]
-    async fn a_cancel_that_loses_the_race_to_a_fill_is_done() {
-        let not_cancelable = r#"{"code":42210000,"message":"order is not cancelable"}"#;
-        let server = MockServer::start(vec![
-            json(200, &ilmn_in("new")),
-            json(422, not_cancelable),
-            json(200, FILLED_COMPLETE_ILMN),
-        ])
-        .await;
-        server
-            .broker()
-            .cancel_order("tok", "00000000-0000-0000-0000-000000000381")
-            .await
-            .expect("a filled order has nothing left to cancel");
-        assert_eq!(
-            server.request_lines(),
-            vec![ILMN_GET, ILMN_DELETE, ILMN_GET]
-        );
-    }
-
-    /// Alpaca refuses a cancel of a `pending_replace` order, which still works.
-    #[tokio::test]
-    async fn a_cancel_refused_on_a_working_order_is_an_error() {
-        let server = MockServer::start(vec![
-            json(200, &ilmn_in("pending_replace")),
-            json(
-                422,
-                r#"{"code":42210000,"message":"order is not cancelable"}"#,
+    async fn a_cancel_is_done_only_when_the_order_no_longer_works() {
+        const NOT_CANCELABLE: &str = r#"{"code":42210000,"message":"order is not cancelable"}"#;
+        for (case, replies, done, asked) in [
+            (
+                "already gone",
+                vec![json(404, "order not found")],
+                true,
+                vec![ILMN_GET, ILMN_DELETE],
             ),
-        ])
-        .await;
-        let res = server
-            .broker()
-            .cancel_order("tok", "00000000-0000-0000-0000-000000000381")
-            .await;
-        assert!(
-            matches!(res, Err(BrokerageError::Refused { status: 422, .. })),
-            "{res:?}"
-        );
+            (
+                "done for the day",
+                vec![json(200, &ilmn_in("done_for_day")), json(204, "")],
+                true,
+                vec![ILMN_GET, ILMN_DELETE],
+            ),
+            (
+                "filled before the DELETE",
+                vec![
+                    json(200, &ilmn_in("new")),
+                    json(422, NOT_CANCELABLE),
+                    json(200, FILLED_COMPLETE_ILMN),
+                ],
+                true,
+                vec![ILMN_GET, ILMN_DELETE, ILMN_GET],
+            ),
+            (
+                "being replaced",
+                vec![
+                    json(200, &ilmn_in("pending_replace")),
+                    json(422, NOT_CANCELABLE),
+                    json(200, &ilmn_in("pending_replace")),
+                ],
+                false,
+                vec![ILMN_GET, ILMN_DELETE, ILMN_GET],
+            ),
+        ] {
+            let server = MockServer::start(replies).await;
+            let res = server
+                .broker()
+                .cancel_order("tok", "00000000-0000-0000-0000-000000000381")
+                .await;
+            assert_eq!(server.request_lines(), asked, "{case}");
+            if done {
+                assert!(res.is_ok(), "{case}: {res:?}");
+            } else {
+                assert!(
+                    matches!(res, Err(BrokerageError::Refused { status: 422, .. })),
+                    "{case}: {res:?}"
+                );
+            }
+        }
     }
 
-    /// A cancel is sent once: a 5xx is `Provider`, the pass resolves it.
+    /// A cancel is sent once: the pass resolves a 5xx, `Provider`. One answered 429 may
+    /// not have been acted on or may have: `RateLimited`, which the actor answers
+    /// `Unresolved`, never `Refused`, and the trading budget is held.
     #[tokio::test]
     async fn a_cancel_is_sent_once() {
-        let server = MockServer::start(vec![json(503, "boom"), json(204, "")]).await;
-        let res = server.broker().http().cancel_order("srv-ord-1").await;
-        assert!(matches!(res, Err(BrokerageError::Provider(_))), "{res:?}");
-        assert_eq!(
-            server.request_lines(),
-            vec!["DELETE /v2/orders/srv-ord-1 HTTP/1.1".to_string()]
-        );
-    }
-
-    /// A cancel answered 429 may not have been acted on or may have:
-    /// `RateLimited`, which the actor answers `Unresolved`, never `Refused`.
-    #[tokio::test]
-    async fn a_cancel_429_is_rate_limited_not_refused() {
-        let server = MockServer::start(vec![json(429, "slow down"), json(204, "")]).await;
-        let limits = Arc::new(RateLimits::new());
-        let res = server
-            .broker_on(limits.clone())
-            .http()
-            .cancel_order("srv-ord-1")
-            .await;
-        assert!(
-            matches!(res, Err(BrokerageError::RateLimited { .. })),
-            "{res:?}"
-        );
-        assert_eq!(server.request_lines().len(), 1, "never resent");
-        assert!(limits.budget(Scope::Trading).spend().held_until.is_some());
-    }
-
-    /// The same for a replace: a 429 is not the venue refusing the PATCH.
-    #[tokio::test]
-    async fn a_replace_429_is_rate_limited_not_refused() {
-        let server = MockServer::start(vec![json(429, "slow down")]).await;
-        let req = ReplaceRequest::new(None, None, Some(Decimal::new(9500, 2))).unwrap();
-        let err = server
-            .broker()
-            .replace_order("tok", "child-stop", &req)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, BrokerageError::RateLimited { .. }), "{err:?}");
-        assert_eq!(server.request_lines().len(), 1, "never resent");
+        for (status, body, throttled) in [(503, "boom", false), (429, "slow down", true)] {
+            let server = MockServer::start(vec![json(status, body), json(204, "")]).await;
+            let limits = Arc::new(RateLimits::new());
+            let res = server
+                .broker_on(limits.clone())
+                .http()
+                .cancel_order("srv-ord-1")
+                .await;
+            assert_eq!(
+                server.request_lines(),
+                vec!["DELETE /v2/orders/srv-ord-1 HTTP/1.1".to_string()],
+                "{status}"
+            );
+            if throttled {
+                assert!(
+                    matches!(res, Err(BrokerageError::RateLimited { .. })),
+                    "{res:?}"
+                );
+            } else {
+                assert!(matches!(res, Err(BrokerageError::Provider(_))), "{res:?}");
+            }
+            assert_eq!(
+                limits.budget(Scope::Trading).spend().held_until.is_some(),
+                throttled,
+                "{status}"
+            );
+        }
     }
 
     /// A trading budget in debt still admits a cancel: its GET and its DELETE
@@ -4175,26 +4070,6 @@ mod tests {
         assert!(server.request_lines().is_empty());
     }
 
-    /// A 429 after the POST: whether the order landed is unknown, so
-    /// `AckedUnconfirmed` (the pass reads it back), and the trading budget is
-    /// held.
-    #[tokio::test]
-    async fn a_429_on_the_post_is_ambiguous_and_holds_the_trading_budget() {
-        let server = MockServer::start(vec![json(429, "slow down")]).await;
-        let limits = Arc::new(RateLimits::new());
-        let err = server
-            .broker_on(limits.clone())
-            .place_order("tok", &equity_intent("2026-06-30T01:15:00Z"))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::AckedUnconfirmed(_)),
-            "{err:?}"
-        );
-        assert_eq!(server.request_lines().len(), 1, "never resent");
-        assert!(limits.budget(Scope::Trading).spend().held_until.is_some());
-    }
-
     // --- orders_since mapping + since window ---
 
     #[tokio::test]
@@ -4245,36 +4120,6 @@ mod tests {
         assert_eq!(out[0].ref_id, broker.expected_ref(&intent));
     }
 
-    /// An auction word (`opg`, `cls`) has no `Tif` spelling by design, so it
-    /// reads as `None` -- with every other asked field still filled.
-    #[tokio::test]
-    async fn an_auction_tif_reads_as_none() {
-        let server = MockServer::start(vec![json(200, OPG_FIXTURE)]).await;
-        let snap = server
-            .broker()
-            .order_status("tok", "00000000-0000-0000-0000-000000000293")
-            .await
-            .unwrap();
-        assert_eq!(
-            snap.asked,
-            Some(Asked {
-                symbol: "AAPL".into(),
-                side: Side::Buy,
-                qty: Decimal::ONE,
-                limit: None,
-                stop: None,
-                tif: None,
-                group: Vec::new(),
-                algo: None,
-                volatility: None,
-                effect: None,
-                legs: Vec::new(),
-                net: None,
-                fixed: None,
-            })
-        );
-    }
-
     /// RACE DISCIPLINE. `order_status` and `orders_since` must derive the SAME state from the SAME row. If only
     /// one path applied the terminal-partial derivation, the two writers racing
     /// on one order would journal two DIFFERENT terminals -- a
@@ -4302,6 +4147,14 @@ mod tests {
 
         assert_eq!(reconciled.len(), 1);
         assert_eq!(tracked.state, "expired");
+        assert_eq!(
+            tracked.ref_id.as_deref(),
+            Some("taji-00000008-0000-4000-8000-000000000008"),
+            "the echoed coid is still the dedupe key"
+        );
+        assert_eq!(tracked.legs.len(), 1);
+        assert_eq!(tracked.legs[0].instrument_id, "NTAP");
+        assert_eq!(tracked.legs[0].side, Side::Buy);
         assert_eq!(reconciled[0].state, tracked.state);
         assert_eq!(reconciled[0].cancelable, tracked.cancelable);
         assert_eq!(
@@ -4313,6 +4166,8 @@ mod tests {
 
     // --- order_status mapping ---
 
+    /// An auction word (`opg`, `cls`) has no `Tif` spelling by design, so it
+    /// reads as `None` -- with every other asked field still filled.
     #[tokio::test]
     async fn order_status_maps_the_fetched_order() {
         let server = MockServer::start(vec![json(200, OPG_FIXTURE)]).await;
@@ -4322,8 +4177,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(snap.order_id, "00000000-0000-0000-0000-000000000293");
+        // ref_id = the echoed client_order_id (reconcile Phase-A dedupe key).
+        assert_eq!(
+            snap.ref_id.as_deref(),
+            Some("00000000-0000-0000-0000-000000000324")
+        );
         assert_eq!(snap.state, "accepted");
+        assert!(
+            snap.cancelable,
+            "an accepted (non-terminal) order is cancelable"
+        );
+        assert_eq!(snap.legs.len(), 1);
         assert_eq!(snap.legs[0].instrument_id, "AAPL");
+        assert_eq!(snap.legs[0].side, Side::Buy);
+        assert!(
+            snap.legs[0].executions.is_empty(),
+            "unfilled order carries no executions"
+        );
+        assert_eq!(
+            snap.asked,
+            Some(Asked {
+                symbol: "AAPL".into(),
+                side: Side::Buy,
+                qty: Decimal::ONE,
+                limit: None,
+                stop: None,
+                tif: None,
+                group: Vec::new(),
+                algo: None,
+                volatility: None,
+                effect: None,
+                legs: Vec::new(),
+                net: None,
+                fixed: None,
+            })
+        );
     }
 
     // --- replace_order (the 2026-09-01 amend verb) ---
@@ -4460,40 +4348,13 @@ mod tests {
         );
     }
 
-    /// `leg: Some(Stop)` -> GET the parent nested, pick the STOP child, PATCH
-    /// THAT id. The caller named the group parent and never had to know the
-    /// child id -- vendor sequencing, below the boundary.
+    /// `leg: Some(_)` -> GET the parent nested, PATCH the id that leg works under. The caller
+    /// named the group parent and never had to know the child id -- vendor sequencing, below the
+    /// boundary. A bracket's stop is its STOP child, not the take-profit child and not the
+    /// parent; dragged once already, the successor that drag minted, the replaced stop
+    /// (`replaced_by` set) still listed ahead of it. An OCO's take-profit is its parent.
     #[tokio::test]
-    async fn replace_order_resolves_the_named_child_of_a_group() {
-        let server = MockServer::start(vec![
-            json(200, BRACKET_NESTED_FIXTURE),
-            json(200, REPLACEMENT_FIXTURE),
-        ])
-        .await;
-        let req =
-            ReplaceRequest::new(Some(PlanLeg::Stop), None, Some(Decimal::new(9500, 2))).unwrap();
-        let ack = server
-            .broker()
-            .replace_order("tok", "parent-1", &req)
-            .await
-            .expect("the stop child was resolved and patched");
-
-        assert_eq!(
-            server.request_lines(),
-            vec![
-                "GET /v2/orders/parent-1?nested=true HTTP/1.1",
-                "PATCH /v2/orders/child-stop HTTP/1.1",
-            ],
-            "the stop child, not the take-profit child and not the parent"
-        );
-        assert_eq!(ack.replaced_order_id, "child-stop");
-        assert_eq!(ack.new_order_id, "child-stop-2");
-    }
-
-    /// A second drag addresses the leg the first drag minted: the group still
-    /// lists the replaced stop (`replaced_by` set) ahead of its successor.
-    #[tokio::test]
-    async fn replace_order_resolves_the_working_successor_of_a_replaced_stop() {
+    async fn replace_order_patches_the_working_leg_it_names() {
         let stop = r#"{"id":"child-stop","#;
         let replaced = r#"{"id":"child-stop-old","replaced_by":"child-stop","#;
         let start = BRACKET_NESTED_FIXTURE.find(stop).unwrap();
@@ -4503,51 +4364,49 @@ mod tests {
         let old_leg = BRACKET_NESTED_FIXTURE[start..start + old_leg_end + r#""legs":null}"#.len()]
             .replacen(stop, replaced, 1)
             .replace(r#""status":"held""#, r#""status":"replaced""#);
-        let fixture = BRACKET_NESTED_FIXTURE.replacen(stop, &format!("{old_leg},{stop}"), 1);
-        let server =
-            MockServer::start(vec![json(200, &fixture), json(200, REPLACEMENT_FIXTURE)]).await;
-        let req =
+        let dragged = BRACKET_NESTED_FIXTURE.replacen(stop, &format!("{old_leg},{stop}"), 1);
+        let to_95 =
             ReplaceRequest::new(Some(PlanLeg::Stop), None, Some(Decimal::new(9500, 2))).unwrap();
-        let ack = server
-            .broker()
-            .replace_order("tok", "parent-1", &req)
-            .await
-            .expect("the successor was resolved and patched");
-        assert_eq!(
-            server.request_lines(),
-            vec![
-                "GET /v2/orders/parent-1?nested=true HTTP/1.1",
-                "PATCH /v2/orders/child-stop HTTP/1.1",
-            ],
-        );
-        assert_eq!(ack.replaced_order_id, "child-stop");
-    }
-
-    /// An OCO's take-profit is its parent, so `leg: Some(Target)` PATCHes the
-    /// parent's own `limit_price`.
-    #[tokio::test]
-    async fn replace_order_moves_an_ocos_target_on_its_parent() {
-        let server = MockServer::start(vec![
-            json(200, OCO_NESTED_FIXTURE),
-            json(200, REPLACEMENT_FIXTURE),
-        ])
-        .await;
-        let req =
+        let to_210 =
             ReplaceRequest::new(Some(PlanLeg::Take), Some(Decimal::new(21000, 2)), None).unwrap();
-        let ack = server
-            .broker()
-            .replace_order("tok", "parent-1", &req)
-            .await
-            .expect("the OCO parent is the target");
-
-        assert_eq!(
-            server.request_lines(),
-            vec![
-                "GET /v2/orders/parent-1?nested=true HTTP/1.1",
+        for (case, group, req, target, patch) in [
+            (
+                "a bracket's stop",
+                BRACKET_NESTED_FIXTURE,
+                &to_95,
+                "child-stop",
+                "PATCH /v2/orders/child-stop HTTP/1.1",
+            ),
+            (
+                "a stop dragged once already",
+                &dragged,
+                &to_95,
+                "child-stop",
+                "PATCH /v2/orders/child-stop HTTP/1.1",
+            ),
+            (
+                "an OCO's take",
+                OCO_NESTED_FIXTURE,
+                &to_210,
+                "parent-1",
                 "PATCH /v2/orders/parent-1 HTTP/1.1",
-            ],
-        );
-        assert_eq!(ack.replaced_order_id, "parent-1");
+            ),
+        ] {
+            let server =
+                MockServer::start(vec![json(200, group), json(200, REPLACEMENT_FIXTURE)]).await;
+            let ack = server
+                .broker()
+                .replace_order("tok", "parent-1", req)
+                .await
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!(
+                server.request_lines(),
+                vec!["GET /v2/orders/parent-1?nested=true HTTP/1.1", patch],
+                "{case}"
+            );
+            assert_eq!(ack.replaced_order_id, target, "{case}");
+            assert_eq!(ack.new_order_id, "child-stop-2", "{case}");
+        }
     }
 
     /// A leg the group does not hold is refused, and the refusal makes NO
@@ -4574,187 +4433,72 @@ mod tests {
         );
     }
 
-    /// A venue refusal is an `Err`, never a fabricated ack, and a 4xx is
-    /// DETERMINATE: it arrives as `Refused`, not as a flattened `Provider`
-    /// string. Alpaca refuses a PATCH whose order is
-    /// `accepted`/`pending_new`/`pending_cancel`/`pending_replace` (doc fetched
-    /// 2026-09-01) among other reasons; whatever the reason, the body reaches
-    /// the caller and no order id is invented.
-    #[tokio::test]
-    async fn replace_order_surfaces_a_venue_refusal_and_never_fabricates_an_ack() {
-        let server = MockServer::start(vec![json(
-            422,
-            r#"{"code":42210000,"message":"order is not open"}"#,
-        )])
-        .await;
-        let req = ReplaceRequest::new(None, None, Some(Decimal::new(9500, 2))).unwrap();
+    /// The error a PATCH answered `status` and `body` comes back as, sent once: a PATCH
+    /// creates an order, so it is never retried.
+    async fn replace_answered(
+        status: u16,
+        body: &str,
+        order_id: &str,
+        req: &ReplaceRequest,
+    ) -> BrokerageError {
+        let server = MockServer::start(vec![json(status, body)]).await;
         let err = server
             .broker()
-            .replace_order("tok", "child-stop", &req)
+            .replace_order("tok", order_id, req)
             .await
-            .expect_err("a 422 is a refusal");
-        assert!(
-            matches!(err, BrokerageError::Refused { status: 422, ref body } if body == "order is not open"),
-            "a determinate refusal, carrying the venue's own words: {err:?}"
-        );
-        assert_eq!(
-            server.request_lines().len(),
-            1,
-            "single-shot: a PATCH creates an order, so it is never retried"
-        );
+            .expect_err("no answer but a 2xx is an ack");
+        assert_eq!(server.request_lines().len(), 1, "never resent: {err:?}");
+        err
     }
 
-    /// A refusal of the order's status, not its terms: the venue cannot move
-    /// it in place, so a caller may cancel and place it (paper, 2026-11-24).
+    /// A venue refusal is an `Err`, never a fabricated ack, and says whether the order may have
+    /// moved. A 4xx is DETERMINATE: `Refused` in the venue's own words. One of the order's
+    /// status, not its terms, is `NotInPlace`, so a caller may cancel and place it (paper,
+    /// 2026-11-24); but an order already being cancelled or replaced stays `Refused`, as that
+    /// would undo the person's own cancel. After a 5xx or a 408 the venue may have acted:
+    /// `Provider`, which no caller can read as a licence to route around. A 429 is not the
+    /// venue refusing the PATCH.
     #[tokio::test]
-    async fn replace_order_refused_for_its_status_is_not_in_place() {
-        let server = MockServer::start(vec![json(
-            422,
-            r#"{"code":42210000,"message":"cannot replace order in accepted status"}"#,
-        )])
-        .await;
-        let req = ReplaceRequest::new(None, Some(Decimal::new(960, 2)), None).unwrap();
-        let err = server
-            .broker()
-            .replace_order("tok", "o-1", &req)
-            .await
-            .expect_err("a 422 is a refusal");
+    async fn replace_order_refused_says_whether_the_order_may_have_moved() {
+        let stop = ReplaceRequest::new(None, None, Some(Decimal::new(9500, 2))).unwrap();
+        let limit = ReplaceRequest::new(None, Some(Decimal::new(960, 2)), None).unwrap();
+
+        let not_open = r#"{"code":42210000,"message":"order is not open"}"#;
+        let err = replace_answered(422, not_open, "child-stop", &stop).await;
+        assert!(
+            matches!(err, BrokerageError::Refused { status: 422, ref body } if body == "order is not open"),
+            "{err:?}"
+        );
+
+        let accepted = r#"{"code":42210000,"message":"cannot replace order in accepted status"}"#;
+        let err = replace_answered(422, accepted, "o-1", &limit).await;
         assert!(
             matches!(err, BrokerageError::NotInPlace(ref body) if body == "cannot replace order in accepted status"),
             "{err:?}"
         );
-    }
 
-    /// An order already being cancelled or replaced is not moved by a cancel and a
-    /// place: that would undo the person's own cancel. It stays a refusal.
-    #[tokio::test]
-    async fn replace_order_refused_mid_cancel_or_replace_stays_refused() {
         for status in ["pending_cancel", "pending_replace"] {
-            let server = MockServer::start(vec![json(
-                422,
-                &format!(
-                    r#"{{"code":42210000,"message":"cannot replace order in {status} status"}}"#
-                ),
-            )])
-            .await;
-            let req = ReplaceRequest::new(None, Some(Decimal::new(960, 2)), None).unwrap();
-            let err = server
-                .broker()
-                .replace_order("tok", "o-1", &req)
-                .await
-                .expect_err("a 422 is a refusal");
+            let body = format!(
+                r#"{{"code":42210000,"message":"cannot replace order in {status} status"}}"#
+            );
+            let err = replace_answered(422, &body, "o-1", &limit).await;
             assert!(
                 matches!(err, BrokerageError::Refused { status: 422, .. }),
                 "{status}: {err:?}"
             );
         }
-    }
 
-    /// The other half of that split: a 5xx or a 408 is NOT determinate -- the venue
-    /// may have acted -- so it stays `Provider` and no caller can read it as a
-    /// licence to route around.
-    #[tokio::test]
-    async fn replace_order_keeps_a_server_error_or_a_timeout_ambiguous() {
         for status in [500, 408] {
-            let server = MockServer::start(vec![json(status, r#"{"message":"internal"}"#)]).await;
-            let req = ReplaceRequest::new(None, None, Some(Decimal::new(9500, 2))).unwrap();
-            let err = server
-                .broker()
-                .replace_order("tok", "child-stop", &req)
-                .await
-                .expect_err("neither is an ack");
+            let internal = r#"{"message":"internal"}"#;
+            let err = replace_answered(status, internal, "child-stop", &stop).await;
             assert!(
                 matches!(err, BrokerageError::Provider(ref m) if m.contains(&status.to_string())),
                 "ambiguous, not determinate: {err:?}"
             );
         }
-    }
 
-    // --- place_order refuses non-equity + non-auction shapes offline (no server) ---
-
-    #[tokio::test]
-    async fn place_order_refuses_non_equity_kind() {
-        let http = AlpacaHttpClient::new(
-            "http://127.0.0.1:1".to_string(),
-            crate::test_login(),
-            30,
-            Arc::new(RateLimits::new()),
-        )
-        .unwrap();
-        let broker = AlpacaEquityBroker::new(http, "acct-1");
-        let intent = OrderIntent {
-            hedge_ref: None,
-            intent_id: taji_plugin::ids::mint("intent"),
-            account: "acct-1".to_string(),
-            source: OrderSource::Seat("strategy".to_string()),
-            ref_price: Decimal::new(2100000, 2),
-            ref_price_asof: "2026-06-30T01:15:00Z".parse().unwrap(),
-            kind: OrderKind::Order {
-                instrument: Instrument::Future {
-                    root: "MNQ".into(),
-                    year: 2026,
-                    month: 6,
-                },
-                side: Side::Buy,
-                qty: Decimal::ONE,
-                entry: Some(taji_plugin::vendor::brokerage::intent::Exec::Market),
-                exits: vec![],
-                tif: Tif::Day,
-                session: EquitySession::Regular,
-                notional: None,
-                effect: None,
-                constraints: None,
-                chase: None,
-            },
-        };
-        // Refused BEFORE any network call (the base_url points at a dead port).
-        assert!(matches!(
-            broker.place_order("tok", &intent).await,
-            Err(BrokerageError::Unsupported(_))
-        ));
-    }
-
-    /// An extended-hours limit passes EVERY offline guard (coid, order shape,
-    /// `extended_hours` legality) and fails only at the wire: the client points at
-    /// a dead port, so `NotSent` proves no `Unsupported` refused it early.
-    #[tokio::test]
-    async fn place_order_no_longer_refuses_an_extended_hours_limit_offline() {
-        let http = AlpacaHttpClient::new(
-            "http://127.0.0.1:1".to_string(),
-            crate::test_login(),
-            30,
-            Arc::new(RateLimits::new()),
-        )
-        .unwrap();
-        let broker = AlpacaEquityBroker::new(http, "acct-1");
-        let intent = OrderIntent {
-            hedge_ref: None,
-            intent_id: taji_plugin::ids::mint("intent"),
-            account: "acct-1".to_string(),
-            source: OrderSource::Seat("strategy".to_string()),
-            ref_price: Decimal::new(15000, 2),
-            ref_price_asof: "2026-08-28T20:05:00Z".parse().unwrap(),
-            kind: OrderKind::Order {
-                instrument: Instrument::Equity {
-                    symbol: "DELL".to_string(),
-                },
-                side: Side::Buy,
-                qty: Decimal::new(10, 0),
-                entry: Some(Exec::Limit(Decimal::new(10000, 2))),
-                exits: vec![],
-                tif: Tif::Day,
-                session: EquitySession::Extended,
-                notional: None,
-                effect: None,
-                constraints: None,
-                chase: None,
-            },
-        };
-        let err = broker.place_order("tok", &intent).await.unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::NotSent(_)),
-            "the limit must reach the wire and fail there, not be refused offline: {err:?}"
-        );
+        let err = replace_answered(429, "slow down", "child-stop", &stop).await;
+        assert!(matches!(err, BrokerageError::RateLimited { .. }), "{err:?}");
     }
 
     // ---------------- order_class=mleg option orders ----------------
@@ -4870,41 +4614,6 @@ mod tests {
         assert_eq!(server.request_lines().len(), 1);
     }
 
-    /// One intent = one rung = one coid, whatever the source: the venue does not
-    /// reuse coids and a repriced rung is a NEW intent by construction.
-    #[test]
-    fn expected_ref_for_a_multi_leg_intent_is_taji_intent_id() {
-        let http = AlpacaHttpClient::new(
-            "https://paper-api.alpaca.markets".to_string(),
-            crate::test_login(),
-            30,
-            Arc::new(RateLimits::new()),
-        )
-        .unwrap();
-        let broker = AlpacaEquityBroker::new(http, "acct-1");
-        let intent = spxw_condor_intent();
-        assert_eq!(
-            broker.expected_ref(&intent),
-            Some(format!("taji-{}", intent.intent_id)),
-            "a Seat-sourced mleg stakes taji-{{intent_id}}"
-        );
-    }
-
-    /// Every offline guard passes and the shape reaches the wire: against a dead
-    /// port the failure is `NotSent`, not a stale `Unsupported`.
-    #[tokio::test]
-    async fn place_order_mleg_passes_every_offline_guard_and_fails_at_the_wire() {
-        let broker = broker_on_closed_port().await;
-        let err = broker
-            .place_order("tok", &spxw_condor_intent())
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::NotSent(_)),
-            "the combo must reach the wire and fail there: {err:?}"
-        );
-    }
-
     /// An ambiguous place answer on a single order is settled by
     /// `client_order_id`: Alpaca refuses a second order under one id.
     mod lookup {
@@ -4972,145 +4681,129 @@ mod tests {
                 .count()
         }
 
+        /// Found by the lookup, the order is adopted. Found by none, the identical body is sent
+        /// once more, and a duplicate refusal of that is looked up again. A lookup that fails
+        /// leaves it unconfirmed, never resent. A first POST refused as a duplicate proves the
+        /// coid is held: it is looked up and adopted, else unconfirmed, never resent. A bracket
+        /// is one POST with venue-minted legs: never looked up or resent here.
         #[tokio::test]
-        async fn a_lookup_that_finds_the_order_adopts_it() {
-            let intent = human_intent(taji_plugin::ids::mint("intent"));
-            let (server, placed) =
-                place(vec![ResponseTemplate::new(500)], vec![order()], &intent).await;
-            assert_eq!(placed.expect("adopted").order_id, "parent-1");
-            assert_eq!(
-                (count(&server, "POST").await, count(&server, "GET").await),
-                (1, 1)
-            );
-        }
-
-        #[tokio::test]
-        async fn a_lookup_that_finds_none_resends_the_body_once() {
-            let intent = human_intent(taji_plugin::ids::mint("intent"));
-            let (server, placed) = place(
-                vec![ResponseTemplate::new(500), order()],
-                vec![ResponseTemplate::new(404)],
-                &intent,
-            )
-            .await;
-            assert_eq!(placed.expect("the resend's ack").order_id, "parent-1");
-            let bodies: Vec<_> = server
-                .received_requests()
-                .await
-                .unwrap()
-                .into_iter()
-                .filter(|r| r.method.as_str() == "POST")
-                .map(|r| r.body)
-                .collect();
-            assert_eq!(bodies.len(), 2);
-            assert_eq!(bodies[0], bodies[1], "the identical body");
-        }
-
-        #[tokio::test]
-        async fn a_resend_refused_as_a_duplicate_looks_up_again_and_adopts() {
-            let intent = human_intent(taji_plugin::ids::mint("intent"));
-            let (server, placed) = place(
-                vec![
-                    ResponseTemplate::new(500),
-                    ResponseTemplate::new(422).set_body_raw(DUPLICATE, "application/json"),
-                ],
-                vec![ResponseTemplate::new(404), order()],
-                &intent,
-            )
-            .await;
-            assert_eq!(placed.expect("adopted").order_id, "parent-1");
-            assert_eq!(
-                (count(&server, "POST").await, count(&server, "GET").await),
-                (2, 2)
-            );
-        }
-
-        /// A first POST refused as a duplicate proves the coid is held: it is
-        /// looked up and adopted, else unconfirmed, never resent.
-        #[tokio::test]
-        async fn a_first_post_refused_as_a_duplicate_is_looked_up_and_never_resent() {
+        async fn a_place_of_unknown_outcome_is_adopted_resent_once_or_unconfirmed() {
+            let lost = || ResponseTemplate::new(500);
             let duplicate =
                 || ResponseTemplate::new(422).set_body_raw(DUPLICATE, "application/json");
-            let intent = human_intent(taji_plugin::ids::mint("intent"));
-            let (server, placed) = place(vec![duplicate()], vec![order()], &intent).await;
-            assert_eq!(placed.expect("adopted").order_id, "parent-1");
-            assert_eq!(
-                (count(&server, "POST").await, count(&server, "GET").await),
-                (1, 1)
-            );
-
-            for lookup in [ResponseTemplate::new(404), ResponseTemplate::new(503)] {
-                let intent = human_intent(taji_plugin::ids::mint("intent"));
-                let (server, placed) = place(vec![duplicate()], vec![lookup], &intent).await;
-                assert!(
-                    matches!(placed, Err(BrokerageError::AckedUnconfirmed(_))),
-                    "{placed:?}"
-                );
+            let none = || ResponseTemplate::new(404);
+            let down = || ResponseTemplate::new(503);
+            let single = || human_intent(taji_plugin::ids::mint("intent"));
+            let bracket = OrderIntent {
+                kind: dell_group(
+                    Side::Buy,
+                    Some(Exec::Limit(Decimal::new(10000, 2))),
+                    Tif::Day,
+                ),
+                ..single()
+            };
+            for (case, intent, posts, lookups, adopted, sent) in [
+                (
+                    "lost, then found",
+                    single(),
+                    vec![lost()],
+                    vec![order()],
+                    true,
+                    (1, 1),
+                ),
+                (
+                    "lost, not found, resent",
+                    single(),
+                    vec![lost(), order()],
+                    vec![none()],
+                    true,
+                    (2, 1),
+                ),
+                (
+                    "lost, not found, the resend a duplicate, then found",
+                    single(),
+                    vec![lost(), duplicate()],
+                    vec![none(), order()],
+                    true,
+                    (2, 2),
+                ),
+                (
+                    "lost, the lookup down",
+                    single(),
+                    vec![lost()],
+                    vec![down()],
+                    false,
+                    (1, 1),
+                ),
+                (
+                    "a duplicate, then found",
+                    single(),
+                    vec![duplicate()],
+                    vec![order()],
+                    true,
+                    (1, 1),
+                ),
+                (
+                    "a duplicate, not found",
+                    single(),
+                    vec![duplicate()],
+                    vec![none()],
+                    false,
+                    (1, 1),
+                ),
+                (
+                    "a duplicate, the lookup down",
+                    single(),
+                    vec![duplicate()],
+                    vec![down()],
+                    false,
+                    (1, 1),
+                ),
+                (
+                    "a bracket lost",
+                    bracket.clone(),
+                    vec![lost()],
+                    vec![order()],
+                    false,
+                    (1, 0),
+                ),
+                (
+                    "a bracket a duplicate",
+                    bracket,
+                    vec![duplicate()],
+                    vec![order()],
+                    false,
+                    (1, 0),
+                ),
+            ] {
+                let (server, placed) = place(posts, lookups, &intent).await;
                 assert_eq!(
                     (count(&server, "POST").await, count(&server, "GET").await),
-                    (1, 1)
+                    sent,
+                    "{case}"
                 );
+                let bodies: Vec<_> = server
+                    .received_requests()
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .filter(|r| r.method.as_str() == "POST")
+                    .map(|r| r.body)
+                    .collect();
+                assert!(
+                    bodies.iter().all(|body| *body == bodies[0]),
+                    "{case}: the identical body"
+                );
+                if adopted {
+                    let placed = placed.unwrap_or_else(|e| panic!("{case}: {e}"));
+                    assert_eq!(placed.order_id, "parent-1", "{case}");
+                } else {
+                    assert!(
+                        matches!(placed, Err(BrokerageError::AckedUnconfirmed(_))),
+                        "{case}: {placed:?}"
+                    );
+                }
             }
-        }
-
-        #[tokio::test]
-        async fn an_unreachable_lookup_is_unconfirmed_and_never_resends() {
-            let intent = human_intent(taji_plugin::ids::mint("intent"));
-            let (server, placed) = place(
-                vec![ResponseTemplate::new(500)],
-                vec![ResponseTemplate::new(503)],
-                &intent,
-            )
-            .await;
-            assert!(
-                matches!(placed, Err(BrokerageError::AckedUnconfirmed(_))),
-                "{placed:?}"
-            );
-            assert_eq!(
-                (count(&server, "POST").await, count(&server, "GET").await),
-                (1, 1)
-            );
-        }
-
-        /// A bracket is one POST with venue-minted legs: never looked up or
-        /// resent here.
-        #[tokio::test]
-        async fn a_group_is_unconfirmed_and_never_resends() {
-            let mut intent = human_intent(taji_plugin::ids::mint("intent"));
-            intent.kind = OrderKind::Order {
-                instrument: Instrument::Equity {
-                    symbol: "DELL".to_string(),
-                },
-                side: Side::Buy,
-                qty: Decimal::ONE,
-                entry: Some(Exec::Limit(Decimal::new(10000, 2))),
-                exits: vec![Tranche {
-                    qty: Decimal::ONE,
-                    take: Some(Decimal::new(12000, 2)),
-                    stop: taji_plugin::vendor::brokerage::intent::Stop {
-                        price: Decimal::new(9000, 2),
-                        limit: None,
-                        adjust: None,
-                    },
-                    oca: OcaMode::default(),
-                }],
-                tif: Tif::Day,
-                session: EquitySession::Regular,
-                notional: None,
-                effect: None,
-                constraints: None,
-                chase: None,
-            };
-            let (server, placed) =
-                place(vec![ResponseTemplate::new(500)], vec![order()], &intent).await;
-            assert!(
-                matches!(placed, Err(BrokerageError::AckedUnconfirmed(_))),
-                "{placed:?}"
-            );
-            assert_eq!(
-                (count(&server, "POST").await, count(&server, "GET").await),
-                (1, 0)
-            );
         }
     }
 }

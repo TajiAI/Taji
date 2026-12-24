@@ -294,59 +294,11 @@ renderer = "taji.levels"
         judge(m, &m.products[0], live, &rows(one), &rows(two))
     }
 
+    /// The kernel keeps the first row at an instant, of history and of live
+    /// alike, but every row of a `marks` product.
     #[test]
-    fn plugin_check_read_passes_a_matching_product_with_its_counts() {
-        let m = toy(false);
-        let live = [row(100, 1.0), row(160, 2.0)];
-        let read = [row(40, 0.5), row(100, 1.0), row(160, 2.0)];
-        assert_eq!(
-            judged(&m, &live, &read, &read),
-            "PASS read: toy.levels: 3 rows, 2 equal to live"
-        );
-    }
-
-    #[test]
-    fn plugin_check_read_fails_a_row_off_live_naming_instant_column_and_both_values() {
-        let m = toy(true);
-        let live = [row(100, 1.0), row(160, 2.0)];
-        let read = [row(100, 1.0), row(160, 2.5)];
-        let line = judged(&m, &live, &read, &read);
-        assert!(
-            line.starts_with(
-                "FAIL read: toy.levels: at 160 column `net` reads 2.5, live pushed 2.0 — "
-            ),
-            "{line}"
-        );
-    }
-
-    #[test]
-    fn plugin_check_read_fails_a_read_that_differs_on_a_second_run() {
-        let m = toy(true);
-        let live = [row(100, 1.0)];
-        let line = judged(&m, &live, &[row(100, 1.0)], &[row(100, 1.0000001)]);
-        assert!(
-            line.starts_with("FAIL read: toy.levels: a second run's read answered other bytes — "),
-            "{line}"
-        );
-    }
-
-    #[test]
-    fn plugin_check_read_fails_a_product_sharing_no_instant_with_live() {
-        let live = [row(100, 1.0)];
-        let read = [row(40, 0.5)];
-        for store in [false, true] {
-            let line = judged(&toy(store), &live, &read, &read);
-            assert!(
-                line.starts_with(
-                    "FAIL read: toy.levels: none of its 1 rows falls at an instant live pushed — "
-                ),
-                "{line}"
-            );
-        }
-    }
-
-    #[test]
-    fn plugin_check_read_holds_a_marks_instant_as_its_events_in_any_order() {
+    fn plugin_check_read_holds_a_products_history_to_live_and_to_a_second_run() {
+        let (plain, stored) = (toy(false), toy(true));
         let marks = (TOY.split("[[ui.layers]]").next().unwrap())
             .replace("shape = \"values\"", "shape = \"marks\"")
             .replace(
@@ -354,42 +306,87 @@ renderer = "taji.levels"
                 "\"price\", type = \"decimal\"",
             )
             .replace("\"net\", type = \"float\"", "\"size\", type = \"float\"");
-        let m = Manifest::try_parse(&marks).unwrap();
+        let marks = Manifest::try_parse(&marks).unwrap();
         let mark = |ts: i64, size: f64| json!({ "ts_utc": ts, "price": "6000.5", "size": size });
-        let live = [mark(100, 1.0), mark(100, 1.0), mark(100, 2.0)];
-        let read = [mark(100, 2.0), mark(100, 1.0), mark(100, 1.0)];
-        assert_eq!(
-            judged(&m, &live, &read, &read),
-            "PASS read: toy.levels: 3 rows, 3 equal to live"
-        );
-        let short = [mark(100, 1.0), mark(100, 2.0)];
-        let line = judged(&m, &live, &short, &short);
-        assert!(
-            line.starts_with(
-                "FAIL read: toy.levels: at 100 its 2 rows are not the 3 live pushed — "
+        let marked = [mark(100, 1.0), mark(100, 1.0), mark(100, 2.0)];
+        let apart = "FAIL read: toy.levels: none of its 1 rows falls at an instant live pushed — answer history at the instants live pushes";
+        // `again`, the second run's rows, where they are not the first's.
+        for (case, m, live, read, again, line) in [
+            (
+                "live's rows and one before them",
+                &plain,
+                vec![row(100, 1.0), row(160, 2.0)],
+                vec![row(40, 0.5), row(100, 1.0), row(160, 2.0)],
+                None,
+                "PASS read: toy.levels: 3 rows, 2 equal to live",
             ),
-            "{line}"
-        );
-    }
-
-    #[test]
-    fn plugin_check_read_holds_the_first_history_row_at_an_instant_as_the_kernel_keeps_it() {
-        let m = toy(true);
-        let live = [row(100, 1.0)];
-        let read = [row(100, 1.0), row(100, 9.0)];
-        assert_eq!(
-            judged(&m, &live, &read, &read),
-            "PASS read: toy.levels: 2 rows, 1 equal to live"
-        );
-    }
-
-    #[test]
-    fn plugin_check_read_holds_history_to_the_first_row_live_pushed_at_an_instant() {
-        let m = toy(true);
-        let live = [row(100, 1.0), row(100, 2.0)];
-        assert_eq!(
-            judged(&m, &live, &[row(100, 1.0)], &[row(100, 1.0)]),
-            "PASS read: toy.levels: 1 rows, 1 equal to live"
-        );
+            (
+                "a row off live",
+                &stored,
+                vec![row(100, 1.0), row(160, 2.0)],
+                vec![row(100, 1.0), row(160, 2.5)],
+                None,
+                "FAIL read: toy.levels: at 160 column `net` reads 2.5, live pushed 2.0 — compute history's row at an instant from what live had at that instant",
+            ),
+            (
+                "a second run that differs",
+                &stored,
+                vec![row(100, 1.0)],
+                vec![row(100, 1.0)],
+                Some(vec![row(100, 1.0000001)]),
+                "FAIL read: toy.levels: a second run's read answered other bytes — compute each row from its batches alone: no clock, no randomness, nothing kept across runs",
+            ),
+            (
+                "no instant shared with live",
+                &plain,
+                vec![row(100, 1.0)],
+                vec![row(40, 0.5)],
+                None,
+                apart,
+            ),
+            (
+                "no instant shared, of a stored product",
+                &stored,
+                vec![row(100, 1.0)],
+                vec![row(40, 0.5)],
+                None,
+                apart,
+            ),
+            (
+                "an instant's marks in another order",
+                &marks,
+                marked.to_vec(),
+                vec![mark(100, 2.0), mark(100, 1.0), mark(100, 1.0)],
+                None,
+                "PASS read: toy.levels: 3 rows, 3 equal to live",
+            ),
+            (
+                "a mark missing at an instant",
+                &marks,
+                marked.to_vec(),
+                vec![mark(100, 1.0), mark(100, 2.0)],
+                None,
+                "FAIL read: toy.levels: at 100 its 2 rows are not the 3 live pushed — answer history at an instant with the events live pushed there",
+            ),
+            (
+                "history's first row at an instant is the one kept",
+                &stored,
+                vec![row(100, 1.0)],
+                vec![row(100, 1.0), row(100, 9.0)],
+                None,
+                "PASS read: toy.levels: 2 rows, 1 equal to live",
+            ),
+            (
+                "live's first row at an instant is the one kept",
+                &stored,
+                vec![row(100, 1.0), row(100, 2.0)],
+                vec![row(100, 1.0)],
+                None,
+                "PASS read: toy.levels: 1 rows, 1 equal to live",
+            ),
+        ] {
+            let again = again.as_ref().unwrap_or(&read);
+            assert_eq!(judged(m, &live, &read, again), line, "{case}");
+        }
     }
 }

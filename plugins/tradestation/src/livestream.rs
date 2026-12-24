@@ -700,135 +700,100 @@ mod tests {
     /// The invariant the whole adapter exists to hold: `Seam` is closed-only.
     /// A forming bar reaching a seam is the dxLink defect this vendor lets us avoid.
     #[test]
-    fn a_forming_bar_can_never_enter_a_seam() {
-        let mut seam = SeamBuffer::default();
-        seam.push(
-            &bar(60, BarStatus::Closed, Phase::Replay, false),
-            &it("equity:AAPL"),
-        );
-        seam.push(
-            &bar(120, BarStatus::Open, Phase::Replay, false),
-            &it("equity:AAPL"),
-        );
-        seam.push(
-            &bar(180, BarStatus::Closed, Phase::Replay, false),
-            &it("equity:AAPL"),
-        );
-        let Some(WireBarEvent::Seam(bars)) = seam.take() else {
-            panic!("expected a seam");
-        };
-        assert_eq!(
-            bars.iter().map(|b| b.time).collect::<Vec<_>>(),
-            vec![60, 180],
-            "the BarStatus::Open bar must have been dropped, not carried as settled"
-        );
-        assert!(seam.take().is_none(), "taking must reset the buffer");
-    }
-
-    #[test]
-    fn a_seam_is_sorted_and_deduped_as_the_wire_contract_requires() {
-        let mut seam = SeamBuffer::default();
-        for t in [180, 60, 120, 60] {
-            seam.push(
-                &bar(t, BarStatus::Closed, Phase::Replay, false),
-                &it("equity:AAPL"),
+    fn a_seam_holds_settled_bars_alone_sorted_and_deduped() {
+        let closed = |t| (t, BarStatus::Closed);
+        for (case, pushed, held) in [
+            (
+                "a forming bar between two settled",
+                vec![closed(60), (120, BarStatus::Open), closed(180)],
+                vec![60, 180],
+            ),
+            (
+                "out of order and repeated",
+                vec![closed(180), closed(60), closed(120), closed(60)],
+                vec![60, 120, 180],
+            ),
+        ] {
+            let mut seam = SeamBuffer::default();
+            for (t, status) in pushed {
+                seam.push(&bar(t, status, Phase::Replay, false), &it("equity:AAPL"));
+            }
+            let Some(WireBarEvent::Seam(bars)) = seam.take() else {
+                panic!("{case}: expected a seam");
+            };
+            assert_eq!(
+                bars.iter().map(|b| b.time).collect::<Vec<_>>(),
+                held,
+                "{case}"
+            );
+            assert!(
+                seam.take().is_none(),
+                "{case}: taking must reset the buffer"
             );
         }
-        let Some(WireBarEvent::Seam(bars)) = seam.take() else {
-            panic!("expected a seam")
-        };
-        assert_eq!(
-            bars.iter().map(|b| b.time).collect::<Vec<_>>(),
-            vec![60, 120, 180]
-        );
     }
 
-    /// The boundary frame carries `BarStatus: Open`. Emitting it as a settled bar
-    /// is what stores a truncated minute as final.
+    /// The boundary frame carries `BarStatus: Open`: emitted as a settled bar, a truncated
+    /// minute is stored as final. A live frame with no boundary before it still flushes pending
+    /// history, or the burst would be reordered behind it.
     #[test]
-    fn the_history_boundary_is_emitted_as_an_in_progress_live_after_the_seam() {
-        let (tx, mut rx) = broadcast::channel(16);
-        let mut seam = SeamBuffer::default();
-        let events = vec![
-            TsBarEvent::Replay(bar(60, BarStatus::Closed, Phase::Replay, false)),
-            TsBarEvent::Replay(bar(120, BarStatus::Closed, Phase::Replay, false)),
-            TsBarEvent::HistoryBoundary(bar(180, BarStatus::Open, Phase::Replay, true)),
-        ];
-        assert!(forward(
-            &events,
-            &it("equity:SPY"),
-            Timeframe::OneMinute,
-            &mut seam,
-            &tx
-        ));
-
-        match rx.try_recv().expect("the seam first") {
-            WireBarEvent::Seam(bars) => {
-                assert_eq!(
-                    bars.iter().map(|b| b.time).collect::<Vec<_>>(),
-                    vec![60, 120]
-                );
+    fn forward_sends_history_first_and_a_bar_as_settled_only_when_the_vendor_closed_it() {
+        let replay = |t| TsBarEvent::Replay(bar(t, BarStatus::Closed, Phase::Replay, false));
+        let live = |t, status| TsBarEvent::Live(bar(t, status, Phase::Live, false));
+        let boundary = TsBarEvent::HistoryBoundary(bar(180, BarStatus::Open, Phase::Replay, true));
+        for (case, events, expected) in [
+            (
+                "the history boundary",
+                vec![replay(60), replay(120), boundary],
+                vec![
+                    ("seam", vec![60, 120], None),
+                    ("live", vec![180], Some(false)),
+                ],
+            ),
+            (
+                "a closed then a forming live frame",
+                vec![live(240, BarStatus::Closed), live(300, BarStatus::Open)],
+                vec![
+                    ("live", vec![240], Some(true)),
+                    ("live", vec![300], Some(false)),
+                ],
+            ),
+            (
+                "a live frame with no boundary before it",
+                vec![replay(60), live(120, BarStatus::Closed)],
+                vec![("seam", vec![60], None), ("live", vec![120], Some(true))],
+            ),
+        ] {
+            let (tx, mut rx) = broadcast::channel(16);
+            let mut seam = SeamBuffer::default();
+            assert!(
+                forward(
+                    &events,
+                    &it("equity:SPY"),
+                    Timeframe::OneMinute,
+                    &mut seam,
+                    &tx
+                ),
+                "{case}"
+            );
+            let mut sent = Vec::new();
+            while let Ok(event) = rx.try_recv() {
+                if let WireBarEvent::Seam(bars) = &event {
+                    sent.push((
+                        "seam",
+                        bars.iter().map(|b| b.time).collect::<Vec<_>>(),
+                        None,
+                    ));
+                } else if let WireBarEvent::Live(s) = &event {
+                    assert_eq!(s.symbol, "SPY", "{case}");
+                    assert_eq!(s.timeframe, Timeframe::OneMinute, "{case}");
+                    sent.push(("live", vec![s.bar.time], Some(s.is_closed)));
+                } else {
+                    panic!("{case}: {event:?}");
+                }
             }
-            other => panic!("expected the seam before the boundary, got {other:?}"),
+            assert_eq!(sent, expected, "{case}");
         }
-        match rx.try_recv().expect("then the boundary") {
-            WireBarEvent::Live(s) => {
-                assert_eq!(s.bar.time, 180);
-                assert!(
-                    !s.is_closed,
-                    "the boundary frame is a FORMING bar, never settled"
-                );
-                assert_eq!(s.symbol, "SPY");
-                assert_eq!(s.timeframe, Timeframe::OneMinute);
-            }
-            other => panic!("expected a Live boundary, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_live_frame_is_settled_only_when_the_vendor_says_closed() {
-        let (tx, mut rx) = broadcast::channel(16);
-        let mut seam = SeamBuffer::default();
-        let events = vec![
-            TsBarEvent::Live(bar(240, BarStatus::Closed, Phase::Live, false)),
-            TsBarEvent::Live(bar(300, BarStatus::Open, Phase::Live, false)),
-        ];
-        assert!(forward(
-            &events,
-            &it("equity:SPY"),
-            Timeframe::OneMinute,
-            &mut seam,
-            &tx
-        ));
-        let closed = rx.try_recv().expect("first live");
-        let forming = rx.try_recv().expect("second live");
-        assert!(matches!(closed, WireBarEvent::Live(s) if s.is_closed && s.bar.time == 240));
-        assert!(matches!(forming, WireBarEvent::Live(s) if !s.is_closed && s.bar.time == 300));
-    }
-
-    /// A live frame with no boundary before it must still flush pending history,
-    /// or the burst would be reordered behind it.
-    #[test]
-    fn a_live_frame_flushes_pending_history_before_itself() {
-        let (tx, mut rx) = broadcast::channel(16);
-        let mut seam = SeamBuffer::default();
-        let events = vec![
-            TsBarEvent::Replay(bar(60, BarStatus::Closed, Phase::Replay, false)),
-            TsBarEvent::Live(bar(120, BarStatus::Closed, Phase::Live, false)),
-        ];
-        assert!(forward(
-            &events,
-            &it("equity:SPY"),
-            Timeframe::OneMinute,
-            &mut seam,
-            &tx
-        ));
-        assert!(
-            matches!(rx.try_recv().expect("seam first"), WireBarEvent::Seam(b) if b.len() == 1)
-        );
-        assert!(
-            matches!(rx.try_recv().expect("live second"), WireBarEvent::Live(s) if s.bar.time == 120)
-        );
     }
 
     #[test]

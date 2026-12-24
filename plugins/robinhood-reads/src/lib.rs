@@ -688,9 +688,11 @@ mod tests {
     }
 
     /// A scan's figures are strings in `columns` under its display names; a
-    /// `% Change` is a ratio and a volume may be in scientific notation.
+    /// `% Change` is a ratio and a volume may be in scientific notation. A row
+    /// is named by its ticker, by its instrument id where the ticker is empty,
+    /// and one with neither is dropped.
     #[test]
-    fn a_scan_row_reads_its_columns_by_display_name() {
+    fn a_scan_row_reads_its_columns_by_display_name_and_is_named_by_ticker_or_instrument_id() {
         let raw = json!({"result": {"scan_id": "s-1", "results": [{
             "ticker": "AAA", "instrument_id": "i-1", "instrument_type": "EQUITY",
             "columns": {"Symbol": "AAA", "Name": "Aaa Corp", "Last": "123.45",
@@ -713,10 +715,7 @@ mod tests {
             (rows[1].last, rows[1].volume, rows[1].name.clone()),
             (None, None, None)
         );
-    }
 
-    #[test]
-    fn a_scan_row_without_a_ticker_is_kept_by_its_instrument_id() {
         let raw = json!({"result": {
             "scan_id": "s-1", "scan_title": "All", "total_items": 303,
             "results": [

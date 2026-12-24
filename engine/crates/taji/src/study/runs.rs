@@ -1760,9 +1760,11 @@ mod tests {
         let bars = daily();
         let now = bars[459].time + 86_400;
         let (base, read_ms) = (Instant::now(), Arc::new(AtomicU64::new(0)));
+        let (open, gate) = mpsc::channel::<()>();
         let read = {
             let read_ms = read_ms.clone();
             move |_: &SubscriptionKey, _, _| {
+                let _ = gate.recv_timeout(HANG);
                 read_ms.fetch_add(20, SeqCst);
                 Ok(bars.clone().into())
             }
@@ -1776,6 +1778,13 @@ mod tests {
             setup(desk, dir.path(), now, Box::new(read)),
             listed(at, None),
         );
+        until("the run is held", || !runs.list(desk, None).0.is_empty());
+        let running = runs.list(desk, None).0.remove(0);
+        assert_eq!(
+            (running.state, running.elapsed_ms),
+            (RunState::Running, None)
+        );
+        open.send(()).expect("the run waits in its read");
         let run: StudyRun = serde_json::from_slice(&reply.settled().body).expect("a run");
         let ended = ended(&runs, desk, &run.id);
         assert_eq!(ended.state, RunState::Done, "{:?}", ended.reason);
@@ -2176,15 +2185,21 @@ mod tests {
     }
 
     /// A stored study whose spec no longer reads is refused "post it again",
-    /// and a run of it again answers that refusal.
+    /// and a run of it again answers that refusal. Kept data that does not
+    /// deserialize is refused as kept data that does not restore: the study
+    /// is read, its card's `near` gone.
     #[test]
-    fn a_stored_study_whose_spec_no_longer_reads_is_refused_post_it_again() {
-        let (desk, dir) = (DeskId::new(), tempfile::tempdir().unwrap());
+    fn a_stored_study_whose_spec_or_kept_data_no_longer_reads_is_read_and_refused() {
         let bars = daily();
-        let id = stored_edited(dir.path(), desk, &bars, |body| {
+        let stored = |change: fn(&mut Value)| {
+            let (desk, dir) = (DeskId::new(), tempfile::tempdir().unwrap());
+            let id = stored_edited(dir.path(), desk, &bars, change);
+            let read = study(dir.path(), id.parse().unwrap()).expect("read, never skipped");
+            (desk, dir, id, read)
+        };
+        let (desk, dir, id, read) = stored(|body| {
             body["spec"]["split"] = json!({"column": "iv", "above": 0});
         });
-        let read = study(dir.path(), id.parse().unwrap()).expect("listed, never skipped");
         assert_eq!((read.spec, read.refused), (None, Some(unread())));
         let again = Runs::default().again(
             &setup(
@@ -2197,17 +2212,10 @@ mod tests {
             &id,
         );
         assert_eq!(again.map(|run| run.id), Err(UNREAD.to_owned()));
-    }
 
-    /// Kept data that does not deserialize is refused as kept data that does
-    /// not restore: the study is read, its card's `near` gone.
-    #[test]
-    fn a_stored_study_whose_kept_data_does_not_deserialize_is_refused() {
-        let (desk, dir) = (DeskId::new(), tempfile::tempdir().unwrap());
-        let id = stored_edited(dir.path(), desk, &daily(), |body| {
+        let (_, _dir, _, read) = stored(|body| {
             body["reach"] = json!("not a reach");
         });
-        let read = study(dir.path(), id.parse().unwrap()).expect("read, never skipped");
         assert!(read.card.is_some_and(|card| card.near.is_none()));
         assert_eq!(read.refused, Some(older()));
     }
@@ -2422,58 +2430,64 @@ mod tests {
         [CLOSE - 60, CLOSE + 60].map(|now| Runs::default().due_on(desks, dirs, now))
     }
 
-    /// Decision 12: a table docked in a layout that is not showing still
-    /// recomputes at its close.
+    /// Decision 12: a table recomputes at its close while a layout that is not
+    /// showing docks it, or an alert or a watchlist column reads it; one
+    /// nothing names does not.
     #[test]
-    fn a_kept_table_in_a_shelved_layout_recomputes_at_its_close() {
-        let dir = tempfile::tempdir().unwrap();
-        let id = daily_table(dir.path());
-        let mut grid = taji_pane_layout::PaneLayout::create();
-        let props = json!({"source": {"table": id}});
-        grid.insert_pane_with(1, |id| {
-            Box::new(taji_pane_layout::KindPane {
-                id,
-                kind: taji_pane_layout::PaneKindRecord::Plugin(crate::stock_panes::TABLE.into()),
-                props,
-                unread: None,
-            })
-        });
-        grid.set_workspace_layout(taji_pane_layout::Tree::single(1))
-            .unwrap();
-        let mut desk = Desk::new(grid);
-        desk.shelve();
-        desk.open_layout(None);
-        assert_eq!(
-            due_around(&desk, dir.path()),
-            [vec![], vec![(desk.id, Kept::Table(id))]]
-        );
-    }
-
-    /// Decision 12: a table no pane shows recomputes at its close while an
-    /// alert or a watchlist column reads it.
-    #[test]
-    fn a_table_an_alert_or_a_column_reads_recomputes_with_no_pane() {
-        let dir = tempfile::tempdir().unwrap();
-        let (alerted, columned) = (daily_table(dir.path()), daily_table(dir.path()));
-        let mut desk = Desk::new(taji_pane_layout::PaneLayout::create());
-        let trigger = serde_json::from_value(json!({
-            "symbol": "equity:SIMA", "when": "above", "session": "regular",
-            "of": {"tool": {"table": alerted, "column": "rank"}}, "price": 3.0,
-        }))
-        .expect("a trigger");
-        let alert = taji_pane_layout::Alert::default();
-        desk.watches.push(crate::watches::new(trigger, alert, 0));
-        let column = json!({"tool": {"table": columned, "column": "score"}});
-        (desk.watchlists.columns).push(serde_json::from_value(column).expect("a column"));
-        let [before, after] = due_around(&desk, dir.path());
-        assert_eq!(before, []);
-        assert_eq!(
-            after,
-            [
-                (desk.id, Kept::Table(alerted)),
-                (desk.id, Kept::Table(columned))
-            ]
-        );
+    fn a_table_recomputes_at_its_close_where_a_shelved_layout_an_alert_or_a_column_names_it() {
+        let docked = |dir: &Path| {
+            let id = daily_table(dir);
+            let mut grid = taji_pane_layout::PaneLayout::create();
+            let props = json!({"source": {"table": id}});
+            grid.insert_pane_with(1, |id| {
+                Box::new(taji_pane_layout::KindPane {
+                    id,
+                    kind: taji_pane_layout::PaneKindRecord::Plugin(
+                        crate::stock_panes::TABLE.into(),
+                    ),
+                    props,
+                    unread: None,
+                })
+            });
+            grid.set_workspace_layout(taji_pane_layout::Tree::single(1))
+                .unwrap();
+            let mut desk = Desk::new(grid);
+            desk.shelve();
+            desk.open_layout(None);
+            (desk, vec![id])
+        };
+        let read = |dir: &Path| {
+            let (alerted, columned) = (daily_table(dir), daily_table(dir));
+            let mut desk = Desk::new(taji_pane_layout::PaneLayout::create());
+            let trigger = serde_json::from_value(json!({
+                "symbol": "equity:SIMA", "when": "above", "session": "regular",
+                "of": {"tool": {"table": alerted, "column": "rank"}}, "price": 3.0,
+            }))
+            .expect("a trigger");
+            let alert = taji_pane_layout::Alert::default();
+            desk.watches.push(crate::watches::new(trigger, alert, 0));
+            let column = json!({"tool": {"table": columned, "column": "score"}});
+            (desk.watchlists.columns).push(serde_json::from_value(column).expect("a column"));
+            (desk, vec![alerted, columned])
+        };
+        let unnamed = |dir: &Path| {
+            daily_table(dir);
+            let desk = Desk::new(taji_pane_layout::PaneLayout::create());
+            (desk, Vec::<String>::new())
+        };
+        type Rig<'a> = &'a dyn Fn(&Path) -> (Desk, Vec<String>);
+        for (case, rig) in [
+            ("docked in a shelved layout", &docked as Rig),
+            ("read by an alert, and by a column, with no pane", &read),
+            ("named by nothing", &unnamed),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (desk, named) = rig(dir.path());
+            let due: Vec<(DeskId, Kept)> = (named.into_iter())
+                .map(|id| (desk.id, Kept::Table(id)))
+                .collect();
+            assert_eq!(due_around(&desk, dir.path()), [vec![], due], "{case}");
+        }
     }
 
     /// A table kept `pre_open` is due at 09:00 New York on a session day, not
@@ -2526,89 +2540,46 @@ mod tests {
         );
     }
 
-    /// A stored table nothing shows or reads is not recomputed.
+    /// A kept view whose stored file is corrupt, or whose spec does not read
+    /// or plan, is not due, and warns once per run of Taji, not at every poll.
     #[test]
-    fn a_table_nothing_names_is_not_recomputed() {
-        let dir = tempfile::tempdir().unwrap();
-        daily_table(dir.path());
-        let desk = Desk::new(taji_pane_layout::PaneLayout::create());
-        assert_eq!(due_around(&desk, dir.path()), [vec![], vec![]]);
-    }
-
-    /// A kept view whose stored file is corrupt warns once per run of Taji,
-    /// not at every poll.
-    #[test]
-    fn a_corrupt_kept_file_warns_once() {
+    fn a_kept_view_that_does_not_read_or_plan_is_not_due_and_warns_once() {
         let logged = crate::logged();
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(STUDIES)).unwrap();
-        let id = "study-corrupt-k11";
-        std::fs::write(dir.path().join(STUDIES).join(format!("{id}.json")), "{").unwrap();
-        let (runs, view) = (Runs::default(), Kept::Study(id.to_owned()));
-        for _ in 0..3 {
-            assert!(!runs.due(dir.path(), &view, 1_765_000_000));
-        }
-        let warned = (logged.lock().unwrap().iter())
-            .filter(|line| line.contains(id))
-            .count();
-        assert_eq!(warned, 1);
-    }
-
-    /// `view`, stored under `dir`, is not due at any of three polls, which
-    /// warn of it once.
-    fn assert_dead(dir: &Path, view: &Kept) {
-        let logged = crate::logged();
-        let runs = Runs::default();
-        for _ in 0..3 {
-            assert!(!runs.due(dir, view, CLOSE + 60), "{view:?}");
-        }
-        let warned = (logged.lock().unwrap().iter())
-            .filter(|line| line.contains(view.id()))
-            .count();
-        assert_eq!(warned, 1, "{view:?}");
-    }
-
-    #[test]
-    fn a_kept_study_whose_spec_does_not_read_or_plan_is_not_due_and_warns_once() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join(STUDIES)).unwrap();
+        let study = |id: &str, body: &str| {
+            std::fs::write(dir.path().join(STUDIES).join(format!("{id}.json")), body).unwrap();
+            Kept::Study(id.to_owned())
+        };
+        let of = |spec: Value| json!({"at_utc": 1, "spec": spec}).to_string();
         let refused = json!({
             "events": {"list": [{"symbol": "equity:SIMA", "at_utc": 1}]},
             "measure": "excursion",
             "benchmark": "equity:SIMX",
         });
-        for (id, spec) in [
-            ("study-unread-k12", json!({"gone": 1})),
-            ("study-refused-k12", refused),
-        ] {
-            let body = json!({"at_utc": 1, "spec": spec});
-            let path = dir.path().join(STUDIES).join(format!("{id}.json"));
-            std::fs::write(path, body.to_string()).unwrap();
-            assert_dead(dir.path(), &Kept::Study(id.to_owned()));
-        }
-    }
-
-    #[test]
-    fn a_kept_table_whose_spec_does_not_read_is_not_due_and_warns_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let id = daily_table(dir.path());
-        let path = dir.path().join(TABLES).join(format!("{id}.json"));
+        let table = daily_table(dir.path());
+        let path = dir.path().join(TABLES).join(format!("{table}.json"));
         let mut body: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         body["spec"]["gone"] = 1.into();
         std::fs::write(path, body.to_string()).unwrap();
-        assert_dead(dir.path(), &Kept::Table(id));
-    }
-
-    /// A planted study was computed at 0, where its spec's span is empty: it
-    /// is planned as of the poll, as its run will be.
-    #[test]
-    fn a_planted_study_is_due_at_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let spec = json!({"events": {"list": [{"symbol": "equity:SIMA", "at_utc": 1}]}});
-        let spec = serde_json::from_value(spec).expect("a spec");
-        run::plant(dir.path(), "study-planted-k12", spec, None, &[]).unwrap();
-        let view = Kept::Study("study-planted-k12".to_owned());
-        assert!(Runs::default().due(dir.path(), &view, CLOSE + 60));
+        for (view, now) in [
+            (study("study-corrupt-k11", "{"), 1_765_000_000),
+            (
+                study("study-unread-k12", &of(json!({"gone": 1}))),
+                CLOSE + 60,
+            ),
+            (study("study-refused-k12", &of(refused)), CLOSE + 60),
+            (Kept::Table(table), CLOSE + 60),
+        ] {
+            let runs = Runs::default();
+            for _ in 0..3 {
+                assert!(!runs.due(dir.path(), &view, now), "{view:?}");
+            }
+            let warned = (logged.lock().unwrap().iter())
+                .filter(|line| line.contains(view.id()))
+                .count();
+            assert_eq!(warned, 1, "{view:?}");
+        }
     }
 
     #[test]
@@ -2792,6 +2763,7 @@ mod tests {
         .expect("a rank study");
         run::plant(dir.path(), &s, ranks, None, &[]).expect("planted");
         let views = [Kept::Table(t.clone()), Kept::Study(s.clone())];
+        // Each stored as of 0, where the study's span is empty: it is planned as of the poll.
         for view in &views {
             assert!(
                 Runs::default().due(dir.path(), view, now),

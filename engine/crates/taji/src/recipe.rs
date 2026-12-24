@@ -1917,17 +1917,106 @@ pub(crate) mod tests {
         })
     }
 
-    /// A table holds one rank, which its plant keeps: a second is refused.
+    /// What it is called, the edit of [`desk`], and the path and sentence
+    /// that edit is refused with.
+    type Broken = (&'static str, fn(&mut Value), &'static str, &'static str);
+
+    fn each_is_refused(rows: &[Broken]) {
+        for (case, edit, path, why) in rows {
+            let mut recipe = desk();
+            edit(&mut recipe);
+            let refusals = checked(recipe).expect_err(case);
+            assert!(
+                refusals.contains(&((*path).to_owned(), (*why).to_owned())),
+                "{case}: {refusals:?}"
+            );
+        }
+    }
+
     #[test]
-    fn a_table_ranked_twice_is_refused() {
-        let mut recipe = desk();
-        (recipe["tools"].as_array_mut().unwrap())
-            .push(json!({"rank": {"of": "t", "as": "again", "weights": {"last": 1}}}));
-        assert!(
-            refused(recipe.clone()).contains(&"tools[3]: t is ranked twice".to_owned()),
-            "{:?}",
-            refused(recipe)
-        );
+    fn a_tool_no_run_would_take_or_nothing_names_is_refused_at_its_path() {
+        each_is_refused(&[
+            (
+                "a table's second rank, which its plant cannot keep",
+                |recipe| {
+                    (recipe["tools"].as_array_mut().unwrap())
+                        .push(json!({"rank": {"of": "t", "as": "again", "weights": {"last": 1}}}));
+                },
+                "tools[3]",
+                "t is ranked twice",
+            ),
+            (
+                "a read step",
+                |recipe| {
+                    recipe["tools"].as_array_mut().unwrap().push(
+                        json!({"read": {"as": "r", "product": "statistics", "symbols": ["equity:SIMA"]}}),
+                    );
+                },
+                "tools.r",
+                "a recipe's tools are table, rank and study steps: a read is a playbook's",
+            ),
+            (
+                "a tool with no as",
+                |recipe| {
+                    let study = recipe["tools"][0]["study"].as_object_mut().unwrap();
+                    study.remove("as");
+                },
+                "tools[0]",
+                "a tool names itself with as",
+            ),
+            (
+                "an as already taken",
+                |recipe| recipe["tools"][0]["study"]["as"] = json!("t"),
+                "tools.t",
+                "as t is taken",
+            ),
+            (
+                "an output its plot does not draw",
+                |recipe| recipe["tools"][1]["table"]["columns"][1]["output"] = json!("nope"),
+                "tools.t",
+                "columns[1]: output is one of roc",
+            ),
+            (
+                "a weight on no column of the table",
+                |recipe| recipe["tools"][2]["rank"]["weights"] = json!({"surprise": 1}),
+                "tools.t.rank",
+                "weights surprise: no column of that name",
+            ),
+            (
+                "a rank of no earlier table",
+                |recipe| recipe["tools"][2]["rank"]["of"] = json!("u"),
+                "tools[2]",
+                "rank of u: no earlier table tool is named so",
+            ),
+            (
+                "a rank study of an unranked table",
+                |recipe| {
+                    recipe["tools"].as_array_mut().unwrap().pop();
+                },
+                "tools.record",
+                "events.rank t: the table is not ranked",
+            ),
+            (
+                "a study that revises one",
+                |recipe| {
+                    recipe["tools"][0]["study"]["revises"] =
+                        json!("6f1d2c1e-55b0-4c6b-9a43-0d6a3c1f2b7e");
+                },
+                "tools.record",
+                REVISES,
+            ),
+            (
+                "a tool nothing names",
+                |recipe| {
+                    recipe["layouts"][0]["tree"]["split"]["b"]["stack"]["panes"]
+                        .as_array_mut()
+                        .unwrap()
+                        .pop();
+                },
+                "tools.record",
+                UNNAMED,
+            ),
+        ]);
     }
 
     /// The canonical form: tables, each with its rank, then studies; a
@@ -1987,29 +2076,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_read_step_is_refused() {
-        let mut recipe = desk();
-        recipe["tools"].as_array_mut().unwrap().push(
-            json!({"read": {"as": "r", "product": "statistics", "symbols": ["equity:SIMA"]}}),
-        );
-        assert!(refused(recipe).contains(&"tools.r: a recipe's tools are table, rank and study steps: a read is a playbook's".to_owned()));
-    }
-
-    #[test]
-    fn a_tool_with_no_as_or_a_taken_one_is_refused() {
-        let mut recipe = desk();
-        recipe["tools"][0]["study"]
-            .as_object_mut()
-            .unwrap()
-            .remove("as");
-        assert!(refused(recipe).contains(&"tools[0]: a tool names itself with as".to_owned()));
-        let mut recipe = desk();
-        recipe["tools"][0]["study"]["as"] = json!("t");
-        assert!(refused(recipe).contains(&"tools.t: as t is taken".to_owned()));
-    }
-
-    #[test]
-    fn heavy_a_plot_resolves_through_the_host_then_the_recipes_customs() {
+    fn heavy_a_plot_resolves_through_the_host_then_the_recipes_customs_which_compile() {
         let mut recipe = desk();
         recipe["tools"][1]["table"]["columns"][1]["plot"] = json!("mine");
         assert!(
@@ -2021,6 +2088,14 @@ pub(crate) mod tests {
         recipe["customs"] = json!([{"name": "mine", "source": MA_SRC}]);
         let checked = checked(recipe).expect("checks");
         assert_eq!(checked.customs.len(), 1);
+        let mut recipe = desk();
+        recipe["customs"] = json!([{"name": "mine", "source": "export default 5 +;"}]);
+        let why = refused(recipe);
+        assert!(
+            why.iter()
+                .any(|w| w.starts_with("customs.mine: the source does not compile")),
+            "{why:?}"
+        );
     }
 
     #[test]
@@ -2048,66 +2123,96 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn a_plots_output_is_one_it_draws() {
-        let mut recipe = desk();
-        recipe["tools"][1]["table"]["columns"][1]["output"] = json!("nope");
-        assert!(refused(recipe).contains(&"tools.t: columns[1]: output is one of roc".to_owned()));
+    /// A chart beside a ladder that came `from`.
+    fn laddered(from: &str) -> Value {
+        json!({"layouts": [{"name": "Main", "tree": {"stack": {"panes": [
+            {"kind": "chart"}, {"kind": "ladder", "from": from}]}}}]})
     }
 
     #[test]
-    fn a_ranks_weights_are_the_tables_checked_columns() {
-        let mut recipe = desk();
-        recipe["tools"][2]["rank"]["weights"] = json!({"surprise": 1});
-        assert!(
-            refused(recipe)
-                .contains(&"tools.t.rank: weights surprise: no column of that name".to_owned())
-        );
-    }
-
-    #[test]
-    fn a_rank_of_no_earlier_table_is_refused() {
-        let mut recipe = desk();
-        recipe["tools"][2]["rank"]["of"] = json!("u");
-        assert!(
-            refused(recipe)
-                .contains(&"tools[2]: rank of u: no earlier table tool is named so".to_owned())
-        );
-    }
-
-    #[test]
-    fn a_rank_study_of_an_unranked_table_is_refused() {
-        let mut recipe = desk();
-        recipe["tools"].as_array_mut().unwrap().pop();
-        assert!(
-            refused(recipe)
-                .contains(&"tools.record: events.rank t: the table is not ranked".to_owned())
-        );
-    }
-
-    #[test]
-    fn a_tool_revising_a_study_is_refused() {
-        let mut recipe = desk();
-        recipe["tools"][0]["study"]["revises"] = json!("6f1d2c1e-55b0-4c6b-9a43-0d6a3c1f2b7e");
-        assert!(refused(recipe).contains(&format!("tools.record: {REVISES}")));
-    }
-
-    #[test]
-    fn a_tool_nothing_names_is_refused() {
-        let mut recipe = desk();
-        recipe["layouts"][0]["tree"]["split"]["b"]["stack"]["panes"]
-            .as_array_mut()
-            .unwrap()
-            .pop();
-        assert!(refused(recipe).contains(&format!("tools.record: {UNNAMED}")));
-    }
-
-    #[test]
-    fn a_pane_naming_no_tool_is_refused() {
-        let mut recipe = desk();
-        recipe["layouts"][0]["tree"]["split"]["b"]["stack"]["panes"][0]["props"]["source"]["table"] =
-            json!("u");
-        assert!(refused(recipe).contains(&"layouts[0].pane[1]: no table tool u".to_owned()));
+    fn a_pane_tree_custom_column_param_or_playbook_no_verb_would_take_is_refused_at_its_path() {
+        const FROM: &str = "from is 1 to 40 characters, not blank";
+        const NAME: &str = "name is [a-z][a-z0-9_]*, 64 at most, and no Windows device name";
+        each_is_refused(&[
+            (
+                "a pane naming no tool",
+                |recipe| {
+                    recipe["layouts"][0]["tree"]["split"]["b"]["stack"]["panes"][0]["props"]["source"]
+                        ["table"] = json!("u");
+                },
+                "layouts[0].pane[1]",
+                "no table tool u",
+            ),
+            (
+                "a from of 41 characters",
+                |recipe| *recipe = laddered(&"x".repeat(41)),
+                "layouts[0].pane[1]",
+                FROM,
+            ),
+            (
+                "a blank from",
+                |recipe| *recipe = laddered(" "),
+                "layouts[0].pane[1]",
+                FROM,
+            ),
+            (
+                "a tree that does not fit the canvas",
+                |recipe| recipe["layouts"][0]["tree"]["split"]["at"] = json!(1),
+                "layouts[0].tree",
+                "each split's at leaves 3 lines a side and each stack's active is one of its panes",
+            ),
+            (
+                "a custom named a path",
+                |recipe| recipe["customs"] = json!([{"name": "../../x", "source": MA_SRC}]),
+                "customs.../../x",
+                NAME,
+            ),
+            (
+                "a custom named a Windows device",
+                |recipe| recipe["customs"] = json!([{"name": "con", "source": MA_SRC}]),
+                "customs.con",
+                NAME,
+            ),
+            (
+                "a custom named a built-in",
+                |recipe| recipe["customs"] = json!([{"name": "sma", "source": MA_SRC}]),
+                "customs.sma",
+                "sma is a built-in indicator's name: choose another",
+            ),
+            (
+                "a watchlist column that is no number",
+                |recipe| {
+                    recipe["watchlists"] =
+                        json!({"columns": [{"product": {"name": "quotes", "column": "symbol"}}]});
+                },
+                "watchlist.columns[0]",
+                "quotes: no number or bool column symbol",
+            ),
+            (
+                "a param outside a playbook's desk",
+                |recipe| recipe["tools"][0]["study"]["top"] = json!("$top"),
+                "$top",
+                "names no param: a recipe takes params only as a playbook's desk",
+            ),
+            (
+                "a playbook's id that is no file stem",
+                |recipe| recipe["playbooks"] = json!([written("../x", Value::Null)]),
+                "playbooks.../x",
+                "an id is [a-z][a-z0-9-], 64 at most",
+            ),
+            (
+                "a shipped playbook's id",
+                |recipe| recipe["playbooks"] = json!([written("earnings-season", Value::Null)]),
+                "playbooks.earnings-season",
+                "earnings-season is taken",
+            ),
+            (
+                "a route word as a playbook's id",
+                |recipe| recipe["playbooks"] = json!([written("runs", Value::Null)]),
+                "playbooks.runs",
+                "runs is taken",
+            ),
+        ]);
     }
 
     #[test]
@@ -2135,26 +2240,35 @@ pub(crate) mod tests {
         );
     }
 
+    /// The canonical form moves an unbuilt column last; its path is where it lands.
     #[test]
-    fn a_pane_kind_nobody_holds_is_admitted_as_not_built() {
+    fn a_pane_kind_or_a_product_nobody_holds_is_admitted_as_not_built_at_its_canonical_path() {
         let mut recipe = desk();
         recipe["layouts"][0]["tree"]["split"]["b"]["stack"]["panes"]
             .as_array_mut()
             .unwrap()
             .push(json!({"kind": "acme.flow"}));
-        let checked = checked(recipe).expect("admitted");
-        assert_eq!(checked.not_built, ["layouts[0].pane[3]"]);
-    }
+        let not_built = checked(recipe).expect("a pane admitted").not_built;
+        assert_eq!(not_built, ["layouts[0].pane[3]"]);
 
-    #[test]
-    fn a_tree_that_does_not_fit_the_canvas_is_refused() {
         let mut recipe = desk();
-        recipe["layouts"][0]["tree"]["split"]["at"] = json!(1);
-        assert!(
-            refused(recipe)
-                .iter()
-                .any(|w| w.starts_with("layouts[0].tree: "))
-        );
+        recipe["watchlists"] =
+            json!({"columns": [{"product": {"name": "acme.flow", "column": "net"}}]});
+        recipe["alerts"] = json!([{"symbol": "equity:SIMA", "when": "above", "interval": "D",
+            "of": {"product": {"name": "acme.flow", "column": "net"}}, "price": 3}]);
+        let not_built = checked(recipe).expect("a product admitted").not_built;
+        assert_eq!(not_built, ["alerts[0]", "watchlist.columns[0]"]);
+
+        let mut recipe = desk();
+        recipe["watchlists"] = json!({"columns": [
+            {"product": {"name": "acme.flow", "column": "net"}},
+            {"product": {"name": "quotes", "column": "bid"}}]});
+        let checked = checked(recipe).expect("two columns admitted");
+        let WatchColumn::Product { product } = &checked.recipe.watchlists.columns[1] else {
+            panic!("a product column");
+        };
+        assert_eq!(product.name, "acme.flow");
+        assert_eq!(checked.not_built, ["watchlist.columns[1]"]);
     }
 
     #[test]
@@ -2174,35 +2288,6 @@ pub(crate) mod tests {
         assert_eq!(
             checked(recipe).expect("admitted").not_built,
             ["layouts[0].pane[0].indicators[0]"]
-        );
-    }
-
-    #[test]
-    fn a_customs_name_is_one_path_segment_and_no_registered_indicators() {
-        let shape = "name is [a-z][a-z0-9_]*, 64 at most, and no Windows device name";
-        for (name, why) in [
-            ("../../x", shape),
-            ("con", shape),
-            ("sma", "sma is a built-in indicator's name: choose another"),
-        ] {
-            let mut recipe = desk();
-            recipe["customs"] = json!([{"name": name, "source": MA_SRC}]);
-            let refused = refused(recipe);
-            assert!(
-                refused.contains(&format!("customs.{name}: {why}")),
-                "{refused:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn heavy_a_custom_that_does_not_compile_is_refused() {
-        let mut recipe = desk();
-        recipe["customs"] = json!([{"name": "mine", "source": "export default 5 +;"}]);
-        assert!(
-            refused(recipe)
-                .iter()
-                .any(|w| w.starts_with("customs.mine: the source does not compile"))
         );
     }
 
@@ -2328,7 +2413,8 @@ pub(crate) mod tests {
 
     /// Decision 4: the answer's recipe is the desk read back at once. The
     /// shipped earnings-season desk at its defaults (integer weights, a
-    /// fold's partial `where`), and an alert stating only its level.
+    /// fold's partial `where`), an alert stating only its level, and a pane's
+    /// `from`.
     #[test]
     fn a_built_desk_reads_back_as_its_answer() {
         let (earnings, _, _) =
@@ -2338,85 +2424,24 @@ pub(crate) mod tests {
             "alerts": [{"symbol": "equity:SIMA", "when": "below", "price": 100}],
         }))
         .expect("a recipe");
-        for recipe in [earnings, alerted] {
+        let from = serde_json::from_value(laddered("Thinkorswim")).expect("a recipe");
+        let [_, _, read] = [
+            ("the earnings season", earnings),
+            ("an alert's level alone", alerted),
+            ("a pane's from", from),
+        ]
+        .map(|(case, recipe)| {
             let dir = tempfile::tempdir().unwrap();
             let (answer, read) = answered_and_read(&recipe, dir.path());
-            assert_eq!(read, answer);
-        }
-    }
-
-    #[test]
-    fn a_panes_from_reads_back_and_is_1_to_40_characters() {
-        let from = |from: &str| {
-            json!({"layouts": [{"name": "Main", "tree": {"stack": {"panes": [
-                {"kind": "chart"}, {"kind": "ladder", "from": from}]}}}]})
-        };
-        let recipe = serde_json::from_value(from("Thinkorswim")).expect("a recipe");
-        let dir = tempfile::tempdir().unwrap();
-        let (answer, read) = answered_and_read(&recipe, dir.path());
-        assert_eq!(read, answer);
+            assert_eq!(read, answer, "{case}");
+            read
+        });
         assert_eq!(
             read.layouts[0].tree.as_ref().unwrap().panes()[1]
                 .from
                 .as_deref(),
             Some("Thinkorswim")
         );
-        for bad in ["x".repeat(41), " ".into()] {
-            assert!(
-                refused(from(&bad)).contains(
-                    &"layouts[0].pane[1]: from is 1 to 40 characters, not blank".to_owned()
-                ),
-                "{:?}",
-                refused(from(&bad))
-            );
-        }
-    }
-
-    #[test]
-    fn a_watchlist_column_is_refused_as_watchlist_set_refuses_it() {
-        let mut recipe = desk();
-        recipe["watchlists"] =
-            json!({"columns": [{"product": {"name": "quotes", "column": "symbol"}}]});
-        assert!(
-            refused(recipe).contains(
-                &"watchlist.columns[0]: quotes: no number or bool column symbol".to_owned()
-            )
-        );
-    }
-
-    #[test]
-    fn a_product_nobody_holds_is_admitted_as_not_built() {
-        let mut recipe = desk();
-        recipe["watchlists"] =
-            json!({"columns": [{"product": {"name": "acme.flow", "column": "net"}}]});
-        recipe["alerts"] = json!([{"symbol": "equity:SIMA", "when": "above", "interval": "D",
-            "of": {"product": {"name": "acme.flow", "column": "net"}}, "price": 3}]);
-        let not_built = checked(recipe).expect("admitted").not_built;
-        assert_eq!(not_built, ["alerts[0]", "watchlist.columns[0]"]);
-    }
-
-    /// The canonical form moves an unbuilt column last; its path is where it lands.
-    #[test]
-    fn an_unbuilt_columns_path_is_its_place_in_the_canonical_form() {
-        let mut recipe = desk();
-        recipe["watchlists"] = json!({"columns": [
-            {"product": {"name": "acme.flow", "column": "net"}},
-            {"product": {"name": "quotes", "column": "bid"}}]});
-        let checked = checked(recipe).expect("admitted");
-        let WatchColumn::Product { product } = &checked.recipe.watchlists.columns[1] else {
-            panic!("a product column");
-        };
-        assert_eq!(product.name, "acme.flow");
-        assert_eq!(checked.not_built, ["watchlist.columns[1]"]);
-    }
-
-    #[test]
-    fn a_param_outside_a_playbooks_desk_is_refused() {
-        let mut recipe = desk();
-        recipe["tools"][0]["study"]["top"] = json!("$top");
-        assert!(refused(recipe).contains(
-            &"$top: names no param: a recipe takes params only as a playbook's desk".to_owned()
-        ));
     }
 
     pub(super) fn written(id: &str, desk: Value) -> Value {
@@ -2449,22 +2474,6 @@ pub(crate) mod tests {
             why.iter().any(|w| w.starts_with("playbooks.ranked.desk.")),
             "{why:?}"
         );
-    }
-
-    #[test]
-    fn a_playbooks_id_is_a_file_stem_no_shipped_playbook_takes() {
-        for (id, why) in [
-            ("../x", "an id is [a-z][a-z0-9-], 64 at most"),
-            ("earnings-season", "earnings-season is taken"),
-            ("runs", "runs is taken"),
-        ] {
-            let mut recipe = desk();
-            recipe["playbooks"] = json!([written(id, Value::Null)]);
-            assert!(
-                refused(recipe).contains(&format!("playbooks.{id}: {why}")),
-                "{id}"
-            );
-        }
     }
 }
 
@@ -2555,7 +2564,7 @@ mod plan {
     }
 
     #[test]
-    fn heavy_a_pane_the_linked_provider_serves_is_ready_and_asks_it() {
+    fn heavy_a_sheet_says_of_each_item_whether_what_it_reads_is_linked_and_who_serves_it() {
         let items = sheet();
         let chart = at(&items, "layouts[0].pane[0]");
         assert_eq!((chart.kind, chart.state), (ItemKind::Pane, State::Ready));
@@ -2564,6 +2573,45 @@ mod plan {
         assert_eq!(chart.sentence, "Ready: bars from ON");
         let sma = at(&items, "layouts[0].pane[0].indicators[0]");
         assert_eq!((sma.kind, sma.state), (ItemKind::Indicator, State::Ready));
+
+        // The news pane follows the chart's class and names both who would serve.
+        let news = at(&items, "layouts[0].pane[1]");
+        assert_eq!(news.state, State::NoData);
+        for plan in &news.needs {
+            assert!(plan.asks.is_empty(), "{plan:?}");
+            assert_eq!(plan.would, ["far", "off"]);
+        }
+        assert_eq!(
+            news.sentence,
+            "Needs news on equities: link FAR or turn on OFF; Needs instrument details on equities: link FAR or turn on OFF"
+        );
+
+        let flow = at(&items, "layouts[0].pane[2]");
+        assert_eq!((flow.kind, flow.state), (ItemKind::Pane, State::NotBuilt));
+        assert_eq!(flow.sentence, "Not built: no pane acme.flow");
+
+        for (path, kind) in [
+            ("layouts[0].pane[3]", ItemKind::Pane),
+            ("tools.t", ItemKind::Tool),
+            ("alerts[0]", ItemKind::Alert),
+            ("watchlist.columns[0]", ItemKind::Column),
+            ("customs.mine", ItemKind::Custom),
+            ("playbooks.ranked", ItemKind::Playbook),
+        ] {
+            let item = at(&items, path);
+            assert_eq!((item.kind, item.state), (kind, State::Ready), "{item:?}");
+        }
+        assert_eq!(at(&items, "tools.t").needs[0].asks, ["on"]);
+        assert_eq!(at(&items, "alerts[0]").sentence, "Ready: quotes from ON");
+        assert_eq!(items.len(), 10);
+
+        let text = text(&items);
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("8 ready · 1 need data · 1 not built"));
+        assert_eq!(
+            lines.nth(3),
+            Some("acme.flow (layouts[0].pane[2]): Not built: no pane acme.flow")
+        );
     }
 
     /// A view's nodes follow its pane, each at its place with what it lacks;
@@ -2636,101 +2684,57 @@ mod plan {
         );
     }
 
-    /// The news pane follows the chart's class and names both who would serve.
-    #[test]
-    fn heavy_a_pane_only_the_off_and_unlinked_providers_serve_names_both() {
-        let items = sheet();
-        let news = at(&items, "layouts[0].pane[1]");
-        assert_eq!(news.state, State::NoData);
-        for plan in &news.needs {
-            assert!(plan.asks.is_empty(), "{plan:?}");
-            assert_eq!(plan.would, ["far", "off"]);
-        }
-        assert_eq!(
-            news.sentence,
-            "Needs news on equities: link FAR or turn on OFF; Needs instrument details on equities: link FAR or turn on OFF"
-        );
-    }
-
-    /// A chain pane on an equity reads option chains; its statistics strip is a use.
-    #[test]
-    fn a_chain_pane_on_an_equity_keyless_of_statistics_is_ready() {
+    /// The item at `path` of a recipe of `panes` over `SIMA`, planned in `world`.
+    fn planned(world: &World, panes: Value, path: &str) -> Item {
         let recipe = json!({
-            "layouts": [{"name": "Main", "tree": {"stack": {"panes": [
-                {"kind": "chart"}, {"kind": "chain"}]}}}],
+            "layouts": [{"name": "Main", "tree": {"stack": {"panes": panes}}}],
         });
-        let world = World {
-            servers: vec![server(
-                "on",
-                &[(
-                    taji_brokerage::InstrumentClass::Option,
-                    DataProduct::Chains,
-                    Span::History,
-                )],
-                true,
-                true,
-            )],
-            ..super::tests::world()
-        };
         let host = IndicatorHost::of(taji_indicators::defs::DEFS);
         let ground = Ground {
-            world: &world,
+            world,
             host: &host,
             chart: ("equity:SIMA".parse().unwrap(), Timeframe::Daily),
             settings: None,
             now: NOW,
         };
         let checked = check(&serde_json::from_value(recipe).unwrap(), &ground).expect("checks");
-        let items = plan(&checked, &world);
-        let chain = at(&items, "layouts[0].pane[1]");
-        assert_eq!(chain.state, State::Ready, "{}", chain.sentence);
+        at(&plan(&checked, world), path).clone()
     }
 
-    /// Beside a chart of `SIMA`, `kind`, declared by the plugin `toml`, where one
-    /// provider serves an equity's bars, and an index's members and quotes.
-    fn beside_a_stock(kind: &str, toml: &str) -> Item {
-        let world = World {
-            servers: vec![server(
-                "on",
-                &[
+    #[test]
+    fn a_pane_is_judged_on_the_class_it_reads_and_an_indicator_on_its_charts_bars() {
+        let on = |reads: Reads| World {
+            servers: vec![server("on", reads, true, true)],
+            ..super::tests::world()
+        };
+        // An equity's chain reads option chains; its statistics strip is a use.
+        let chains = on(&[(
+            taji_brokerage::InstrumentClass::Option,
+            DataProduct::Chains,
+            Span::History,
+        )]);
+        let panes = json!([{"kind": "chart"}, {"kind": "chain"}]);
+        let chain = planned(&chains, panes, "layouts[0].pane[1]");
+        assert_eq!(chain.state, State::Ready, "{}", chain.sentence);
+
+        // An equity's bars, and an index's members and quotes.
+        let beside = |kind: &str, toml: &str| {
+            let world = World {
+                plugins: vec![taji_plugin::Manifest::parse(toml)],
+                ..on(&[
                     (Equity, DataProduct::Bars, Span::History),
                     (Index, DataProduct::Constituents, Span::History),
                     (Index, DataProduct::Quotes, Span::Now),
-                ],
-                true,
-                true,
-            )],
-            plugins: vec![taji_plugin::Manifest::parse(toml)],
-            ..super::tests::world()
+                ])
+            };
+            let panes = json!([{"kind": "chart"}, {"kind": kind}]);
+            planned(&world, panes, "layouts[0].pane[1]")
         };
-        let recipe = json!({
-            "layouts": [{"name": "Main", "tree": {"stack": {"panes": [
-                {"kind": "chart"}, {"kind": kind}]}}}],
-        });
-        let host = IndicatorHost::of(taji_indicators::defs::DEFS);
-        let ground = Ground {
-            world: &world,
-            host: &host,
-            chart: ("equity:SIMA".parse().unwrap(), Timeframe::Daily),
-            settings: None,
-            now: NOW,
-        };
-        let checked = check(&serde_json::from_value(recipe).unwrap(), &ground).expect("checks");
-        let items = plan(&checked, &world);
-        at(&items, "layouts[0].pane[1]").clone()
-    }
-
-    #[test]
-    fn a_pane_over_an_indexs_members_is_ready_beside_a_stock() {
         let sectors = include_str!("../../../../plugins/taji-sectors/taji-plugin.toml");
-        let map = beside_a_stock("taji-sectors.map", sectors);
+        let map = beside("taji-sectors.map", sectors);
         assert_eq!(map.state, State::Ready, "{}", map.sentence);
         assert_eq!(map.needs[0].asks, ["on"]);
-    }
-
-    #[test]
-    fn a_pane_over_the_charts_symbol_is_judged_on_its_class() {
-        let tape = beside_a_stock(
+        let tape = beside(
             "acme.tape",
             r#"id = "acme"
 name = "Acme"
@@ -2749,66 +2753,14 @@ reads = ["/get/quotes"]
         );
         assert_eq!(tape.state, State::NoData, "{}", tape.sentence);
         assert_eq!(tape.needs[0].class, Some("equity"));
-    }
 
-    /// A built-in indicator reads its chart's bars.
-    #[test]
-    fn an_indicator_with_no_bars_provider_needs_data() {
-        let recipe = json!({
-            "layouts": [{"name": "Main", "tree": {"stack": {"panes": [
-                {"kind": "chart", "indicators": [{"definition": "rsi"}]}]}}}],
-        });
-        let world = super::tests::world();
-        let host = IndicatorHost::of(taji_indicators::defs::DEFS);
-        let ground = Ground {
-            world: &world,
-            host: &host,
-            chart: ("equity:SIMA".parse().unwrap(), Timeframe::Daily),
-            settings: None,
-            now: NOW,
-        };
-        let checked = check(&serde_json::from_value(recipe).unwrap(), &ground).expect("checks");
-        let items = plan(&checked, &world);
-        let rsi = at(&items, "layouts[0].pane[0].indicators[0]");
-        assert_eq!(rsi.state, State::NoData, "{rsi:?}");
-    }
-
-    #[test]
-    fn heavy_a_pane_kind_nobody_holds_is_not_built() {
-        let items = sheet();
-        let flow = at(&items, "layouts[0].pane[2]");
-        assert_eq!((flow.kind, flow.state), (ItemKind::Pane, State::NotBuilt));
-        assert_eq!(flow.sentence, "Not built: no pane acme.flow");
-    }
-
-    #[test]
-    fn heavy_each_tool_alert_column_custom_and_playbook_is_an_item_at_its_path() {
-        let items = sheet();
-        for (path, kind) in [
-            ("layouts[0].pane[3]", ItemKind::Pane),
-            ("tools.t", ItemKind::Tool),
-            ("alerts[0]", ItemKind::Alert),
-            ("watchlist.columns[0]", ItemKind::Column),
-            ("customs.mine", ItemKind::Custom),
-            ("playbooks.ranked", ItemKind::Playbook),
-        ] {
-            let item = at(&items, path);
-            assert_eq!((item.kind, item.state), (kind, State::Ready), "{item:?}");
-        }
-        assert_eq!(at(&items, "tools.t").needs[0].asks, ["on"]);
-        assert_eq!(at(&items, "alerts[0]").sentence, "Ready: quotes from ON");
-        assert_eq!(items.len(), 10);
-    }
-
-    #[test]
-    fn heavy_the_sheets_text_counts_then_says_each_item() {
-        let text = text(&sheet());
-        let mut lines = text.lines();
-        assert_eq!(lines.next(), Some("8 ready · 1 need data · 1 not built"));
-        assert_eq!(
-            lines.nth(3),
-            Some("acme.flow (layouts[0].pane[2]): Not built: no pane acme.flow")
+        // A built-in indicator reads its chart's bars, which nobody serves here.
+        let rsi = planned(
+            &super::tests::world(),
+            json!([{"kind": "chart", "indicators": [{"definition": "rsi"}]}]),
+            "layouts[0].pane[0].indicators[0]",
         );
+        assert_eq!(rsi.state, State::NoData, "{rsi:?}");
     }
 
     #[test]

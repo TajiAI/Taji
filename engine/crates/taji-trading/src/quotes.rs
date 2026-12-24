@@ -758,17 +758,6 @@ mod tests {
         text.parse().expect("a decimal")
     }
 
-    fn equity(date: &str, prev: Option<&str>, close: Option<&str>) -> Day {
-        Day {
-            class: InstrumentClass::Equity,
-            symbol: "AAPL".into(),
-            session_date: date.parse().expect("a date"),
-            prev_close: prev.map(d),
-            regular_close: close.map(d),
-            cal: Some(SessionCalendar::UsEquities),
-        }
-    }
-
     fn next(session: &'static str, when: &str) -> Option<Next> {
         Some(Next {
             session,
@@ -835,84 +824,89 @@ mod tests {
             .expect("a read")
     }
 
-    /// An equity held into Wednesday (EDT) is measured from Tuesday's close,
-    /// never Wednesday's own; one held into Saturday, Sunday or Monday from
-    /// Friday's.
+    /// The daily close of the last trading day before the date: Friday's all
+    /// weekend and on Monday, a future's 18:00 roll moving nothing, never the
+    /// date's own bar. `None` until that daily bar is served, its minutes or not.
     #[test]
-    fn an_equitys_prior_close_is_the_last_regular_close_before_the_date() {
-        let plane = Barred(vec![
-            (Timeframe::Daily, bar("2026-10-16T00:00:00Z", "99")),
-            (Timeframe::Daily, bar("2026-10-20T00:00:00Z", "102")),
-            (Timeframe::Daily, bar("2026-10-21T00:00:00Z", "105")),
-        ]);
-        let wednesday = "2026-10-21T04:00:00Z";
-        assert_eq!(prior(&plane, "equity:AAPL", wednesday), Some(d("102")));
-        let est_monday = "2026-11-02T05:00:00Z";
-        let late = Barred(vec![
-            (Timeframe::Daily, bar("2026-10-30T00:00:00Z", "98")),
-            (Timeframe::Daily, bar("2026-11-02T00:00:00Z", "97")),
-        ]);
-        assert_eq!(
-            prior(&late, "equity:AAPL", est_monday),
-            Some(d("98")),
-            "an EST midnight takes Friday's, never Monday's"
-        );
-        for monday_or_weekend in [
-            "2026-10-17T04:00:00Z",
-            "2026-10-18T04:00:00Z",
-            "2026-10-19T04:00:00Z",
+    fn a_dates_prior_close_is_the_daily_close_before_it_or_none_until_served() {
+        use Timeframe::{Daily, OneMinute};
+        let week = &[
+            (Daily, "2026-10-16T00:00:00Z", "99"),
+            (Daily, "2026-10-20T00:00:00Z", "102"),
+            (Daily, "2026-10-21T00:00:00Z", "105"),
+        ][..];
+        let est = &[
+            (Daily, "2026-10-30T00:00:00Z", "98"),
+            (Daily, "2026-11-02T00:00:00Z", "97"),
+        ][..];
+        let unlanded = &[(OneMinute, "2026-10-20T19:59:00Z", "101.98")][..];
+        let landed = &[
+            (OneMinute, "2026-10-20T19:59:00Z", "101.98"),
+            (Daily, "2026-10-20T00:00:00Z", "102.10"),
+        ][..];
+        let es_week = &[
+            (Daily, "2026-10-20T00:00:00Z", "5000.25"),
+            (Daily, "2026-10-21T00:00:00Z", "6820"),
+            (Daily, "2026-10-23T00:00:00Z", "6850.5"),
+            (Daily, "2026-10-26T00:00:00Z", "6870"),
+        ][..];
+        let es_days = &[
+            (Daily, "2026-10-20T00:00:00Z", "6810"),
+            (Daily, "2026-10-21T00:00:00Z", "6900"),
+        ][..];
+        let (aapl, es) = ("equity:AAPL", "future:ESZ26");
+        for (case, bars, item, now, want) in [
+            ("Wednesday", week, aapl, WEDNESDAY, Some("102")),
+            ("Saturday", week, aapl, "2026-10-17T04:00:00Z", Some("99")),
+            ("Sunday", week, aapl, "2026-10-18T04:00:00Z", Some("99")),
+            ("Monday", week, aapl, "2026-10-19T04:00:00Z", Some("99")),
+            (
+                "an EST Monday",
+                est,
+                aapl,
+                "2026-11-02T05:00:00Z",
+                Some("98"),
+            ),
+            ("minutes alone", unlanded, aapl, WEDNESDAY, None),
+            ("the daily landed", landed, aapl, WEDNESDAY, Some("102.10")),
+            ("ES past the roll", es_week, es, WEDNESDAY, Some("5000.25")),
+            (
+                "ES Saturday",
+                es_week,
+                es,
+                "2026-10-24T04:00:00Z",
+                Some("6850.5"),
+            ),
+            (
+                "ES Sunday",
+                es_week,
+                es,
+                "2026-10-25T04:00:00Z",
+                Some("6850.5"),
+            ),
+            (
+                "ES Monday",
+                es_week,
+                es,
+                "2026-10-26T04:00:00Z",
+                Some("6850.5"),
+            ),
+            (
+                "ES with its own day's bar",
+                es_days,
+                es,
+                WEDNESDAY,
+                Some("6810"),
+            ),
+            ("ES with no bar", &es_week[..0], es, WEDNESDAY, None),
         ] {
-            assert_eq!(
-                prior(&plane, "equity:AAPL", monday_or_weekend),
-                Some(d("99")),
-                "{monday_or_weekend}"
+            let plane = Barred(
+                (bars.iter())
+                    .map(|&(tf, time, close)| (tf, bar(time, close)))
+                    .collect(),
             );
+            assert_eq!(prior(&plane, item, now), want.map(d), "{case}");
         }
-    }
-
-    /// ES's prior is the daily close of the last trade date before the ET
-    /// date: the 18:00 roll leaves Wednesday on Tuesday's, and Saturday,
-    /// Sunday and Monday all take Friday's.
-    #[test]
-    fn a_futures_prior_holds_across_the_roll_and_the_weekend() {
-        let plane = Barred(vec![
-            (Timeframe::Daily, bar("2026-10-20T00:00:00Z", "5000.25")),
-            (Timeframe::Daily, bar("2026-10-21T00:00:00Z", "6820")),
-            (Timeframe::Daily, bar("2026-10-23T00:00:00Z", "6850.5")),
-            (Timeframe::Daily, bar("2026-10-26T00:00:00Z", "6870")),
-        ]);
-        assert_eq!(
-            prior(&plane, "future:ESZ26", "2026-10-21T04:00:00Z"),
-            Some(d("5000.25"))
-        );
-        for weekend in [
-            "2026-10-24T04:00:00Z",
-            "2026-10-25T04:00:00Z",
-            "2026-10-26T04:00:00Z",
-        ] {
-            assert_eq!(
-                prior(&plane, "future:ESZ26", weekend),
-                Some(d("6850.5")),
-                "{weekend}"
-            );
-        }
-    }
-
-    /// An equity whose daily bar is not served yet has no prior, not its last
-    /// minute's close, until the daily bar lands.
-    #[test]
-    fn an_equitys_prior_waits_for_the_daily_bar() {
-        let wednesday = "2026-10-21T04:00:00Z";
-        let minutes_only = Barred(vec![(
-            Timeframe::OneMinute,
-            bar("2026-10-20T19:59:00Z", "101.98"),
-        )]);
-        assert_eq!(prior(&minutes_only, "equity:AAPL", wednesday), None);
-        let landed = Barred(vec![
-            (Timeframe::OneMinute, bar("2026-10-20T19:59:00Z", "101.98")),
-            (Timeframe::Daily, bar("2026-10-20T00:00:00Z", "102.10")),
-        ]);
-        assert_eq!(prior(&landed, "equity:AAPL", wednesday), Some(d("102.10")));
     }
 
     /// A coin's day P&L day starts at 16:00 New York of the previous NYSE
@@ -966,250 +960,379 @@ mod tests {
         );
     }
 
-    /// Wednesday 2026-10-21, EDT: pre-market is the day before's change and
-    /// the move since its close; RTH the move off it; post the day's close
-    /// and the move since.
+    /// Before the open an equity's change is the day before's and its session
+    /// change the move since that close; in the session the change follows the
+    /// last price; past it, the night included, it is the session's close's
+    /// and the move since, stated only where one traded after that close. An
+    /// index and a future state no such move, a coin is always `regular`, and
+    /// a base that is missing or not above zero states no percent.
     #[test]
-    fn quotes_an_equity_through_its_day() {
-        let pre = at("2026-10-21T12:00:00Z");
-        assert_eq!(
-            Day::of(&it("equity:AAPL"), pre).session_date,
-            "2026-10-20".parse().unwrap()
+    fn a_days_figures_follow_its_session_and_state_no_change_without_a_price() {
+        const LONG_AGO: &str = "1970-01-01T00:00:00Z";
+        let (pre, rth, post) = (
+            "2026-10-21T12:00:00Z",
+            "2026-10-21T15:00:00Z",
+            "2026-10-21T21:00:00Z",
         );
-        let figures = super::figures(
-            &equity("2026-10-20", Some("100"), Some("102")),
-            Some((d("103"), pre.as_second())),
-            pre,
-        );
-        assert_eq!(figures.session, Some("pre"));
-        assert_eq!(
-            (figures.change, figures.change_pct),
-            (Some(d("2")), Some(d("2")))
-        );
-        assert_eq!(figures.session_change, Some(d("1")));
-        assert_eq!(figures.session_change_pct, Some(d("0.9804")));
-        assert_eq!(figures.next, next("regular", "2026-10-21T13:30:00Z"));
-
-        let rth = at("2026-10-21T15:00:00Z");
-        assert_eq!(
-            Day::of(&it("equity:AAPL"), rth).session_date,
-            "2026-10-21".parse().unwrap()
-        );
-        let figures = super::figures(
-            &equity("2026-10-21", Some("102"), None),
-            Some((d("101"), 0)),
-            rth,
-        );
-        assert_eq!(figures.session, Some("regular"));
-        assert_eq!(figures.change, Some(d("-1")));
-        assert_eq!(figures.change_pct, Some(d("-0.9804")));
-        assert_eq!(figures.session_change, None);
-        assert_eq!(figures.next, next("post", "2026-10-21T20:00:00Z"));
-
-        let post = at("2026-10-21T21:00:00Z");
-        let figures = super::figures(
-            &equity("2026-10-21", Some("102"), Some("104")),
-            Some((d("105"), post.as_second())),
-            post,
-        );
-        assert_eq!(figures.session, Some("post"));
-        assert_eq!(figures.change, Some(d("2")));
-        assert_eq!(figures.session_change, Some(d("1")));
-        assert_eq!(figures.next, next("overnight", "2026-10-22T00:00:00Z"));
-    }
-
-    /// An equity's night, 20:00 to 04:00 ET before a session day, is
-    /// `overnight`, its chart's word, Sunday's
-    /// included: the last session's change and the move since its close.
-    #[test]
-    fn an_equitys_night_is_overnight_as_its_chart_says() {
-        let night = at("2026-10-20T01:00:00Z");
-        let figures = super::figures(
-            &equity("2026-10-19", Some("100"), Some("102")),
-            Some((d("103"), night.as_second())),
-            night,
-        );
-        assert_eq!(
-            (figures.session, figures.next),
-            (Some("overnight"), next("pre", "2026-10-20T08:00:00Z"))
-        );
-        assert_eq!(
-            (figures.change, figures.session_change),
-            (Some(d("2")), Some(d("1")))
-        );
-        let aapl = equity("2026-10-23", None, None);
-        let word = |when: &str| equity_word(&aapl, SessionCalendar::UsEquities, at(when));
-        assert_eq!(
-            word("2026-10-20T07:59:00Z"),
-            (Some("overnight"), next("pre", "2026-10-20T08:00:00Z"))
-        );
-        assert_eq!(
-            word("2026-10-26T00:30:00Z"),
-            (Some("overnight"), next("pre", "2026-10-26T08:00:00Z")),
-            "Sunday 20:30 EDT"
-        );
-    }
-
-    /// The night after Monday's close at 102: a last traded at or before the
-    /// close is no extended-hours move, so none is stated; the session close
-    /// is served beside the change it is the price of.
-    #[test]
-    fn nothing_traded_past_the_close_is_no_extended_move() {
-        let night = at("2026-10-20T01:00:00Z");
-        let day = equity("2026-10-19", Some("100"), Some("102"));
-        let close = at("2026-10-19T20:00:00Z").as_second();
-        let still = super::figures(&day, Some((d("102"), close)), night);
-        assert_eq!(
+        let (night, monday_close) = ("2026-10-20T01:00:00Z", "2026-10-19T20:00:00Z");
+        let (aapl, es) = ("equity:AAPL", "future:ESZ26");
+        let to_post = ("regular", "post", "2026-10-21T20:00:00Z");
+        let to_pre = ("overnight", "pre", "2026-10-20T08:00:00Z");
+        let to_break = ("regular", "closed", "2026-10-21T21:00:00Z");
+        // The day's previous and regular closes, the last price and when, the
+        // session, the next and when; then the change, its percent, the
+        // session's close, the change since it and that percent.
+        for (case, (item, now, date), (prev, close), last, (session, then, when), want) in [
             (
-                still.change,
-                still.session_close,
-                still.session_change,
-                still.session_change_pct
+                "pre-market",
+                (aapl, pre, "2026-10-20"),
+                (Some("100"), Some("102")),
+                Some(("103", pre)),
+                ("pre", "regular", "2026-10-21T13:30:00Z"),
+                [Some("2"), Some("2"), Some("102"), Some("1"), Some("0.9804")],
             ),
-            (Some(d("2")), Some(d("102")), None, None)
-        );
-        let traded = super::figures(&day, Some((d("101"), close + 1)), night);
-        assert_eq!(
-            (traded.session_close, traded.session_change),
-            (Some(d("102")), Some(d("-1")))
-        );
-    }
-
-    /// Friday 2026-10-23: post, then closed through the weekend to Sunday's
-    /// 20:00 ET night; Thanksgiving 2026-11-26 skipped, its eve closed, and
-    /// the half day after it closes at 13:00, its post at 17:00 ET.
-    #[test]
-    fn a_weekend_a_holiday_and_an_early_close() {
-        let aapl = equity("2026-10-23", None, None);
-        let word = |when: &str| equity_word(&aapl, SessionCalendar::UsEquities, at(when));
-        assert_eq!(
-            word("2026-10-23T22:00:00Z"),
-            (Some("post"), next("closed", "2026-10-24T00:00:00Z"))
-        );
-        let sunday = next("overnight", "2026-10-26T00:00:00Z");
-        assert_eq!(word("2026-10-24T01:00:00Z"), (Some("closed"), sunday));
-        assert_eq!(word("2026-10-25T15:00:00Z"), (Some("closed"), sunday));
-        let thursday = next("overnight", "2026-11-27T01:00:00Z");
-        assert_eq!(word("2026-11-26T01:30:00Z"), (Some("closed"), thursday));
-        assert_eq!(word("2026-11-26T15:00:00Z"), (Some("closed"), thursday));
-        assert_eq!(
-            word("2026-11-27T02:00:00Z"),
-            (Some("overnight"), next("pre", "2026-11-27T09:00:00Z"))
-        );
-        assert_eq!(
-            word("2026-11-27T17:00:00Z"),
-            (Some("regular"), next("post", "2026-11-27T18:00:00Z"))
-        );
-        assert_eq!(
-            word("2026-11-27T19:00:00Z"),
-            (Some("post"), next("closed", "2026-11-27T22:00:00Z"))
-        );
-        let day = Day::of(&it("equity:AAPL"), at("2026-11-26T15:00:00Z"));
-        assert_eq!(
-            day.session_date,
-            "2026-11-25".parse().unwrap(),
-            "the holiday is no session"
-        );
-    }
-
-    fn future(date: &str, prev: Option<&str>, close: Option<&str>) -> Day {
-        Day {
-            class: InstrumentClass::Future,
-            symbol: "ESZ26".into(),
-            session_date: date.parse().expect("a date"),
-            prev_close: prev.map(d),
-            regular_close: close.map(d),
-            cal: Some(SessionCalendar::CmeEquityIndexFutures),
+            (
+                "regular hours",
+                (aapl, rth, "2026-10-21"),
+                (Some("102"), None),
+                Some(("101", LONG_AGO)),
+                to_post,
+                [Some("-1"), Some("-0.9804"), None, None, None],
+            ),
+            (
+                "post",
+                (aapl, post, "2026-10-21"),
+                (Some("102"), Some("104")),
+                Some(("105", post)),
+                ("post", "overnight", "2026-10-22T00:00:00Z"),
+                [
+                    Some("2"),
+                    Some("1.9608"),
+                    Some("104"),
+                    Some("1"),
+                    Some("0.9615"),
+                ],
+            ),
+            (
+                "the night",
+                (aapl, night, "2026-10-19"),
+                (Some("100"), Some("102")),
+                Some(("103", night)),
+                to_pre,
+                [Some("2"), Some("2"), Some("102"), Some("1"), Some("0.9804")],
+            ),
+            (
+                "the night, the last trade at the close",
+                (aapl, night, "2026-10-19"),
+                (Some("100"), Some("102")),
+                Some(("102", monday_close)),
+                to_pre,
+                [Some("2"), Some("2"), Some("102"), None, None],
+            ),
+            (
+                "the night, the last trade a second past the close",
+                (aapl, night, "2026-10-19"),
+                (Some("100"), Some("102")),
+                Some(("101", "2026-10-19T20:00:01Z")),
+                to_pre,
+                [
+                    Some("2"),
+                    Some("2"),
+                    Some("102"),
+                    Some("-1"),
+                    Some("-0.9804"),
+                ],
+            ),
+            (
+                "no previous close",
+                (aapl, rth, "2026-10-21"),
+                (None, None),
+                Some(("101", LONG_AGO)),
+                to_post,
+                [None; 5],
+            ),
+            (
+                "a previous close under zero",
+                (aapl, rth, "2026-10-21"),
+                (Some("-5"), None),
+                Some(("1", LONG_AGO)),
+                to_post,
+                [Some("6"), None, None, None, None],
+            ),
+            (
+                "no last price",
+                (aapl, rth, "2026-10-21"),
+                (Some("100"), None),
+                None,
+                to_post,
+                [None; 5],
+            ),
+            (
+                "an index past its close",
+                ("index:$SPX", post, "2026-10-21"),
+                (Some("6700"), Some("6712")),
+                Some(("6720", LONG_AGO)),
+                ("closed", "regular", "2026-10-22T13:30:00Z"),
+                [Some("12"), Some("0.1791"), Some("6712"), None, None],
+            ),
+            (
+                "a future",
+                (es, rth, "2026-10-21"),
+                (Some("6800"), None),
+                Some(("6834", LONG_AGO)),
+                to_break,
+                [Some("34"), Some("0.5"), None, None, None],
+            ),
+            (
+                "a future with no previous close",
+                (es, rth, "2026-10-21"),
+                (None, None),
+                Some(("6834", LONG_AGO)),
+                to_break,
+                [None; 5],
+            ),
+            (
+                "a future's 17:00 ET break",
+                (es, "2026-10-21T21:30:00Z", "2026-10-21"),
+                (Some("6800"), Some("6820")),
+                Some(("6834", LONG_AGO)),
+                ("closed", "regular", "2026-10-21T22:00:00Z"),
+                [Some("20"), Some("0.2941"), Some("6820"), None, None],
+            ),
+            (
+                "a coin on a Sunday",
+                ("crypto:BTC/USD", "2026-10-25T15:00:00Z", "2026-10-25"),
+                (Some("50000"), None),
+                Some(("51000", LONG_AGO)),
+                ("regular", "regular", "2026-10-26T00:00:00Z"),
+                [Some("1000"), Some("2"), None, None, None],
+            ),
+        ] {
+            let now = at(now);
+            let day = Day {
+                prev_close: prev.map(d),
+                regular_close: close.map(d),
+                ..Day::of(&it(item), now)
+            };
+            assert_eq!(
+                day.session_date,
+                date.parse().unwrap(),
+                "{case}: its session"
+            );
+            let [
+                change,
+                change_pct,
+                session_close,
+                session_change,
+                session_change_pct,
+            ] = want.map(|figure| figure.map(d));
+            assert_eq!(
+                figures(
+                    &day,
+                    last.map(|(price, when)| (d(price), at(when).as_second())),
+                    now
+                ),
+                Figures {
+                    prev_close: prev.map(d),
+                    change,
+                    change_pct,
+                    session_close,
+                    session: Some(session),
+                    session_change,
+                    session_change_pct,
+                    next: next(then, when),
+                },
+                "{case}"
+            );
         }
     }
 
-    /// ES off its previous close; none, no change; the 17:00-18:00 ET break is
-    /// closed, its trade date the one that just ended.
+    /// An equity's night, 20:00 to 04:00 ET before a session day, Sunday's
+    /// included, is `overnight`, its chart's word; a Friday's post, the weekend
+    /// and a holiday's eve lead to `closed` until that night, and a half day
+    /// closes at 13:00, its post at 17:00 ET. An index (to 16:10 ET) and an
+    /// option (an ETF's to 16:15 as its chart's, a stock's to 16:00, an expiring
+    /// SPXW series to 16:00 on its last day) have their one regular session,
+    /// `closed` outside it.
     #[test]
-    fn a_future_changes_off_its_previous_close() {
-        let open = at("2026-10-21T15:00:00Z");
+    fn a_session_word_and_the_next_follow_the_instruments_own_hours() {
+        let (aapl, spx) = ("equity:AAPL", "index:$SPX");
+        let (spy, aapl_call) = ("option:SPY261218C00600000", "option:AAPL261218C00200000");
+        let spxw = "option:SPXW261120C06000000";
+        for (item, now, word, then, when) in [
+            (
+                aapl,
+                "2026-10-20T07:59:00Z",
+                "overnight",
+                "pre",
+                "2026-10-20T08:00:00Z",
+            ),
+            // Sunday 20:30 EDT.
+            (
+                aapl,
+                "2026-10-26T00:30:00Z",
+                "overnight",
+                "pre",
+                "2026-10-26T08:00:00Z",
+            ),
+            // A Friday's post, its night and the Sunday after.
+            (
+                aapl,
+                "2026-10-23T22:00:00Z",
+                "post",
+                "closed",
+                "2026-10-24T00:00:00Z",
+            ),
+            (
+                aapl,
+                "2026-10-24T01:00:00Z",
+                "closed",
+                "overnight",
+                "2026-10-26T00:00:00Z",
+            ),
+            (
+                aapl,
+                "2026-10-25T15:00:00Z",
+                "closed",
+                "overnight",
+                "2026-10-26T00:00:00Z",
+            ),
+            // Thanksgiving's eve, its day and its night, then the half day.
+            (
+                aapl,
+                "2026-11-26T01:30:00Z",
+                "closed",
+                "overnight",
+                "2026-11-27T01:00:00Z",
+            ),
+            (
+                aapl,
+                "2026-11-26T15:00:00Z",
+                "closed",
+                "overnight",
+                "2026-11-27T01:00:00Z",
+            ),
+            (
+                aapl,
+                "2026-11-27T02:00:00Z",
+                "overnight",
+                "pre",
+                "2026-11-27T09:00:00Z",
+            ),
+            (
+                aapl,
+                "2026-11-27T17:00:00Z",
+                "regular",
+                "post",
+                "2026-11-27T18:00:00Z",
+            ),
+            (
+                aapl,
+                "2026-11-27T19:00:00Z",
+                "post",
+                "closed",
+                "2026-11-27T22:00:00Z",
+            ),
+            (
+                spx,
+                "2026-10-21T12:00:00Z",
+                "closed",
+                "regular",
+                "2026-10-21T13:30:00Z",
+            ),
+            (
+                spx,
+                "2026-10-21T20:05:00Z",
+                "regular",
+                "closed",
+                "2026-10-21T20:10:00Z",
+            ),
+            (
+                spx,
+                "2026-10-21T20:10:00Z",
+                "closed",
+                "regular",
+                "2026-10-22T13:30:00Z",
+            ),
+            (
+                spx,
+                "2026-10-23T22:00:00Z",
+                "closed",
+                "regular",
+                "2026-10-26T13:30:00Z",
+            ),
+            // 16:05 EST on a Friday, SPXW's series on its last day.
+            (
+                spy,
+                "2026-11-20T21:05:00Z",
+                "regular",
+                "closed",
+                "2026-11-20T21:15:00Z",
+            ),
+            (
+                spy,
+                "2026-11-20T21:15:00Z",
+                "closed",
+                "regular",
+                "2026-11-23T14:30:00Z",
+            ),
+            (
+                aapl_call,
+                "2026-11-20T21:05:00Z",
+                "closed",
+                "regular",
+                "2026-11-23T14:30:00Z",
+            ),
+            (
+                spxw,
+                "2026-11-20T21:05:00Z",
+                "closed",
+                "regular",
+                "2026-11-23T14:30:00Z",
+            ),
+            // Before the open and in the night before it.
+            (
+                aapl_call,
+                "2026-11-20T13:00:00Z",
+                "closed",
+                "regular",
+                "2026-11-20T14:30:00Z",
+            ),
+            (
+                spy,
+                "2026-11-20T02:00:00Z",
+                "closed",
+                "regular",
+                "2026-11-20T14:30:00Z",
+            ),
+        ] {
+            let said = figures(&Day::of(&it(item), at(now)), None, at(now));
+            assert_eq!(
+                (said.session, said.next),
+                (Some(word), next(then, when)),
+                "{item} at {now}"
+            );
+        }
         assert_eq!(
-            Day::of(&it("future:ESZ26"), open).session_date,
-            "2026-10-21".parse().unwrap()
+            Day::of(&it(aapl), at("2026-11-26T15:00:00Z")).session_date,
+            "2026-11-25".parse().unwrap(),
+            "the holiday is no session"
         );
-        let figures = super::figures(
-            &future("2026-10-21", Some("6800"), None),
-            Some((d("6834"), 0)),
-            open,
+        assert!(
+            !trades_past_close(&Day::of(&it(spy), at("2026-11-20T02:00:00Z"))),
+            "an option makes no move past its close"
         );
-        assert_eq!(figures.session, Some("regular"));
-        assert_eq!(
-            (figures.change, figures.change_pct),
-            (Some(d("34")), Some(d("0.5")))
-        );
-        assert_eq!(figures.session_change, None);
-        assert_eq!(figures.next, next("closed", "2026-10-21T21:00:00Z"));
-
-        let unserved = super::figures(
-            &future("2026-10-21", None, None),
-            Some((d("6834"), 0)),
-            open,
-        );
-        assert_eq!((unserved.prev_close, unserved.change), (None, None));
-
-        let pause = at("2026-10-21T21:30:00Z");
-        assert_eq!(
-            Day::of(&it("future:ESZ26"), pause).session_date,
-            "2026-10-21".parse().unwrap()
-        );
-        let paused = super::figures(
-            &future("2026-10-21", Some("6800"), Some("6820")),
-            Some((d("6834"), 0)),
-            pause,
-        );
-        assert_eq!(paused.session, Some("closed"));
-        assert_eq!(
-            paused.change,
-            Some(d("20")),
-            "the session's close once it ended"
-        );
-        assert_eq!(paused.session_change, None);
-        assert_eq!(paused.next, next("regular", "2026-10-21T22:00:00Z"));
     }
 
-    /// A coin is always `regular`, its next day at the next 00:00 UTC, where
-    /// its daily bar and its previous close roll.
-    #[test]
-    fn a_coin_is_always_regular() {
-        let now = at("2026-10-25T15:00:00Z");
-        let day = Day {
-            prev_close: Some(d("50000")),
-            ..Day::of(&it("crypto:BTC/USD"), now)
-        };
-        let figures = super::figures(&day, Some((d("51000"), 0)), now);
-        assert_eq!(figures.session, Some("regular"));
-        assert_eq!(
-            (figures.change, figures.change_pct),
-            (Some(d("1000")), Some(d("2")))
-        );
-        assert_eq!(
-            (figures.session_change, figures.next),
-            (None, next("regular", "2026-10-26T00:00:00Z"))
-        );
-    }
-
-    /// No previous close: the change is null, the session and next served; a
-    /// base at or under zero states no percent.
-    #[test]
-    fn a_missing_or_nonpositive_base() {
-        let rth = at("2026-10-21T15:00:00Z");
-        let missing = figures(&equity("2026-10-21", None, None), Some((d("101"), 0)), rth);
-        assert_eq!((missing.change, missing.change_pct), (None, None));
-        assert_eq!(missing.session, Some("regular"));
-        assert!(missing.next.is_some());
-        let negative = figures(
-            &equity("2026-10-21", Some("-5"), None),
-            Some((d("1"), 0)),
-            rth,
-        );
-        assert_eq!((negative.change, negative.change_pct), (Some(d("6")), None));
-        let unpriced = figures(&equity("2026-10-21", Some("100"), None), None, rth);
-        assert_eq!(unpriced.change, None);
+    fn equity(date: &str, prev: Option<&str>, close: Option<&str>) -> Day {
+        Day {
+            class: InstrumentClass::Equity,
+            symbol: "AAPL".into(),
+            session_date: date.parse().expect("a date"),
+            prev_close: prev.map(d),
+            regular_close: close.map(d),
+            cal: Some(SessionCalendar::UsEquities),
+        }
     }
 
     /// The provider's day in session and after it: its three figures as stated,
@@ -1366,20 +1489,6 @@ mod tests {
         }
     }
 
-    /// ES's previous close is its previous trade date's daily close.
-    #[test]
-    fn a_futures_previous_close_is_its_previous_trade_dates_daily_close() {
-        let plane = Barred(vec![
-            (Timeframe::Daily, bar("2026-10-19T00:00:00Z", "6790")),
-            (Timeframe::Daily, bar("2026-10-20T00:00:00Z", "6810")),
-        ]);
-        let now = at("2026-10-21T15:00:00Z");
-        let day = futures_util::FutureExt::now_or_never(day(&plane, &it("future:ESZ26"), now))
-            .expect("a sync plane")
-            .expect("a day");
-        assert_eq!(day.prev_close, Some(d("6810")));
-    }
-
     /// SPX's day ends 16:10 ET, not 16:00: with no daily bar yet its regular
     /// close is its 16:09 minute's, and until 16:10 the change follows the
     /// last price.
@@ -1406,178 +1515,6 @@ mod tests {
         assert_eq!(figures.change, Some(d("12")));
     }
 
-    /// SPX has one session, 09:30-16:10 ET (SP:SPX): `closed`
-    /// before and after it and through the weekend, never `pre` or `post`, no
-    /// move since its close, and the session's volume holds its 16:05 minute.
-    #[test]
-    fn an_index_is_regular_to_1610() {
-        let spx = Day::of(&it("index:$SPX"), at("2026-10-21T12:00:00Z"));
-        let word = |when: &str| equity_word(&spx, SessionCalendar::UsEquities, at(when));
-        assert_eq!(
-            word("2026-10-21T12:00:00Z"),
-            (Some("closed"), next("regular", "2026-10-21T13:30:00Z"))
-        );
-        assert_eq!(
-            word("2026-10-21T20:05:00Z"),
-            (Some("regular"), next("closed", "2026-10-21T20:10:00Z"))
-        );
-        assert_eq!(
-            word("2026-10-21T20:10:00Z"),
-            (Some("closed"), next("regular", "2026-10-22T13:30:00Z"))
-        );
-        assert_eq!(
-            word("2026-10-23T22:00:00Z"),
-            (Some("closed"), next("regular", "2026-10-26T13:30:00Z"))
-        );
-        let ended = Day {
-            class: InstrumentClass::Index,
-            symbol: "$SPX".into(),
-            ..equity("2026-10-21", Some("6700"), Some("6712"))
-        };
-        let figures = super::figures(&ended, Some((d("6720"), 0)), at("2026-10-21T21:00:00Z"));
-        assert_eq!(
-            (
-                figures.change,
-                figures.session_change,
-                figures.session_change_pct
-            ),
-            (Some(d("12")), None, None)
-        );
-        let minute = |time: &str, volume: &str| {
-            (
-                Timeframe::OneMinute,
-                taji_types::OHLCV {
-                    volume: d(volume),
-                    ..bar(time, "6700")
-                },
-            )
-        };
-        let plane = Barred(vec![
-            minute("2026-10-21T19:59:00Z", "3"),
-            minute("2026-10-21T20:05:00Z", "4"),
-            minute("2026-10-21T20:12:00Z", "100"),
-        ]);
-        let volume = futures_util::FutureExt::now_or_never(session_volume(
-            &plane,
-            &it("index:$SPX"),
-            at("2026-10-21T20:20:00Z"),
-            &mut Backoff::default(),
-        ))
-        .expect("a sync plane")
-        .expect("a read");
-        assert_eq!(volume, Some(d("7")));
-    }
-
-    /// SPY's options are regular to 16:15 ET as their chart is
-    /// ([`calendar::us_session`]), a stock's to 16:00, and an expiring SPXW
-    /// series stops at 16:00 on its last day.
-    #[test]
-    fn an_index_or_etf_option_is_regular_to_1615() {
-        let word = |item: &str, when: &str| {
-            let now = at(when);
-            figures(&Day::of(&it(item), now), None, now).session
-        };
-        let (spy, friday) = ("option:SPY261218C00600000", "2026-11-20T21:05:00Z");
-        assert_eq!(word(spy, friday), Some("regular"), "16:05 EST");
-        assert_eq!(word(spy, "2026-11-20T21:15:00Z"), Some("closed"));
-        assert_eq!(word("option:AAPL261218C00200000", friday), Some("closed"));
-        assert_eq!(
-            word("option:SPXW261120C06000000", friday),
-            Some("closed"),
-            "its last day"
-        );
-    }
-
-    /// An option has its regular session alone, no pre, post or night:
-    /// `closed` outside it, next its root's next open, no move since its close.
-    #[test]
-    fn an_option_is_closed_outside_its_session() {
-        let now = at("2026-11-20T13:00:00Z");
-        let day = Day::of(&it("option:AAPL261218C00200000"), now);
-        assert_eq!(
-            (
-                figures(&day, None, now).session,
-                figures(&day, None, now).next
-            ),
-            (Some("closed"), next("regular", "2026-11-20T14:30:00Z")),
-            "08:00 EST"
-        );
-        let night = at("2026-11-20T02:00:00Z");
-        let spy = Day::of(&it("option:SPY261218C00600000"), night);
-        assert_eq!(figures(&spy, None, night).session, Some("closed"));
-        assert!(!trades_past_close(&spy));
-    }
-
-    /// With no daily bar served the session's volume is its minutes' summed: an
-    /// equity's regular minutes of `S` so far, never the session before's or pre-market's;
-    /// before the open, `S` is the last session, whole.
-    #[test]
-    fn the_session_volume_sums_its_minutes() {
-        let minute = |time: &str, volume: &str| {
-            (
-                Timeframe::OneMinute,
-                taji_types::OHLCV {
-                    volume: d(volume),
-                    ..bar(time, "100")
-                },
-            )
-        };
-        let plane = Barred(vec![
-            minute("2026-10-20T19:59:00Z", "7"),
-            minute("2026-10-21T13:00:00Z", "500"),
-            minute("2026-10-21T13:30:00Z", "1000"),
-            minute("2026-10-21T14:59:00Z", "250"),
-        ]);
-        let read = |now: &str| {
-            futures_util::FutureExt::now_or_never(session_volume(
-                &plane,
-                &it("equity:AAPL"),
-                at(now),
-                &mut Backoff::default(),
-            ))
-            .expect("a sync plane")
-            .expect("a read")
-        };
-        assert_eq!(read("2026-10-21T15:00:00Z"), Some(d("1250")));
-        assert_eq!(read("2026-10-21T12:00:00Z"), Some(d("7")), "pre-market");
-        assert_eq!(read("2026-10-19T15:00:00Z"), None, "no minute served");
-    }
-
-    /// A served daily bar states its session's volume, today's while it forms:
-    /// a feed whose minutes carry a running total is not summed.
-    #[test]
-    fn the_session_volume_is_the_vendors_daily_bars() {
-        let of = |timeframe, time: &str, volume: &str| {
-            (
-                timeframe,
-                taji_types::OHLCV {
-                    volume: d(volume),
-                    ..bar(time, "100")
-                },
-            )
-        };
-        let minute = |time, volume| of(Timeframe::OneMinute, time, volume);
-        let plane = Barred(vec![
-            of(Timeframe::Daily, "2026-10-20T00:00:00Z", "900"),
-            of(Timeframe::Daily, "2026-10-21T00:00:00Z", "1250"),
-            minute("2026-10-20T19:59:00Z", "880"),
-            minute("2026-10-21T13:30:00Z", "1000"),
-            minute("2026-10-21T14:59:00Z", "1250"),
-        ]);
-        let read = |now: &str| {
-            futures_util::FutureExt::now_or_never(session_volume(
-                &plane,
-                &it("equity:AAPL"),
-                at(now),
-                &mut Backoff::default(),
-            ))
-            .expect("a sync plane")
-            .expect("a read")
-        };
-        assert_eq!(read("2026-10-21T15:00:00Z"), Some(d("1250")));
-        assert_eq!(read("2026-10-21T12:00:00Z"), Some(d("900")), "pre-market");
-    }
-
     /// Its first plane's bars, the running day's refused.
     struct Refusing(Barred);
 
@@ -1600,29 +1537,92 @@ mod tests {
         }
     }
 
-    /// A daily bar the vendor fails to serve leaves the minutes' sum.
+    /// A session's volume is its daily bar's, today's while it forms, so a feed
+    /// whose minutes carry a running total is not summed; with none served, or
+    /// its read failed, its own minutes' summed: an equity's regular ones of
+    /// `S` so far, never the session before's or pre-market's, an index's to
+    /// 16:10 ET. Before the open, `S` is the last session, whole.
     #[test]
-    fn a_failed_daily_read_leaves_the_minutes_volume() {
-        let minute = |time: &str, volume: &str| {
-            let volume = d(volume);
-            let bar = taji_types::OHLCV {
-                volume,
-                ..bar(time, "100")
-            };
-            (Timeframe::OneMinute, bar)
+    fn a_sessions_volume_is_its_daily_bars_else_its_own_minutes_summed() {
+        let of = |timeframe, time: &str, close: &str, volume: &str| {
+            (
+                timeframe,
+                taji_types::OHLCV {
+                    volume: d(volume),
+                    ..bar(time, close)
+                },
+            )
         };
-        let plane = Refusing(Barred(vec![
+        let minute = |time, volume| of(Timeframe::OneMinute, time, "100", volume);
+        let minutes = Barred(vec![
+            minute("2026-10-20T19:59:00Z", "7"),
+            minute("2026-10-21T13:00:00Z", "500"),
+            minute("2026-10-21T13:30:00Z", "1000"),
+            minute("2026-10-21T14:59:00Z", "250"),
+        ]);
+        let dailies = Barred(vec![
+            of(Timeframe::Daily, "2026-10-20T00:00:00Z", "100", "900"),
+            of(Timeframe::Daily, "2026-10-21T00:00:00Z", "100", "1250"),
+            minute("2026-10-20T19:59:00Z", "880"),
+            minute("2026-10-21T13:30:00Z", "1000"),
+            minute("2026-10-21T14:59:00Z", "1250"),
+        ]);
+        let refused = Refusing(Barred(vec![
             minute("2026-10-21T13:30:00Z", "1000"),
             minute("2026-10-21T14:59:00Z", "250"),
         ]));
-        let read = futures_util::FutureExt::now_or_never(session_volume(
-            &plane,
-            &it("equity:AAPL"),
-            at("2026-10-21T15:00:00Z"),
-            &mut Backoff::default(),
-        ))
-        .expect("a sync plane");
-        assert_eq!(read.ok().flatten(), Some(d("1250")));
+        let spx_minute = |time, volume| of(Timeframe::OneMinute, time, "6700", volume);
+        let spx = Barred(vec![
+            spx_minute("2026-10-21T19:59:00Z", "3"),
+            spx_minute("2026-10-21T20:05:00Z", "4"),
+            spx_minute("2026-10-21T20:12:00Z", "100"),
+        ]);
+        let (aapl, pre, rth) = ("equity:AAPL", "2026-10-21T12:00:00Z", WEDNESDAY_RTH);
+        type Row<'a> = (
+            &'a str,
+            &'a dyn HistoryPlane,
+            &'a str,
+            &'a str,
+            Option<&'a str>,
+        );
+        let rows: [Row<'_>; 7] = [
+            ("minutes so far", &minutes, aapl, rth, Some("1250")),
+            ("minutes, pre-market", &minutes, aapl, pre, Some("7")),
+            (
+                "no minute served",
+                &minutes,
+                aapl,
+                "2026-10-19T15:00:00Z",
+                None,
+            ),
+            ("the daily bar, forming", &dailies, aapl, rth, Some("1250")),
+            (
+                "the daily bar, pre-market",
+                &dailies,
+                aapl,
+                pre,
+                Some("900"),
+            ),
+            ("a failed daily read", &refused, aapl, rth, Some("1250")),
+            (
+                "an index's minutes",
+                &spx,
+                "index:$SPX",
+                "2026-10-21T20:20:00Z",
+                Some("7"),
+            ),
+        ];
+        for (case, plane, item, now, want) in rows {
+            let volume = futures_util::FutureExt::now_or_never(session_volume(
+                plane,
+                &it(item),
+                at(now),
+                &mut Backoff::default(),
+            ))
+            .expect("a sync plane")
+            .expect("a read");
+            assert_eq!(volume, want.map(d), "{case}");
+        }
     }
 
     /// ES's Tuesday settled at 5000.25, as Databento's statistics answer shapes it.
@@ -1667,40 +1667,32 @@ mod tests {
     const WEDNESDAY: &str = "2026-10-21T04:00:00Z";
     const WEDNESDAY_RTH: &str = "2026-10-21T15:00:00Z";
 
-    /// A future's prior close is its previous trade date's daily close, and
-    /// the day's own bar never moves it.
-    #[test]
-    fn a_futures_prior_is_its_previous_trade_dates_daily_close() {
-        let plane = Barred(vec![
-            (Timeframe::Daily, bar("2026-10-20T00:00:00Z", "6810")),
-            (Timeframe::Daily, bar("2026-10-21T00:00:00Z", "6900")),
-        ]);
-        assert_eq!(prior(&plane, "future:ESZ26", WEDNESDAY), Some(d("6810")));
-    }
-
-    #[test]
-    fn a_future_with_no_daily_bar_has_no_prior() {
-        let plane = Barred(Vec::new());
-        assert_eq!(prior(&plane, "future:ESZ26", WEDNESDAY), None);
-    }
-
     /// One future, one date: the header's previous close and the day P&L's
     /// prior close are one figure, the previous trade date's daily bar as
     /// served, a settlement held or not.
     #[test]
     fn a_futures_prior_close_is_its_header_prev_close() {
-        let plane = Both(settled_tuesday(), tuesday_daily());
-        let day = futures_util::FutureExt::now_or_never(day(
-            &plane,
-            &it("future:ESZ26"),
-            at(WEDNESDAY_RTH),
-        ))
-        .expect("a sync plane")
-        .expect("a day");
-        assert_eq!(
-            (day.prev_close, prior(&plane, "future:ESZ26", WEDNESDAY)),
-            (Some(d("6810")), Some(d("6810")))
-        );
+        let held = Both(settled_tuesday(), tuesday_daily());
+        let unheld = Barred(vec![
+            (Timeframe::Daily, bar("2026-10-19T00:00:00Z", "6790")),
+            (Timeframe::Daily, bar("2026-10-20T00:00:00Z", "6810")),
+        ]);
+        let planes: [(&str, &dyn HistoryPlane); 2] =
+            [("a settlement held", &held), ("none held", &unheld)];
+        for (case, plane) in planes {
+            let day = futures_util::FutureExt::now_or_never(day(
+                plane,
+                &it("future:ESZ26"),
+                at(WEDNESDAY_RTH),
+            ))
+            .expect("a sync plane")
+            .expect("a day");
+            assert_eq!(
+                (day.prev_close, prior(plane, "future:ESZ26", WEDNESDAY)),
+                (Some(d("6810")), Some(d("6810"))),
+                "{case}"
+            );
+        }
     }
 
     /// EUR/USD's daily bars as the hub serves them with its clock at `wall`:

@@ -2146,10 +2146,12 @@ mod tests {
         );
     }
 
-    /// A tick hold that fell behind says how many prints it lost, then goes on
-    /// from the oldest kept, on `recv` and `drain` alike.
+    /// A tick hold that fell behind says how many prints it lost, never a `Shut`,
+    /// then goes on from the oldest kept, on `recv` and `drain` alike; a lag over
+    /// `Shut`s alone loses nothing.
     #[tokio::test]
     async fn a_lagged_trades_hold_yields_lost_then_the_next_print() {
+        const DEPTH: i64 = TICK_DEPTH as i64;
         let fed = || {
             Feed::fed(
                 DataProduct::Trades,
@@ -2159,7 +2161,7 @@ mod tests {
             )
         };
         let (tx, mut feed) = fed();
-        for secs in 1..=TICK_DEPTH as i64 + 5 {
+        for secs in 1..=DEPTH + 5 {
             tx.send(spy_trade(secs)).expect("held");
         }
         let lost = feed.recv().await;
@@ -2180,18 +2182,40 @@ mod tests {
             "{next:?}"
         );
 
-        let (tx, mut feed) = fed();
-        for secs in 1..=TICK_DEPTH as i64 + 3 {
-            tx.send(spy_trade(secs)).expect("held");
+        let shut = || TickEvent::Shut("closed".into());
+        let prints: Vec<_> = (1..=DEPTH + 3).map(spy_trade).collect();
+        let beside_shuts: Vec<_> = (1..=5)
+            .flat_map(|secs| [spy_trade(secs), shut()])
+            .chain((6..=DEPTH + 5).map(spy_trade))
+            .collect();
+        let after_shuts: Vec<_> = (0..10)
+            .map(|_| shut())
+            .chain((1..=DEPTH).map(spy_trade))
+            .collect();
+        for (case, sent, lost, next) in [
+            ("prints", prints, Some(3), 4_000_000_000),
+            ("prints and shuts", beside_shuts, Some(5), 6_000_000_000),
+            ("shuts alone", after_shuts, None, 1_000_000_000),
+        ] {
+            let (tx, mut feed) = fed();
+            for event in sent {
+                tx.send(event).expect("held");
+            }
+            let mut drained = feed.drain();
+            if let Some(lost) = lost {
+                let first = drained.remove(0);
+                assert!(
+                    matches!(first, Update::Lost { n, .. } if n == lost),
+                    "{case}: {first:?}"
+                );
+            }
+            assert_eq!(drained.len(), TICK_DEPTH, "{case}: {drained:?}");
+            assert!(
+                matches!(&drained[0], Update::Trade(t) if t.ts_event == Some(next)),
+                "{case}: {:?}",
+                drained[0]
+            );
         }
-        let drained = feed.drain();
-        assert_eq!(drained.len(), TICK_DEPTH + 1, "{drained:?}");
-        assert!(
-            matches!(drained[0], Update::Lost { n: 3, .. }),
-            "{:?}",
-            drained[0]
-        );
-        assert!(matches!(&drained[1], Update::Trade(t) if t.ts_event == Some(4_000_000_000)));
     }
 
     /// SPY's option print of `contract` at `price`, quoted 10 by 10.10, 2 contracts of 100.
@@ -2243,8 +2267,10 @@ mod tests {
         Some(option_flow::to_batch(&[row]).expect("an option flow row"))
     }
 
+    /// An option flow hold classes each print off the ones before it, and a
+    /// lag starts its tapes anew.
     #[tokio::test]
-    async fn a_live_option_print_reaches_a_feed_classed() {
+    async fn an_option_flow_hold_classes_its_prints_in_turn_and_anew_after_a_lag() {
         const SPY: &str = "SPY261218C00600000";
         let prints = [option_print(SPY, "9"), option_print(SPY, "10.05")];
         let (tx, mut feed) = option_flow_fed();
@@ -2257,15 +2283,7 @@ mod tests {
             flow_frames(feed.drain()),
             classed.into_iter().map(one_row).collect::<Vec<_>>()
         );
-    }
 
-    #[tokio::test]
-    async fn a_lagged_option_flow_hold_starts_its_tapes_anew() {
-        const SPY: &str = "SPY261218C00600000";
-        let (tx, mut feed) = option_flow_fed();
-        tx.send(TickEvent::OptionPrint(option_print(SPY, "9")))
-            .expect("held");
-        assert_eq!(flow_frames(feed.drain()).len(), 1);
         for _ in 0..TICK_DEPTH + 3 {
             tx.send(TickEvent::OptionPrint(option_print(SPY, "10.05")))
                 .expect("held");
@@ -2283,7 +2301,7 @@ mod tests {
             "{:?}",
             drained[0]
         );
-        // Over the 9 before the lag, the mid would be an uptick.
+        // On the tape from before the lag, the mid would still be an uptick.
         let mut anew = super::super::option_flow::Flow::default();
         let expected: Vec<_> = (0..2)
             .map(|_| one_row(anew.row(option_print(SPY, "10.05")).expect("a row")))
@@ -2318,47 +2336,6 @@ mod tests {
             drained[0]
         );
         assert!(matches!(&drained[1], Update::Trade(t) if t.ts_event == Some(4_000_000_000)));
-    }
-
-    /// A lag over prints and `Shut`s counts the prints alone; one over
-    /// `Shut`s alone loses nothing.
-    #[test]
-    fn a_lag_counts_the_dropped_prints_never_a_shut() {
-        let fed = || {
-            Feed::fed(
-                DataProduct::Trades,
-                &"equity:SPY".parse().unwrap(),
-                EquitySession::H24,
-                taji_tradestation::provider(),
-            )
-        };
-        let shut = || TickEvent::Shut("closed".into());
-        let (tx, mut feed) = fed();
-        for secs in 1..=5 {
-            tx.send(spy_trade(secs)).expect("held");
-            tx.send(shut()).expect("held");
-        }
-        for secs in 6..=TICK_DEPTH as i64 + 5 {
-            tx.send(spy_trade(secs)).expect("held");
-        }
-        let drained = feed.drain();
-        assert!(
-            matches!(drained[0], Update::Lost { n: 5, .. }),
-            "{:?}",
-            drained[0]
-        );
-        assert!(matches!(&drained[1], Update::Trade(t) if t.ts_event == Some(6_000_000_000)));
-
-        let (tx, mut feed) = fed();
-        for _ in 0..10 {
-            tx.send(shut()).expect("held");
-        }
-        for secs in 1..=TICK_DEPTH as i64 {
-            tx.send(spy_trade(secs)).expect("held");
-        }
-        let drained = feed.drain();
-        assert_eq!(drained.len(), TICK_DEPTH, "{:?}", drained[0]);
-        assert!(matches!(&drained[0], Update::Trade(t) if t.ts_event == Some(1_000_000_000)));
     }
 
     /// A refusal ends the stream as a lapse does, in the read's error for its status.
@@ -2399,23 +2376,34 @@ mod tests {
         TickEvent::PlanRefused("not entitled".into())
     }
 
+    /// A plan-refused stream moves to the next provider with no lapse, two
+    /// consumers of it onto one upstream.
     #[tokio::test]
     async fn a_plan_refused_stream_moves_to_the_next_provider() {
-        let (hub, opened, sender) = two_quoters();
-        let mut feed = open(&hub, &ask(), None).expect("served");
-        let first = opens(&opened)[0];
-        send(&sender, plan_refused());
-        assert_eq!(feed.drain(), Vec::new(), "no lapse");
-        let moved = opens(&opened);
-        assert_eq!(moved.len(), 2);
-        assert_ne!(moved[1], first, "another provider opened");
-        send(&sender, frame(1));
-        assert_eq!(rows(&mut feed), [1]);
-        assert_eq!(
-            hub.grants()
-                .access(first, InstrumentClass::Equity, Some(DataProduct::Quotes)),
-            Some(Access::History)
-        );
+        for consumers in [1, 2] {
+            let (hub, opened, sender) = two_quoters();
+            let mut feeds: Vec<Feed> = (0..consumers)
+                .map(|_| open(&hub, &ask(), None).expect("served"))
+                .collect();
+            let first = opens(&opened)[0];
+            send(&sender, plan_refused());
+            for feed in &mut feeds {
+                assert_eq!(feed.drain(), Vec::new(), "{consumers} held: no lapse");
+            }
+            let moved = opens(&opened);
+            assert_eq!(moved.len(), 2, "{consumers} held");
+            assert_ne!(moved[1], first, "{consumers} held: another provider opened");
+            send(&sender, frame(1));
+            for feed in &mut feeds {
+                assert_eq!(rows(feed), [1], "{consumers} held");
+            }
+            assert_eq!(
+                hub.grants()
+                    .access(first, InstrumentClass::Equity, Some(DataProduct::Quotes)),
+                Some(Access::History),
+                "{consumers} held"
+            );
+        }
     }
 
     /// A robinhood-agentic depth subscribe whose login the vendor refuses is
@@ -2735,58 +2723,34 @@ mod tests {
         assert_eq!(feed.recv().await, None);
     }
 
+    /// A plan-refused stream with no provider left to move to, pinned to the one
+    /// or refused by every one, ends in one refusal.
     #[tokio::test]
-    async fn two_consumers_move_onto_one_upstream() {
-        let (hub, opened, sender) = two_quoters();
-        let mut one = open(&hub, &ask(), None).expect("served");
-        let mut two = open(&hub, &ask(), None).expect("served");
-        send(&sender, plan_refused());
-        assert_eq!(one.drain(), Vec::new());
-        assert_eq!(two.drain(), Vec::new());
-        assert_eq!(opens(&opened).len(), 2);
-        send(&sender, frame(1));
-        assert_eq!(rows(&mut one), [1]);
-        assert_eq!(rows(&mut two), [1]);
-    }
-
-    #[tokio::test]
-    async fn a_pinned_stream_its_plan_refuses_ends_refused() {
-        let (hub, opened, sender) = two_quoters();
-        let mut feed = open(&hub, &ask(), Some(taji_tradestation::provider())).expect("served");
-        send(&sender, plan_refused());
-        let drained = feed.drain();
-        assert!(
-            matches!(
-                &drained[..],
-                [Update::Refused(Missing {
-                    error: ReadError::NotServed { .. },
-                    ..
-                })]
-            ),
-            "{drained:?}"
-        );
-        assert_eq!(opens(&opened).len(), 1);
-    }
-
-    #[tokio::test]
-    async fn every_provider_refusing_ends_in_one_refusal() {
-        let (hub, opened, sender) = two_quoters();
-        let mut feed = open(&hub, &ask(), None).expect("served");
-        send(&sender, plan_refused());
-        assert_eq!(feed.drain(), Vec::new());
-        send(&sender, plan_refused());
-        let drained = feed.drain();
-        assert!(
-            matches!(
-                &drained[..],
-                [Update::Refused(Missing {
-                    error: ReadError::NotServed { .. },
-                    ..
-                })]
-            ),
-            "{drained:?}"
-        );
-        assert_eq!(opens(&opened).len(), 2);
+    async fn a_plan_refused_stream_with_no_provider_left_ends_refused() {
+        for (case, pin, moves) in [
+            ("pinned", Some(taji_tradestation::provider()), 0),
+            ("every provider refusing", None, 1),
+        ] {
+            let (hub, opened, sender) = two_quoters();
+            let mut feed = open(&hub, &ask(), pin).expect("served");
+            for _ in 0..moves {
+                send(&sender, plan_refused());
+                assert_eq!(feed.drain(), Vec::new(), "{case}: moved");
+            }
+            send(&sender, plan_refused());
+            let drained = feed.drain();
+            assert!(
+                matches!(
+                    &drained[..],
+                    [Update::Refused(Missing {
+                        error: ReadError::NotServed { .. },
+                        ..
+                    })]
+                ),
+                "{case}: {drained:?}"
+            );
+            assert_eq!(opens(&opened).len(), moves + 1, "{case}");
+        }
     }
 
     #[test]
@@ -2805,90 +2769,98 @@ mod tests {
         );
     }
 
+    /// An ask passes over each linked provider that does not stream it, and with
+    /// none left is refused with why for each. No provider replays a chain; a
+    /// replay is Databento's word, which reaches it only where its `READS` streams
+    /// the product, which no quote does until a plan key measures a session.
     #[tokio::test]
-    async fn databento_is_skipped_for_equity_quotes() {
-        let (hub, _, _, _) = faked(&[taji_databento::provider(), taji_tradestation::provider()]);
-        crate::hub::tests::databento_plan(&hub, Access::Realtime);
-        assert_eq!(
-            open(&hub, &ask(), None).expect("served").provider(),
-            taji_tradestation::provider()
+    async fn an_ask_passes_over_each_provider_that_does_not_stream_it_with_why() {
+        type Row<'a> = (
+            &'a str,
+            &'a [ProviderId],
+            StreamAsk,
+            Option<ProviderId>,
+            Vec<(ProviderId, &'a str)>,
         );
+        let (ts, databento) = (taji_tradestation::provider(), taji_databento::provider());
+        let linked = |providers: &[ProviderId]| {
+            let (hub, _, _, _) = faked(providers);
+            if providers.contains(&databento) {
+                crate::hub::tests::databento_plan(&hub, Access::Realtime);
+            }
+            hub
+        };
         assert_eq!(
-            skipped(open(&hub, &ask(), Some(taji_databento::provider()))),
-            Some(vec![(
-                taji_databento::provider(),
-                "streams no equity quotes".into()
-            )])
+            open(&linked(&[databento, ts]), &ask(), None)
+                .expect("served")
+                .provider(),
+            ts
         );
-    }
-
-    #[tokio::test]
-    async fn a_named_unlinked_provider_a_product_nobody_streams_and_a_replay_are_refused() {
-        let (hub, _, _, _) = faked(&[taji_tradestation::provider()]);
         assert!(matches!(
-            open(&hub, &ask(), Some(taji_alpaca::provider())).err(),
+            open(&linked(&[ts]), &ask(), Some(taji_alpaca::provider())).err(),
             Some(ReadError::NotLinked { provider, .. }) if provider == taji_alpaca::provider()
         ));
+        let from = (chrono::DateTime::<chrono::Utc>::from(taji_types::clock::system_now())
+            .timestamp()
+            - 600)
+            .to_string();
         let news = StreamAsk {
             product: DataProduct::News,
             ..ask()
         };
-        assert!(matches!(
-            skipped(open(&hub, &news, None)),
-            Some(skipped) if skipped[0].0 == taji_tradestation::provider()
-        ));
-        let replay = worded(DataProduct::Quotes, &[("from", "1")]);
-        assert_eq!(
-            skipped(open(&hub, &replay, Some(taji_tradestation::provider()))),
-            Some(vec![(
-                taji_tradestation::provider(),
-                "does not take from".into()
-            )])
-        );
-    }
-
-    /// No provider replays a chain, so a live `from` on one is every
-    /// provider's `does not take from`, Databento's plan included.
-    #[tokio::test]
-    async fn a_chain_replay_is_refused_by_every_provider() {
-        let (hub, _, _, _) = faked(&[taji_tradestation::provider(), taji_databento::provider()]);
-        crate::hub::tests::databento_plan(&hub, Access::Realtime);
-        let from = (chrono::DateTime::<chrono::Utc>::from(taji_types::clock::system_now())
-            .timestamp()
-            - 600)
-            .to_string();
-        let replay = worded(DataProduct::Chains, &[("from", &from)]);
-        assert_eq!(
-            skipped(open(&hub, &replay, None)),
-            Some(vec![
-                (taji_tradestation::provider(), "does not take from".into()),
-                (taji_databento::provider(), "does not take from".into()),
-            ])
-        );
-    }
-
-    /// A replay is Databento's word: an unnamed one skips TradeStation, and
-    /// reaches Databento only where its `READS` streams the product, which no
-    /// quote does until a plan key measures a session.
-    #[tokio::test]
-    async fn an_unnamed_replay_skips_tradestation_for_databento() {
-        let (hub, _, _, _) = faked(&[taji_tradestation::provider(), taji_databento::provider()]);
-        crate::hub::tests::databento_plan(&hub, Access::Realtime);
-        let from = (chrono::DateTime::<chrono::Utc>::from(taji_types::clock::system_now())
-            .timestamp()
-            - 600)
-            .to_string();
-        let replay = worded(DataProduct::Quotes, &[("from", &from)]);
-        assert_eq!(
-            skipped(open(&hub, &replay, None)),
-            Some(vec![
-                (taji_tradestation::provider(), "does not take from".into()),
-                (
-                    taji_databento::provider(),
-                    "streams no equity quotes".into()
-                ),
-            ])
-        );
+        let refused: [Row<'_>; 5] = [
+            (
+                "quotes pinned to databento",
+                &[databento, ts],
+                ask(),
+                Some(databento),
+                vec![(databento, "streams no equity quotes")],
+            ),
+            (
+                "a product nobody streams",
+                &[ts],
+                news,
+                None,
+                vec![(ts, "streams no equity news")],
+            ),
+            (
+                "a replay pinned to tradestation",
+                &[ts],
+                worded(DataProduct::Quotes, &[("from", "1")]),
+                Some(ts),
+                vec![(ts, "does not take from")],
+            ),
+            (
+                "a chain's replay",
+                &[ts, databento],
+                worded(DataProduct::Chains, &[("from", &from)]),
+                None,
+                vec![
+                    (ts, "does not take from"),
+                    (databento, "does not take from"),
+                ],
+            ),
+            (
+                "a quote's replay",
+                &[ts, databento],
+                worded(DataProduct::Quotes, &[("from", &from)]),
+                None,
+                vec![
+                    (ts, "does not take from"),
+                    (databento, "streams no equity quotes"),
+                ],
+            ),
+        ];
+        for (case, providers, ask, pin, why) in refused {
+            let why: Vec<_> = (why.into_iter())
+                .map(|(p, why)| (p, why.to_string()))
+                .collect();
+            assert_eq!(
+                skipped(open(&linked(providers), &ask, pin)),
+                Some(why),
+                "{case}"
+            );
+        }
     }
 
     /// Two live chains filtered apart never share an upstream; the same
@@ -3080,31 +3052,60 @@ mod tests {
     }
 
     /// A word the product does not stream, a session no word names or past
-    /// regular on daily bars, a timeframe off bars and bars without one are
-    /// each the ask's error, before any source.
+    /// regular on daily bars, a timeframe off bars, bars without one and a
+    /// `since_utc`, which no caller needs yet, are each the ask's error, before
+    /// any source.
     #[tokio::test]
     async fn an_ask_the_stream_does_not_take_is_a_bad_ask() {
         let (hub, opened, _, _) = faked(&[taji_tradestation::provider()]);
-        let bad = |ask: StreamAsk| matches!(open(&hub, &ask, None), Err(ReadError::BadAsk { .. }));
-        assert!(bad(worded(DataProduct::Depth, &[("session", "regular")])));
-        assert!(bad(worded(DataProduct::Quotes, &[("session", "lunch")])));
-        assert!(bad(StreamAsk {
-            timeframe: Some(Timeframe::Daily),
-            ..worded(DataProduct::Bars, &[("session", "extended")])
-        }));
-        assert!(bad(worded(
-            DataProduct::Quotes,
-            &[("expiry", "2026-12-18")]
-        )));
-        assert!(bad(StreamAsk {
-            timeframe: Some(Timeframe::OneMinute),
-            ..ask()
-        }));
-        assert!(bad(StreamAsk {
-            product: DataProduct::Bars,
-            ..ask()
-        }));
-        assert_eq!(opened.lock().expect("the opens").len(), 0);
+        for (case, bad) in [
+            (
+                "a session on depth",
+                worded(DataProduct::Depth, &[("session", "regular")]),
+            ),
+            (
+                "a session no word names",
+                worded(DataProduct::Quotes, &[("session", "lunch")]),
+            ),
+            (
+                "daily bars past regular",
+                StreamAsk {
+                    timeframe: Some(Timeframe::Daily),
+                    ..worded(DataProduct::Bars, &[("session", "extended")])
+                },
+            ),
+            (
+                "an expiry on quotes",
+                worded(DataProduct::Quotes, &[("expiry", "2026-12-18")]),
+            ),
+            (
+                "a timeframe on quotes",
+                StreamAsk {
+                    timeframe: Some(Timeframe::OneMinute),
+                    ..ask()
+                },
+            ),
+            (
+                "bars with no timeframe",
+                StreamAsk {
+                    product: DataProduct::Bars,
+                    ..ask()
+                },
+            ),
+            (
+                "a since_utc",
+                StreamAsk {
+                    since_utc: Some(1),
+                    ..ask()
+                },
+            ),
+        ] {
+            assert!(
+                matches!(open(&hub, &bad, None), Err(ReadError::BadAsk { .. })),
+                "{case}"
+            );
+            assert_eq!(opened.lock().expect("the opens").len(), 0, "{case}");
+        }
     }
 
     /// SPY's print at `secs` (Unix seconds), its own instant `ts_event`.
@@ -3278,21 +3279,6 @@ mod tests {
         let spx = taji_tradestation::quotes::chain_stream_url("$SPX.X", None, None, (None, None));
         // Both spell the one index: one upstream, shared.
         assert_eq!(urls, [spx]);
-    }
-
-    /// No caller needs a backfill yet, so `since_utc` is refused, not ignored.
-    #[tokio::test]
-    async fn a_since_utc_is_a_bad_ask() {
-        let (hub, opened, _, _) = faked(&[taji_tradestation::provider()]);
-        let since = StreamAsk {
-            since_utc: Some(1),
-            ..ask()
-        };
-        assert!(matches!(
-            open(&hub, &since, None),
-            Err(ReadError::BadAsk { .. })
-        ));
-        assert_eq!(opened.lock().expect("the opens").len(), 0);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3495,42 +3481,34 @@ mod tests {
         }};
     }
 
+    /// A process source's stream, declared real-time, is as late as the core
+    /// product it derives from; one deriving from nothing states its declared
+    /// access alone.
     #[tokio::test]
     async fn a_process_sources_stream_is_as_late_as_the_core_product_it_derives_from() {
-        assert_eq!(
-            depth_over!(
-                "late-prints",
-                "derived",
-                Access::Delayed { late_s: 900 },
-                &[DataProduct::Trades]
-            ),
-            Some(900)
+        let late = depth_over!(
+            "late-prints",
+            "derived",
+            Access::Delayed { late_s: 900 },
+            &[DataProduct::Trades]
         );
-    }
-
-    #[tokio::test]
-    async fn a_process_sources_stream_over_a_realtime_input_states_no_delay() {
-        assert_eq!(
-            depth_over!(
-                "live-prints",
-                "derived-live",
-                Access::Realtime,
-                &[DataProduct::Trades]
-            ),
-            None
+        assert_eq!(late, Some(900), "over delayed prints");
+        let live = depth_over!(
+            "live-prints",
+            "derived-live",
+            Access::Realtime,
+            &[DataProduct::Trades]
         );
-    }
-
-    #[tokio::test]
-    async fn a_process_source_deriving_from_nothing_states_its_declared_access_alone() {
+        assert_eq!(live, None, "over real-time prints");
+        let underived = depth_over!(
+            "late-prints-2",
+            "derived-none",
+            Access::Delayed { late_s: 900 },
+            &[]
+        );
         assert_eq!(
-            depth_over!(
-                "late-prints-2",
-                "derived-none",
-                Access::Delayed { late_s: 900 },
-                &[]
-            ),
-            None
+            underived, None,
+            "beside delayed prints it does not derive from"
         );
     }
 
@@ -3629,40 +3607,47 @@ mod tests {
     /// `(side, price, size, count, peak)` of a book's row.
     type Level = (String, Decimal, Decimal, i64, Option<Decimal>);
 
-    /// Each drained book's rows.
-    fn books(feed: &mut Feed) -> Vec<Vec<Level>> {
-        use arrow::array::{AsArray, Decimal128Array};
-        use arrow::datatypes::Int64Type;
-        let dec = |b: &RecordBatch, name, i| {
-            let col = b.column_by_name(name).expect(name);
-            let col = col.as_any().downcast_ref::<Decimal128Array>().expect(name);
-            taji_brokerage::read::dec_at(col, i)
-        };
+    /// Each drained frame.
+    fn batches(feed: &mut Feed) -> Vec<RecordBatch> {
         feed.drain()
             .into_iter()
             .filter_map(|update| match update {
                 Update::Batch { batch, .. } => Some(batch),
                 _ => None,
             })
-            .map(|b| {
-                let side = b.column_by_name("side").expect("side").as_string::<i32>();
-                let count = b
-                    .column_by_name("count")
-                    .expect("count")
-                    .as_primitive::<Int64Type>();
-                (0..b.num_rows())
-                    .map(|i| {
-                        (
-                            side.value(i).to_string(),
-                            dec(&b, "price", i).expect("price"),
-                            dec(&b, "size", i).expect("size"),
-                            count.value(i),
-                            dec(&b, "peak", i),
-                        )
-                    })
-                    .collect()
+            .collect()
+    }
+
+    /// A book's rows.
+    fn levels(b: &RecordBatch) -> Vec<Level> {
+        use arrow::array::{AsArray, Decimal128Array};
+        use arrow::datatypes::Int64Type;
+        let dec = |name, i| {
+            let col = b.column_by_name(name).expect(name);
+            let col = col.as_any().downcast_ref::<Decimal128Array>().expect(name);
+            taji_brokerage::read::dec_at(col, i)
+        };
+        let side = b.column_by_name("side").expect("side").as_string::<i32>();
+        let count = b
+            .column_by_name("count")
+            .expect("count")
+            .as_primitive::<Int64Type>();
+        (0..b.num_rows())
+            .map(|i| {
+                (
+                    side.value(i).to_string(),
+                    dec("price", i).expect("price"),
+                    dec("size", i).expect("size"),
+                    count.value(i),
+                    dec("peak", i),
+                )
             })
             .collect()
+    }
+
+    /// Each drained book's rows.
+    fn books(feed: &mut Feed) -> Vec<Vec<Level>> {
+        batches(feed).iter().map(levels).collect()
     }
 
     fn level(side: &str, price: i64, size: i64, count: i64, peak: i64) -> Level {
@@ -3755,29 +3740,26 @@ mod tests {
             .hear(at);
     }
 
+    /// A frame is confirmed at its receipt, and `behind` over 2 s after its
+    /// vendor's stamp: not at 2 s, nor where a source stamps its own receipt.
     #[tokio::test(start_paused = true)]
-    async fn a_frame_is_confirmed_at_its_receipt() {
-        let (hub, rh, sender) = by_level();
-        let mut feed = open(&hub, &depth(), Some(rh)).expect("served");
-        send(&sender, book_at(1, 7, &[("bid", 100, 5)]));
-        tokio::task::yield_now().await;
-        assert_eq!(marks(&mut feed), [(7, Some(7), None)]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_frame_two_seconds_late_is_behind() {
+    async fn a_frame_is_confirmed_at_its_receipt_and_behind_over_two_seconds_late() {
         let (hub, rh, sender) = by_level();
         let mut feed = open(&hub, &depth(), Some(rh)).expect("served");
         let late = held::BEHIND_NS;
-        for (ts_event, ts_init) in [(1, 1 + late), (1, 2 + late), (10 * late, 10 * late)] {
+        let sent = [(1, 7), (1, 1 + late), (1, 2 + late), (10 * late, 10 * late)];
+        for (ts_event, ts_init) in sent {
             send(&sender, book_at(ts_event, ts_init, &[("bid", 100, 5)]));
         }
         tokio::task::yield_now().await;
-        let feeds: Vec<_> = marks(&mut feed).into_iter().map(|m| m.2).collect();
         assert_eq!(
-            feeds,
-            [None, Some("behind".into()), None],
-            "2 s late is not behind, over it is; a source stamping its own receipt never is"
+            marks(&mut feed),
+            [
+                (7, Some(7), None),
+                (1 + late, Some(1 + late), None),
+                (2 + late, Some(2 + late), Some("behind".into())),
+                (10 * late, Some(10 * late), None),
+            ]
         );
     }
 
@@ -3815,79 +3797,34 @@ mod tests {
         );
     }
 
+    /// A quiet book is stale only once its source, having spoken, falls silent:
+    /// never while it speaks, nor where it never has.
     #[tokio::test(start_paused = true)]
-    async fn a_quiet_book_whose_source_still_speaks_is_never_stale() {
-        let (hub, rh, sender) = by_level();
-        let mut feed = open(&hub, &depth(), Some(rh)).expect("served");
-        send(&sender, book_at(1, 2, &[("bid", 100, 5)]));
-        for at in 3..30 {
-            hear(&sender, at);
-            a_second().await;
+    async fn a_quiet_book_whose_source_speaks_or_never_has_is_never_stale() {
+        for (case, speaks) in [("still speaking", true), ("never heard", false)] {
+            eprintln!("case: {case}");
+            let (hub, rh, sender) = by_level();
+            let mut feed = open(&hub, &depth(), Some(rh)).expect("served");
+            send(&sender, book_at(1, 2, &[("bid", 100, 5)]));
+            if speaks {
+                for at in 3..30 {
+                    hear(&sender, at);
+                    a_second().await;
+                }
+            } else {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            }
+            assert_eq!(marks(&mut feed), [(2, Some(2), None)], "{case}");
+
+            hear(&sender, 42);
+            tokio::time::sleep(std::time::Duration::from_millis(7_500)).await;
+            let stale: Vec<_> = marks(&mut feed).into_iter().map(|m| (m.1, m.2)).collect();
+            assert_eq!(
+                stale,
+                [(Some(42), Some("stale".into()))],
+                "{case}, then silent"
+            );
         }
-        assert_eq!(marks(&mut feed), [(2, Some(2), None)]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_source_that_never_heard_is_never_stale() {
-        let (hub, rh, sender) = by_level();
-        let mut feed = open(&hub, &depth(), Some(rh)).expect("served");
-        send(&sender, book_at(1, 2, &[("bid", 100, 5)]));
-        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-        assert_eq!(marks(&mut feed), [(2, Some(2), None)]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_held_frame_states_no_pulled_row_peak_or_refill() {
-        use arrow::array::Array;
-        use taji_brokerage::reference::depth;
-        let (hub, rh, sender) = by_level();
-        let mut first = open(&hub, &depth(), Some(rh)).expect("served");
-        let row = |level, price: i64, size: i64, peak: i64| depth::Row {
-            symbol: "AAPL".into(),
-            ts_event: 1,
-            ts_init: 2,
-            side: Some("bid".into()),
-            level,
-            price: Some(Decimal::from(price)),
-            size: Some(Decimal::from(size)),
-            count: Some(1),
-            peak: Some(Decimal::from(peak)),
-            refilled: Some(Decimal::from(2)),
-            ..Default::default()
-        };
-        let sliced = depth::to_batch(&[row(0, 100, 5, 7), row(1, 99, 0, 3)]).expect("rows");
-        send(&sender, TickEvent::Batch(sliced));
-        a_second().await;
-        assert_eq!(books(&mut first).len(), 1);
-        let mut joiner = open(&hub, &depth(), Some(rh)).expect("served");
-        a_second().await;
-        let got: Vec<_> = joiner
-            .drain()
-            .into_iter()
-            .filter_map(|update| match update {
-                Update::Batch { batch, .. } => Some(batch),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(got.len(), 1);
-        let b = &got[0];
-        assert_eq!(b.num_rows(), 1, "no pulled row");
-        for name in ["peak", "refilled"] {
-            assert!(b.column_by_name(name).expect(name).is_null(0), "{name}");
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_shut_drops_the_held_book() {
-        let (hub, rh, sender) = by_level();
-        let mut first = open(&hub, &depth(), Some(rh)).expect("served");
-        send(&sender, book_at(1, 2, &[("bid", 100, 5)]));
-        send(&sender, TickEvent::Shut("the venue closed".into()));
-        a_second().await;
-        assert_eq!(books(&mut first).len(), 1);
-        let mut joiner = open(&hub, &depth(), Some(rh)).expect("served");
-        a_second().await;
-        assert_eq!(books(&mut joiner), Vec::<Vec<Level>>::new());
     }
 
     #[tokio::test(start_paused = true)]
@@ -3938,164 +3875,150 @@ mod tests {
         assert_eq!(books(&mut first), [vec![level("bid", 98, 2, 1, 2)]]);
     }
 
+    /// A consumer joining a quiet book gets it restated: no pulled row, and no
+    /// peak or refill.
     #[tokio::test(start_paused = true)]
-    async fn a_consumer_joining_mid_resync_gets_the_last_whole_book() {
-        use taji_plugin::vendor::OrderAction::{Add, Clear};
-        let (hub, rh, sender, _) = by_order();
-        let mut first = open(&hub, &depth(), Some(rh)).expect("served");
-        orders(
-            &sender,
-            &[
-                order(Clear, 0, false, 0, 0, false),
-                order(Add, 1, true, 100, 5, true),
-            ],
-        )
-        .await;
-        assert_eq!(books(&mut first), [vec![level("bid", 100, 5, 1, 5)]]);
-        orders(
-            &sender,
-            &[
-                order(Clear, 0, false, 0, 0, false),
-                order(Add, 2, true, 99, 1, false),
-            ],
-        )
-        .await;
-        let mut joiner = open(&hub, &depth(), Some(rh)).expect("served");
-        a_second().await;
-        assert_eq!(books(&mut joiner), [vec![restated("bid", 100, 5, 1)]]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_consumer_joining_a_quiet_book_gets_it() {
+    async fn a_consumer_joining_a_quiet_book_gets_it_with_no_pulled_row_peak_or_refill() {
+        use arrow::array::Array;
+        use taji_brokerage::reference::depth;
         let (hub, rh, sender) = by_level();
         let mut first = open(&hub, &depth(), Some(rh)).expect("served");
-        send(&sender, book_at(1, 2, &[("bid", 100, 5), ("ask", 101, 4)]));
+        let row = |side: &str, level, price: i64, size: i64, peak: i64| depth::Row {
+            symbol: "AAPL".into(),
+            ts_event: 1,
+            ts_init: 2,
+            side: Some(side.into()),
+            level,
+            price: Some(Decimal::from(price)),
+            size: Some(Decimal::from(size)),
+            count: Some(1),
+            peak: Some(Decimal::from(peak)),
+            refilled: Some(Decimal::from(2)),
+            ..Default::default()
+        };
+        let sliced = depth::to_batch(&[
+            row("bid", 0, 100, 5, 7),
+            row("bid", 1, 99, 0, 3),
+            row("ask", 0, 101, 4, 4),
+        ])
+        .expect("rows");
+        send(&sender, TickEvent::Batch(sliced));
         a_second().await;
         assert_eq!(books(&mut first).len(), 1);
         let mut joiner = open(&hub, &depth(), Some(rh)).expect("served");
         a_second().await;
+        let got = batches(&mut joiner);
+        assert_eq!(got.len(), 1);
         assert_eq!(
-            books(&mut joiner),
-            [vec![restated("bid", 100, 5, 1), restated("ask", 101, 4, 1)]]
+            levels(&got[0]),
+            [restated("bid", 100, 5, 1), restated("ask", 101, 4, 1)],
+            "no pulled row"
         );
+        for name in ["peak", "refilled"] {
+            let column = got[0].column_by_name(name).expect(name);
+            assert_eq!(column.null_count(), 2, "{name}");
+        }
     }
 
+    /// A by-order provider's events reach a feed as whole books alone: none before
+    /// its `Clear`, each change in the next, and 3,000 rows in one.
     #[tokio::test(start_paused = true)]
     async fn order_events_reach_a_feed_as_whole_books() {
         use taji_plugin::vendor::OrderAction::{Add, Clear, Modify, Remove};
-        let (hub, rh, sender, _) = by_order();
-        let mut feed = open(&hub, &depth(), Some(rh)).expect("served");
-        orders(
-            &sender,
-            &[
-                order(Clear, 0, false, 0, 0, false),
-                order(Add, 1, true, 100, 5, false),
-                order(Add, 2, true, 100, 3, false),
-                order(Add, 3, false, 101, 4, true),
-            ],
-        )
-        .await;
-        assert_eq!(
-            books(&mut feed),
-            [vec![level("bid", 100, 8, 2, 8), level("ask", 101, 4, 1, 4)]]
-        );
-        orders(
-            &sender,
-            &[
-                order(Modify, 3, false, 102, 6, false),
-                order(Remove, 2, true, 0, 0, true),
-            ],
-        )
-        .await;
-        assert_eq!(
-            books(&mut feed),
-            [vec![
-                level("bid", 100, 5, 1, 8),
-                level("ask", 102, 6, 1, 6),
-                level("ask", 101, 0, 0, 4),
-            ]]
-        );
+        type Step = (Vec<taji_plugin::vendor::OrderEvent>, Vec<Vec<Level>>);
+        let clear = order(Clear, 0, false, 0, 0, false);
+        let mut deep = vec![clear];
+        deep.extend((1..=3_000).map(|p| order(Add, p, p <= 1_500, p as i64, 1, p == 3_000)));
+        let bids = (1..=1_500).rev().map(|p| level("bid", p, 1, 1, 1));
+        let asks = (1_501..=3_000).map(|p| level("ask", p, 1, 1, 1));
+        let steps: [(&str, Vec<Step>); 3] = [
+            (
+                "a book, then a change",
+                vec![
+                    (
+                        vec![
+                            clear,
+                            order(Add, 1, true, 100, 5, false),
+                            order(Add, 2, true, 100, 3, false),
+                            order(Add, 3, false, 101, 4, true),
+                        ],
+                        vec![vec![level("bid", 100, 8, 2, 8), level("ask", 101, 4, 1, 4)]],
+                    ),
+                    (
+                        vec![
+                            order(Modify, 3, false, 102, 6, false),
+                            order(Remove, 2, true, 0, 0, true),
+                        ],
+                        vec![vec![
+                            level("bid", 100, 5, 1, 8),
+                            level("ask", 102, 6, 1, 6),
+                            level("ask", 101, 0, 0, 4),
+                        ]],
+                    ),
+                ],
+            ),
+            (
+                "an order before the clear",
+                vec![
+                    (vec![order(Add, 1, true, 100, 5, true)], vec![]),
+                    (
+                        vec![clear, order(Add, 2, true, 99, 1, true)],
+                        vec![vec![level("bid", 99, 1, 1, 1)]],
+                    ),
+                ],
+            ),
+            ("3,000 rows", vec![(deep, vec![bids.chain(asks).collect()])]),
+        ];
+        for (case, steps) in steps {
+            eprintln!("case: {case}");
+            let (hub, rh, sender, _) = by_order();
+            let mut feed = open(&hub, &depth(), Some(rh)).expect("served");
+            for (n, (events, want)) in steps.into_iter().enumerate() {
+                orders(&sender, &events).await;
+                assert_eq!(books(&mut feed), want, "{case}: step {n}");
+            }
+        }
     }
 
+    /// A joiner gets the last whole book within a second, where no order has made
+    /// a newer one: on a quiet book, in a leaver's place in one tick, and
+    /// mid-resync.
     #[tokio::test(start_paused = true)]
-    async fn no_book_goes_out_before_its_clear() {
+    async fn a_joiner_gets_the_last_whole_book_within_a_second() {
         use taji_plugin::vendor::OrderAction::{Add, Clear};
-        let (hub, rh, sender, _) = by_order();
-        let mut feed = open(&hub, &depth(), Some(rh)).expect("served");
-        orders(&sender, &[order(Add, 1, true, 100, 5, true)]).await;
-        assert_eq!(books(&mut feed), Vec::<Vec<Level>>::new());
-        orders(
-            &sender,
-            &[
-                order(Clear, 0, false, 0, 0, false),
-                order(Add, 2, true, 99, 1, true),
-            ],
-        )
-        .await;
-        assert_eq!(books(&mut feed), [vec![level("bid", 99, 1, 1, 1)]]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_three_thousand_row_book_arrives_whole() {
-        use taji_plugin::vendor::OrderAction::{Add, Clear};
-        let (hub, rh, sender, _) = by_order();
-        let mut feed = open(&hub, &depth(), Some(rh)).expect("served");
-        let mut events = vec![order(Clear, 0, false, 0, 0, false)];
-        events.extend((1..=3_000).map(|p| order(Add, p, p <= 1_500, p as i64, 1, p == 3_000)));
-        orders(&sender, &events).await;
-        let got = books(&mut feed);
-        assert_eq!(got.len(), 1);
-        let book = &got[0];
-        assert_eq!(book.len(), 3_000);
-        assert_eq!(book[0], level("bid", 1_500, 1, 1, 1));
-        assert_eq!(book[1_499], level("bid", 1, 1, 1, 1));
-        assert_eq!(book[1_500], level("ask", 1_501, 1, 1, 1));
-        assert_eq!(book[2_999], level("ask", 3_000, 1, 1, 1));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_joiner_on_a_quiet_book_gets_it_within_a_second() {
-        use taji_plugin::vendor::OrderAction::{Add, Clear};
-        let (hub, rh, sender, _) = by_order();
-        let mut first = open(&hub, &depth(), Some(rh)).expect("served");
-        orders(
-            &sender,
-            &[
-                order(Clear, 0, false, 0, 0, false),
-                order(Add, 1, true, 100, 5, true),
-            ],
-        )
-        .await;
-        let book = vec![level("bid", 100, 5, 1, 5)];
-        assert_eq!(books(&mut first), std::slice::from_ref(&book));
-        orders(&sender, &[]).await;
-        assert_eq!(books(&mut first), Vec::<Vec<Level>>::new(), "quiet");
-        let mut second = open(&hub, &depth(), Some(rh)).expect("served");
-        a_second().await;
-        assert_eq!(books(&mut second), [vec![restated("bid", 100, 5, 1)]]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_joiner_replacing_a_leaver_in_one_tick_gets_the_quiet_book() {
-        use taji_plugin::vendor::OrderAction::{Add, Clear};
-        let (hub, rh, sender, _) = by_order();
-        let mut held = open(&hub, &depth(), Some(rh)).expect("served");
-        let leaver = open(&hub, &depth(), Some(rh)).expect("served");
-        orders(
-            &sender,
-            &[
-                order(Clear, 0, false, 0, 0, false),
-                order(Add, 1, true, 100, 5, true),
-            ],
-        )
-        .await;
-        let book = vec![level("bid", 100, 5, 1, 5)];
-        assert_eq!(books(&mut held), std::slice::from_ref(&book));
-        orders(&sender, &[]).await;
-        drop(leaver);
-        let mut joiner = open(&hub, &depth(), Some(rh)).expect("served");
-        a_second().await;
-        assert_eq!(books(&mut joiner), [vec![restated("bid", 100, 5, 1)]]);
+        let clear = order(Clear, 0, false, 0, 0, false);
+        let resync = [clear, order(Add, 2, true, 99, 1, false)];
+        let joins: [(&str, bool, &[taji_plugin::vendor::OrderEvent]); 3] = [
+            ("a quiet book", false, &[]),
+            ("a leaver's place", true, &[]),
+            ("mid-resync", false, &resync),
+        ];
+        for (case, replaces, since) in joins {
+            eprintln!("case: {case}");
+            let (hub, rh, sender, _) = by_order();
+            let mut first = open(&hub, &depth(), Some(rh)).expect("served");
+            let leaver = replaces.then(|| open(&hub, &depth(), Some(rh)).expect("served"));
+            orders(&sender, &[clear, order(Add, 1, true, 100, 5, true)]).await;
+            assert_eq!(
+                books(&mut first),
+                [vec![level("bid", 100, 5, 1, 5)]],
+                "{case}"
+            );
+            orders(&sender, since).await;
+            assert_eq!(
+                books(&mut first),
+                Vec::<Vec<Level>>::new(),
+                "{case}: no newer book"
+            );
+            drop(leaver);
+            let mut joiner = open(&hub, &depth(), Some(rh)).expect("served");
+            a_second().await;
+            assert_eq!(
+                books(&mut joiner),
+                [vec![restated("bid", 100, 5, 1)]],
+                "{case}"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

@@ -831,12 +831,17 @@ mod tests {
         serde_json::from_value(body).expect("a spec")
     }
 
-    #[test]
-    fn the_card_sentence_says_one_other_study_in_the_singular() {
+    /// The wire fixture's card.
+    fn fixture() -> Card {
         let run: serde_json::Value =
             serde_json::from_str(include_str!("../../tests/fixtures/wire/desk-study.json"))
                 .unwrap();
-        let mut card: Card = serde_json::from_value(run["card"].clone()).unwrap();
+        serde_json::from_value(run["card"].clone()).unwrap()
+    }
+
+    #[test]
+    fn the_text_says_what_the_card_counts_its_net_and_where_its_history_starts() {
+        let mut card = fixture();
         for (n, said) in [
             (0, "0 other studies on these"),
             (1, "1 other study on these"),
@@ -845,30 +850,18 @@ mod tests {
             card.on_focus = n;
             assert!(card.text().contains(said), "{n}: {}", card.text());
         }
-    }
 
-    #[test]
-    fn the_text_counts_each_rows_events_and_their_distinct_days() {
-        let run: serde_json::Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/wire/desk-study.json"))
-                .unwrap();
-        let mut card: Card = serde_json::from_value(run["card"].clone()).unwrap();
+        let mut card = fixture();
         card.rows[0].scored.events = 12;
         card.rows[0].scored.days = 9;
         card.rows[0].scored.all.n = 7;
         let text = card.text();
         assert!(
             text.contains("12 events across 9 days (7 separate periods)."),
-            "{text}"
+            "a row: {text}"
         );
-    }
 
-    #[test]
-    fn the_text_counts_each_split_rows_events_and_their_distinct_days() {
-        let run: serde_json::Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/wire/desk-study.json"))
-                .unwrap();
-        let mut card: Card = serde_json::from_value(run["card"].clone()).unwrap();
+        let mut card = fixture();
         let split = &mut card.splits[0];
         let row = &mut split.rows[0];
         (row.scored.events, row.scored.days, row.scored.all.n) = (12, 9, 7);
@@ -877,16 +870,10 @@ mod tests {
         let line = (text.lines()).find(|line| line.contains(&side)).unwrap();
         assert!(
             line.ends_with(" 12 events across 9 days (7 separate periods)."),
-            "{line}"
+            "a split's row: {line}"
         );
-    }
 
-    #[test]
-    fn the_costs_sentence_and_net_lines_follow_the_rows() {
-        let run: serde_json::Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/wire/desk-study.json"))
-                .unwrap();
-        let mut card: Card = serde_json::from_value(run["card"].clone()).unwrap();
+        let mut card = fixture();
         assert!(
             !card.text().contains("net of the spread"),
             "{}",
@@ -912,6 +899,15 @@ mod tests {
         let text = card.text();
         assert!(
             text.contains("net of the spread quoted at entry: 3 of 4 periods ahead"),
+            "{text}"
+        );
+
+        let mut card = fixture();
+        assert!(!card.text().contains("Recorded history"), "{}", card.text());
+        card.recorded_from = Some("Recorded history starts on 2026-11-13.".into());
+        let text = card.text();
+        assert!(
+            text.contains("\nRecorded history starts on 2026-11-13.\n"),
             "{text}"
         );
     }
@@ -971,29 +967,11 @@ mod tests {
         assert_eq!(sided(None).costs, stat::costs(false));
     }
 
-    #[test]
-    fn the_text_says_where_recorded_history_starts() {
-        let run: serde_json::Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/wire/desk-study.json"))
-                .unwrap();
-        let mut card: Card = serde_json::from_value(run["card"].clone()).unwrap();
-        assert!(!card.text().contains("Recorded history"), "{}", card.text());
-        card.recorded_from = Some("Recorded history starts on 2026-11-13.".into());
-        let text = card.text();
-        assert!(
-            text.contains("\nRecorded history starts on 2026-11-13.\n"),
-            "{text}"
-        );
-    }
-
     /// A case whose implied move was held quotes it after its return; one
     /// without reads as before; the coverage line follows `recorded_from`.
     #[test]
     fn a_case_quotes_its_implied_move_and_the_card_its_coverage() {
-        let run: serde_json::Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/wire/desk-study.json"))
-                .unwrap();
-        let mut card: Card = serde_json::from_value(run["card"].clone()).unwrap();
+        let mut card = fixture();
         let case = |at, ret, implied| stat::Period {
             at,
             events: 1,

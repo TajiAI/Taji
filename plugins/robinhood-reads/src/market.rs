@@ -1170,59 +1170,64 @@ mod tests {
     }
 
     /// `min_ticks`: `below_tick` from 0, `above_tick` from `cutoff_price`; one rung where no
-    /// cutoff is stated or the ticks are equal.
+    /// cutoff is stated or the ticks are equal. A cutoff at or under 0 is `above_tick` at every
+    /// price: one rung, never a second from 0.
     #[test]
     fn min_ticks_is_a_ladder_of_one_or_two_rungs() {
-        let ladder = |m: Value| serde_json::to_value(min_ticks(&m)).unwrap();
-        assert_eq!(
-            ladder(json!({"above_tick": "0.10", "below_tick": "0.0500", "cutoff_price": "3.00"})),
-            json!([{"from": "0", "increment": "0.05"}, {"from": "3", "increment": "0.1"}])
-        );
-        let one = json!([{"from": "0", "increment": "0.01"}]);
-        let equal = json!({"above_tick": "0.01", "below_tick": "0.01", "cutoff_price": "3.00"});
-        assert_eq!(ladder(equal), one);
-        let uncut = json!({"above_tick": "0.05", "below_tick": "0.01", "cutoff_price": null});
-        assert_eq!(ladder(uncut), one);
-        assert_eq!(ladder(json!({"above_tick": "0.05"})), Value::Null);
-        assert_eq!(ladder(Value::Null), Value::Null);
-    }
-
-    /// A cutoff at or under 0 is `above_tick` at every price: one rung, never a second from 0.
-    #[test]
-    fn a_cutoff_at_or_under_zero_is_the_above_tick_throughout() {
-        let ladder = |cutoff: &str| {
-            serde_json::to_value(min_ticks(
-                &json!({"above_tick": "0.05", "below_tick": "0.01", "cutoff_price": cutoff}),
-            ))
-            .unwrap()
-        };
-        for cutoff in ["0.00", "-1.00"] {
-            assert_eq!(
-                ladder(cutoff),
-                json!([{"from": "0", "increment": "0.05"}]),
-                "{cutoff}"
-            );
+        let one = |increment: &str| json!([{"from": "0", "increment": increment}]);
+        for (case, ticks, want) in [
+            (
+                "a cutoff",
+                json!({"above_tick": "0.10", "below_tick": "0.0500", "cutoff_price": "3.00"}),
+                json!([{"from": "0", "increment": "0.05"}, {"from": "3", "increment": "0.1"}]),
+            ),
+            (
+                "equal ticks",
+                json!({"above_tick": "0.01", "below_tick": "0.01", "cutoff_price": "3.00"}),
+                one("0.01"),
+            ),
+            (
+                "no cutoff",
+                json!({"above_tick": "0.05", "below_tick": "0.01", "cutoff_price": null}),
+                one("0.01"),
+            ),
+            ("no below_tick", json!({"above_tick": "0.05"}), Value::Null),
+            ("no min_ticks", Value::Null, Value::Null),
+            (
+                "a cutoff at 0",
+                json!({"above_tick": "0.05", "below_tick": "0.01", "cutoff_price": "0.00"}),
+                one("0.05"),
+            ),
+            (
+                "a cutoff under 0",
+                json!({"above_tick": "0.05", "below_tick": "0.01", "cutoff_price": "-1.00"}),
+                one("0.05"),
+            ),
+        ] {
+            let ladder = serde_json::to_value(min_ticks(&ticks)).unwrap();
+            assert_eq!(ladder, want, "{case}");
         }
     }
 
     #[test]
-    fn an_option_quote_prefers_the_official_close() {
-        let frame = option_result(json!({
-            "symbol": "AAPL", "date": "2026-11-17", "price": "4.68", "interpolated": true,
-        }));
-        let row = &decode_option_quotes(&frame).unwrap()[0];
-        assert_eq!(row["previous_close"], 4.68);
-        assert_eq!(row["previous_close_date"], "2026-11-17");
-        assert_eq!(row["previous_close_interpolated"], true);
-        assert_eq!(row["symbol"], "AAPL");
-    }
-
-    #[test]
-    fn an_option_quote_without_a_close_keeps_the_quotes_previous_close() {
-        let row = &decode_option_quotes(&option_result(Value::Null)).unwrap()[0];
-        assert_eq!(row["previous_close"], 4.0);
-        assert_eq!(row["previous_close_date"], "2026-11-18");
-        assert_eq!(row["previous_close_interpolated"], Value::Null);
+    fn an_option_quotes_previous_close_is_the_official_one_else_its_own() {
+        for (case, close, want) in [
+            (
+                "an official close",
+                json!({"symbol": "AAPL", "date": "2026-11-17", "price": "4.68", "interpolated": true}),
+                json!([4.68, "2026-11-17", true, "AAPL"]),
+            ),
+            ("none", Value::Null, json!([4.0, "2026-11-18", null, null])),
+        ] {
+            let row = &decode_option_quotes(&option_result(close)).unwrap()[0];
+            let read = json!([
+                row["previous_close"],
+                row["previous_close_date"],
+                row["previous_close_interpolated"],
+                row["symbol"],
+            ]);
+            assert_eq!(read, want, "{case}");
+        }
     }
 
     #[test]
@@ -1249,38 +1254,25 @@ mod tests {
     }
 
     #[test]
-    fn a_pair_halted_in_a_region_stays_tradable_and_all_halts() {
-        let frame = pair(json!({"halted": false, "halted_regions": ["NY"]}));
-        let (row, _) = decode_currency_pairs(&frame, "XDC-USD", NOW).unwrap();
-        let row = row.unwrap();
-        assert_eq!(row["halted"], false);
-        assert_eq!(row["tradable"], true);
-        assert_eq!(row["raw"]["market_orders_only"], true);
-        assert_eq!(row["raw"]["halted_regions"], json!(["NY"]));
-
-        let global = pair(json!({"halted": false, "halted_regions": ["NY", "ALL"]}));
-        let (row, _) = decode_currency_pairs(&global, "XDC-USD", NOW).unwrap();
-        let row = row.unwrap();
-        assert_eq!(row["halted"], true);
-        assert_eq!(row["tradable"], false);
+    fn a_pair_is_halted_and_untradable_by_its_own_flag_or_all_regions_never_by_one() {
+        for (case, flag, regions, halted, tradable) in [
+            ("one region", false, json!(["NY"]), false, true),
+            ("all regions", false, json!(["NY", "ALL"]), true, false),
+            ("its own flag", true, json!([]), true, false),
+            ("no halt", false, json!([]), false, true),
+        ] {
+            let frame = pair(json!({"halted": flag, "halted_regions": regions}));
+            let (row, _) = decode_currency_pairs(&frame, "XDC-USD", NOW).unwrap();
+            let row = row.unwrap();
+            assert_eq!(row["halted"], halted, "{case}");
+            assert_eq!(row["tradable"], tradable, "{case}");
+            assert_eq!(row["raw"]["market_orders_only"], true, "{case}");
+            assert_eq!(row["raw"]["halted_regions"], regions, "{case}");
+        }
     }
 
     #[test]
-    fn a_pair_halted_on_its_own_is_not_tradable_and_an_unhalted_one_is() {
-        let halted = pair(json!({"halted": true, "halted_regions": []}));
-        let (row, _) = decode_currency_pairs(&halted, "XDC-USD", NOW).unwrap();
-        assert_eq!(row.as_ref().unwrap()["tradable"], false);
-        let clear = pair(json!({"halted": false, "halted_regions": []}));
-        let (row, _) = decode_currency_pairs(&clear, "XDC-USD", NOW).unwrap();
-        let row = row.unwrap();
-        assert_eq!(
-            (&row["halted"], &row["tradable"]),
-            (&json!(false), &json!(true))
-        );
-    }
-
-    #[test]
-    fn fundamentals_keep_the_status_pair_the_sec_yield_and_the_bounds() {
+    fn fundamentals_keep_the_vendors_fields_and_a_symbol_not_found_is_an_error_naming_it() {
         let frame = json!({"results": [{
             "symbol": "AAPL", "bounds": "regular", "market_date": "2026-11-19",
             "thirty_day_sec_yield": "4.25", "financial_status_indicator": "CC0",
@@ -1291,10 +1283,7 @@ mod tests {
         assert_eq!(row["thirty_day_sec_yield"], 4.25);
         assert_eq!(row["financial_status_indicator"], "CC0");
         assert_eq!(row["financial_status_description"], "No issues");
-    }
 
-    #[test]
-    fn a_fundamentals_symbol_in_not_found_is_an_error_naming_it() {
         let frame = json!({"results": [{"symbol": "AAPL"}], "not_found": ["ZZZZ"]});
         let error = decode_fundamentals(&frame, NOW).unwrap_err();
         assert!(error.to_string().contains("ZZZZ"), "{error}");

@@ -649,18 +649,21 @@ mod tests {
         ));
     }
 
+    /// AAPL changed its ticker, ZZZZ has no events (a 404) and BAD's events fail.
     #[tokio::test]
-    async fn corporate_actions_are_three_reads_each_kinded() {
+    async fn corporate_actions_are_three_reads_each_kinded_and_a_ticker_may_have_no_events() {
         let server = MockServer::start().await;
-        Mock::given(path("/stocks/v1/dividends"))
-            .and(query_param("ticker", "AAPL"))
-            .and(query_param("ex_dividend_date.gte", "2024-01-02"))
-            .and(query_param("ex_dividend_date.lte", "2024-01-31"))
-            .respond_with(ok(
-                json!({"results": [{"ex_dividend_date": "2024-01-10", "cash_amount": 0.24}]}),
-            ))
-            .mount(&server)
-            .await;
+        for ticker in ["AAPL", "ZZZZ", "BAD"] {
+            Mock::given(path("/stocks/v1/dividends"))
+                .and(query_param("ticker", ticker))
+                .and(query_param("ex_dividend_date.gte", "2024-01-02"))
+                .and(query_param("ex_dividend_date.lte", "2024-01-31"))
+                .respond_with(ok(
+                    json!({"results": [{"ex_dividend_date": "2024-01-10", "cash_amount": 0.24}]}),
+                ))
+                .mount(&server)
+                .await;
+        }
         Mock::given(path("/stocks/v1/splits"))
             .and(query_param("execution_date.gte", "2024-01-02"))
             .respond_with(ok(
@@ -676,42 +679,6 @@ mod tests {
             ]}})))
             .mount(&server)
             .await;
-        let client = client(&server);
-        let rows = action_rows(
-            &client
-                .corporate_actions_raw(&it("equity:AAPL"), JAN_2, JAN_2 + 30 * DAY)
-                .await
-                .expect("actions")
-                .pages,
-            JAN_2,
-            JAN_2 + 30 * DAY,
-        )
-        .expect("actions");
-        let kinds: Vec<&str> = rows.iter().filter_map(|row| row["kind"].as_str()).collect();
-        assert_eq!(kinds, ["split", "dividend", "ticker_change"], "{rows:?}");
-        assert!(
-            client
-                .corporate_actions_raw(&it("crypto:BTC/USD"), JAN_2, JAN_2 + DAY)
-                .await
-                .is_err()
-        );
-    }
-
-    #[tokio::test]
-    async fn a_ticker_with_no_events_still_has_its_dividends_and_splits() {
-        let server = MockServer::start().await;
-        Mock::given(path("/stocks/v1/dividends"))
-            .respond_with(ok(
-                json!({"results": [{"ex_dividend_date": "2024-01-10", "cash_amount": 0.24}]}),
-            ))
-            .mount(&server)
-            .await;
-        Mock::given(path("/stocks/v1/splits"))
-            .respond_with(ok(
-                json!({"results": [{"execution_date": "2024-01-05", "split_from": 1, "split_to": 4}]}),
-            ))
-            .mount(&server)
-            .await;
         Mock::given(path("/vX/reference/tickers/ZZZZ/events"))
             .respond_with(ResponseTemplate::new(404).set_body_json(json!({
                 "status": "NOT_FOUND", "request_id": "r", "message": "No events found for given ID"
@@ -723,24 +690,32 @@ mod tests {
             .mount(&server)
             .await;
         let client = client(&server);
-        let rows = action_rows(
-            &client
-                .corporate_actions_raw(&it("equity:ZZZZ"), JAN_2, JAN_2 + 30 * DAY)
+        let to = JAN_2 + 30 * DAY;
+        for (item, expected) in [
+            ("equity:AAPL", &["split", "dividend", "ticker_change"][..]),
+            ("equity:ZZZZ", &["split", "dividend"][..]),
+        ] {
+            let raw = client
+                .corporate_actions_raw(&it(item), JAN_2, to)
                 .await
-                .expect("actions")
-                .pages,
-            JAN_2,
-            JAN_2 + 30 * DAY,
-        )
-        .expect("actions");
-        let kinds: Vec<&str> = rows.iter().filter_map(|row| row["kind"].as_str()).collect();
-        assert_eq!(kinds, ["split", "dividend"], "{rows:?}");
+                .expect(item);
+            let rows = action_rows(&raw.pages, JAN_2, to).expect(item);
+            let kinds: Vec<&str> = rows.iter().filter_map(|row| row["kind"].as_str()).collect();
+            assert_eq!(kinds, expected, "{item}: {rows:?}");
+        }
         assert!(
             client
-                .corporate_actions_raw(&it("equity:BAD"), JAN_2, JAN_2 + 30 * DAY)
+                .corporate_actions_raw(&it("equity:BAD"), JAN_2, to)
                 .await
                 .is_err(),
             "any other status still errors"
+        );
+        assert!(
+            client
+                .corporate_actions_raw(&it("crypto:BTC/USD"), JAN_2, JAN_2 + DAY)
+                .await
+                .is_err(),
+            "a pair has none"
         );
     }
 

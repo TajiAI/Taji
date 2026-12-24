@@ -90,8 +90,8 @@ description = "The desks held."
 schema = { type = "object" }
 
 [[kernel.verbs]]
-route = "toy/records"
-description = "Whether desk records are kept."
+route = "toy/hello"
+description = "Whether desk records are kept, and the feeds played."
 schema = { type = "object" }
 
 [[kernel.verbs]]
@@ -363,7 +363,7 @@ fn toy(p: &mut Plugin) {
         Ok(json!({}))
     })
     .verb("toy/desks", |cx, _| Ok(json!(cx.desks())))
-    .verb("toy/records", |cx, _| Ok(json!(cx.records())))
+    .verb("toy/hello", |cx, _| Ok(json!({ "records": cx.records(), "replay": cx.replay() })))
     .verb("toy/huge", |_, _| Ok(json!("x".repeat(16 << 20))))
     .verb("toy/automate", |cx, _| {
         let placed = cx.automation("desk/buy").turn(|t| {
@@ -1479,22 +1479,19 @@ fn two_rows_feed_at_once_each_its_own_facts() {
     assert!(k.finish().0.success());
 }
 
-/// `Cx::records` is the hello's `records`, `false` where the hello names none.
-fn records_are_kept_as_the_hello_says() {
-    for (hello, kept) in [
-        (
-            json!({ "hello": "taji-plugin/1", "taji": "0.1.0", "records": true }),
-            true,
-        ),
-        (
-            json!({ "hello": "taji-plugin/1", "taji": "0.1.0", "records": false }),
-            false,
-        ),
-        (json!({ "hello": "taji-plugin/1", "taji": "0.1.0" }), false),
+/// `Cx::records` and `Cx::replay` are the hello's, `false` where it names none.
+fn records_and_replay_are_the_hellos() {
+    for said in [
+        json!({ "records": true }),
+        json!({ "records": false, "replay": true }),
+        json!({}),
     ] {
+        let mut hello = json!({ "hello": "taji-plugin/1", "taji": "0.1.0" });
+        (hello.as_object_mut().unwrap()).extend(said.as_object().unwrap().clone());
         let mut k = Kernel::greeted("toy", &std::env::temp_dir(), &hello);
-        let id = k.call("verb", json!({ "route": "toy/records", "args": {} }));
-        assert_eq!(k.next(), json!({ "id": id, "ok": kept }), "{hello}");
+        let id = k.call("verb", json!({ "route": "toy/hello", "args": {} }));
+        let read = json!({ "records": said["records"] == true, "replay": said["replay"] == true });
+        assert_eq!(k.next(), json!({ "id": id, "ok": read }), "{hello}");
         assert!(k.finish().0.success());
     }
 }
@@ -1642,8 +1639,8 @@ fn main() {
             a_desk_move_reaches_on_desk_and_the_desk_list,
         ),
         (
-            "records_are_kept_as_the_hello_says",
-            records_are_kept_as_the_hello_says,
+            "records_and_replay_are_the_hellos",
+            records_and_replay_are_the_hellos,
         ),
         (
             "a_panicking_on_desk_leaves_later_moves_heard",

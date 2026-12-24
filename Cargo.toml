@@ -189,7 +189,6 @@ opt-level = 3
 opt-level = 3
 # Any other crate gets an opt-level only where its debug build runs over 5x slower than release.
 
-# Thin, not fat: this profile builds every workspace release binary, and fat LTO's link time buys too little.
+# No cross-crate LTO: thin's link took 9 minutes on CI for a larger binary and the same start and search times.
 [profile.release]
 strip = "symbols"
-lto = "thin"

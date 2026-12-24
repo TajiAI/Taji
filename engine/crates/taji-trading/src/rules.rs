@@ -959,115 +959,109 @@ mod tests {
         assert!(fire.resident_unmoved.is_empty(), "{fire:?}");
     }
 
-    /// A close of the symbol out as a rule fires: the resident stop is the
-    /// close's to withdraw, so it is neither cancelled nor placed again.
+    /// A close of the symbol out as a rule fires owns the resident stop's
+    /// withdrawal; one that filled already sold the shares, and a fresh sell
+    /// stop over a flat position would open a short; one whose cancel is
+    /// unresolved may still be live, and a second could sell the shares twice.
     #[tokio::test]
-    async fn a_rule_beside_a_close_leaves_the_resident_stop() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = root(dir.path()).await;
-        let mut driver = driver(&root);
-        driver
-            .on_target_fill("tp1", taji_types::clock::now())
-            .await
-            .expect("applied");
-        let first = resident(&driver).expect("breakeven placed the resident stop");
-        let account = driver.account.clone();
-        let close = (root.exits().clearances()).close(&account, SYMBOL, Side::Sell);
-
-        let fire = move_again(&mut driver).await;
-        drop(close);
-        assert!(
-            fire.cancelled.is_none() && fire.submitted.is_none(),
-            "{fire:?}"
-        );
-        assert_eq!(intents(&root).await, vec![first]);
-        assert_eq!(resident(&driver), Some(first));
-        assert!(!fire.resident_unmoved.is_empty(), "{fire:?}");
-    }
-
-    /// The old stop already sold the shares: a fresh sell stop over a flat
-    /// position would open a short.
-    #[tokio::test]
-    async fn a_resident_stop_that_filled_is_not_re_placed() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = root(dir.path()).await;
-        let mut driver = driver(&root);
-        driver
-            .on_target_fill("tp1", taji_types::clock::now())
-            .await
-            .expect("applied");
-        let first = resident(&driver).expect("breakeven placed the resident stop");
-        append(
-            &root,
-            EventKind::OrderTerminated {
-                intent_id: first,
-                order_id: "filled".into(),
-                state: TerminalState::Filled,
-                terminal_source: TerminalSource::BrokerWire,
-                broker: "sim".into(),
-                why: None,
-            },
-        )
-        .await;
-
-        let fire = move_again(&mut driver).await;
-        assert!(
-            matches!(
-                fire.cancelled,
-                Some(Ok(CancelOutcome::AlreadyTerminal(TerminalState::Filled)))
-            ),
-            "{fire:?}"
-        );
-        assert!(fire.submitted.is_none(), "{fire:?}");
-        assert_eq!(intents(&root).await, vec![first], "no second sell stop");
-        assert_eq!(resident(&driver), Some(first));
-        assert!(!fire.resident_unmoved.is_empty(), "{fire:?}");
-    }
-
-    /// An unresolved cancel may leave the old stop live: a second one over
-    /// the same shares could sell them twice.
-    #[tokio::test]
-    async fn a_resident_stop_whose_cancel_is_unresolved_is_not_re_placed() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = root(dir.path()).await;
-        let mut driver = driver(&root);
-        // An intent on file the venue never acked: its cancel cannot resolve.
-        let unacked = OrderIntent {
-            hedge_ref: None,
-            intent_id: taji_types::ids::mint("intent"),
-            account: ACCOUNT.to_string(),
-            source: exit(),
-            ref_price: d(90),
-            ref_price_asof: taji_types::clock::now(),
-            kind: driver
-                .stop_order(d(90), d(150), taji_types::clock::now())
-                .kind,
-        };
-        let old = unacked.intent_id;
-        append(&root, EventKind::IntentReceived { intent: unacked }).await;
-        driver.armed.as_mut().unwrap().working_resident = Some(old);
-
-        let fired = driver
-            .on_target_fill("tp1", taji_types::clock::now())
-            .await
-            .expect("applied");
-        let fire = &fired[0];
-        assert!(
-            matches!(fire.cancelled, Some(Ok(CancelOutcome::Unresolved { .. }))),
-            "{fire:?}"
-        );
-        assert!(fire.submitted.is_none(), "{fire:?}");
-        assert_eq!(intents(&root).await, vec![old], "no second sell stop");
-        assert_eq!(resident(&driver), Some(old));
-        let binding = &driver.plan().unwrap().binding;
-        assert!(
-            fire.detail
-                .replaced
-                .iter()
-                .all(|r| binding.legs.get(&(r.tranche.clone(), Leg::Stop)) != Some(&r.new_intent)),
-            "the binding names no order that was never placed"
-        );
-        assert!(!fire.resident_unmoved.is_empty(), "{fire:?}");
+    async fn a_resident_stop_is_not_re_placed_unless_the_old_one_is_confirmed_gone() {
+        for case in ["close active", "already filled", "cancel unresolved"] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = root(dir.path()).await;
+            let mut driver = driver(&root);
+            let (kept, fire) = match case {
+                "close active" => {
+                    driver
+                        .on_target_fill("tp1", taji_types::clock::now())
+                        .await
+                        .expect("applied");
+                    let first = resident(&driver).expect("breakeven placed the resident stop");
+                    let account = driver.account.clone();
+                    let close = (root.exits().clearances()).close(&account, SYMBOL, Side::Sell);
+                    let fire = move_again(&mut driver).await;
+                    drop(close);
+                    assert!(
+                        fire.cancelled.is_none() && fire.submitted.is_none(),
+                        "{case}: {fire:?}"
+                    );
+                    (first, fire)
+                }
+                "already filled" => {
+                    driver
+                        .on_target_fill("tp1", taji_types::clock::now())
+                        .await
+                        .expect("applied");
+                    let first = resident(&driver).expect("breakeven placed the resident stop");
+                    append(
+                        &root,
+                        EventKind::OrderTerminated {
+                            intent_id: first,
+                            order_id: "filled".into(),
+                            state: TerminalState::Filled,
+                            terminal_source: TerminalSource::BrokerWire,
+                            broker: "sim".into(),
+                            why: None,
+                        },
+                    )
+                    .await;
+                    let fire = move_again(&mut driver).await;
+                    assert!(
+                        matches!(
+                            fire.cancelled,
+                            Some(Ok(CancelOutcome::AlreadyTerminal(TerminalState::Filled)))
+                        ),
+                        "{case}: {fire:?}"
+                    );
+                    assert!(fire.submitted.is_none(), "{case}: {fire:?}");
+                    (first, fire)
+                }
+                "cancel unresolved" => {
+                    // An intent on file the venue never acked: its cancel cannot resolve.
+                    let unacked = OrderIntent {
+                        hedge_ref: None,
+                        intent_id: taji_types::ids::mint("intent"),
+                        account: ACCOUNT.to_string(),
+                        source: exit(),
+                        ref_price: d(90),
+                        ref_price_asof: taji_types::clock::now(),
+                        kind: driver
+                            .stop_order(d(90), d(150), taji_types::clock::now())
+                            .kind,
+                    };
+                    let old = unacked.intent_id;
+                    append(&root, EventKind::IntentReceived { intent: unacked }).await;
+                    driver.armed.as_mut().unwrap().working_resident = Some(old);
+                    let mut fired = driver
+                        .on_target_fill("tp1", taji_types::clock::now())
+                        .await
+                        .expect("applied");
+                    let fire = fired.remove(0);
+                    assert!(
+                        matches!(fire.cancelled, Some(Ok(CancelOutcome::Unresolved { .. }))),
+                        "{case}: {fire:?}"
+                    );
+                    assert!(fire.submitted.is_none(), "{case}: {fire:?}");
+                    (old, fire)
+                }
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                intents(&root).await,
+                vec![kept],
+                "{case}: no second sell stop"
+            );
+            assert_eq!(resident(&driver), Some(kept), "{case}");
+            let binding = &driver.plan().unwrap().binding;
+            assert!(
+                fire.detail
+                    .replaced
+                    .iter()
+                    .all(|r| binding.legs.get(&(r.tranche.clone(), Leg::Stop))
+                        != Some(&r.new_intent)),
+                "{case}: the binding names no order that was never placed"
+            );
+            assert!(!fire.resident_unmoved.is_empty(), "{case}: {fire:?}");
+        }
     }
 
     /// A venue that holds the `.1`th order placed (from 0) but whose answer

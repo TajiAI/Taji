@@ -45,8 +45,11 @@ impl Kernel {
 /// each with that reason.
 const PENDING: &[(&str, &str)] = &[];
 
+/// Every `GET` the header lists answers, and each route the wire once had is
+/// 404: the `/read/data/` forms, the chart's bars node and visible-bars verb,
+/// the change feed, the calendar and option-chain products.
 #[test]
-fn heavy_every_get_the_header_lists_is_served() {
+fn heavy_every_get_the_header_lists_is_served_and_each_deleted_route_is_404() {
     let kernel = boot();
     let desk = kernel.desk();
     let routes = header_gets(&desk);
@@ -64,15 +67,7 @@ fn heavy_every_get_the_header_lists_is_served() {
         .map(|(word, slice)| format!("{word} ({slice}) is served: drop it from PENDING"))
         .collect();
     assert!(served.is_empty(), "{served:#?}");
-}
 
-/// Routes the wire once had: the `/read/data/` forms, the chart's bars node
-/// and visible-bars verb, the change feed, the calendar
-/// and option-chain products.
-#[test]
-fn heavy_the_deleted_routes_are_404_on_the_wire() {
-    let kernel = boot();
-    let desk = kernel.desk();
     let gone = [
         ("GET", "/read/data/providers".to_string()),
         ("GET", "/read/data/option_chains".to_string()),

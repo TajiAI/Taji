@@ -409,10 +409,29 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn three_parts_sum_into_one_frame_naming_them() {
+    async fn three_staggered_parts_gather_then_sum_into_one_frame_naming_them() {
         let (hub, opens) = faked(&venues());
         let (mut feed, order) = three(&hub, &opens).await;
         assert_eq!(feed.provider(), ProviderId::COMPOSITE);
+        send(&opens, order[0], &[("bid", 100, 1)]);
+        sleep(250).await;
+        assert!(
+            frames(&mut feed).is_empty(),
+            "no partial frame while other parts have not yet answered"
+        );
+        send(&opens, order[1], &[("bid", 100, 2)]);
+        sleep(250).await;
+        assert!(frames(&mut feed).is_empty(), "one part still to answer");
+        send(&opens, order[2], &[("ask", 101, 4)]);
+        sleep(150).await;
+        let sent = frames(&mut feed);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            rows(&sent[0]),
+            [row("bid", 100, 3, None), row("ask", 101, 4, None)]
+        );
+        assert_eq!(named(&sent[0]), (ids(&order), None));
+
         send(&opens, order[0], &[("bid", 100, 1), ("ask", 101, 1)]);
         send(&opens, order[1], &[("bid", 100, 2)]);
         send(&opens, order[2], &[("bid", 99, 1), ("ask", 101, 3)]);
@@ -424,13 +443,14 @@ mod tests {
                 row("bid", 100, 3, None),
                 row("bid", 99, 1, None),
                 row("ask", 101, 4, None)
-            ]
+            ],
+            "both sides summed"
         );
         assert_eq!(named(&last), (ids(&order), None));
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_lost_part_leaves_the_frame_named_missing_while_a_stale_one_stays() {
+    async fn a_stale_part_stays_a_lost_one_is_named_missing_and_all_lost_are_framed_lost() {
         let (hub, opens) = faked(&venues());
         let (mut feed, order) = three(&hub, &opens).await;
         send(&opens, order[0], &[("bid", 100, 1)]);
@@ -454,28 +474,26 @@ mod tests {
             hear(at, &order[..2]);
         }
         let lost = frames(&mut feed).pop().expect("a frame");
-        assert_eq!(rows(&lost), [row("bid", 100, 3, None)]);
-        assert_eq!(named(&lost), (ids(&order[..2]), ids(&order[2..])));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn every_part_lost_frames_every_held_book_lost() {
-        let (hub, opens) = faked(&venues());
-        let (mut feed, order) = three(&hub, &opens).await;
-        send(&opens, order[0], &[("bid", 100, 1)]);
-        send(&opens, order[1], &[("bid", 100, 2)]);
-        send(&opens, order[2], &[("ask", 101, 5)]);
-        order.iter().for_each(|p| tx(&opens, *p).hear(1));
-        sleep(17_000).await;
-        let lost = frames(&mut feed).pop().expect("a frame");
         assert_eq!(
             rows(&lost),
+            [row("bid", 100, 3, None)],
+            "a lost part leaves"
+        );
+        assert_eq!(named(&lost), (ids(&order[..2]), ids(&order[2..])));
+
+        send(&opens, order[2], &[("ask", 101, 5)]);
+        hear(19, &order);
+        sleep(17_000).await;
+        let every = frames(&mut feed).pop().expect("a frame");
+        assert_eq!(
+            rows(&every),
             [
                 row("bid", 100, 3, Some("lost")),
                 row("ask", 101, 5, Some("lost"))
-            ]
+            ],
+            "every part lost"
         );
-        assert_eq!(named(&lost), (ids(&order), None));
+        assert_eq!(named(&every), (ids(&order), None));
     }
 
     #[tokio::test]
@@ -556,30 +574,6 @@ mod tests {
             sent.len()
         );
         assert_eq!(rows(sent.last().unwrap()), [row("bid", 100, 100, None)]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn staggered_parts_gather_before_the_first_frame() {
-        let (hub, opens) = faked(&venues());
-        let (mut feed, order) = three(&hub, &opens).await;
-        send(&opens, order[0], &[("bid", 100, 1)]);
-        sleep(250).await;
-        assert!(
-            frames(&mut feed).is_empty(),
-            "no partial frame while other parts have not yet answered"
-        );
-        send(&opens, order[1], &[("bid", 100, 2)]);
-        sleep(250).await;
-        assert!(frames(&mut feed).is_empty());
-        send(&opens, order[2], &[("ask", 101, 4)]);
-        sleep(150).await;
-        let sent = frames(&mut feed);
-        assert_eq!(sent.len(), 1);
-        assert_eq!(
-            rows(&sent[0]),
-            [row("bid", 100, 3, None), row("ask", 101, 4, None)]
-        );
-        assert_eq!(named(&sent[0]), (ids(&order), None));
     }
 
     #[tokio::test(start_paused = true)]

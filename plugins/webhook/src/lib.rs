@@ -207,91 +207,106 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn link_refuses_with_send_when_url_returns_500() {
+    async fn link_refuses_with_send_when_the_hello_does_not_land() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(500))
             .expect(1)
             .mount(&server)
             .await;
-        let (report, log) = recorder();
-        let Err(Failed::Word(word)) = Webhook::default()
-            .link(secret(&server.uri()), &report)
-            .await
-        else {
-            panic!("expected Word(\"send\")");
-        };
-        assert_eq!(word, "send");
-        assert_eq!(*log.lock().unwrap(), vec![Said::At("type".into())]);
+        for (case, url) in [
+            ("a 500", server.uri()),
+            // Port 1 is never an ephemeral port, so no parallel test listens there.
+            ("a dead port", "http://127.0.0.1:1/h".to_string()),
+        ] {
+            let (report, log) = recorder();
+            let Err(Failed::Word(word)) = Webhook::default().link(secret(&url), &report).await
+            else {
+                panic!("{case}: expected Word(\"send\")");
+            };
+            assert_eq!(word, "send", "{case}");
+            assert_eq!(
+                *log.lock().unwrap(),
+                vec![Said::At("type".into())],
+                "{case}"
+            );
+        }
     }
 
     #[tokio::test]
-    async fn link_refuses_with_send_on_a_dead_port() {
-        // Port 1 is never an ephemeral port, so no parallel test listens there.
-        let (report, log) = recorder();
-        let Err(Failed::Word(word)) = Webhook::default()
-            .link(secret("http://127.0.0.1:1/h"), &report)
-            .await
-        else {
-            panic!("expected Word(\"send\")");
-        };
-        assert_eq!(word, "send");
-        assert_eq!(*log.lock().unwrap(), vec![Said::At("type".into())]);
-    }
-
-    #[tokio::test]
-    async fn send_posts_text_and_base64_image_and_returns_the_id() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(body_json(
-                serde_json::json!({ "text": "hi", "image": "iVBO" }),
-            ))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": "m1" })),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        let msg = Outbound {
+    async fn send_posts_the_text_and_any_image_and_returns_the_id_if_answered() {
+        let picture = Outbound {
             text: "hi".into(),
             image: Some(vec![0x89, 0x50, 0x4e]),
         };
-        let id = Webhook::default()
-            .send(&secret(&server.uri()), "", &msg)
-            .await
-            .unwrap();
-        assert_eq!(id, "m1");
+        for (case, msg, posted, answer, want) in [
+            (
+                "an image, an id",
+                picture,
+                serde_json::json!({ "text": "hi", "image": "iVBO" }),
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": "m1" })),
+                "m1",
+            ),
+            (
+                "no image, no body",
+                text("hi"),
+                serde_json::json!({ "text": "hi" }),
+                ResponseTemplate::new(204),
+                "",
+            ),
+            (
+                "a body that is not JSON",
+                text("x"),
+                serde_json::json!({ "text": "x" }),
+                ResponseTemplate::new(200).set_body_string("ok"),
+                "",
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(body_json(posted))
+                .respond_with(answer)
+                .expect(1)
+                .mount(&server)
+                .await;
+            let id = Webhook::default()
+                .send(&secret(&server.uri()), "", &msg)
+                .await
+                .expect(case);
+            assert_eq!(id, want, "{case}");
+        }
     }
 
     #[tokio::test]
-    async fn send_without_image_omits_the_field_and_without_id_returns_empty() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(body_json(serde_json::json!({ "text": "hi" })))
-            .respond_with(ResponseTemplate::new(204))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let id = Webhook::default()
-            .send(&secret(&server.uri()), "", &text("hi"))
-            .await
-            .unwrap();
-        assert_eq!(id, "");
-    }
-
-    #[tokio::test]
-    async fn a_non_2xx_is_refused_without_the_url() {
+    async fn a_failed_send_says_why_without_the_url() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(500))
             .mount(&server)
             .await;
-        let url = format!("{}/secret-token", server.uri());
-        let Err(Failed::Refused(e)) = Webhook::default().send(&secret(&url), "", &text("x")).await
-        else {
-            panic!("expected Refused");
-        };
-        assert!(e.contains("500") && !e.contains("secret-token") && !e.contains(&server.uri()));
+        for (case, base, want) in [
+            ("a 500", server.uri(), ("refused", "500")),
+            (
+                "a dead port",
+                "http://127.0.0.1:1".to_string(),
+                ("unreached", "could not reach"),
+            ),
+        ] {
+            let url = secret(&format!("{base}/secret-token"));
+            let (how, why) = match Webhook::default().send(&url, "", &text("x")).await {
+                Err(Failed::Refused(why)) => ("refused", why),
+                Err(Failed::Unreached(why)) => ("unreached", why),
+                other => panic!("{case}: {other:?}"),
+            };
+            assert!(
+                !why.contains("secret-token") && !why.contains("127.0.0.1"),
+                "{case}: {why}"
+            );
+            assert!(
+                how == want.0 && why.contains(want.1),
+                "{case}: {how}, {why}"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -367,30 +382,6 @@ mod tests {
         };
         assert!(why.contains("waits 0 s"), "{why}");
         assert!(hook.send(&url, "", &text("c")).await.is_ok());
-    }
-
-    #[tokio::test]
-    async fn a_body_that_is_not_json_is_a_send_with_no_id() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
-            .mount(&server)
-            .await;
-        let id = Webhook::default()
-            .send(&secret(&server.uri()), "", &text("x"))
-            .await
-            .unwrap();
-        assert_eq!(id, "");
-    }
-
-    #[tokio::test]
-    async fn an_unreachable_url_is_absent_from_the_error() {
-        let url = "http://127.0.0.1:1/secret-token";
-        let Err(Failed::Unreached(e)) = Webhook::default().send(&secret(url), "", &text("x")).await
-        else {
-            panic!("expected Unreached");
-        };
-        assert!(!e.contains("secret-token") && !e.contains("127.0.0.1"));
     }
 
     #[tokio::test]

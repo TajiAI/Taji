@@ -120,79 +120,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unmet_and_idle_yields_need_sized_count() {
-        // floor 11, loaded 3, 192 bars/session (5m) → (11-3)*192 = 1536.
-        assert_eq!(history_floor_action(3, Some(11), 192), Some(1536));
+    fn a_floor_asks_for_its_missing_sessions_bars_and_nothing_once_met() {
+        for (case, loaded, floor, per_session, want) in [
+            ("8 of 11 sessions missing", 3, Some(11), 192, Some(1536)),
+            ("one session missing", 10, Some(11), 960, Some(960)),
+            ("met", 11, Some(11), 192, None),
+            ("passed", 20, Some(11), 192, None),
+            ("no floor", 3, None, 192, None),
+        ] {
+            assert_eq!(
+                history_floor_action(loaded, floor, per_session),
+                want,
+                "{case}"
+            );
+        }
     }
 
     #[test]
-    fn floor_met_yields_none() {
-        assert_eq!(history_floor_action(11, Some(11), 192), None);
-        assert_eq!(history_floor_action(20, Some(11), 192), None);
-    }
-
-    #[test]
-    fn no_floor_yields_none() {
-        assert_eq!(history_floor_action(3, None, 192), None);
-    }
-
-    #[test]
-    fn missing_one_session_multiplies_correctly() {
-        assert_eq!(history_floor_action(10, Some(11), 960), Some(960));
-    }
-
-    #[test]
-    fn distinct_et_sessions_counts_shifted_calendar_days_not_bars() {
-        // Three bars on shifted-day -1, two on shifted-day 0 (86_400s later)
-        // → 2 distinct shifted days, not 5 (the bar count). Same distinct
-        // count as the plain-UTC proxy would give for these particular
-        // timestamps — the -5h shift only changes classification for bars
-        // that straddle the shifted boundary differently (see the EST-
-        // winter-evening fixture below for that case).
-        let times = [0, 60, 120, 86_400, 86_460];
-        assert_eq!(distinct_et_sessions(&times), 2);
-    }
-
-    #[test]
-    fn distinct_et_sessions_handles_empty_and_unsorted_input() {
-        assert_eq!(distinct_et_sessions(&[]), 0);
-        // Unsorted + duplicate timestamps still dedupe correctly.
-        let times = [172_800, 0, 60, 172_800, 86_400];
-        assert_eq!(distinct_et_sessions(&times), 3);
-    }
-
-    #[test]
-    fn distinct_et_sessions_handles_negative_timestamps() {
-        // Pre-1970 timestamps (not realistic for this app, but div_euclid must
-        // not panic or misclassify around the epoch boundary). Shifted by
-        // -5h before div_euclid: -1 → shifted-day -1; -86_400 → shifted-day
-        // -2; -86_401 → shifted-day -2 — same distinct count (2) as the
-        // unshifted proxy for this fixture.
-        let times = [-1, -86_400, -86_401];
-        assert_eq!(distinct_et_sessions(&times), 2);
-    }
-
-    #[test]
-    fn distinct_et_sessions_est_winter_evening_single_session_not_double_counted() {
-        // EST (America/New_York, UTC-5, no DST) winter
-        // evening bars that straddle UTC midnight but stay within ONE ET
-        // trading session (04:00-20:00 ET). Concrete date: 2025-12-15 (EST).
-        //   t0 = 2025-12-15T23:00:00Z = 18:00 ET Dec 15
-        //   t1 = 2025-12-16T00:00:00Z = 19:00 ET Dec 15 (crosses UTC midnight)
-        //   t2 = 2025-12-16T00:30:00Z = 19:30 ET Dec 15 (still pre-20:00 close)
-        // All three bars belong to the SAME ET session (Dec 15). A
-        // plain-UTC-calendar-date proxy would put t0 on UTC date 2025-12-15
-        // and t1/t2 on UTC date 2025-12-16 — reporting 2 distinct "sessions"
-        // for one real session (the exact over-count the module doc warns
-        // about: `sessions_loaded` reads met early, `history_floor_action`
-        // returns `None`, and no retrigger exists to correct a request that
-        // was never sent, since a `None` dispatch never retriggers). The
-        // ET-shifted proxy must report 1.
-        let t0 = 1_765_839_600_i64; // 2025-12-15T23:00:00Z
-        let t1 = t0 + 3_600; // 2025-12-16T00:00:00Z
-        let t2 = t0 + 5_400; // 2025-12-16T00:30:00Z
-        let times = [t0, t1, t2];
-        assert_eq!(distinct_et_sessions(&times), 1);
+    fn sessions_are_counted_by_et_shifted_day_not_by_bar_or_utc_date() {
+        // An EST evening across UTC midnight, inside the one session of
+        // 2025-12-15 (04:00-20:00 ET). Counted by UTC date it reads as two, so
+        // a floor would read met early and never ask.
+        let t0 = 1_765_839_600_i64; // 2025-12-15T23:00:00Z, 18:00 ET
+        for (case, times, want) in [
+            ("two days of bars", vec![0, 60, 120, 86_400, 86_460], 2),
+            ("no bars", vec![], 0),
+            (
+                "unsorted, with a duplicate",
+                vec![172_800, 0, 60, 172_800, 86_400],
+                3,
+            ),
+            ("before 1970", vec![-1, -86_400, -86_401], 2),
+            ("one winter evening", vec![t0, t0 + 3_600, t0 + 5_400], 1),
+        ] {
+            assert_eq!(distinct_et_sessions(&times), want, "{case}");
+        }
     }
 
     #[test]

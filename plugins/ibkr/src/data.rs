@@ -1700,33 +1700,74 @@ mod tests {
         ));
     }
 
-    /// A future's ticks are asked on its listing's exchange on extended
-    /// hours, in any session.
+    /// A derivative's ticks ask its own contract on its listing's exchange, a
+    /// future's and its option's on extended hours in the regular session too. IB
+    /// counts a print page as one history request and a BID_ASK page as two.
     #[tokio::test(start_paused = true)]
-    async fn a_futures_ticks_ask_its_exchange_on_extended_hours() {
-        let fake = FakeTws::default();
-        fake.details(vec![future("MNQZ26", "CME", "USD", "20261218")]);
-        let pacer = Pacer::default();
-        trades_between(
-            &fake,
-            &pacer,
-            &it("future:MNQZ26"),
-            TUE,
-            TUE + 60,
-            EquitySession::Regular,
-        )
-        .await
-        .unwrap();
-        quotes_between(&fake, &pacer, &it("future:MNQZ26"), TUE, TUE + 60)
+    async fn a_derivatives_ticks_ask_its_listing_on_its_hours() {
+        let listed = |item: &str, exchange: &str| {
+            let mut contract = contract_of(&it(item), EquitySession::Regular).unwrap();
+            contract.exchange = exchange.into();
+            ContractDetails {
+                contract,
+                ..ContractDetails::default()
+            }
+        };
+        for (item, details, from, kind, exchange, hours) in [
+            (
+                "future:MNQZ26",
+                future("MNQZ26", "CME", "USD", "20261218"),
+                TUE,
+                SecurityType::Future,
+                "CME",
+                TradingHours::Extended,
+            ),
+            (
+                "future_option:NQZ26 C30750",
+                listed("future_option:NQZ26 C30750", "CME"),
+                TUE,
+                SecurityType::FuturesOption,
+                "CME",
+                TradingHours::Extended,
+            ),
+            (
+                "option:AAPL 261218C330",
+                listed("option:AAPL261218C00330000", "SMART"),
+                TUE + 15 * HOUR,
+                SecurityType::Option,
+                "SMART",
+                TradingHours::Regular,
+            ),
+        ] {
+            let fake = FakeTws::default();
+            fake.details(vec![details]);
+            fake.prints.lock().unwrap().push_back(prints(from, 3, 1));
+            let pacer = Pacer::default();
+            let (got, _) = trades_between(
+                &fake,
+                &pacer,
+                &it(item),
+                from,
+                from + 60,
+                EquitySession::Regular,
+            )
             .await
             .unwrap();
-        assert_eq!(
-            *fake.tick_asked.lock().unwrap(),
-            [
-                ("CME".to_string(), TradingHours::Extended),
-                ("CME".to_string(), TradingHours::Extended)
-            ]
-        );
+            assert_eq!(got.len(), 3, "{item}");
+            assert_eq!(pacer.room(), 59, "{item}: a print page");
+            let pacer = Pacer::default();
+            quotes_between(&fake, &pacer, &it(item), from, from + 60)
+                .await
+                .unwrap();
+            assert_eq!(pacer.room(), 58, "{item}: a BID_ASK page");
+            assert_eq!(
+                *fake.tick_asked.lock().unwrap(),
+                [(exchange.to_string(), hours), (exchange.to_string(), hours)],
+                "{item}"
+            );
+            let asked = fake.details_asked.lock().unwrap().clone();
+            assert_eq!(asked[0].security_type, Some(kind), "{item}");
+        }
     }
 
     /// A dated future's chain asks IB on its conid and exchange, one row per
@@ -1883,32 +1924,6 @@ mod tests {
         );
     }
 
-    /// A future option's quote ticks are asked on extended hours.
-    #[tokio::test(start_paused = true)]
-    async fn a_future_options_ticks_ask_extended_hours() {
-        let fake = FakeTws::default();
-        let mut fop = ContractDetails {
-            contract: contract_of(&it("future_option:NQZ26 C30750"), EquitySession::Regular)
-                .unwrap(),
-            ..ContractDetails::default()
-        };
-        fop.contract.exchange = "CME".into();
-        fake.details(vec![fop]);
-        quotes_between(
-            &fake,
-            &Pacer::default(),
-            &it("future_option:NQZ26 C30750"),
-            TUE,
-            TUE + 60,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            *fake.tick_asked.lock().unwrap(),
-            [("CME".to_string(), TradingHours::Extended)]
-        );
-    }
-
     fn quote_at(t: i64) -> TickBidAsk {
         TickBidAsk {
             time: at(t).unwrap(),
@@ -2002,35 +2017,83 @@ mod tests {
             .collect()
     }
 
-    /// A full page's last second is asked again from its start, at once;
-    /// nothing at or past `to` is kept, and a page reaching `to` is the last.
+    /// A full page's last second is asked again from its start, at once, each
+    /// page one history request; nothing at or past `to` is kept, and a page
+    /// reaching `to` is the last. A range past four pages answers the ticks of the
+    /// four, cut at the last whole second, and says it was cut: paper's 11:00 ET
+    /// minute holds more than 4000 of AAPL's quotes (2026-09-30). One second
+    /// holding a full page cannot be asked for the rest: refused, naming the
+    /// second, never silently short.
     #[tokio::test(start_paused = true)]
-    async fn tick_pages_resume_on_the_last_second_and_stop_at_to() {
-        let fake = FakeTws::default();
-        fake.details(vec![spy(&[], &[])]);
+    async fn tick_pages_resume_on_the_last_second_until_to_a_fourth_page_or_a_full_second() {
         let t0 = TUE + 13 * HOUR + 30 * 60;
-        fake.prints
-            .lock()
-            .unwrap()
-            .extend([prints(t0, 10, 100), prints(t0 + 9, 10, 100)]);
-        let began = tokio::time::Instant::now();
-        let pacer = Pacer::default();
-        let (got, clamped) = trades_between(
-            &fake,
-            &pacer,
+        let fake = |pages: Vec<Vec<TickLast>>| {
+            let fake = FakeTws::default();
+            fake.details(vec![spy(&[], &[])]);
+            fake.prints.lock().unwrap().extend(pages);
+            fake
+        };
+        for (case, pages, to, kept, end, asked, cut) in [
+            (
+                "two pages past `to`",
+                2,
+                t0 + 15,
+                900 + 600,
+                t0 + 15,
+                vec![t0, t0 + 9],
+                false,
+            ),
+            (
+                "five pages short of `to`",
+                5,
+                t0 + HOUR,
+                4 * 900,
+                t0 + 36,
+                vec![t0, t0 + 9, t0 + 18, t0 + 27],
+                true,
+            ),
+        ] {
+            let fake = fake((0..pages).map(|n| prints(t0 + 9 * n, 10, 100)).collect());
+            let began = tokio::time::Instant::now();
+            let pacer = Pacer::default();
+            let (got, clamped) = trades_between(
+                &fake,
+                &pacer,
+                &it("equity:SPY"),
+                t0,
+                to,
+                EquitySession::Regular,
+            )
+            .await
+            .unwrap();
+            assert_eq!(clamped, cut, "{case}");
+            assert_eq!(got.len(), kept, "{case}");
+            assert!(got.iter().all(|t| t.time.unix_timestamp() < end), "{case}");
+            assert_eq!(starts(&fake), asked, "{case}");
+            assert_eq!(began.elapsed(), std::time::Duration::ZERO, "{case}");
+            assert_eq!(
+                pacer.room(),
+                60 - asked.len(),
+                "{case}: each page is one history request"
+            );
+        }
+
+        let refused = trades_between(
+            &fake(vec![prints(t0, 1, 1000)]),
+            &Pacer::default(),
             &it("equity:SPY"),
             t0,
-            t0 + 15,
+            t0 + 60,
             EquitySession::Regular,
         )
         .await
-        .unwrap();
-        assert!(!clamped);
-        assert_eq!(got.len(), 900 + 600);
-        assert!(got.iter().all(|t| t.time.unix_timestamp() < t0 + 15));
-        assert_eq!(starts(&fake), [t0, t0 + 9]);
-        assert_eq!(began.elapsed(), std::time::Duration::ZERO);
-        assert_eq!(pacer.room(), 58, "each page is one history request");
+        .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains(&format!("in the second at {t0}")),
+            "{refused}"
+        );
     }
 
     /// A stock's `24h` prints are SMART's on extended hours and the
@@ -2063,60 +2126,6 @@ mod tests {
                 ("SMART".to_string(), TradingHours::Extended),
                 ("OVERNIGHT".to_string(), TradingHours::Extended)
             ]
-        );
-    }
-
-    /// A range past four pages answers the ticks of the four, cut at the
-    /// last whole second, and says it was cut: paper's 11:00 ET minute holds
-    /// more than 4000 of AAPL's quotes (2026-09-30).
-    #[tokio::test(start_paused = true)]
-    async fn a_range_past_four_pages_answers_the_four_clamped() {
-        let fake = FakeTws::default();
-        fake.details(vec![spy(&[], &[])]);
-        let t0 = TUE + 13 * HOUR + 30 * 60;
-        fake.prints
-            .lock()
-            .unwrap()
-            .extend((0..5).map(|n| prints(t0 + 9 * n, 10, 100)));
-        let (got, clamped) = trades_between(
-            &fake,
-            &Pacer::default(),
-            &it("equity:SPY"),
-            t0,
-            t0 + HOUR,
-            EquitySession::Regular,
-        )
-        .await
-        .unwrap();
-        assert!(clamped);
-        assert_eq!(got.len(), 4 * 900);
-        assert!(got.iter().all(|t| t.time.unix_timestamp() < t0 + 36));
-        assert_eq!(starts(&fake), [t0, t0 + 9, t0 + 18, t0 + 27]);
-    }
-
-    /// One second holding a full page cannot be asked for the rest: refused,
-    /// naming the second, never silently short.
-    #[tokio::test(start_paused = true)]
-    async fn a_second_that_fills_a_page_is_refused() {
-        let fake = FakeTws::default();
-        fake.details(vec![spy(&[], &[])]);
-        let t0 = TUE + 13 * HOUR + 30 * 60;
-        fake.prints.lock().unwrap().push_back(prints(t0, 1, 1000));
-        let refused = trades_between(
-            &fake,
-            &Pacer::default(),
-            &it("equity:SPY"),
-            t0,
-            t0 + 60,
-            EquitySession::Regular,
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            refused
-                .to_string()
-                .contains(&format!("in the second at {t0}")),
-            "{refused}"
         );
     }
 
@@ -2402,20 +2411,36 @@ mod tests {
         );
     }
 
-    /// Greeks off the model, else computed off the mid, else none; the anchor
-    /// the mid, else the model price, else computed at 0.3 vol; a dead strike
-    /// is an empty snapshot, never the chain's error.
+    /// Greeks off the model, else computed off the mid, else none, a model with no
+    /// value in it being no model; the anchor the mid, else the model price, else
+    /// computed at 0.3 vol; a dead strike is an empty snapshot, never the chain's
+    /// error.
     #[tokio::test(start_paused = true)]
     async fn each_contract_carries_its_greeks_and_anchor_by_source() {
-        let fake = aapl_chain(&["20261218"], &[195.0, 200.0, 205.0, 210.0]);
+        let fake = aapl_chain(&["20261218"], &[195.0, 200.0, 205.0, 210.0, 215.0]);
         listed(
             &fake,
             "AAPL",
             "AAPL",
             "20261218",
             "C",
-            &[(11, 195.0), (12, 200.0), (13, 205.0), (14, 210.0)],
+            &[
+                (11, 195.0),
+                (12, 200.0),
+                (13, 205.0),
+                (14, 210.0),
+                (15, 215.0),
+            ],
         );
+        let empty = Greeks {
+            iv: None,
+            delta: None,
+            gamma: None,
+            vega: None,
+            theta: None,
+            option_price: None,
+            underlying_price: None,
+        };
         fake.snapshots.lock().unwrap().extend([
             (11, quoted(6.0, 6.5, Some(model(0.6, Some(6.1))))),
             (12, quoted(3.0, 3.5, None)),
@@ -2427,6 +2452,7 @@ mod tests {
                     ..Snapshot::default()
                 },
             ),
+            (15, quoted(3.0, 3.5, Some(empty))),
         ]);
         *fake.computed.lock().unwrap() = Some(model(0.45, Some(0.9)));
         let ask = ChainAsk {
@@ -2480,14 +2506,24 @@ mod tests {
                     Some("computed"),
                     Some(0.9)
                 ),
+                (
+                    "AAPL261218C00215000",
+                    Some("computed"),
+                    Some(0.45),
+                    Some("mid"),
+                    Some(3.25)
+                ),
             ]
         );
         assert!(got.contracts[3].snapshot.ticks.is_empty(), "a dead strike");
         assert_eq!(
             *fake.computed_asked.lock().unwrap(),
-            ["iv 12 3.25 200", "price 14 0.3 200"]
+            ["iv 12 3.25 200", "iv 15 3.25 200", "price 14 0.3 200"]
         );
-        assert_eq!(*fake.snapshot_asked.lock().unwrap(), [AAPL, 11, 12, 13, 14]);
+        assert_eq!(
+            *fake.snapshot_asked.lock().unwrap(),
+            [AAPL, 11, 12, 13, 14, 15]
+        );
         let asked = fake.details_asked.lock().unwrap().clone();
         let opt = asked.last().unwrap();
         assert_eq!(
@@ -2580,9 +2616,11 @@ mod tests {
     }
 
     /// Over the budget is refused whole by name before any contract's
-    /// snapshot; a 354 on the first contract ends the snapshots.
+    /// snapshot; a 354 on the first contract ends the snapshots. A contract
+    /// refused after the first (101: the Gateway's lines run out) carries its
+    /// code, and the chain lists each distinct one.
     #[tokio::test(start_paused = true)]
-    async fn the_budget_and_a_refused_first_contract_stop_the_snapshots() {
+    async fn the_budget_or_a_refused_first_contract_stops_the_snapshots_and_a_later_one_does_not() {
         let fake = aapl_chain(&["20261218"], &[]);
         let many: Vec<(i32, f64)> = (0..201).map(|n| (n, 1.0 + f64::from(n))).collect();
         listed(&fake, "AAPL", "AAPL", "20261218", "C", &many);
@@ -2614,45 +2652,7 @@ mod tests {
         assert_eq!(refused.refused, [354]);
         assert_eq!(refused.contracts.len(), 30);
         assert_eq!(*fake.snapshot_asked.lock().unwrap(), [AAPL, 0]);
-    }
 
-    /// A model computation with no value in it is no model: the greeks are
-    /// computed off the mid.
-    #[tokio::test(start_paused = true)]
-    async fn an_empty_model_falls_back_to_computed() {
-        let fake = aapl_chain(&["20261218"], &[]);
-        listed(&fake, "AAPL", "AAPL", "20261218", "C", &[(1, 200.0)]);
-        let empty = Greeks {
-            iv: None,
-            delta: None,
-            gamma: None,
-            vega: None,
-            theta: None,
-            option_price: None,
-            underlying_price: None,
-        };
-        fake.snapshots
-            .lock()
-            .unwrap()
-            .push((1, quoted(3.0, 3.5, Some(empty))));
-        *fake.computed.lock().unwrap() = Some(model(0.45, Some(0.9)));
-        let ask = ChainAsk {
-            expiry: Some(jiff::civil::date(2026, 12, 18)),
-            right: Some(OptionRight::Call),
-            ..ChainAsk::default()
-        };
-        let got = chain(&fake, "AAPL", &ask).await.unwrap();
-        let c = &got.contracts[0];
-        assert_eq!(
-            (c.greeks_source, c.greeks.and_then(|g| g.delta)),
-            (Some("computed"), Some(0.45))
-        );
-    }
-
-    /// A contract refused after the first (101: the Gateway's lines run out)
-    /// carries its code, and the chain lists each distinct one.
-    #[tokio::test(start_paused = true)]
-    async fn a_later_refusal_is_on_its_contract_and_the_chain() {
         let fake = aapl_chain(&["20261218"], &[]);
         listed(
             &fake,
@@ -2680,36 +2680,6 @@ mod tests {
         assert_eq!(got.refused, [101]);
         let each: Vec<_> = got.contracts.iter().map(|c| c.refused).collect();
         assert_eq!(each, [None, Some(101), Some(101)]);
-    }
-
-    /// Option tick history asks the OPT contract, paced as an equity's.
-    #[tokio::test(start_paused = true)]
-    async fn option_prints_page_on_the_opt_contract() {
-        let fake = FakeTws::default();
-        let row = ContractDetails {
-            contract: contract_of(&it("option:AAPL261218C00330000"), EquitySession::Regular)
-                .unwrap(),
-            ..ContractDetails::default()
-        };
-        fake.details(vec![row]);
-        let t0 = TUE + 15 * HOUR;
-        fake.prints.lock().unwrap().push_back(prints(t0, 3, 1));
-        let (got, _) = trades_between(
-            &fake,
-            &Pacer::default(),
-            &it("option:AAPL 261218C330"),
-            t0,
-            t0 + 60,
-            EquitySession::Regular,
-        )
-        .await
-        .unwrap();
-        assert_eq!(got.len(), 3);
-        let asked = fake.details_asked.lock().unwrap().clone();
-        assert_eq!(
-            asked[0].security_type,
-            Some(ibapi::contracts::SecurityType::Option)
-        );
     }
 
     #[tokio::test]
@@ -2832,12 +2802,20 @@ mod tests {
     }
 
     /// Every provider's code is asked on the listing's conid, `total` capped
-    /// at IB's 255 and the answer cut to `limit`; each body is read in order.
+    /// at IB's 255 and the answer cut to `limit`; each body is read in order. An
+    /// account with no news subscription lists no provider: no headline is asked
+    /// and none answers.
     #[tokio::test]
     async fn news_asks_every_provider_and_reads_each_body() {
         use ibapi::news::ArticleType;
         let fake = FakeTws::default();
         fake.details(vec![aapl()]);
+        let (providers, rows) = news(&fake, &it("equity:AAPL"), TUE, TUE + DAY, 10)
+            .await
+            .unwrap();
+        assert!(providers.is_empty() && rows.is_empty());
+        assert!(fake.news_asked.lock().unwrap().is_empty());
+
         *fake.providers.lock().unwrap() = vec![
             NewsProvider {
                 code: "BRFG".into(),
@@ -2911,19 +2889,6 @@ mod tests {
         assert_eq!(start.elapsed(), BODIES_BUDGET);
         let landed: Vec<bool> = rows.iter().map(|(_, b)| b.is_some()).collect();
         assert_eq!(landed, [true, false, false]);
-    }
-
-    /// An account with no news subscription lists no provider: no headline
-    /// is asked and none answers.
-    #[tokio::test]
-    async fn no_provider_is_no_news() {
-        let fake = FakeTws::default();
-        fake.details(vec![aapl()]);
-        let (providers, rows) = news(&fake, &it("equity:AAPL"), TUE, TUE + DAY, 10)
-            .await
-            .unwrap();
-        assert!(providers.is_empty() && rows.is_empty());
-        assert!(fake.news_asked.lock().unwrap().is_empty());
     }
 
     /// WSH events by the listing's conid, the metadata asked first.
@@ -3031,17 +2996,5 @@ mod tests {
             ..Snapshot::default()
         };
         assert_eq!(names_of(&fake, &named).await.unwrap()["Q"], "ISLAND");
-    }
-
-    /// IB counts a BID_ASK tick page as two history requests.
-    #[tokio::test(start_paused = true)]
-    async fn a_bid_ask_page_costs_two() {
-        let fake = FakeTws::default();
-        fake.details(vec![future("MNQZ26", "CME", "USD", "20261218")]);
-        let pacer = Pacer::default();
-        quotes_between(&fake, &pacer, &it("future:MNQZ26"), TUE, TUE + 60)
-            .await
-            .unwrap();
-        assert_eq!(pacer.room(), 58);
     }
 }

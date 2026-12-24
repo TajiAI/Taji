@@ -217,7 +217,7 @@ Every 5 s, the socket releases the symbols no consumer holds. Once no symbol is 
 
 ## Constraints and limits
 
-- **Concurrency.** The hub's gate for Yahoo holds `SOCKETS` (16) permits, but the worker runs one call at a time per lane on one Python thread. `reach_share` is therefore 1, and further chunks queue. Each call is bounded by `TIMEOUT` (30 s), including the first one, which imports yfinance. No rate budget exists: Yahoo publishes none, and no 429 has been reproduced. A 429 surfaces as yfinance's `YFRateLimitError`, which reaches Taji as a vendor error. The numbers are in the README's [What Taji calls](README.md#what-taji-calls).
+- **Concurrency.** The hub's gate for Yahoo holds `SOCKETS` (16) permits, but the worker runs one call at a time per lane on one Python thread. `reach_share` is therefore 1, and further chunks queue. Each call is bounded by `TIMEOUT` (30 s); the worker's `init`, which starts Python and imports yfinance before the first, by `INIT` (600 s). No rate budget exists: Yahoo publishes none, and no 429 has been reproduced. A 429 surfaces as yfinance's `YFRateLimitError`, which reaches Taji as a vendor error. The numbers are in the README's [What Taji calls](README.md#what-taji-calls).
 - **Bar reach.** `REACH` and `PIECE` in `yahoo.py`:
   - 1m reaches 30 days back, asked in 7-day pieces;
   - 5m and 30m reach 60 days in one request;

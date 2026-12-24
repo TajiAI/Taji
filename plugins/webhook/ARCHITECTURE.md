@@ -70,7 +70,7 @@ The receiver is any HTTP server you run, or any service that gives you a URL tha
 ## Why it is built this way
 
 - **Out only.** Each two-way channel has an inbound transport that needs no public URL. A webhook has none, so it carries alerts and sends and nothing else.
-- **The URL is the secret.** A receiver's token usually rides in the URL, so the URL is sealed like a key. reqwest's errors carry the URL, so `send` maps each failure to `timed out`, `could not reach the URL` or `the URL answered <status>` (the comment in `send`). The tests `a_non_2xx_is_refused_without_the_url`, `a_slow_url_times_out_without_the_url`, `a_body_that_stalls_after_a_2xx_times_out` and `an_unreachable_url_is_absent_from_the_error` hold this.
+- **The URL is the secret.** A receiver's token usually rides in the URL, so the URL is sealed like a key. reqwest's errors carry the URL, so `send` maps each failure to `timed out`, `could not reach the URL` or `the URL answered <status>` (the comment in `send`). The tests `a_failed_send_says_why_without_the_url`, `a_slow_url_times_out_without_the_url` and `a_body_that_stalls_after_a_2xx_times_out` hold this.
 - **`https`, or `http` on this device only.** An alert names symbols and prices, and a told event an account's alias and last four. Plain `http` is allowed only where it never crosses a network.
 - **A hello before sealing.** The link proves the receiver answers before Taji seals anything, so a typo fails in the sheet rather than at the first alert. The link posts a hello, with `send` leading back to `type`.
 - **Ten seconds, no retry.** Ten seconds is the promise in the form's step and refusal. A failure sets the row's `error` and is not retried, and nothing queues.
@@ -101,9 +101,9 @@ Content-Type: application/json
 {"text":"Linked to Taji."}
 ```
 
-The receiver answers `204`, and `link` returns the URL to seal with no owner. The kernel then answers `channels/link` 200 with no `pair`: `{"channel":"webhook"}` (`ChannelLinked`; `an_out_only_arm_is_linked_on_link_and_never_run`, `engine/crates/taji/src/wire/channels.rs`). When the receiver answers `500` instead (`link_refuses_with_send_when_url_returns_500`), `link` fails with the word `send`, and the kernel answers 502 `channel` with the manifest's sentence: "Your URL did not take Taji's hello. It must answer a POST with a 2xx status within ten seconds."
+The receiver answers `204`, and `link` returns the URL to seal with no owner. The kernel then answers `channels/link` 200 with no `pair`: `{"channel":"webhook"}` (`ChannelLinked`; `an_out_only_arm_is_linked_on_link_and_never_run`, `engine/crates/taji/src/wire/channels.rs`). When the receiver answers `500` instead (`link_refuses_with_send_when_the_hello_does_not_land`), `link` fails with the word `send`, and the kernel answers 502 `channel` with the manifest's sentence: "Your URL did not take Taji's hello. It must answer a POST with a 2xx status within ten seconds."
 
-**A picture with its caption** (`send_posts_text_and_base64_image_and_returns_the_id`): a PNG whose first bytes are `89 50 4e` goes as
+**A picture with its caption** (`send_posts_the_text_and_any_image_and_returns_the_id_if_answered`): a PNG whose first bytes are `89 50 4e` goes as
 
 ```json
 {"text":"hi","image":"iVBO"}
@@ -111,7 +111,7 @@ The receiver answers `204`, and `link` returns the URL to seal with no owner. Th
 
 The receiver answers `200 {"id":"m1"}`, so `send` returns `m1`, and `channels/send` would answer `{"sent":["m1"]}`. The kernel-side test sends through a fake arm, so its recorded answer carries the fake's id instead: `{"sent":["m2"]}`.
 
-**A fill, told** (`a_changed_events_frame_reaches_every_linked_channel_once`, `engine/crates/taji/src/wire/channels.rs`): a paper `filled` row on the events feed reaches the out-only arm (`hook` in the test, owner `""`) as this text, with the tail masked:
+**A fill, told** (`a_note_or_an_event_reaches_every_linked_channel_once`, `engine/crates/taji/src/wire/channels.rs`): a paper `filled` row on the events feed reaches the out-only arm (`hook` in the test, owner `""`) as this text, with the tail masked:
 
 ```text
 Paper: Market order executed on AAPL, Buy 1 at 190
@@ -122,7 +122,7 @@ The webhook would post that text as `{"text": "…"}`.
 
 **An alert** (`an_alert_is_framed_as_its_sentence_over_its_name`): the desk note `AAPL crossed 200` from a watch named `AAPL dip` goes as the frame's text alone, so the webhook would post `{"text":"AAPL crossed 200"}`, without the name.
 
-**A refusal** (`a_non_2xx_is_refused_without_the_url`): a receiver answering `500` at `/secret-token` gives the error `the URL answered 500 …`, which contains neither the path nor the host.
+**A refusal** (`a_failed_send_says_why_without_the_url`): a receiver answering `500` at `/secret-token` gives the error `the URL answered 500 …`, which contains neither the path nor the host.
 
 ## Testing
 

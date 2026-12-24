@@ -1,6 +1,7 @@
 //! The history reads over `fake`: `get/bars` paged by its cursor and folded to
-//! a coarser tier on a stated basis, a second read served from the store,
-//! `get/quotes`, `get/depth`, `get/trades`, the data budget and `POST /fetch`.
+//! a coarser tier on a stated basis, a second read served from the store and the
+//! store's `cache/set`, `get/quotes`, `get/depth`, `get/trades`, the data budget
+//! and `POST /fetch`.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -14,10 +15,26 @@ use super::kernel::{HANG, Kernel};
 
 pub const COVERS: &[(&str, fn())] = &[
     ("/get/bars", paging),
-    ("/read/data/cache", cache),
-    ("/get/quotes", quotes),
-    ("/get/depth", ticks),
-    ("/get/trades", ticks),
+    (
+        "/read/data/cache",
+        a_day_read_is_held_read_again_and_reached_back,
+    ),
+    (
+        "data/cache/set",
+        a_day_read_is_held_read_again_and_reached_back,
+    ),
+    (
+        "/get/quotes",
+        the_quote_the_book_and_the_prints_are_the_fakes,
+    ),
+    (
+        "/get/depth",
+        the_quote_the_book_and_the_prints_are_the_fakes,
+    ),
+    (
+        "/get/trades",
+        the_quote_the_book_and_the_prints_are_the_fakes,
+    ),
     ("link/data/budget", budget),
     ("/fetch", fetch),
 ];
@@ -125,7 +142,8 @@ fn paging() {
 }
 
 /// 5m folds from the 1m tier (its first bar closes with minute 14:34's
-/// 100.35); the basis asked is the basis served, else split-spinoff.
+/// 100.35); the basis asked is the basis served, else split-spinoff; a week of
+/// D is its five days, each closing 100.01.
 #[test]
 fn tiers() {
     let kernel = boot();
@@ -139,16 +157,37 @@ fn tiers() {
     let raw = kernel.get(&bars("1m", "&adjustment=raw"));
     assert_eq!(raw.meta["adjustment"], "raw");
     assert_eq!(raw.price("close", 0), "100.31");
+
+    let days = kernel.get(
+        "/get/bars?symbols=equity:FAKE&timeframe=D&from=2026-11-09&to=2026-11-14&provider=fake",
+    );
+    let opens: Vec<i64> = (0..days.len()).map(|i| days.open(i)).collect();
+    assert_eq!(
+        opens,
+        (0..5)
+            .map(|d| 1_794_182_400 + d * 86_400)
+            .collect::<Vec<_>>()
+    );
+    for day in 0..5 {
+        assert_eq!(days.price("close", day), "100.01", "day {day}");
+    }
 }
 
-/// A first read comes off the vendor and is kept; once `data/cache` counts the
-/// 390 minutes held, the second names the store.
+/// A first read of a day's 1m bars comes off the vendor and is kept; once
+/// `data/cache` counts the 390 minutes held, the second names the store.
+/// `cache/set` then reaches back: the dry run counts the three weekdays back to
+/// the 10th (390 one-minute rows each, 39 bytes a row, one minute at the fake's
+/// 60 requests a minute), writing nothing; the real one moves the row's
+/// `target_from`.
 #[test]
-fn cache() {
+fn a_day_read_is_held_read_again_and_reached_back() {
     let kernel = boot();
     let path = bars("1m", "");
     let first = kernel.get(&path);
     assert_eq!(first.of_fake("source"), "vendor");
+    assert_eq!(first.len(), 390);
+    assert_eq!(first.open(0), OPEN);
+    assert_eq!(first.price("close", 0), "100.31");
 
     let deadline = Instant::now() + HANG;
     let row = loop {
@@ -160,16 +199,35 @@ fn cache() {
         assert!(Instant::now() < deadline, "nothing held: {held}");
         std::thread::sleep(Duration::from_millis(100));
     };
-    assert_eq!(row["id"], "equity/bars/1m", "{row}");
+    let id = "equity/bars/1m";
+    assert_eq!(row["id"], id, "{row}");
+    assert_eq!(row["target_from"], "2026-11-13");
 
     let second = kernel.get(&path);
     assert_eq!(second.of_fake("source"), "store");
     assert_eq!(second.len(), 390);
+
+    let set = |body: Value| kernel.post("/verb/data/cache/set", &body);
+    let target = || kernel.read("/read/data/cache")["rows"][0]["target_from"].clone();
+    let (code, dry) = set(json!({"id": id, "target_from": "2026-11-10", "dry_run": true}));
+    assert_eq!(code, 200, "{dry}");
+    assert_eq!(
+        (&dry["sessions"], &dry["bytes"], &dry["minutes"]),
+        (&json!(3), &json!(3 * 390 * 39), &json!(1)),
+        "{dry}"
+    );
+    assert_eq!(target(), "2026-11-13", "a dry run moved the target");
+
+    let (code, moved) = set(json!({"id": id, "target_from": "2026-11-10"}));
+    assert_eq!(code, 200, "{moved}");
+    assert_eq!(target(), "2026-11-10");
 }
 
-/// The quote now is the fake's: bid 101.10, ask 101.20, last 101.15.
+/// The quote now is the fake's: bid 101.10, ask 101.20, last 101.15. The book
+/// is two levels a side (best bid 101.10 x 300); the prints are three a second
+/// apart from the open, the last 101.17 x 30, and `to` is exclusive.
 #[test]
-fn quotes() {
+fn the_quote_the_book_and_the_prints_are_the_fakes() {
     let kernel = boot();
     let quote = kernel.get("/get/quotes?symbols=equity:FAKE&provider=fake");
     assert_eq!(quote.len(), 1);
@@ -177,13 +235,7 @@ fn quotes() {
     assert_eq!(quote.price("bid", 0), "101.1");
     assert_eq!(quote.price("ask", 0), "101.2");
     assert_eq!(quote.price("last", 0), "101.15");
-}
 
-/// The book is two levels a side (best bid 101.10 x 300); the prints are three
-/// a second apart from the open, the last 101.17 x 30, and `to` is exclusive.
-#[test]
-fn ticks() {
-    let kernel = boot();
     let book = kernel.get(&format!(
         "/get/depth?symbols=equity:FAKE&provider=fake&from={OPEN}&to={}",
         OPEN + 60

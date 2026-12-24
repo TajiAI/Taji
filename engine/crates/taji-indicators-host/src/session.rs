@@ -21,11 +21,7 @@
 //!
 //! # Algorithm
 //!
-//! 1. The bar period is the span passed to `classify`; for a slice it is the
-//!    median of positive consecutive-`time` deltas (a single bar, or no
-//!    positive deltas at all, defaults to 60 s — arbitrary but harmless: the
-//!    daily+ branch only triggers at `period >= 86_400`, so a 60 s default
-//!    never misclassifies a lone bar into the daily branch).
+//! 1. The bar period is the span passed to `classify`.
 //! 2. **Daily+ branch** (`span >= 86_400`): `date` is a direct UTC-date read
 //!    of `time` (the canonical-bar invariant places daily+ timestamps at UTC
 //!    midnight of the session date — see `taji_chart::time_format`), `phase`
@@ -475,59 +471,9 @@ fn classify_phase(day: DayBoundaries, span_start: i64, span_end: i64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    /// Fallback bar period (seconds) when the median-delta inference can't
-    /// produce one (empty-deltas / single-bar fixture). Arbitrary but harmless —
-    /// see module doc point 1.
-    const DEFAULT_PERIOD_SECS: i64 = 60;
-
-    /// The host-resolved per-bar context columns, parallel to the input bars.
-    /// `NaN` marks a bar the resolver could not classify.
-    #[derive(Debug, Clone, PartialEq)]
-    struct SessionColumns {
-        date: Vec<f64>,
-        phase: Vec<f64>,
-        regular_open: Vec<f64>,
-    }
-
-    /// Resolve the session columns for every bar in `bars`, at the period
-    /// inferred from their spacing.
-    fn resolve_session_columns(bars: &[Bar], spec: &SessionSpec) -> SessionColumns {
-        let period = infer_period_secs(bars);
-        let mut sessions = Sessions::new(*spec);
-        let mut cols = SessionColumns {
-            date: Vec::with_capacity(bars.len()),
-            phase: Vec::with_capacity(bars.len()),
-            regular_open: Vec::with_capacity(bars.len()),
-        };
-        for bar in bars {
-            let s = sessions.classify(bar.time, period);
-            cols.date.push(s.date);
-            cols.phase.push(s.phase);
-            cols.regular_open.push(s.regular_open);
-        }
-        cols
-    }
-
-    /// Median of positive consecutive-`time` deltas; `DEFAULT_PERIOD_SECS` when
-    /// there are none (single bar, or a degenerate fixture with no forward
-    /// progress).
-    fn infer_period_secs(bars: &[Bar]) -> i64 {
-        let mut deltas: Vec<i64> = bars
-            .windows(2)
-            .map(|w| w[1].time - w[0].time)
-            .filter(|&d| d > 0)
-            .collect();
-        if deltas.is_empty() {
-            return DEFAULT_PERIOD_SECS;
-        }
-        deltas.sort_unstable();
-        deltas[deltas.len() / 2]
-    }
     use super::*;
     use EquitySession::{Extended, H24, Regular};
     use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
-    use taji_chart_objects::Bar;
-    use taji_types::calendar::{ExchangeCalendar, MarketDay, UsEquitiesCalendar};
 
     fn ny_secs(day: NaiveDate, time: NaiveTime) -> i64 {
         jiff::civil::date(day.year() as i16, day.month() as i8, day.day() as i8)
@@ -543,17 +489,6 @@ mod tests {
         ny_secs(day, NaiveTime::from_hms_opt(hour, min, 0).unwrap())
     }
 
-    fn bar(time: i64) -> Bar {
-        Bar {
-            time,
-            open: 1.0,
-            high: 1.0,
-            low: 1.0,
-            close: 1.0,
-            volume: 1.0,
-        }
-    }
-
     fn us_spec() -> SessionSpec {
         SessionSpec::US
     }
@@ -561,331 +496,6 @@ mod tests {
     fn ymd_f64(y: i32, m: u32, d: u32) -> f64 {
         f64::from(y) * 10_000.0 + f64::from(m) * 100.0 + f64::from(d)
     }
-
-    // ── Empty / degenerate ───────────────────────────────────────────────
-
-    #[test]
-    fn empty_bars_yields_empty_columns() {
-        let cols = resolve_session_columns(&[], &us_spec());
-        assert!(cols.date.is_empty());
-        assert!(cols.phase.is_empty());
-    }
-
-    #[test]
-    fn single_bar_defaults_to_60s_period_and_classifies() {
-        // Tuesday 10:00 ET — solid RTH, single 1m-shaped bar.
-        let bars = vec![bar(et_secs(2026, 4, 14, 10, 0))];
-        let cols = resolve_session_columns(&bars, &us_spec());
-        assert_eq!(cols.date[0], ymd_f64(2026, 4, 14));
-        assert_eq!(cols.phase[0], 1.0);
-    }
-
-    // ── 1m full EDT day ────────────────────────────────────────────────────
-
-    #[test]
-    fn full_1m_day_all_bars_classify_with_correct_phase_transitions() {
-        // Tuesday 2026-04-14 (EDT) — one bar every minute from 04:00 to
-        // 19:59 ET inclusive (last bar of the session).
-        let start = et_secs(2026, 4, 14, 4, 0);
-        let bars: Vec<Bar> = (0..(16 * 60)).map(|i| bar(start + i * 60)).collect();
-        let cols = resolve_session_columns(&bars, &us_spec());
-
-        for (i, b) in bars.iter().enumerate() {
-            assert_eq!(
-                cols.date[i],
-                ymd_f64(2026, 4, 14),
-                "bar {i} at time {} should classify to 2026-04-14",
-                b.time
-            );
-        }
-
-        // Phase transitions exactly at 09:30 and 16:00 ET.
-        let premarket_open_idx = 0usize; // 04:00 ET
-        let last_premarket_idx = ((9 * 60 + 30) - 4 * 60) - 1; // bar at 09:29
-        let rth_open_idx = last_premarket_idx + 1; // bar at 09:30
-        let last_rth_idx = ((16 * 60) - 4 * 60) - 1; // bar at 15:59
-        let post_open_idx = last_rth_idx + 1; // bar at 16:00
-        let last_post_idx = bars.len() - 1; // bar at 19:59
-
-        assert_eq!(cols.phase[premarket_open_idx], 0.0);
-        assert_eq!(cols.phase[last_premarket_idx], 0.0);
-        assert_eq!(cols.phase[rth_open_idx], 1.0);
-        assert_eq!(cols.phase[last_rth_idx], 1.0);
-        assert_eq!(cols.phase[post_open_idx], 2.0);
-        assert_eq!(cols.phase[last_post_idx], 2.0);
-    }
-
-    // ── DST transitions ──────────────────────────────────────────────────
-
-    #[test]
-    fn dst_spring_forward_monday_classifies_correctly() {
-        // Monday 2026-03-09 — first trading day after spring-forward (EDT).
-        let start = et_secs(2026, 3, 9, 4, 0);
-        let bars: Vec<Bar> = (0..(16 * 60)).map(|i| bar(start + i * 60)).collect();
-        let cols = resolve_session_columns(&bars, &us_spec());
-        for d in &cols.date {
-            assert_eq!(*d, ymd_f64(2026, 3, 9));
-        }
-        // Spot-check phase at a known RTH bar (10:30 ET).
-        let idx = ((10 * 60 + 30) - 4 * 60) as usize;
-        assert_eq!(cols.phase[idx], 1.0);
-    }
-
-    #[test]
-    fn dst_fall_back_monday_classifies_correctly() {
-        // Monday 2026-11-02 — first trading day after fall-back (EST).
-        let start = et_secs(2026, 11, 2, 4, 0);
-        let bars: Vec<Bar> = (0..(16 * 60)).map(|i| bar(start + i * 60)).collect();
-        let cols = resolve_session_columns(&bars, &us_spec());
-        for d in &cols.date {
-            assert_eq!(*d, ymd_f64(2026, 11, 2));
-        }
-        let idx = ((10 * 60 + 30) - 4 * 60) as usize;
-        assert_eq!(cols.phase[idx], 1.0);
-    }
-
-    // ── Half-day ─────────────────────────────────────────────────────────
-
-    #[test]
-    fn half_day_phase_transitions_at_13_00_et() {
-        // 2025-11-28 — day after Thanksgiving, half-day. RTH 09:30-13:00 ET,
-        // ETH 04:00-17:00 ET.
-        let start = et_secs(2025, 11, 28, 4, 0);
-        // One bar per minute from 04:00 to 16:59 ET inclusive (13 hours).
-        let bars: Vec<Bar> = (0..(13 * 60)).map(|i| bar(start + i * 60)).collect();
-        let cols = resolve_session_columns(&bars, &us_spec());
-
-        let last_rth_idx = ((13 * 60) - 4 * 60) - 1; // bar at 12:59
-        let post_open_idx = last_rth_idx + 1; // bar at 13:00
-        assert_eq!(cols.phase[last_rth_idx], 1.0);
-        assert_eq!(cols.phase[post_open_idx], 2.0);
-
-        // Every bar in [04:00, 17:00) classifies (both columns valid).
-        for (i, d) in cols.date.iter().enumerate() {
-            assert!(!d.is_nan(), "bar {i} date should classify on a half-day");
-            assert!(
-                !cols.phase[i].is_nan(),
-                "bar {i} phase should classify on a half-day (no boundary-straddling bar exists \
-                 in a 1m series)"
-            );
-        }
-    }
-
-    #[test]
-    fn half_day_bars_outside_eth_window_are_unclassifiable() {
-        // Bars 17:00-20:00 ET on the half-day don't exist upstream, but if
-        // constructed they fall outside ETH (close is 17:00 exclusive) and
-        // must classify to NaN on both columns.
-        let bars = vec![
-            bar(et_secs(2025, 11, 28, 17, 0)),
-            bar(et_secs(2025, 11, 28, 18, 30)),
-            bar(et_secs(2025, 11, 28, 19, 59)),
-        ];
-        let cols = resolve_session_columns(&bars, &us_spec());
-        for i in 0..bars.len() {
-            assert!(cols.date[i].is_nan(), "bar {i} date should be NaN");
-            assert!(cols.phase[i].is_nan(), "bar {i} phase should be NaN");
-        }
-    }
-
-    // ── Holiday + weekend gaps ───────────────────────────────────────────
-
-    #[test]
-    fn holiday_bar_is_unclassifiable() {
-        // Memorial Day 2026 (Mon May 25) at 10:30 ET — full holiday, no
-        // trading day exists.
-        let bars = vec![bar(et_secs(2026, 5, 25, 10, 30))];
-        let cols = resolve_session_columns(&bars, &us_spec());
-        assert!(cols.date[0].is_nan());
-        assert!(cols.phase[0].is_nan());
-    }
-
-    #[test]
-    fn weekend_bar_is_unclassifiable() {
-        // Saturday 2026-04-18.
-        let bars = vec![bar(et_secs(2026, 4, 18, 12, 0))];
-        let cols = resolve_session_columns(&bars, &us_spec());
-        assert!(cols.date[0].is_nan());
-        assert!(cols.phase[0].is_nan());
-    }
-
-    #[test]
-    fn trading_days_only_bars_skip_weekend_gap_cleanly() {
-        // A realistic 1m series: several bars at the Friday close, then
-        // several bars at the following Monday's open, with a weekend gap
-        // in between. Most deltas are 60s (so the median period is 60s,
-        // not the one huge cross-weekend delta) — the gap must not corrupt
-        // either neighbor's classification.
-        let friday_last = et_secs(2026, 4, 10, 19, 59);
-        let monday_first = et_secs(2026, 4, 13, 4, 0);
-        let bars = vec![
-            bar(friday_last - 120),
-            bar(friday_last - 60),
-            bar(friday_last),
-            bar(monday_first),
-            bar(monday_first + 60),
-            bar(monday_first + 120),
-        ];
-        let cols = resolve_session_columns(&bars, &us_spec());
-        assert_eq!(cols.date[2], ymd_f64(2026, 4, 10));
-        assert_eq!(cols.phase[2], 2.0);
-        assert_eq!(cols.date[3], ymd_f64(2026, 4, 13));
-        assert_eq!(cols.phase[3], 0.0);
-    }
-
-    // ── 1h EDT straddle ──────────────────────────────────────────────────
-
-    #[test]
-    fn one_hour_bar_straddling_rth_open_is_phase_nan_date_valid() {
-        // 13:00 UTC = 09:00-10:00 ET (EDT, UTC-4) on Tue 2026-04-14 — this
-        // 1h bar straddles the 09:30 RTH-open boundary.
-        let straddle_utc = et_secs(2026, 4, 14, 9, 0);
-        let before = straddle_utc - 3600; // 08:00-09:00 ET, clean premarket
-        let after = straddle_utc + 3600; // 10:00-11:00 ET, clean RTH
-        let bars = vec![bar(before), bar(straddle_utc), bar(after)];
-        let cols = resolve_session_columns(&bars, &us_spec());
-
-        // Straddling bar: phase NaN, date valid.
-        assert!(
-            !cols.date[1].is_nan(),
-            "straddling bar's date must stay valid"
-        );
-        assert_eq!(cols.date[1], ymd_f64(2026, 4, 14));
-        assert!(cols.phase[1].is_nan(), "straddling bar's phase must be NaN");
-
-        // Neighbors classify cleanly.
-        assert_eq!(cols.phase[0], 0.0);
-        assert_eq!(cols.phase[2], 1.0);
-    }
-
-    // ── 4h EST session-date case ─────────────────────────────────────────
-
-    #[test]
-    fn four_hour_bar_covering_pre_rth_span_gets_valid_date() {
-        // A UTC-aligned 4h bucket on a January (EST, UTC-5) trading day: the
-        // 08:00 UTC bar covers [08:00, 12:00) UTC = [03:00, 07:00) ET —
-        // entirely premarket, and it OPENS before the 04:00 ET ETH open
-        // (03:00 ET). The covered-instant rule: the bar's
-        // [time, time+period) span still overlaps the ETH window
-        // [04:00, 20:00) ET, so `session_date` resolves to that trading day
-        // even though the bar's own open precedes ETH open. Two 4h-spaced
-        // bars so period inference picks up the 4h (14 400 s) delta.
-        let jan_day = NaiveDate::from_ymd_opt(2026, 1, 20).unwrap(); // Tuesday, full session
-        assert!(matches!(
-            UsEquitiesCalendar::INSTANCE.classify(jan_day),
-            MarketDay::FullSession
-        ));
-        let eth_open_utc = et_secs(2026, 1, 20, 4, 0);
-        // 08:00 UTC = 03:00 ET (EST) — one hour before ETH open.
-        let bar_start_utc = eth_open_utc - 3600;
-        let bars = vec![bar(bar_start_utc), bar(bar_start_utc + 4 * 3600)];
-        let cols = resolve_session_columns(&bars, &SessionSpec::US);
-        assert!(
-            !cols.date[0].is_nan(),
-            "covered-instant rule: bar overlapping the ETH window classifies to that day"
-        );
-        assert_eq!(cols.date[0], ymd_f64(2026, 1, 20));
-        // Clipped span is [04:00, 07:00) ET — entirely pre-RTH.
-        assert_eq!(cols.phase[0], 0.0);
-    }
-
-    // ── Daily branch ─────────────────────────────────────────────────────
-
-    #[test]
-    fn daily_bars_resolve_utc_date_and_phase_one() {
-        // Canonical daily bar: UTC midnight of the session date.
-        use chrono::NaiveDate;
-        let d1 = NaiveDate::from_ymd_opt(2026, 4, 14).unwrap();
-        let d2 = NaiveDate::from_ymd_opt(2026, 4, 15).unwrap();
-        let t1 = d1.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
-        let t2 = d2.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
-        let bars = vec![bar(t1), bar(t2)];
-        let cols = resolve_session_columns(&bars, &us_spec());
-        assert_eq!(cols.date[0], ymd_f64(2026, 4, 14));
-        assert_eq!(cols.date[1], ymd_f64(2026, 4, 15));
-        assert_eq!(cols.phase[0], 1.0);
-        assert_eq!(cols.phase[1], 1.0);
-    }
-
-    #[test]
-    fn weekly_daily_branch_median_delta_over_86400_takes_daily_path() {
-        // Weekly-shaped bars (7-day deltas) must also take the daily+
-        // branch — no calendar/tz lookup, direct UTC-date read.
-        use chrono::NaiveDate;
-        let d0 = NaiveDate::from_ymd_opt(2026, 4, 6).unwrap();
-        let times: Vec<i64> = (0..4)
-            .map(|i| {
-                (d0 + chrono::Duration::days(i * 7))
-                    .and_hms_opt(0, 0, 0)
-                    .unwrap()
-                    .and_utc()
-                    .timestamp()
-            })
-            .collect();
-        let bars: Vec<Bar> = times.iter().map(|&t| bar(t)).collect();
-        let cols = resolve_session_columns(&bars, &us_spec());
-        assert!(cols.phase.iter().all(|&p| p == 1.0));
-        assert_eq!(cols.date[0], ymd_f64(2026, 4, 6));
-    }
-
-    // ── Property: every in-ETH bar on ≤30m classifies both columns ───────
-
-    #[test]
-    fn property_every_in_eth_bar_classifies_on_1m_5m_15m_30m_across_multiday_fixture() {
-        // Multi-day fixture spanning an ordinary day + a half-day, at each
-        // of the four timeframes. Every bar fully inside the ETH window (no
-        // period straddles a boundary at these granularities except 09:30
-        // is bar-aligned on all of 1/5/15/30m) must classify both columns.
-        for period_secs in [60i64, 300, 900, 1800] {
-            for (y, m, d) in [(2026, 4, 14), (2025, 11, 28)] {
-                let day = NaiveDate::from_ymd_opt(y, m, d).unwrap();
-                let (eth_open, eth_close) = UsEquitiesCalendar::INSTANCE
-                    .eth_bounds(day)
-                    .expect("trading day has ETH bounds");
-                let open_utc = ny_secs(day, eth_open);
-                let close_utc = ny_secs(day, eth_close);
-                let mut bars = Vec::new();
-                let mut t = open_utc;
-                while t + period_secs <= close_utc {
-                    bars.push(bar(t));
-                    t += period_secs;
-                }
-                let cols = resolve_session_columns(&bars, &us_spec());
-                for (i, b) in bars.iter().enumerate() {
-                    assert!(
-                        !cols.date[i].is_nan(),
-                        "period={period_secs}s day={y}-{m}-{d} bar {i} at {} date should classify",
-                        b.time
-                    );
-                    assert!(
-                        !cols.phase[i].is_nan(),
-                        "period={period_secs}s day={y}-{m}-{d} bar {i} at {} phase should \
-                         classify (09:30/13:00/16:00 are bar-aligned at ≤30m)",
-                        b.time
-                    );
-                }
-            }
-        }
-    }
-
-    // ── Performance shape (cheap) ────────────────────────────────────────
-
-    #[test]
-    fn resolver_completes_on_20k_synthetic_1m_bars_without_panicking() {
-        // ~20k 1m bars ≈ ~14 trading days; walk forward minute-by-minute
-        // from a known trading-day open, skipping nothing (weekends will
-        // simply produce NaN runs, exercising the cursor advance).
-        let start = et_secs(2026, 4, 14, 4, 0);
-        let bars: Vec<Bar> = (0..20_000).map(|i| bar(start + i * 60)).collect();
-        let cols = resolve_session_columns(&bars, &us_spec());
-        assert_eq!(cols.date.len(), bars.len());
-        assert_eq!(cols.phase.len(), bars.len());
-        // Sanity: at least the first bar (a known trading day) classifies.
-        assert!(!cols.date[0].is_nan());
-        assert_eq!(cols.phase[0], 0.0);
-    }
-
-    // ── Sessions::classify ───────────────────────────────────────────────
 
     fn utc_secs(y: i32, m: u32, d: u32, h: u32, min: u32) -> i64 {
         NaiveDate::from_ymd_opt(y, m, d)
@@ -896,142 +506,244 @@ mod tests {
             .timestamp()
     }
 
-    fn same(a: f64, b: f64) -> bool {
-        a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+    /// A [`Session`]'s date, phase, regular open and `opens`, `NaN` read as `None`.
+    type Read = (Option<f64>, Option<f64>, Option<f64>, bool);
+
+    const NOWHERE: Read = (None, None, None, false);
+
+    fn read(s: Session) -> Read {
+        let number = |x: f64| (!x.is_nan()).then_some(x);
+        (
+            number(s.date),
+            number(s.phase),
+            number(s.regular_open),
+            s.opens,
+        )
     }
 
-    /// `classify` bar by bar at `span` equals the columns the slice resolver
-    /// infers from the same bars.
-    fn assert_classify_matches_columns(bars: &[Bar], span: i64, what: &str) {
-        let cols = resolve_session_columns(bars, &us_spec());
-        let mut sessions = Sessions::new(us_spec());
-        for (i, b) in bars.iter().enumerate() {
-            let s = sessions.classify(b.time, span);
-            assert!(same(s.date, cols.date[i]), "{what} bar {i} date");
-            assert!(same(s.phase, cols.phase[i]), "{what} bar {i} phase");
-            assert!(
-                same(s.regular_open, cols.regular_open[i]),
-                "{what} bar {i} regular_open"
-            );
-        }
+    /// A bar of the trading day `(y, m, d)`, whose regular session opens 09:30 ET.
+    fn of_day((y, m, d): (i32, u32, u32), phase: Option<f64>, opens: bool) -> Read {
+        let regular_open = et_secs(y, m, d, 9, 30) as f64;
+        (Some(ymd_f64(y, m, d)), phase, Some(regular_open), opens)
     }
 
-    fn session_bars(day: (i32, u32, u32), span: i64, count: i64) -> Vec<Bar> {
-        let start = et_secs(day.0, day.1, day.2, 4, 0);
-        (0..count).map(|i| bar(start + i * span)).collect()
-    }
-
+    /// One `Sessions` a span, held from day to day, the second before the first.
     #[test]
-    fn classify_equals_the_columns_on_the_property_fixture() {
-        for span in [60i64, 300, 900, 1800] {
-            let mut bars = Vec::new();
-            for day in [(2026, 4, 14), (2025, 11, 28)] {
-                bars.extend(session_bars(day, span, 16 * 3600 / span));
+    fn each_bar_of_a_day_reads_its_date_its_phase_and_the_scheduled_open() {
+        for span in [60, 300, 900, 1800] {
+            let mut sessions = Sessions::new(us_spec());
+            for (case, day, rth_close, eth_close) in [
+                ("a Tuesday", (2026, 4, 14), 16, 20),
+                ("a half day", (2025, 11, 28), 13, 17),
+                ("the Monday after spring forward", (2026, 3, 9), 16, 20),
+                ("the Monday after fall back", (2026, 11, 2), 16, 20),
+            ] {
+                let at = |hour, min| et_secs(day.0, day.1, day.2, hour, min);
+                let (first, regular) = (at(4, 0), at(9, 30));
+                let (rth_close, eth_close) = (at(rth_close, 0), at(eth_close, 0));
+                for i in 0..16 * 3600 / span {
+                    let time = first + i * span;
+                    let phase = if time < regular {
+                        0.0
+                    } else if time < rth_close {
+                        1.0
+                    } else {
+                        2.0
+                    };
+                    let want = if time < eth_close {
+                        of_day(day, Some(phase), i == 0)
+                    } else {
+                        NOWHERE
+                    };
+                    let got = read(sessions.classify(time, span));
+                    assert_eq!(got, want, "{case}, {span}s bar {i}");
+                }
+                assert!(
+                    sessions.classify(first, span).opens,
+                    "{case}, {span}s: back at the first bar"
+                );
             }
-            assert_classify_matches_columns(&bars, span, &format!("{span}s"));
         }
     }
 
     #[test]
-    fn classify_equals_the_columns_on_both_dst_mondays_the_half_day_and_the_1h_straddle() {
-        for day in [(2026, 3, 9), (2026, 11, 2), (2025, 11, 28)] {
-            let bars = session_bars(day, 60, 16 * 60);
-            assert_classify_matches_columns(&bars, 60, &format!("{day:?}"));
+    fn an_intraday_bar_reads_the_trading_day_its_span_meets_and_none_where_none_does() {
+        const TUESDAY: (i32, u32, u32) = (2026, 4, 14);
+        const FRIDAY: (i32, u32, u32) = (2026, 4, 10);
+        const MONDAY: (i32, u32, u32) = (2026, 4, 13);
+        let tuesday = |hour, min| et_secs(2026, 4, 14, hour, min);
+        let friday_last = et_secs(2026, 4, 10, 19, 59);
+        let monday_first = et_secs(2026, 4, 13, 4, 0);
+        let half_day = |hour, min| et_secs(2025, 11, 28, hour, min);
+        for (case, spec, span, bars) in [
+            (
+                "a lone bar in regular hours",
+                us_spec(),
+                60,
+                &[(tuesday(10, 0), of_day(TUESDAY, Some(1.0), false))][..],
+            ),
+            (
+                "bars either side of a weekend",
+                us_spec(),
+                60,
+                &[
+                    (friday_last - 120, of_day(FRIDAY, Some(2.0), false)),
+                    (friday_last - 60, of_day(FRIDAY, Some(2.0), false)),
+                    (friday_last, of_day(FRIDAY, Some(2.0), false)),
+                    (monday_first, of_day(MONDAY, Some(0.0), true)),
+                    (monday_first + 60, of_day(MONDAY, Some(0.0), false)),
+                    (monday_first + 120, of_day(MONDAY, Some(0.0), false)),
+                ],
+            ),
+            (
+                "an hour across the regular open, no one phase",
+                us_spec(),
+                3600,
+                &[
+                    (tuesday(8, 0), of_day(TUESDAY, Some(0.0), false)),
+                    (tuesday(9, 0), of_day(TUESDAY, None, false)),
+                    (tuesday(10, 0), of_day(TUESDAY, Some(1.0), false)),
+                ],
+            ),
+            (
+                "an hour that holds the 04:00 open",
+                us_spec(),
+                3600,
+                &[(tuesday(3, 30), of_day(TUESDAY, Some(0.0), true))],
+            ),
+            (
+                "four hours from 08:00 UTC, an hour before the 04:00 EST open",
+                us_spec(),
+                4 * 3600,
+                &[
+                    (
+                        et_secs(2026, 1, 20, 3, 0),
+                        of_day((2026, 1, 20), Some(0.0), true),
+                    ),
+                    (
+                        et_secs(2026, 1, 20, 7, 0),
+                        of_day((2026, 1, 20), None, false),
+                    ),
+                ],
+            ),
+            (
+                "09:30 ET in UTC before and after spring forward",
+                us_spec(),
+                60,
+                &[
+                    (
+                        et_secs(2024, 3, 8, 10, 0),
+                        (
+                            Some(ymd_f64(2024, 3, 8)),
+                            Some(1.0),
+                            Some(utc_secs(2024, 3, 8, 14, 30) as f64),
+                            false,
+                        ),
+                    ),
+                    (
+                        et_secs(2024, 3, 11, 4, 0),
+                        (
+                            Some(ymd_f64(2024, 3, 11)),
+                            Some(0.0),
+                            Some(utc_secs(2024, 3, 11, 13, 30) as f64),
+                            true,
+                        ),
+                    ),
+                ],
+            ),
+            (
+                "a half day past its 17:00 close",
+                us_spec(),
+                5400,
+                &[
+                    (half_day(17, 0), NOWHERE),
+                    (half_day(18, 30), NOWHERE),
+                    (half_day(19, 59), NOWHERE),
+                ],
+            ),
+            (
+                "Memorial Day",
+                us_spec(),
+                60,
+                &[(et_secs(2026, 5, 25, 10, 30), NOWHERE)],
+            ),
+            (
+                "a Saturday",
+                us_spec(),
+                60,
+                &[(et_secs(2026, 4, 18, 12, 0), NOWHERE)],
+            ),
+            (
+                "a Globex future's Sunday evening, Monday's session",
+                spec("future:ESZ26"),
+                300,
+                &[
+                    (
+                        et_secs(2026, 10, 18, 18, 0),
+                        of_day((2026, 10, 19), Some(0.0), true),
+                    ),
+                    (
+                        et_secs(2026, 10, 18, 18, 5),
+                        of_day((2026, 10, 19), Some(0.0), false),
+                    ),
+                ],
+            ),
+            (
+                "CME bitcoin's Friday evening, open since 17:02 as Monday's session",
+                spec("continuous:MBT.c.0"),
+                3600,
+                &[(
+                    et_secs(2026, 10, 23, 18, 0),
+                    of_day((2026, 10, 26), Some(0.0), false),
+                )],
+            ),
+        ] {
+            let mut sessions = Sessions::new(spec);
+            for (i, &(time, want)) in bars.iter().enumerate() {
+                assert_eq!(read(sessions.classify(time, span)), want, "{case}: bar {i}");
+            }
         }
-        let straddle = et_secs(2026, 4, 14, 9, 0);
-        let bars = vec![bar(straddle - 3600), bar(straddle), bar(straddle + 3600)];
-        assert_classify_matches_columns(&bars, 3600, "1h straddle");
     }
 
     #[test]
-    fn classify_across_a_weekend_gap_matches_the_columns() {
-        let friday = et_secs(2026, 4, 10, 19, 58);
-        let monday = et_secs(2026, 4, 13, 4, 0);
-        let bars = vec![bar(friday), bar(friday + 60), bar(monday), bar(monday + 60)];
-        assert_classify_matches_columns(&bars, 60, "weekend");
-    }
-
-    #[test]
-    fn regular_open_follows_the_dst_shift() {
-        let mut sessions = Sessions::new(us_spec());
-        // Friday 2024-03-08 is EST: 09:30 ET = 14:30Z. Monday 03-11 is EDT: 13:30Z.
-        let friday = sessions.classify(et_secs(2024, 3, 8, 10, 0), 60);
-        assert_eq!(friday.regular_open, utc_secs(2024, 3, 8, 14, 30) as f64);
-        let monday = sessions.classify(et_secs(2024, 3, 11, 4, 0), 60);
-        assert_eq!(monday.regular_open, utc_secs(2024, 3, 11, 13, 30) as f64);
-    }
-
-    #[test]
-    fn opens_only_on_the_eth_open_bar() {
-        let mut sessions = Sessions::new(us_spec());
-        let bars = session_bars((2026, 4, 14), 900, 16 * 4);
-        let opens: Vec<usize> = bars
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| sessions.classify(b.time, 900).opens)
-            .map(|(i, _)| i)
-            .collect();
-        assert_eq!(opens, vec![0]);
-        assert!(sessions.classify(et_secs(2026, 4, 14, 4, 0), 900).opens);
-    }
-
-    #[test]
-    fn opens_on_a_wide_bar_that_holds_the_eth_open() {
-        let mut sessions = Sessions::new(us_spec());
-        // 03:00-04:00 ET bar does not hold 04:00; 03:30-04:30 does.
-        let s = sessions.classify(et_secs(2026, 4, 14, 3, 30), 3600);
-        assert!(s.opens);
-        assert_eq!(s.date, ymd_f64(2026, 4, 14));
-    }
-
-    #[test]
-    fn unclassifiable_bar_is_all_nan_and_does_not_open() {
-        let s = Sessions::new(us_spec()).classify(et_secs(2026, 4, 18, 12, 0), 60);
-        assert!(s.date.is_nan() && s.phase.is_nan() && s.regular_open.is_nan());
-        assert!(!s.opens);
-    }
-
-    #[test]
-    fn daily_bars_open_with_phase_one_and_no_regular_open() {
-        let s = Sessions::new(us_spec()).classify(utc_secs(2026, 4, 14, 0, 0), 86_400);
-        assert_eq!(s.date, ymd_f64(2026, 4, 14));
-        assert_eq!(s.phase, 1.0);
-        assert!(s.regular_open.is_nan());
-        assert!(s.opens);
+    fn a_daily_or_wider_bar_and_a_24_hour_symbols_bar_read_their_utc_date_and_phase_one() {
+        for (case, spec, span, bars) in [
+            (
+                "daily",
+                us_spec(),
+                86_400,
+                &[((2026, 4, 14), 0, true), ((2026, 4, 15), 0, true)][..],
+            ),
+            (
+                "weekly",
+                us_spec(),
+                7 * 86_400,
+                &[
+                    ((2026, 4, 6), 0, true),
+                    ((2026, 4, 13), 0, true),
+                    ((2026, 4, 20), 0, true),
+                    ((2026, 4, 27), 0, true),
+                ],
+            ),
+            (
+                "hourly, around the clock",
+                spec("crypto:BTC/USD"),
+                3600,
+                &[((2026, 10, 22), 0, true), ((2026, 10, 22), 1, false)],
+            ),
+        ] {
+            let mut sessions = Sessions::new(spec);
+            for &((y, m, d), hour, opens) in bars {
+                assert_eq!(
+                    read(sessions.classify(utc_secs(y, m, d, hour, 0), span)),
+                    (Some(ymd_f64(y, m, d)), Some(1.0), None, opens),
+                    "{case}: {y}-{m}-{d} {hour}:00Z"
+                );
+            }
+        }
     }
 
     // ── Per-symbol calendars ─────────────────────────────────────────────
-
-    #[test]
-    fn a_globex_symbols_sunday_evening_bar_opens_monday() {
-        let mut sessions = Sessions::new(spec("future:ESZ26"));
-        let first = sessions.classify(et_secs(2026, 10, 18, 18, 0), 300);
-        assert_eq!(first.date, ymd_f64(2026, 10, 19));
-        assert!(first.opens);
-        assert!(!sessions.classify(et_secs(2026, 10, 18, 18, 5), 300).opens);
-    }
-
-    /// CME bitcoin trades over the weekend as Monday's session, opening
-    /// Friday 17:02 ET.
-    #[test]
-    fn a_cme_crypto_friday_evening_bar_is_mondays() {
-        let mut sessions = Sessions::new(spec("continuous:MBT.c.0"));
-        let friday = sessions.classify(et_secs(2026, 10, 23, 18, 0), 3600);
-        assert_eq!(friday.date, ymd_f64(2026, 10, 26));
-    }
-
-    #[test]
-    fn a_24_hour_symbol_has_utc_day_sessions() {
-        let mut sessions = Sessions::new(spec("crypto:BTC/USD"));
-        let midnight = sessions.classify(utc_secs(2026, 10, 22, 0, 0), 3600);
-        assert_eq!(midnight.date, ymd_f64(2026, 10, 22));
-        assert!(midnight.opens);
-        let later = sessions.classify(utc_secs(2026, 10, 22, 1, 0), 3600);
-        assert_eq!(later.date, ymd_f64(2026, 10, 22));
-        assert_eq!(later.phase, 1.0);
-        assert!(later.regular_open.is_nan());
-        assert!(!later.opens);
-    }
 
     #[test]
     fn calendars_keep_one_sessions_per_item() {
@@ -1117,26 +829,136 @@ mod tests {
     }
 
     #[test]
-    fn a_24_hour_bar_ends_at_the_next_hour_through_the_night() {
-        let seven = et_secs(2026, 10, 20, 19, 0);
-        assert_eq!(
-            end_of("equity:AAPL", seven, H1, H24),
-            et_secs(2026, 10, 20, 20, 0)
-        );
-        let eight = et_secs(2026, 10, 20, 20, 0);
-        assert_eq!(
-            end_of("equity:AAPL", eight, H1, H24),
-            et_secs(2026, 10, 20, 21, 0)
-        );
-        let before_close = et_secs(2026, 10, 20, 15, 30);
-        assert_eq!(
-            end_of("equity:AAPL", before_close, H1, H24),
-            et_secs(2026, 10, 20, 16, 30)
-        );
-        assert_eq!(
-            end_of("equity:AAPL", before_close, H1, Regular),
-            et_secs(2026, 10, 20, 16, 0)
-        );
+    fn an_intraday_bar_ends_at_its_span_or_its_session_windows_close() {
+        let tue = |hour, min| et_secs(2026, 10, 20, hour, min);
+        let early = |hour, min| et_secs(2026, 11, 27, hour, min);
+        let (saturday, midnight) = (et_secs(2026, 10, 17, 12, 0), utc_secs(2026, 10, 22, 0, 0));
+        let (stock, crude) = ("equity:AAPL", "future:CLZ26");
+        for (case, item, time, tf, view, want) in [
+            (
+                "24h, the last extended hour",
+                stock,
+                tue(19, 0),
+                H1,
+                H24,
+                tue(20, 0),
+            ),
+            (
+                "24h, into the night",
+                stock,
+                tue(20, 0),
+                H1,
+                H24,
+                tue(21, 0),
+            ),
+            (
+                "24h, across 16:00",
+                stock,
+                tue(15, 30),
+                H1,
+                H24,
+                tue(16, 30),
+            ),
+            (
+                "regular, across 16:00",
+                stock,
+                tue(15, 30),
+                H1,
+                Regular,
+                tue(16, 0),
+            ),
+            (
+                "regular, up to 16:00",
+                stock,
+                tue(15, 55),
+                M5,
+                Regular,
+                tue(16, 0),
+            ),
+            (
+                "regular, inside",
+                stock,
+                tue(10, 0),
+                H1,
+                Regular,
+                tue(11, 0),
+            ),
+            (
+                "an early close, 5m",
+                stock,
+                early(12, 55),
+                M5,
+                Regular,
+                early(13, 0),
+            ),
+            (
+                "an early close, 1h",
+                stock,
+                early(12, 30),
+                H1,
+                Regular,
+                early(13, 0),
+            ),
+            (
+                "an early extended close",
+                stock,
+                early(16, 55),
+                M5,
+                Extended,
+                early(17, 0),
+            ),
+            (
+                "the extended close",
+                stock,
+                tue(19, 55),
+                M5,
+                Extended,
+                tue(20, 0),
+            ),
+            (
+                "after hours in the regular view",
+                stock,
+                tue(17, 0),
+                H1,
+                Regular,
+                tue(18, 0),
+            ),
+            ("a Saturday", stock, saturday, H1, Extended, saturday + 3600),
+            (
+                "crude's 16:15 regular close",
+                crude,
+                tue(16, 0),
+                H1,
+                Regular,
+                tue(16, 15),
+            ),
+            (
+                "crude's Globex close",
+                crude,
+                tue(16, 0),
+                H1,
+                Extended,
+                tue(17, 0),
+            ),
+            (
+                "around the clock",
+                "crypto:BTC/USD",
+                midnight,
+                H1,
+                Regular,
+                midnight + 3600,
+            ),
+            (
+                "the close in UTC the Monday after spring forward",
+                stock,
+                et_secs(2026, 3, 9, 15, 55),
+                M5,
+                Regular,
+                utc_secs(2026, 3, 9, 20, 0),
+            ),
+        ] {
+            assert_eq!(end_of(item, time, tf, view), want, "{case}");
+        }
     }
 
     #[test]
@@ -1177,112 +999,105 @@ mod tests {
     }
 
     #[test]
-    fn an_intraday_bar_ends_at_the_regular_close() {
-        let close = et_secs(2026, 10, 20, 16, 0);
-        assert_eq!(
-            end_of("equity:AAPL", et_secs(2026, 10, 20, 15, 55), M5, Regular),
-            close
-        );
-        assert_eq!(
-            end_of("equity:AAPL", et_secs(2026, 10, 20, 15, 30), H1, Regular),
-            close
-        );
-        let inside = et_secs(2026, 10, 20, 10, 0);
-        assert_eq!(end_of("equity:AAPL", inside, H1, Regular), inside + 3600);
-    }
-
-    #[test]
-    fn an_early_close_clips_regular_and_extended_bars() {
-        let day = |h, m| et_secs(2026, 11, 27, h, m);
-        assert_eq!(end_of("equity:AAPL", day(12, 55), M5, Regular), day(13, 0));
-        assert_eq!(end_of("equity:AAPL", day(12, 30), H1, Regular), day(13, 0));
-        assert_eq!(end_of("equity:AAPL", day(16, 55), M5, Extended), day(17, 0));
-    }
-
-    #[test]
-    fn an_extended_bar_ends_at_the_extended_close() {
-        let time = et_secs(2026, 10, 20, 19, 55);
-        assert_eq!(
-            end_of("equity:AAPL", time, M5, Extended),
-            et_secs(2026, 10, 20, 20, 0)
-        );
-    }
-
-    #[test]
-    fn a_bar_outside_every_window_is_unclipped() {
-        let time = et_secs(2026, 10, 20, 17, 0);
-        assert_eq!(end_of("equity:AAPL", time, H1, Regular), time + 3600);
-        let weekend = et_secs(2026, 10, 17, 12, 0);
-        assert_eq!(end_of("equity:AAPL", weekend, H1, Extended), weekend + 3600);
-    }
-
-    /// Extended, at the Globex close; regular, at crude's 16:15 regular close.
-    #[test]
-    fn a_globex_bar_ends_at_its_globex_close() {
-        let time = et_secs(2026, 10, 20, 16, 0);
-        assert_eq!(
-            end_of("future:CLZ26", time, H1, Regular),
-            et_secs(2026, 10, 20, 16, 15)
-        );
-        assert_eq!(
-            end_of("future:CLZ26", time, H1, Extended),
-            et_secs(2026, 10, 20, 17, 0)
-        );
-    }
-
-    #[test]
-    fn a_24_hour_bar_is_unclipped() {
-        let time = utc_secs(2026, 10, 22, 0, 0);
-        assert_eq!(end_of("crypto:BTC/USD", time, H1, Regular), time + 3600);
-    }
-
-    #[test]
-    fn the_5m_bar_before_the_close_follows_dst() {
-        let time = et_secs(2026, 3, 9, 15, 55);
-        assert_eq!(time, utc_secs(2026, 3, 9, 19, 55));
-        assert_eq!(
-            end_of("equity:AAPL", time, M5, Regular),
-            utc_secs(2026, 3, 9, 20, 0)
-        );
-    }
-
-    #[test]
-    fn a_daily_or_coarser_bar_ends_at_its_periods_last_close() {
-        let thursday = utc_secs(2026, 4, 2, 0, 0);
-        let (close, extended) = (et_secs(2026, 4, 2, 16, 0), et_secs(2026, 4, 2, 20, 0));
-        assert_eq!(
-            end_of("equity:AAPL", thursday, Timeframe::Daily, Regular),
-            close
-        );
-        assert_eq!(
-            end_of("equity:AAPL", thursday, Timeframe::Daily, Extended),
-            extended
-        );
-        // Good Friday 2026-04-03 is shut: the week ends Thursday.
-        let week = utc_secs(2026, 3, 30, 0, 0);
-        assert_eq!(
-            end_of("equity:AAPL", week, Timeframe::Weekly, Regular),
-            close
-        );
-        assert_eq!(
-            end_of("equity:AAPL", week, Timeframe::Weekly, Extended),
-            extended
-        );
-        let month = utc_secs(2025, 12, 1, 0, 0);
-        assert_eq!(
-            end_of("equity:AAPL", month, Timeframe::Monthly, Regular),
-            et_secs(2025, 12, 31, 16, 0)
-        );
-        let year = utc_secs(2025, 1, 1, 0, 0);
-        assert_eq!(
-            end_of("equity:AAPL", year, Timeframe::Yearly, Regular),
-            et_secs(2025, 12, 31, 16, 0)
-        );
+    fn a_daily_or_coarser_bar_ends_at_its_periods_last_close_or_unclipped_with_none() {
+        use Timeframe::{Daily, Monthly, Weekly, Yearly};
         let two_days = Timeframe::multi(2, BaseUnit::Day);
-        assert_eq!(
-            end_of("equity:AAPL", utc_secs(2026, 4, 1, 0, 0), two_days, Regular),
-            close
-        );
+        let utc = |y, m, d| utc_secs(y, m, d, 0, 0);
+        let thursday = |hour| et_secs(2026, 4, 2, hour, 0);
+        let (stock, coin) = ("equity:AAPL", "crypto:BTC/USD");
+        for (case, item, time, tf, view, want) in [
+            (
+                "a day",
+                stock,
+                utc(2026, 4, 2),
+                Daily,
+                Regular,
+                thursday(16),
+            ),
+            (
+                "a day, extended",
+                stock,
+                utc(2026, 4, 2),
+                Daily,
+                Extended,
+                thursday(20),
+            ),
+            // Good Friday 2026-04-03 is shut: the week ends Thursday.
+            (
+                "a short week",
+                stock,
+                utc(2026, 3, 30),
+                Weekly,
+                Regular,
+                thursday(16),
+            ),
+            (
+                "a short week, extended",
+                stock,
+                utc(2026, 3, 30),
+                Weekly,
+                Extended,
+                thursday(20),
+            ),
+            (
+                "a month",
+                stock,
+                utc(2025, 12, 1),
+                Monthly,
+                Regular,
+                et_secs(2025, 12, 31, 16, 0),
+            ),
+            (
+                "a year",
+                stock,
+                utc(2025, 1, 1),
+                Yearly,
+                Regular,
+                et_secs(2025, 12, 31, 16, 0),
+            ),
+            (
+                "two days",
+                stock,
+                utc(2026, 4, 1),
+                two_days,
+                Regular,
+                thursday(16),
+            ),
+            (
+                "a Globex week",
+                "future:CLZ26",
+                utc(2026, 10, 19),
+                Weekly,
+                Regular,
+                et_secs(2026, 10, 23, 17, 0),
+            ),
+            (
+                "a Saturday, no trading day",
+                stock,
+                utc(2026, 4, 4),
+                Daily,
+                Regular,
+                utc(2026, 4, 4) + 86_400,
+            ),
+            (
+                "a 24-hour day",
+                coin,
+                utc(2026, 10, 22),
+                Daily,
+                Regular,
+                utc(2026, 10, 23),
+            ),
+            (
+                "a 24-hour month",
+                coin,
+                utc(2026, 2, 1),
+                Monthly,
+                Regular,
+                utc(2026, 3, 1),
+            ),
+        ] {
+            assert_eq!(end_of(item, time, tf, view), want, "{case}");
+        }
     }
 
     #[test]
@@ -1321,38 +1136,6 @@ mod tests {
                 "{chart} in {higher}, regular {regular}"
             );
         }
-    }
-
-    #[test]
-    fn a_globex_period_ends_at_the_last_globex_close() {
-        let week = utc_secs(2026, 10, 19, 0, 0);
-        assert_eq!(
-            end_of("future:CLZ26", week, Timeframe::Weekly, Regular),
-            et_secs(2026, 10, 23, 17, 0)
-        );
-    }
-
-    #[test]
-    fn a_period_with_no_trading_day_is_unclipped_and_a_24_hour_one_ends_at_midnight() {
-        let saturday = utc_secs(2026, 4, 4, 0, 0);
-        assert_eq!(
-            end_of("equity:AAPL", saturday, Timeframe::Daily, Regular),
-            saturday + 86_400
-        );
-        let day = utc_secs(2026, 10, 22, 0, 0);
-        assert_eq!(
-            end_of("crypto:BTC/USD", day, Timeframe::Daily, Regular),
-            utc_secs(2026, 10, 23, 0, 0)
-        );
-        assert_eq!(
-            end_of(
-                "crypto:BTC/USD",
-                utc_secs(2026, 2, 1, 0, 0),
-                Timeframe::Monthly,
-                Regular
-            ),
-            utc_secs(2026, 3, 1, 0, 0)
-        );
     }
 
     /// One `Sessions` held across bars, as a pass holds it, answers every

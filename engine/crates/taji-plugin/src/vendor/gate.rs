@@ -301,29 +301,40 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn live_never_waits_behind_bulk_at_full_load() {
+    async fn a_gate_admits_its_cap_half_of_it_bulk_and_always_a_live_call() {
         for cap in CAPS {
-            let gate = Arc::new(Gate::new(cap));
-            let (_bulk, bulk) = hold(&gate, Lane::Bulk, cap * 2).await;
-            let (_interactive, interactive) = hold(&gate, Lane::Interactive, cap).await;
-            assert_eq!((bulk, interactive), (cap / 2, cap - cap / 2), "cap {cap}");
-            let live = READ
-                .scope(read(Lane::Live), gate.call(async { Ok(7) }))
-                .await;
-            assert_eq!(live.unwrap(), 7, "cap {cap}");
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn bulk_never_holds_every_shared_permit_of_a_gate() {
-        for cap in CAPS {
-            let gate = Arc::new(Gate::new(cap));
-            let (_bulk, bulk) = hold(&gate, Lane::Bulk, cap).await;
-            assert_eq!(bulk, cap / 2, "cap {cap}");
-            let interactive = READ
-                .scope(read(Lane::Interactive), gate.call(async { Ok(1) }))
-                .await;
-            assert_eq!(interactive.unwrap(), 1, "cap {cap}");
+            for (case, holds, next) in [
+                (
+                    "interactive alone",
+                    &[(Lane::Interactive, cap + 1, cap)][..],
+                    None,
+                ),
+                (
+                    "bulk alone",
+                    &[(Lane::Bulk, cap, cap / 2)][..],
+                    Some(Lane::Interactive),
+                ),
+                (
+                    "bulk and interactive at full load",
+                    &[
+                        (Lane::Bulk, cap * 2, cap / 2),
+                        (Lane::Interactive, cap, cap - cap / 2),
+                    ][..],
+                    Some(Lane::Live),
+                ),
+            ] {
+                let gate = Arc::new(Gate::new(cap));
+                let mut releases = Vec::new();
+                for &(lane, calls, admitted) in holds {
+                    let (release, started) = hold(&gate, lane, calls).await;
+                    releases.push(release);
+                    assert_eq!(started, admitted, "{case}, cap {cap}: {lane:?}");
+                }
+                if let Some(lane) = next {
+                    let answer = READ.scope(read(lane), gate.call(async { Ok(7) })).await;
+                    assert_eq!(answer.unwrap(), 7, "{case}, cap {cap}: {lane:?}");
+                }
+            }
         }
     }
 
@@ -335,15 +346,6 @@ mod tests {
         for lane in [Lane::Interactive, Lane::Bulk, Lane::Run] {
             let (_held, started) = hold(&gate, lane, 1).await;
             assert_eq!(started, 1, "{lane:?}");
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_cap_of_n_admits_n_at_once() {
-        for cap in CAPS {
-            let gate = Arc::new(Gate::new(cap));
-            let (_held, started) = hold(&gate, Lane::Interactive, cap + 1).await;
-            assert_eq!(started, cap, "cap {cap}");
         }
     }
 

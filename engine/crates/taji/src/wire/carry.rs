@@ -448,76 +448,40 @@ fields = [{{ name = "token", label = "Token", kind = "secret" }}]
     }
 
     #[test]
-    fn carried_field_fills_an_empty_body() {
+    fn a_post_of_its_form_takes_what_a_flow_carries_and_a_typed_field_wins() {
         let carry = Carry::new(registry(), Stamper::booted(), PathBuf::new());
         let forms = [form("discord", "channels/link", "discord")];
-        assert_eq!(
-            carry.carry("discord", "token", Some("bot-secret".into())),
-            vec!["token"]
-        );
-        let filled = carry
-            .fill(&forms, "channels/link", br#"{"channel":"discord"}"#)
-            .expect("filled body");
-        let parsed: Value = serde_json::from_slice(&filled).unwrap();
-        assert_eq!(
-            parsed,
-            json!({ "channel": "discord", "token": "bot-secret" })
-        );
-        assert!(carry.names("discord").is_empty());
-
-        // An explicit empty string is also filled.
-        carry.carry("discord", "token", Some("bot-secret-2".into()));
-        let filled = carry
-            .fill(
-                &forms,
-                "channels/link",
-                br#"{"channel":"discord","token":""}"#,
-            )
-            .expect("filled body for empty string");
-        let parsed: Value = serde_json::from_slice(&filled).unwrap();
-        assert_eq!(
-            parsed,
-            json!({ "channel": "discord", "token": "bot-secret-2" })
-        );
-    }
-
-    #[test]
-    fn typed_field_wins_over_carried() {
-        let carry = Carry::new(registry(), Stamper::booted(), PathBuf::new());
-        let forms = [form("discord", "channels/link", "discord")];
-        carry.carry("discord", "token", Some("carried-secret".into()));
-        let filled = carry
-            .fill(
-                &forms,
-                "channels/link",
-                br#"{"channel":"discord","token":"typed-secret"}"#,
-            )
-            .expect("filled returns Some while flow held fields");
-        let parsed: Value = serde_json::from_slice(&filled).unwrap();
-        assert_eq!(
-            parsed,
-            json!({ "channel": "discord", "token": "typed-secret" })
-        );
-        assert!(carry.names("discord").is_empty());
-    }
-
-    #[test]
-    fn any_post_of_its_form_empties_the_flow() {
-        let carry = Carry::new(registry(), Stamper::booted(), PathBuf::new());
-        let forms = [form("discord", "channels/link", "discord")];
-        carry.carry("discord", "token", Some("secret".into()));
-        assert!(
-            carry
-                .fill(&forms, "channels/link", br#"{"channel":"discord"}"#)
-                .is_some()
-        );
-        assert!(carry.names("discord").is_empty());
-        // A second post sees an empty flow and answers None.
-        assert!(
-            carry
-                .fill(&forms, "channels/link", br#"{"channel":"discord"}"#)
-                .is_none()
-        );
+        let fill = |body: Value| {
+            let filled = carry.fill(&forms, "channels/link", body.to_string().as_bytes())?;
+            Some(serde_json::from_slice::<Value>(&filled).unwrap())
+        };
+        let bare = json!({ "channel": "discord" });
+        assert_eq!(fill(bare.clone()), None, "nothing carried yet");
+        for (carried, body, token) in [
+            ("bot-secret", bare.clone(), "bot-secret"),
+            (
+                "bot-secret-2",
+                json!({ "channel": "discord", "token": "" }),
+                "bot-secret-2",
+            ),
+            (
+                "carried-secret",
+                json!({ "channel": "discord", "token": "typed-secret" }),
+                "typed-secret",
+            ),
+        ] {
+            assert_eq!(
+                carry.carry("discord", "token", Some(carried.into())),
+                vec!["token"]
+            );
+            assert_eq!(
+                fill(body.clone()),
+                Some(json!({ "channel": "discord", "token": token })),
+                "{body}"
+            );
+            assert!(carry.names("discord").is_empty(), "{body}");
+            assert_eq!(fill(bare.clone()), None, "a second post after {body}");
+        }
     }
 
     #[test]
@@ -539,17 +503,6 @@ fields = [{{ name = "token", label = "Token", kind = "secret" }}]
                 .is_none()
         );
         assert_eq!(carry.names("discord"), vec!["token"]);
-    }
-
-    #[test]
-    fn fill_answers_none_while_empty() {
-        let carry = Carry::new(registry(), Stamper::booted(), PathBuf::new());
-        let forms = [form("discord", "channels/link", "discord")];
-        assert!(
-            carry
-                .fill(&forms, "channels/link", br#"{"channel":"discord"}"#)
-                .is_none()
-        );
     }
 
     #[test]
@@ -717,20 +670,6 @@ fields = [{{ name = "token", label = "Token", kind = "secret" }}]
     }
 
     #[test]
-    fn flow_of_names_the_flow_holding_a_chat_as_it_is_handed_passed_and_closed() {
-        let carry = Carry::new(registry(), Stamper::booted(), PathBuf::new());
-        assert_eq!(carry.flow_of("s1"), None);
-        let (tx, rx) = tokio::sync::broadcast::channel::<String>(4);
-        carry.hand("first", "s1", rx);
-        assert_eq!(carry.flow_of("s1").as_deref(), Some("first"));
-        assert_eq!(carry.flow_of("s2"), None);
-        carry.pass("first", "discord");
-        assert_eq!(carry.flow_of("s1").as_deref(), Some("discord"));
-        tx.send("event: closed\ndata: {}\n\n".into()).unwrap();
-        until("dropped", || carry.flow_of("s1").is_none());
-    }
-
-    #[test]
     fn a_take_drops_the_hand_answers_its_session_frames_flows_and_agent_and_keeps_the_mark() {
         let dir = tempfile::tempdir().unwrap();
         let changes = Stamper::booted();
@@ -841,10 +780,13 @@ fields = [{{ name = "token", label = "Token", kind = "secret" }}]
         // No hand-off on `first`: `false`, nothing framed.
         assert!(!carry.pass("first", "discord"));
         assert!(feed.try_recv().is_err());
+        assert_eq!(carry.flow_of("s1"), None);
 
         let (tx, rx) = tokio::sync::broadcast::channel::<String>(4);
         carry.hand("first", "s1", rx);
         next_flows(&mut feed);
+        assert_eq!(carry.flow_of("s1").as_deref(), Some("first"));
+        assert_eq!(carry.flow_of("s2"), None);
         assert!(carry.need("first", true));
         next_flows(&mut feed);
 
@@ -852,6 +794,7 @@ fields = [{{ name = "token", label = "Token", kind = "secret" }}]
         next_flows(&mut feed);
         assert_eq!(carry.handed("first"), None);
         assert_eq!(carry.handed("discord"), Some(("s1".into(), false)));
+        assert_eq!(carry.flow_of("s1").as_deref(), Some("discord"));
 
         // The chat's turn reaches the flow it now holds.
         assert!(carry.need("discord", true));
@@ -863,5 +806,6 @@ fields = [{{ name = "token", label = "Token", kind = "secret" }}]
         tx.send("event: closed\ndata: {}\n\n".into()).unwrap();
         next_flows(&mut feed);
         assert_eq!(carry.handed("discord"), None);
+        assert_eq!(carry.flow_of("s1"), None);
     }
 }

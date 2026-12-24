@@ -330,24 +330,6 @@ mod tests {
         assert!(!changed.is_empty() && changed.iter().all(|cell| cell.3 == Agent));
     }
 
-    #[test]
-    fn the_agent_arms_a_sim_row_on_an_approvals_off_account() {
-        let mut bench = Bench::new(as_is);
-        bench.propose("buyer", "child", "");
-        let digest = bench.digest("buyer");
-        let (status, answer) = bench.arm(AGENT, "buyer", &digest);
-        assert_eq!(
-            (status, answer),
-            (
-                200,
-                json!({"key": "seat:desk/echo/buyer", "state": "armed", "digest": digest})
-            )
-        );
-        bench.loaded();
-        assert!(bench.in_force("buyer"));
-        assert_eq!(bench.conditions("buyer"), None);
-    }
-
     /// The agent's row is no by-hand row: approvals turned on hold it, and
     /// the agent's resume of it then meets the closed lane gate as yours does,
     /// nothing parked.
@@ -363,7 +345,8 @@ mod tests {
         let index = Index::read(&bench.desk.vault).expect("the index");
         let entry = &index.rows[&key("buyer").source()];
         assert!(entry.kernel.contains(&KernelWhy::ApprovalsOn));
-        assert!(!bench.in_force("buyer") || held(&bench, "buyer").contains_key(&Holder::Kernel));
+        assert!(!bench.in_force("buyer"));
+        assert!(held(&bench, "buyer").contains_key(&Holder::Kernel));
         assert_eq!(
             bench.asked(AGENT, "buyer", "resume"),
             (409, json!("live_closed"))
@@ -400,32 +383,14 @@ mod tests {
     }
 
     #[test]
-    fn a_phone_arms_a_sim_row_within_its_by_hand_window() {
+    fn a_phone_arms_and_resumes_a_sim_row_within_its_by_hand_window_alone() {
         let mut bench = Bench::new(as_is);
-        let (fresh, _) = bench.phone();
+        let (fresh, stale) = bench.phone();
         bench.propose("buyer", "child", "");
         let body = json!({ "digest": bench.digest("buyer") }).to_string();
-        let (status, answer) =
-            bench.post_phone(&fresh, "/verb/strategies/desk/echo/buyer/arm", &body);
-        assert_eq!(status, 200, "{answer}");
-        assert!(armed_at(&bench, "buyer"));
-        bench.loaded();
-        assert_eq!(bench.asked(AGENT, "buyer", "halt").0, 200);
-        let (status, answer) =
-            bench.post_phone(&fresh, "/verb/strategies/desk/echo/buyer/resume", "{}");
-        assert_eq!(status, 200, "{answer}");
-        assert_eq!(held(&bench, "buyer"), Default::default());
-    }
-
-    #[test]
-    fn a_phone_arm_past_its_window_is_401_passkey() {
-        let mut bench = Bench::new(as_is);
-        let (_, stale) = bench.phone();
-        bench.propose("buyer", "child", "");
-        let body = json!({ "digest": bench.digest("buyer") }).to_string();
+        let path = |verb: &str| format!("/verb/strategies/desk/echo/buyer/{verb}");
         for verb in ["arm", "resume"] {
-            let path = format!("/verb/strategies/desk/echo/buyer/{verb}");
-            let (status, answer) = bench.post_phone(&stale, &path, &body);
+            let (status, answer) = bench.post_phone(&stale, &path(verb), &body);
             let answer: Value = serde_json::from_str(&answer).expect("JSON");
             assert_eq!(
                 (status, &answer["error"]),
@@ -434,23 +399,15 @@ mod tests {
             );
         }
         assert!(!armed_at(&bench, "buyer"));
-    }
 
-    /// Your phone inside its window arms by hand, as the by-hand sheet does:
-    /// a by-hand row meets this system's lane gate, closed on every system.
-    #[test]
-    fn a_phone_arm_of_a_by_hand_row_is_409_live_closed() {
-        for mark in [paper_approvals_on as Mark, live] {
-            let mut bench = Bench::new(mark);
-            let (fresh, _) = bench.phone();
-            bench.propose("buyer", "child", "");
-            let body = json!({ "digest": bench.digest("buyer") }).to_string();
-            let (status, answer) =
-                bench.post_phone(&fresh, "/verb/strategies/desk/echo/buyer/arm", &body);
-            let answer: Value = serde_json::from_str(&answer).expect("JSON");
-            assert_eq!((status, &answer["error"]), (409, &json!("live_closed")));
-            assert!(!armed_at(&bench, "buyer"));
-        }
+        let (status, answer) = bench.post_phone(&fresh, &path("arm"), &body);
+        assert_eq!(status, 200, "{answer}");
+        assert!(armed_at(&bench, "buyer"));
+        bench.loaded();
+        assert_eq!(bench.asked(AGENT, "buyer", "halt").0, 200);
+        let (status, answer) = bench.post_phone(&fresh, &path("resume"), "{}");
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(held(&bench, "buyer"), Default::default());
     }
 
     /// An agent's disarm of a row you held leaves your hold's reason under
@@ -499,6 +456,10 @@ mod tests {
         account.approvals = Some(true);
     }
 
+    fn index(bench: &Bench) -> Index {
+        Index::read(&bench.desk.vault).expect("the index")
+    }
+
     /// Every approval the wire holds, read on `local`.
     fn approvals(bench: &Bench) -> Vec<Value> {
         let (status, body) = get_as(bench.addr, TOKEN, "/read/approvals");
@@ -532,8 +493,9 @@ mod tests {
     }
 
     /// Your agent's arm of an approvals-on sim row parks one approval whose
-    /// preview is the whole arm form; your approval on the by-hand token arms
-    /// it by hand under the lane test seam, in force with no condition.
+    /// preview is the whole arm form and whose public body is its `{digest}`
+    /// alone; your approval on the by-hand token arms it by hand under the
+    /// lane test seam, in force with no condition.
     #[test]
     fn an_approved_arm_of_an_approvals_on_sim_row_arms_it_by_hand() {
         let mut bench = Bench::new(sim_approvals_on);
@@ -558,6 +520,7 @@ mod tests {
             ),
             "{asked}"
         );
+        assert_eq!(asked["body"], json!({ "digest": form["digest"] }));
         assert!(!armed_at(&bench, "buyer"));
 
         let (status, armed) = approve(&mut bench, HAND, &id);
@@ -612,46 +575,9 @@ mod tests {
         assert_eq!(approvals(&bench).len(), 20);
     }
 
-    /// Your approval measures the form again: a proposal changed since the
-    /// agent parked its arm ends the approval with 409 `consent` and arms
-    /// nothing.
-    #[test]
-    fn approving_an_arm_whose_form_changed_is_409_consent() {
-        let mut bench = Bench::new(paper_approvals_on);
-        bench.open_lane();
-        bench.propose("buyer", "child", "Buys SPY.");
-        let id = parked(&mut bench, "arm", "buyer");
-        bench.propose("buyer", "child", "Buys SPY, twice.");
-        let (status, answer) = approve(&mut bench, HAND, &id);
-        assert_eq!(
-            (status, &answer["error"]),
-            (409, &json!("consent")),
-            "{answer}"
-        );
-        assert!(!armed_at(&bench, "buyer"));
-        let ended = approval(&bench, &id);
-        assert_eq!(
-            (&ended["state"], &ended["result"]["status"]),
-            (&json!("done"), &json!(409))
-        );
-    }
-
-    /// Your approval refuses what changed meanwhile as an arm by hand would:
-    /// the lane gate closed since the agent parked is 409 `live_closed`.
-    #[test]
-    fn approving_an_arm_after_the_lane_closed_is_409_live_closed() {
-        let mut bench = Bench::new(paper_approvals_on);
-        bench.open_lane();
-        bench.propose("buyer", "child", "");
-        let id = parked(&mut bench, "arm", "buyer");
-        bench.close_lane();
-        let (status, answer) = approve(&mut bench, HAND, &id);
-        assert_eq!((status, &answer["error"]), (409, &json!("live_closed")));
-        assert!(!armed_at(&bench, "buyer"));
-    }
-
     /// Nothing parks that approval could not make succeed: each refusal
-    /// answers the agent at once.
+    /// answers the agent at once, a resume of a row you hold under a locked
+    /// vault too.
     #[test]
     fn nothing_parks_that_approval_could_not_make_succeed() {
         let mut bench = Bench::new(as_is);
@@ -697,12 +623,7 @@ mod tests {
             (409, json!("live_grant"))
         );
         assert_eq!(approvals(&bench), Vec::<Value>::new());
-    }
 
-    /// The agent's resume of a row you hold parks nothing it could not lift:
-    /// under a locked vault it is 409 `locked`.
-    #[test]
-    fn a_resume_under_a_locked_vault_parks_nothing() {
         let mut bench = Bench::new(as_is);
         armed_locally(&mut bench, "buyer");
         assert_eq!(bench.asked(TOKEN, "buyer", "halt").0, 200);
@@ -718,7 +639,8 @@ mod tests {
 
     /// Your approval of the agent's resume of a row you hold, on your phone
     /// inside its by-hand window, lifts your hold and the agent's: the row
-    /// is in force again. Its preview is the row as the list reads it.
+    /// is in force again. Its preview is the row as the list reads it, its
+    /// public body `{}`.
     #[test]
     fn an_approved_resume_lifts_your_hold_and_your_agents() {
         let mut bench = Bench::new(as_is);
@@ -742,6 +664,7 @@ mod tests {
             "{asked}"
         );
         assert!(asked["preview"]["holds"]["person"].is_string(), "{asked}");
+        assert_eq!(asked["body"], json!({}));
 
         let path = format!("/verb/approvals/{id}/approve");
         let (status, answer) = bench.post_phone(&stale, &path, "");
@@ -756,27 +679,6 @@ mod tests {
         assert_eq!(held(&bench, "buyer"), Default::default());
         let index = Index::read(&bench.desk.vault).expect("the index");
         assert!(index.rows[&key("buyer").source()].holds.is_empty());
-    }
-
-    /// Your approval of a resume holds to the row it was asked over: a row
-    /// armed again since is 409 `consent`, and your hold stays.
-    #[test]
-    fn approving_a_resume_of_a_row_armed_again_since_is_409_consent() {
-        let mut bench = Bench::new(as_is);
-        armed_locally(&mut bench, "buyer");
-        assert_eq!(bench.asked(TOKEN, "buyer", "halt").0, 200);
-        let id = parked(&mut bench, "resume", "buyer");
-        bench.propose("buyer", "child", "Buys SPY, again.");
-        let digest = bench.digest("buyer");
-        assert_eq!(bench.arm(TOKEN, "buyer", &digest).0, 200);
-        bench.loaded();
-        let (status, answer) = approve(&mut bench, HAND, &id);
-        assert_eq!(
-            (status, &answer["error"]),
-            (409, &json!("consent")),
-            "{answer}"
-        );
-        assert!(held(&bench, "buyer").contains_key(&Holder::Person));
     }
 
     /// Approving is by hand alone: the agent cannot approve its own ask
@@ -812,88 +714,143 @@ mod tests {
         bench.loaded();
     }
 
-    /// The agent's resume of an approvals-on row you did not hold parks;
-    /// your halt after it is a change the card never showed: approving it
-    /// is 409 `consent`, and lifts neither your hold nor the agent's.
+    /// Your approval measures again what the agent parked: a form, lane gate,
+    /// row or hold changed since is a change the card never showed, and
+    /// approving is 409, ends the ask and arms, resumes and lifts nothing.
     #[test]
-    fn approving_a_resume_after_you_halted_since_is_409_consent() {
-        let mut bench = Bench::new(paper_approvals_on);
-        bench.open_lane();
-        armed_by_hand(&mut bench, "buyer");
-        assert_eq!(bench.asked(AGENT, "buyer", "halt").0, 200);
-        let id = parked(&mut bench, "resume", "buyer");
-        assert_eq!(bench.asked(TOKEN, "buyer", "halt").0, 200);
-        let (status, answer) = approve(&mut bench, HAND, &id);
-        assert_eq!(
-            (status, &answer["error"]),
-            (409, &json!("consent")),
-            "{answer}"
+    fn approving_what_changed_since_your_agent_asked_is_409_and_moves_nothing() {
+        type Ask = fn(&mut Bench) -> String;
+        type Since = fn(&mut Bench);
+        /// The case, its account, the ask, what changed since, the refusal's
+        /// `error` and words its reason holds, whether the row is armed then,
+        /// who holds it, and the reason left under its key.
+        type Case = (
+            &'static str,
+            Mark,
+            Ask,
+            Since,
+            (&'static str, &'static str),
+            (bool, &'static [Holder], Option<&'static str>),
         );
-        let both: BTreeSet<_> = held(&bench, "buyer").into_keys().collect();
-        assert!(
-            both.contains(&Holder::Person) && both.contains(&Holder::Agent),
-            "{both:?}"
-        );
-    }
-
-    /// The agent's arm of an armed approvals-on key parks; your halt of the
-    /// row after it is a change the card never showed: approving it is 409
-    /// `consent` and arms nothing.
-    #[test]
-    fn approving_an_arm_after_you_halted_the_row_since_is_409_consent() {
-        let mut bench = Bench::new(paper_approvals_on);
-        bench.open_lane();
-        armed_by_hand(&mut bench, "buyer");
-        bench.propose("buyer", "child", "Buys SPY, again.");
-        let id = parked(&mut bench, "arm", "buyer");
-        let mac = |bench: &Bench| {
-            Index::read(&bench.desk.vault).expect("the index").rows[&key("buyer").source()]
-                .mac
-                .clone()
+        const CHANGED: (&str, &str) = ("consent", "since your agent asked");
+        let first_arm: Ask = |bench| {
+            bench.open_lane();
+            bench.propose("buyer", "child", "Buys SPY.");
+            parked(bench, "arm", "buyer")
         };
-        let was = mac(&bench);
-        assert_eq!(bench.asked(TOKEN, "buyer", "halt").0, 200);
-        let (status, answer) = approve(&mut bench, HAND, &id);
-        assert_eq!(
-            (status, &answer["error"]),
-            (409, &json!("consent")),
-            "{answer}"
-        );
-        assert_eq!(mac(&bench), was);
-    }
-
-    /// The agent's arm of an armed approvals-on key parks; you halt the row
-    /// and the agent disarms it, leaving your reason under its key: approving
-    /// the arm is 409 `consent`, arms nothing and keeps that reason.
-    #[test]
-    fn approving_an_arm_after_the_agent_disarmed_your_held_row_is_409_consent() {
-        let mut bench = Bench::new(paper_approvals_on);
-        bench.open_lane();
-        armed_by_hand(&mut bench, "buyer");
-        bench.propose("buyer", "child", "Buys SPY, again.");
-        let id = parked(&mut bench, "arm", "buyer");
-        let halt = json!({"reason": "not today"});
-        assert_eq!(bench.act(TOKEN, "buyer", "halt", halt).0, 200);
-        assert_eq!(bench.asked(AGENT, "buyer", "disarm").0, 200);
-        bench.loaded();
-        let (status, answer) = approve(&mut bench, HAND, &id);
-        assert_eq!(
-            (status, &answer["error"]),
-            (409, &json!("consent")),
-            "{answer}"
-        );
-        assert!(
-            answer["reason"]
-                .as_str()
-                .is_some_and(|r| r.contains("since your agent asked")),
-            "{answer}"
-        );
-        assert!(!armed_at(&bench, "buyer"));
-        let index = Index::read(&bench.desk.vault).expect("the index");
-        assert_eq!(
-            index.halted.get(&key("buyer").source()),
-            Some(&"not today".to_string())
-        );
+        let arm_again: Ask = |bench| {
+            bench.open_lane();
+            armed_by_hand(bench, "buyer");
+            bench.propose("buyer", "child", "Buys SPY, again.");
+            parked(bench, "arm", "buyer")
+        };
+        let you_halt: Since = |bench| {
+            let mac = |bench: &Bench| index(bench).rows[&key("buyer").source()].mac.clone();
+            let was = mac(bench);
+            assert_eq!(bench.asked(TOKEN, "buyer", "halt").0, 200);
+            assert_eq!(mac(bench), was);
+        };
+        let cases: [Case; 6] = [
+            (
+                "an arm, its form changed",
+                paper_approvals_on,
+                first_arm,
+                |bench| {
+                    bench.propose("buyer", "child", "Buys SPY, twice.");
+                },
+                ("consent", ""),
+                (false, &[], None),
+            ),
+            (
+                "an arm, the lane closed",
+                paper_approvals_on,
+                first_arm,
+                |bench| bench.close_lane(),
+                ("live_closed", ""),
+                (false, &[], None),
+            ),
+            (
+                "an arm, you halted the row",
+                paper_approvals_on,
+                arm_again,
+                you_halt,
+                CHANGED,
+                (true, &[Holder::Person], None),
+            ),
+            (
+                "an arm, the agent disarmed the row you held",
+                paper_approvals_on,
+                arm_again,
+                |bench| {
+                    let halt = json!({"reason": "not today"});
+                    assert_eq!(bench.act(TOKEN, "buyer", "halt", halt).0, 200);
+                    assert_eq!(bench.asked(AGENT, "buyer", "disarm").0, 200);
+                    bench.loaded();
+                },
+                CHANGED,
+                (false, &[], Some("not today")),
+            ),
+            (
+                "a resume, the row armed again",
+                as_is,
+                |bench| {
+                    armed_locally(bench, "buyer");
+                    assert_eq!(bench.asked(TOKEN, "buyer", "halt").0, 200);
+                    parked(bench, "resume", "buyer")
+                },
+                |bench| {
+                    bench.propose("buyer", "child", "Buys SPY, again.");
+                    let digest = bench.digest("buyer");
+                    assert_eq!(bench.arm(TOKEN, "buyer", &digest).0, 200);
+                    bench.loaded();
+                },
+                CHANGED,
+                (true, &[Holder::Person], None),
+            ),
+            (
+                "a resume, you halted the row",
+                paper_approvals_on,
+                |bench| {
+                    bench.open_lane();
+                    armed_by_hand(bench, "buyer");
+                    assert_eq!(bench.asked(AGENT, "buyer", "halt").0, 200);
+                    parked(bench, "resume", "buyer")
+                },
+                you_halt,
+                CHANGED,
+                (true, &[Holder::Person, Holder::Agent], None),
+            ),
+        ];
+        for (case, mark, ask, since, (error, says), (armed, holders, reason)) in cases {
+            let mut bench = Bench::new(mark);
+            let id = ask(&mut bench);
+            since(&mut bench);
+            let (was, holds) = (index(&bench), held(&bench, "buyer"));
+            let (status, answer) = approve(&mut bench, HAND, &id);
+            assert_eq!(
+                (status, &answer["error"]),
+                (409, &json!(error)),
+                "{case}: {answer}"
+            );
+            assert!(
+                (answer["reason"].as_str()).is_some_and(|r| r.contains(says)),
+                "{case}: {answer}"
+            );
+            assert_eq!(armed_at(&bench, "buyer"), armed, "{case}");
+            assert_eq!(index(&bench), was, "{case}");
+            assert_eq!(held(&bench, "buyer"), holds, "{case}");
+            for holder in holders {
+                assert!(holds.contains_key(holder), "{case}: {holds:?}");
+            }
+            let left = was.halted.get(&key("buyer").source());
+            assert_eq!(left.map(String::as_str), reason, "{case}");
+            let ended = approval(&bench, &id);
+            assert_eq!(
+                (&ended["state"], &ended["result"]["status"]),
+                (&json!("done"), &json!(409)),
+                "{case}"
+            );
+        }
     }
 
     /// Where nothing changed since the agent asked, your approval goes
@@ -924,21 +881,5 @@ mod tests {
             "{answer}"
         );
         assert!(held(&bench, "seller").contains_key(&Holder::Person));
-    }
-
-    /// A parked strategy ask reads back its public body alone: the arm's
-    /// `{digest}`, the resume's `{}`.
-    #[test]
-    fn a_parked_ask_reads_back_its_public_body_alone() {
-        let mut bench = Bench::new(paper_approvals_on);
-        bench.open_lane();
-        armed_by_hand(&mut bench, "buyer");
-        assert_eq!(bench.asked(AGENT, "buyer", "halt").0, 200);
-        let resume = parked(&mut bench, "resume", "buyer");
-        bench.propose("seller", "child", "");
-        let digest = bench.digest("seller");
-        let arm = parked(&mut bench, "arm", "seller");
-        assert_eq!(approval(&bench, &resume)["body"], json!({}));
-        assert_eq!(approval(&bench, &arm)["body"], json!({ "digest": digest }));
     }
 }

@@ -193,16 +193,19 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_whose_checksum_matches_folds() {
-        assert_eq!(checksum(&snapshot()), 3_310_070_434);
-    }
-
-    #[test]
-    fn a_checksum_that_does_not_match_is_a_mismatch() {
+    fn a_snapshot_folds_where_its_checksum_matches_and_fills_what_facts_declares() {
+        let book = snapshot();
+        assert_eq!(checksum(&book), 3_310_070_434);
         let (kind, data) = frame(&SNAPSHOT.replace("3310070434", "3310070435"));
         assert_eq!(
             fold(&mut PriceBook::default(), &kind, &data),
             Folded::Mismatch
+        );
+        let rows = book.rows("BTC/USD", 1, 2);
+        crate::source::assert_fills(
+            InstrumentClass::Crypto,
+            DataProduct::Depth,
+            rows.iter().flat_map(Filled::filled),
         );
     }
 
@@ -252,15 +255,5 @@ mod tests {
         assert_eq!(ticks[0].ts_event, Some(1_767_225_600_100_000_000));
         let filled = ticks.iter().flat_map(Filled::filled);
         crate::source::assert_fills(InstrumentClass::Crypto, DataProduct::Trades, filled);
-    }
-
-    #[test]
-    fn the_folded_book_fills_what_facts_declares() {
-        let rows = snapshot().rows("BTC/USD", 1, 2);
-        crate::source::assert_fills(
-            InstrumentClass::Crypto,
-            DataProduct::Depth,
-            rows.iter().flat_map(Filled::filled),
-        );
     }
 }

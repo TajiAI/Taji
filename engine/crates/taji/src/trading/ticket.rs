@@ -2238,13 +2238,21 @@ pub(crate) mod tests {
             .unwrap_or(Value::Null)
     }
 
+    /// The gate row `label`'s value, `null` with no such row.
+    fn gated(v: &Value, label: &str) -> Value {
+        (v["gate"].as_array().expect("gate rows").iter())
+            .find(|r| r[0] == label)
+            .map_or(Value::Null, |r| r[1].clone())
+    }
+
     /// The face states its prices apart from the header's sentence, as decimal
-    /// strings: a drag needs the prices it was printed from.
+    /// strings: a drag needs the prices it was printed from. A market order
+    /// rests at no price, so nothing on its face reads one: no `0.00` after its
+    /// word, no `price` row; a limit's header keeps its price.
     #[test]
-    fn the_ticket_states_its_prices() {
+    fn the_ticket_states_its_prices_and_a_market_order_shows_none() {
         let (staged, size) = face(Actor::Human);
         let v = built(&staged, size, None);
-
         assert_eq!(v["prices"]["entry"], json!("212.40"));
         assert_eq!(
             drag(&v),
@@ -2252,91 +2260,7 @@ pub(crate) mod tests {
         );
         assert_eq!(v["order_type"], "limit");
         assert_eq!(v["drops"], Value::Null);
-    }
 
-    /// The ticket's figures are the kernel's: each pair's reward over risk and
-    /// distances, the next pair's share, the default pair, the funds the size
-    /// spends and a trailing stop's line; unknown money is `null`.
-    #[test]
-    fn the_ticket_states_its_figures() {
-        let mut draft = Draft::human(
-            "equity:AAPL".parse().unwrap(),
-            d(5000, 2),
-            d(5010, 2),
-            Side::Buy,
-        );
-        draft.qty = d(10, 0);
-        draft.pairs = vec![pair(d(5075, 2), d(4975, 2))];
-        let (staged, size) = seated(draft);
-        let funds = Funds {
-            per_point: Some(Decimal::ONE),
-            equity: Some(d(10_000, 0)),
-            buying_power: Some(d(20_000, 0)),
-        };
-        let face = |staged: &Draft, funds: &Funds| {
-            let order = staged.order(ACCOUNT);
-            payload(
-                &order,
-                staged,
-                size,
-                None,
-                routed(),
-                None,
-                funds,
-                EquitySession::Regular,
-            )
-        };
-        let v = face(&staged, &funds);
-        let prices = &v["prices"];
-        assert_eq!(prices["pairs"][0]["reward_risk"], "3.00", "{prices}");
-        assert_eq!(
-            prices["pairs"][0]["take_by"],
-            json!({"ticks": "75", "pct": "1.50", "usd": "7.50", "balance_pct": "0.08"})
-        );
-        assert_eq!(
-            prices["pairs"][0]["stop_by"],
-            json!({"ticks": "25", "pct": "0.50", "usd": "2.50", "balance_pct": "0.03"})
-        );
-        assert_eq!(prices["next_pair_qty"], "5");
-        assert_eq!(
-            prices["defaults"],
-            json!({"take": "50.75", "stop": "49.75",
-                "take_by": {"ticks": "75", "pct": "1.50", "usd": "7.50", "balance_pct": "0.08"},
-                "stop_by": {"ticks": "25", "pct": "0.50", "usd": "2.50", "balance_pct": "0.03"}})
-        );
-        assert_eq!(prices["funds_pct"], "2.50");
-        assert_eq!(v["trail"], Value::Null);
-        assert_eq!(prices.get("trail"), None, "one trail key: the face's");
-
-        let unknown = face(&staged, &Funds::default());
-        assert_eq!(unknown["prices"]["funds_pct"], Value::Null);
-        assert_eq!(unknown["prices"]["pairs"][0]["stop_by"]["usd"], Value::Null);
-        assert_eq!(unknown["prices"]["defaults"]["stop_by"]["usd"], Value::Null);
-
-        let mut trailing = Draft::human(
-            "equity:AAPL".parse().unwrap(),
-            d(5000, 2),
-            d(5010, 2),
-            Side::Sell,
-        );
-        trailing.inferred.exec = Exec::Trail(Trail::Amount(d(50, 2)));
-        trailing.qty = d(10, 0);
-        let v = face(&trailing, &funds);
-        assert_eq!(v["trail"], json!({"amount": 0.5, "line": "49.60"}));
-        assert_eq!(
-            (
-                &v["prices"]["defaults"]["take"],
-                &v["prices"]["defaults"]["stop"]
-            ),
-            (&json!("49.35"), &json!("50.35"))
-        );
-        assert_eq!(v["prices"]["next_pair_qty"], "10");
-    }
-
-    /// A market order rests at no price, so nothing on its face reads one: no
-    /// `0.00` after its word, no `price` row; a limit's header keeps its price.
-    #[test]
-    fn a_market_order_shows_no_price() {
         let mut draft = Draft::human(
             "equity:AAPL".parse().unwrap(),
             d(5000, 2),
@@ -2362,6 +2286,105 @@ pub(crate) mod tests {
         );
     }
 
+    /// The ticket's figures are the kernel's: each pair's reward over risk and
+    /// distances, the next pair's share, the default pair, the funds the size
+    /// spends and a trailing stop's line. Unknown money is `null`; where the
+    /// kernel knows no tick, a crypto pair's, no figure counts one and the money
+    /// figures stand.
+    #[test]
+    fn the_ticket_states_its_figures() {
+        let mut draft = Draft::human(
+            "equity:AAPL".parse().unwrap(),
+            d(5000, 2),
+            d(5010, 2),
+            Side::Buy,
+        );
+        draft.qty = d(10, 0);
+        draft.pairs = vec![pair(d(5075, 2), d(4975, 2))];
+        let (staged, size) = seated(draft);
+        let funds = Funds {
+            per_point: Some(Decimal::ONE),
+            equity: Some(d(10_000, 0)),
+            buying_power: Some(d(20_000, 0)),
+        };
+        let face = |staged: &Draft, size: Size, funds: &Funds| {
+            let order = staged.order(ACCOUNT);
+            payload(
+                &order,
+                staged,
+                size,
+                None,
+                routed(),
+                None,
+                funds,
+                EquitySession::Regular,
+            )
+        };
+        let v = face(&staged, size, &funds);
+        let prices = &v["prices"];
+        assert_eq!(prices["pairs"][0]["reward_risk"], "3.00", "{prices}");
+        assert_eq!(
+            prices["pairs"][0]["take_by"],
+            json!({"ticks": "75", "pct": "1.50", "usd": "7.50", "balance_pct": "0.08"})
+        );
+        assert_eq!(
+            prices["pairs"][0]["stop_by"],
+            json!({"ticks": "25", "pct": "0.50", "usd": "2.50", "balance_pct": "0.03"})
+        );
+        assert_eq!(prices["next_pair_qty"], "5");
+        assert_eq!(
+            prices["defaults"],
+            json!({"take": "50.75", "stop": "49.75",
+                "take_by": {"ticks": "75", "pct": "1.50", "usd": "7.50", "balance_pct": "0.08"},
+                "stop_by": {"ticks": "25", "pct": "0.50", "usd": "2.50", "balance_pct": "0.03"}})
+        );
+        assert_eq!(prices["funds_pct"], "2.50");
+        assert_eq!(v["trail"], Value::Null);
+        assert_eq!(prices.get("trail"), None, "one trail key: the face's");
+
+        let unknown = face(&staged, size, &Funds::default());
+        assert_eq!(unknown["prices"]["funds_pct"], Value::Null);
+        assert_eq!(unknown["prices"]["pairs"][0]["stop_by"]["usd"], Value::Null);
+        assert_eq!(unknown["prices"]["defaults"]["stop_by"]["usd"], Value::Null);
+
+        let mut trailing = Draft::human(
+            "equity:AAPL".parse().unwrap(),
+            d(5000, 2),
+            d(5010, 2),
+            Side::Sell,
+        );
+        trailing.inferred.exec = Exec::Trail(Trail::Amount(d(50, 2)));
+        trailing.qty = d(10, 0);
+        let v = face(&trailing, size, &funds);
+        assert_eq!(v["trail"], json!({"amount": 0.5, "line": "49.60"}));
+        assert_eq!(
+            (
+                &v["prices"]["defaults"]["take"],
+                &v["prices"]["defaults"]["stop"]
+            ),
+            (&json!("49.35"), &json!("50.35"))
+        );
+        assert_eq!(v["prices"]["next_pair_qty"], "10");
+
+        let mut crypto = Draft::human(
+            "crypto:BTC/USD".parse().unwrap(),
+            d(6_000_000, 2),
+            d(6_001_000, 2),
+            Side::Buy,
+        );
+        crypto.qty = d(1, 2);
+        crypto.pairs = vec![pair(d(6_010_000, 2), d(5_990_000, 2))];
+        let (staged, size) = seated(crypto);
+        let v = face(&staged, size, &funds);
+        let prices = &v["prices"];
+        assert_eq!(prices["defaults"], Value::Null, "{prices}");
+        assert_eq!(
+            prices["pairs"][0]["stop_by"],
+            json!({"ticks": null, "pct": "0.17", "usd": "1.00", "balance_pct": "0.01"})
+        );
+        assert_eq!(prices["pairs"][0]["reward_risk"], "1.00");
+    }
+
     /// One of a thing is one share, one contract, and a coin's name is never bent.
     #[test]
     fn a_count_of_one_is_singular() {
@@ -2377,9 +2400,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// A pair's size reads as the draft sends it: 1.239 BTC is not 1.23.
+    /// A pair's size reads in its base as the draft sends it (1.239 BTC is not
+    /// 1.23); one sized in dollars says so, at its own decimals; and no row
+    /// sends its bracket.
     #[test]
-    fn a_pairs_size_reads_as_it_is_sent() {
+    fn a_crypto_tickets_size_reads_in_its_base_as_it_is_sent() {
         let mut draft = Draft::human(
             "crypto:BTC/USD".parse().unwrap(),
             d(50_000, 0),
@@ -2396,12 +2421,48 @@ pub(crate) mod tests {
         let v = built_at(&draft, size, None, Some(Decimal::ONE));
         assert_eq!(v["send"], "Send — 1.239 BTC LIMIT");
         assert_eq!(stat(&v, "Quantity")["value"], "1.239");
+        assert_eq!(
+            stat(&v, "Cost"),
+            json!({"label": "Cost", "value": "$61,950.00", "basis": "1.239 BTC × 50,000.00"})
+        );
+
+        let mut draft = Draft::human(
+            "crypto:DOGE/USD".parse().unwrap(),
+            d(12345, 5),
+            d(12391, 5),
+            Side::Buy,
+        );
+        draft.notional = Some(d(500, 0));
+        let (staged, size) = seated_at(draft, Some(Decimal::ONE));
+        let v = built_at(
+            &staged,
+            size,
+            Some(Ok(Verdict::Allowed)),
+            Some(Decimal::ONE),
+        );
+        assert_eq!(v["header"], "DOGE/USD · BUY · LIMIT 0.12345");
+        assert_eq!(v["send"], "Send — 4,050.22276225 DOGE LIMIT");
+        assert_eq!(
+            stat(&v, "Quantity"),
+            json!({"label": "Quantity", "value": "4,050.22276225", "basis": "= $500.00 ÷ 0.12345, to the pair's step"})
+        );
+        assert_eq!(
+            stat(&v, "Cost"),
+            json!({"label": "Cost", "value": "$500.00", "basis": "$500.00 → 4,050.22276225 DOGE at 0.12345"})
+        );
+        let mut paired = staged.clone();
+        paired.pairs = vec![pair(d(13000, 5), d(12000, 5))];
+        assert_eq!(
+            drops(&paired, &ProtectionCapability::default(), ACCOUNT, false).as_deref(),
+            Some("alpaca_paper_0000 does not send a crypto bracket")
+        );
     }
 
-    /// A sub-dollar equity's prices read on its 0.0001 tick in the gate and
-    /// legs rows, not rounded to the cent.
+    /// An equity reads on its rung's tick, a cent at $1 and over and a
+    /// hundredth of one under: a sub-dollar one's gate and legs rows, not
+    /// rounded to the cent, and what the tick is worth at the anchor.
     #[test]
-    fn a_sub_dollar_equitys_rows_read_its_tick() {
+    fn an_equitys_rows_and_tick_read_at_its_rung() {
         let mut draft = Draft::human(
             "equity:SNDL".parse().unwrap(),
             d(4567, 4),
@@ -2412,19 +2473,30 @@ pub(crate) mod tests {
         draft.pairs = vec![pair(d(5123, 4), d(4012, 4))];
         let (staged, size) = seated(draft);
         let v = built(&staged, size, None);
-        let rows = v["gate"].as_array().expect("gate");
-        let row = |label: &str| {
-            rows.iter()
-                .find(|r| r[0] == label)
-                .map(|r| r[1].clone())
-                .unwrap_or(Value::Null)
-        };
-        assert_eq!(row("price"), "0.4567", "{rows:?}");
-        assert_eq!(row("stops"), "0.4012", "{rows:?}");
+        assert_eq!(gated(&v, "price"), "0.4567", "{}", v["gate"]);
+        assert_eq!(gated(&v, "stops"), "0.4012", "{}", v["gate"]);
         assert_eq!(
             v["legs"],
             "take 0.5123 · stop 0.4012 × 1,000 — sent with the entry as one venue bracket"
         );
+
+        for (price, value, basis) in [
+            (d(18500, 2), "$0.01", "$0.01 = 0.01 pt × $1"),
+            (d(50, 2), "$0.0001", "$0.0001 = 0.0001 pt × $1"),
+        ] {
+            let (staged, size) = seated(Draft::human(
+                "equity:AAPL".parse().unwrap(),
+                price,
+                price,
+                Side::Buy,
+            ));
+            let v = built(&staged, size, Some(Ok(Verdict::Allowed)));
+            assert_eq!(
+                stat(&v, "Tick"),
+                json!({"label": "Tick", "value": value, "basis": basis}),
+                "at {price}"
+            );
+        }
     }
 
     /// A limit away from the last price is worth its own price, in the figures
@@ -2467,44 +2539,6 @@ pub(crate) mod tests {
         assert_eq!(tif_word(gtd), "GTD 2026-10-30");
         assert_eq!(tif_word(Tif::EndOfWeek), "END OF WEEK");
         assert_eq!(tif_word(Tif::Day), "DAY");
-    }
-
-    /// A crypto pair has no tick the kernel knows, so no figure counts one: no
-    /// default pair, no ticks to an exit; the money figures stand.
-    #[test]
-    fn a_crypto_ticket_counts_no_ticks() {
-        let mut draft = Draft::human(
-            "crypto:BTC/USD".parse().unwrap(),
-            d(6_000_000, 2),
-            d(6_001_000, 2),
-            Side::Buy,
-        );
-        draft.qty = d(1, 2);
-        draft.pairs = vec![pair(d(6_010_000, 2), d(5_990_000, 2))];
-        let (staged, size) = seated(draft);
-        let funds = Funds {
-            per_point: Some(Decimal::ONE),
-            equity: Some(d(10_000, 0)),
-            buying_power: Some(d(20_000, 0)),
-        };
-        let order = staged.order(ACCOUNT);
-        let v = payload(
-            &order,
-            &staged,
-            size,
-            None,
-            routed(),
-            None,
-            &funds,
-            EquitySession::Regular,
-        );
-        let prices = &v["prices"];
-        assert_eq!(prices["defaults"], Value::Null, "{prices}");
-        assert_eq!(
-            prices["pairs"][0]["stop_by"],
-            json!({"ticks": null, "pct": "0.17", "usd": "1.00", "balance_pct": "0.01"})
-        );
-        assert_eq!(prices["pairs"][0]["reward_risk"], "1.00");
     }
 
     /// After the close a market, a stop and a spread wait for the next open as
@@ -2625,9 +2659,11 @@ pub(crate) mod tests {
 
     /// A spread draft's exits face as a gate row per tranche in the net's
     /// word, the risk to their stops in dollars, and the send's SL and TP;
-    /// no pairs, so no bracket is drawn.
+    /// no pairs, so no bracket is drawn. They are Taji's at every venue, so the
+    /// ticket says so before the send; without exits it has nothing to say.
     #[test]
-    fn a_spread_drafts_exits_face_in_the_nets_word() {
+    fn a_spreads_exits_face_in_the_nets_word_and_say_taji_holds_them() {
+        let _vendors = crate::wire::fixture::composed();
         let leg = |contract: &str, side: Side| intent::Leg {
             instrument: Instrument::of_symbol(contract).expect("an option"),
             side,
@@ -2646,6 +2682,8 @@ pub(crate) mod tests {
         ];
         draft.net = Some(NetPrice::Credit(d(50, 2)));
         draft.qty = Decimal::ONE;
+        let bare = built(&draft, size_draft(&draft, None).unwrap(), None);
+
         draft.exits = vec![pair(d(20, 2), d(100, 2))];
         let v = built(&draft, size_draft(&draft, None).unwrap(), None);
         let rows = v["gate"].as_array().expect("gate");
@@ -2666,6 +2704,11 @@ pub(crate) mod tests {
             "Send — 1 combo SPY credit 0.50 · SL 1.00 · TP 0.20"
         );
         assert_eq!(v["prices"]["pairs"], json!([]));
+        assert_eq!(
+            v["notice"],
+            "Taji holds this spread's exits itself, at every venue, and only while Taji runs; Alpaca rests the entry only."
+        );
+        assert_eq!(bare["notice"], Value::Null, "no exits");
 
         draft.qty = d(3, 0);
         draft.exits = vec![
@@ -2687,52 +2730,35 @@ pub(crate) mod tests {
         assert_eq!(v["send"], "Send — 3 combos SPY credit 0.50 · 2 exits");
     }
 
-    /// A spread's exits are Taji's at every venue, so the ticket says so before
-    /// the send; a spread without exits has nothing to say.
+    /// The legs row says what the click actually sends. Two pairs split the
+    /// size evenly, the odd share on pair 1, and the risk is each pair's own
+    /// shares to its own stop.
     #[test]
-    fn a_spread_with_exits_says_taji_holds_them() {
-        let _vendors = crate::wire::fixture::composed();
-        let leg = |contract: &str, side: Side| intent::Leg {
-            instrument: Instrument::of_symbol(contract).expect("an option"),
-            side,
-            ratio: 1,
-            effect: None,
-        };
-        let mut draft = Draft::human(
-            "equity:SPY".parse().unwrap(),
-            Decimal::ZERO,
-            d(500, 0),
-            Side::Buy,
+    fn the_legs_row_names_the_brackets_sent_and_two_pairs_split_the_size() {
+        let (staged, size) = face(Actor::Human);
+        let v = built(&staged, size, Some(Ok(Verdict::Allowed)));
+        assert_eq!(
+            v["legs"],
+            "take 214.10 · stop 211.85 × 818 — sent with the entry as one venue bracket"
         );
-        draft.legs = vec![
-            leg("SPY261016P00500000", Side::Sell),
-            leg("SPY261016P00495000", Side::Buy),
-        ];
-        draft.net = Some(NetPrice::Credit(d(50, 2)));
-        draft.qty = Decimal::ONE;
-        let notice =
-            |draft: &Draft| built(draft, size_draft(draft, None).unwrap(), None)["notice"].clone();
-        let bare = notice(&draft);
-        draft.exits = vec![pair(d(20, 2), d(100, 2))];
-        let held = notice(&draft);
-        let words = held.as_str().expect("a notice");
-        assert!(
-            words.contains(
-                "Taji holds this spread's exits itself, at every venue, and only while Taji runs; Alpaca rests the entry only."
-            ),
-            "{words}"
-        );
-        assert_ne!(bare, held);
-        assert!(
-            !bare.as_str().unwrap_or("").contains("Taji holds"),
-            "{bare}"
-        );
-    }
 
-    /// Two pairs split the size evenly, the odd share on pair 1, and the risk
-    /// is each pair's own shares to its own stop.
-    #[test]
-    fn two_pairs_split_the_size_and_sum_their_risk() {
+        let mut runner = staged.clone();
+        runner.pairs.push(ExitPair {
+            take: None,
+            stop: d(21185, 2),
+            on: None,
+        });
+        assert!(
+            super::legs(&runner, None, None)
+                .ends_with("sent with the entry as one venue bracket and an OTO"),
+            "a stop-only pair is the OTO"
+        );
+
+        let mut naked = staged.clone();
+        naked.pairs.clear();
+        let v = built(&naked, size, Some(Ok(Verdict::Allowed)));
+        assert_eq!(v["legs"], "none — naked entry");
+
         let mut draft = Draft::human(
             "equity:AMD".parse().unwrap(),
             d(5400, 2),
@@ -2759,11 +2785,12 @@ pub(crate) mod tests {
         );
     }
 
-    /// Why pairs cannot ride a row, first reason first; the legs row says what
-    /// the click does then.
+    /// Why pairs cannot ride a row, first reason first. A ticket that would
+    /// send less than the draft shows cannot send: its send words and its legs
+    /// row say why, whatever the gate answered.
     #[test]
-    fn the_ticket_names_why_pairs_are_dropped() {
-        let (staged, _) = face(Actor::Human);
+    fn a_ticket_names_why_its_pairs_are_dropped_and_cannot_send() {
+        let (staged, size) = face(Actor::Human);
         let cap = ProtectionCapability {
             native_bracket: NativeBracket::BracketNative,
             bracket_depth: Some(1),
@@ -2795,24 +2822,45 @@ pub(crate) mod tests {
             drops(&staged, &none, ACCOUNT, false),
             Some(format!("{ACCOUNT} does not send bracket"))
         );
+        let mut naked = staged.clone();
+        naked.pairs.clear();
+        naked.inferred.exec = Exec::StpLmt;
+        let undeep = ProtectionCapability {
+            native_bracket: NativeBracket::BracketNative,
+            ..ProtectionCapability::default()
+        };
+        assert_eq!(
+            drops(&naked, &undeep, ACCOUNT, false),
+            None,
+            "no pairs, nothing dropped"
+        );
 
         let order = staged.order(ACCOUNT);
-        let words = Some("a bracket is day or gtc".to_string());
-        let v = payload(
-            &order,
-            &staged,
-            size_draft(&staged, Some(Decimal::ONE)).unwrap(),
-            None,
-            routed(),
-            words,
-            &Funds {
-                per_point: Some(Decimal::ONE),
-                ..Funds::default()
-            },
-            EquitySession::Regular,
-        );
-        assert_eq!(v["drops"], "a bracket is day or gtc");
-        assert_eq!(v["legs"], "a bracket is day or gtc; clear the pairs");
+        for verdict in [None, Some(Ok(Verdict::Allowed))] {
+            let v = payload(
+                &order,
+                &staged,
+                size,
+                verdict.as_ref(),
+                routed(),
+                Some("a bracket is day or gtc".to_string()),
+                &Funds {
+                    per_point: Some(Decimal::ONE),
+                    ..Funds::default()
+                },
+                EquitySession::Regular,
+            );
+            assert_eq!(v["can_send"], false, "{verdict:?}");
+            assert_eq!(
+                v["send"], "Cannot send — a bracket is day or gtc; clear the pairs",
+                "{verdict:?}"
+            );
+            assert_eq!(v["drops"], "a bracket is day or gtc", "{verdict:?}");
+            assert_eq!(
+                v["legs"], "a bracket is day or gtc; clear the pairs",
+                "{verdict:?}"
+            );
+        }
     }
 
     /// A future has no extended-hours session, so Globex staging a bracket
@@ -2868,85 +2916,76 @@ pub(crate) mod tests {
 
     /// A bracket staged in the clock's extended hours is sent in the regular
     /// session, and the ticket says so: the notice, the session row, the send
-    /// words.
+    /// words. One staged in the regular session sends now, so nothing says it
+    /// waits for the open.
     #[test]
-    fn a_clock_extended_bracket_goes_regular_with_a_notice() {
+    fn a_bracket_waits_for_the_open_only_when_staged_off_hours() {
         let _vendors = crate::wire::fixture::composed();
-        let (mut staged, size) = face(Actor::Human);
-        staged.session = None;
+        let (fresh, size) = face(Actor::Human);
         let cap = ProtectionCapability {
             native_bracket: NativeBracket::BracketNative,
             bracket_depth: Some(1),
             ..ProtectionCapability::default()
         };
-        let dropped = drops(&staged, &cap, ACCOUNT, false);
-        assert_eq!(dropped, None, "nothing is dropped");
-        let order = staged.order(ACCOUNT);
-        let v = payload(
-            &order,
-            &staged,
-            size,
-            None,
-            routed(),
-            dropped,
-            &Funds {
-                per_point: Some(Decimal::ONE),
-                ..Funds::default()
-            },
-            EquitySession::Extended,
-        );
-
-        assert_eq!(
-            v["notice"],
-            "Alpaca can't attach take-profit/stop-loss to extended-hours orders. This bracket goes live at the open, Wed 09:30 ET."
-        );
-        assert_eq!(v["can_send"], true);
-        assert_eq!(
-            v["send"],
-            "Send bracket — Buy 818 AMD limit 212.40 · TP 214.10 · SL 211.85 · from Wed 09:30 ET"
-        );
-        let session = v["gate"]
-            .as_array()
-            .expect("gate rows")
-            .iter()
-            .find(|r| r[0] == "session")
-            .cloned()
-            .expect("the session row");
-        assert_eq!(session[1], "regular — bracket works from Wed 09:30 ET");
-        assert_eq!(order.kind.session(), EquitySession::Regular);
-        let chips = v["controls"]["session"].as_array().expect("session chips");
-        assert!(
-            chips
-                .iter()
-                .any(|c| c["label"] == "REGULAR" && c["on"] == true),
-            "the chips show what is sent: {chips:?}"
-        );
-
-        let mut regular = staged.clone();
-        regular.session = Some(EquitySession::Regular);
-        let order = regular.order(ACCOUNT);
-        let v = payload(
-            &order,
-            &regular,
-            size,
-            None,
-            routed(),
-            None,
-            &Funds {
-                per_point: Some(Decimal::ONE),
-                ..Funds::default()
-            },
-            EquitySession::Regular,
-        );
-        assert_eq!(
-            v["notice"],
-            Value::Null,
-            "in the regular session, no notice"
-        );
-        assert_eq!(
-            v["send"],
-            "Send bracket — Buy 818 AMD limit 212.40 · TP 214.10 · SL 211.85"
-        );
+        for (case, chosen, clock, notice, send, session) in [
+            (
+                "extended hours",
+                None,
+                EquitySession::Extended,
+                json!(
+                    "Alpaca can't attach take-profit/stop-loss to extended-hours orders. This bracket goes live at the open, Wed 09:30 ET."
+                ),
+                "Send bracket — Buy 818 AMD limit 212.40 · TP 214.10 · SL 211.85 · from Wed 09:30 ET",
+                "regular — bracket works from Wed 09:30 ET",
+            ),
+            (
+                "the regular session",
+                None,
+                EquitySession::Regular,
+                Value::Null,
+                "Send bracket — Buy 818 AMD limit 212.40 · TP 214.10 · SL 211.85",
+                "regular",
+            ),
+            (
+                "the regular session, chosen",
+                Some(EquitySession::Regular),
+                EquitySession::Regular,
+                Value::Null,
+                "Send bracket — Buy 818 AMD limit 212.40 · TP 214.10 · SL 211.85",
+                "regular",
+            ),
+        ] {
+            let mut staged = fresh.clone();
+            staged.session = chosen;
+            let dropped = drops(&staged, &cap, ACCOUNT, false);
+            assert_eq!(dropped, None, "{case}: nothing is dropped");
+            let order = staged.order(ACCOUNT);
+            assert_eq!(order.kind.session(), EquitySession::Regular, "{case}");
+            let v = payload(
+                &order,
+                &staged,
+                size,
+                None,
+                routed(),
+                dropped,
+                &Funds {
+                    per_point: Some(Decimal::ONE),
+                    ..Funds::default()
+                },
+                clock,
+            );
+            assert_eq!(v["can_send"], true, "{case}");
+            assert_eq!(v["notice"], notice, "{case}");
+            assert_eq!(v["send"], send, "{case}");
+            assert_eq!(gated(&v, "session"), session, "{case}");
+            let chips = v["controls"]["session"].as_array().expect("session chips");
+            assert!(
+                chips
+                    .iter()
+                    .any(|c| c["label"] == "REGULAR" && c["on"] == true),
+                "{case}: the chips show what is sent: {chips:?}"
+            );
+        }
     }
 
     fn break_row(kind: BreakKind) -> BreakRow {
@@ -3016,64 +3055,30 @@ pub(crate) mod tests {
         );
     }
 
-    /// A bracket staged in the regular session sends now, so nothing says it
-    /// waits for the open.
-    #[test]
-    fn a_clock_regular_bracket_says_nothing_of_the_open() {
-        let (mut staged, size) = face(Actor::Human);
-        staged.session = None;
-        let order = staged.order(ACCOUNT);
-        let v = payload(
-            &order,
-            &staged,
-            size,
-            None,
-            routed(),
-            None,
-            &Funds {
-                per_point: Some(Decimal::ONE),
-                ..Funds::default()
-            },
-            EquitySession::Regular,
-        );
-
-        assert_eq!(v["notice"], Value::Null);
-        assert_eq!(
-            v["send"],
-            "Send bracket — Buy 818 AMD limit 212.40 · TP 214.10 · SL 211.85"
-        );
-        let session = v["gate"]
-            .as_array()
-            .expect("gate rows")
-            .iter()
-            .find(|r| r[0] == "session")
-            .cloned()
-            .expect("the session row");
-        assert_eq!(session[1], "regular");
-        assert_eq!(order.kind.session(), EquitySession::Regular);
-    }
-
     /// Pairs disable the off-hours session chips, and an asked off-hours
-    /// session the exits, each in the words the edit is refused in.
+    /// session the exits, each in the words the edit is refused in; a symbol
+    /// with no tick Taji knows keeps its exits open, the person stating the
+    /// prices. "Fill order outside RTH" asks for a session holding the hour it
+    /// is placed in: `24h` at night, else `extended`.
     #[test]
-    fn pairs_and_an_off_hours_session_disable_each_other() {
+    fn the_controls_offer_exits_or_an_off_hours_session_never_both() {
+        let shown =
+            |draft: &Draft, clock: EquitySession| crate::wire::to_wire(controls(draft, clock));
+        let open = json!({"disabled": false});
         let (staged, _) = face(Actor::Human);
-        let chips =
-            crate::wire::to_wire(controls(&staged, EquitySession::Regular))["session"].clone();
+        let v = shown(&staged, EquitySession::Regular);
+        let chips = &v["session"];
         assert_eq!(chips[0]["disabled"], false, "{chips}");
         for off in [&chips[1], &chips[2]] {
             assert_eq!(off["disabled"], true, "{off}");
             assert_eq!(off["reason"], EXTENDED_BRACKET, "{off}");
         }
-        assert_eq!(
-            crate::wire::to_wire(controls(&staged, EquitySession::Regular))["exits"],
-            json!({"disabled": false})
-        );
+        assert_eq!(v["exits"], open);
 
         let mut bare = staged.clone();
         bare.pairs.clear();
         assert!(
-            crate::wire::to_wire(controls(&bare, EquitySession::Regular))["session"]
+            shown(&bare, EquitySession::Regular)["session"]
                 .as_array()
                 .expect("session chips")
                 .iter()
@@ -3083,28 +3088,26 @@ pub(crate) mod tests {
         for asked in [EquitySession::Extended, EquitySession::H24] {
             bare.session = Some(asked);
             assert_eq!(
-                crate::wire::to_wire(controls(&bare, EquitySession::Regular))["exits"],
+                shown(&bare, EquitySession::Regular)["exits"],
                 json!({"disabled": true, "reason": EXTENDED_BRACKET}),
                 "{asked:?}"
             );
         }
-    }
+        for symbol in ["crypto:BTC/USD", "equity:AAPL"] {
+            let draft = Draft::human(symbol.parse().unwrap(), d(100, 0), d(100, 0), Side::Buy);
+            assert_eq!(
+                shown(&draft, EquitySession::Regular)["exits"],
+                open,
+                "{symbol}"
+            );
+        }
 
-    /// "Fill order outside RTH" asks for a session holding the hour it is
-    /// placed in: `24h` at night, else `extended`.
-    #[test]
-    fn outside_rth_asks_for_the_session_holding_the_hour() {
-        let (staged, _) = face(Actor::Human);
         for (clock, asked) in [
             (EquitySession::Regular, "extended"),
             (EquitySession::Extended, "extended"),
             (EquitySession::H24, "24h"),
         ] {
-            assert_eq!(
-                crate::wire::to_wire(controls(&staged, clock))["outside_rth"],
-                asked,
-                "{clock:?}"
-            );
+            assert_eq!(shown(&staged, clock)["outside_rth"], asked, "{clock:?}");
         }
     }
 
@@ -3139,72 +3142,46 @@ pub(crate) mod tests {
         assert_eq!(send(&staged), "Replace — Buy 818 AMD LIMIT");
     }
 
-    /// A ticket that would send less than the draft shows cannot send, and its
-    /// send words say why.
-    #[test]
-    fn a_ticket_that_drops_legs_cannot_send() {
-        let (staged, size) = face(Actor::Human);
-        let order = staged.order(ACCOUNT);
-        let v = payload(
-            &order,
-            &staged,
-            size,
-            Some(&Ok(Verdict::Allowed)),
-            routed(),
-            Some("a bracket is day or gtc".to_string()),
-            &Funds {
-                per_point: Some(Decimal::ONE),
-                ..Funds::default()
-            },
-            EquitySession::Regular,
-        );
-        assert_eq!(v["can_send"], false);
-        assert_eq!(
-            v["send"],
-            "Cannot send — a bracket is day or gtc; clear the pairs"
-        );
-
-        let mut naked = staged.clone();
-        naked.pairs.clear();
-        naked.inferred.exec = Exec::StpLmt;
-        let cap = ProtectionCapability {
-            native_bracket: NativeBracket::BracketNative,
-            ..ProtectionCapability::default()
-        };
-        assert_eq!(
-            drops(&naked, &cap, ACCOUNT, false),
-            None,
-            "no pairs, nothing dropped"
-        );
-    }
-
-    /// The sim seats a pair only once the entry is done, so Taji holds it until
-    /// then: the legs row says it in the words the place is refused with, and
-    /// Send stays.
+    /// Staged on the sim book as the window stages it. The sim seats a pair
+    /// only once the entry is done, so Taji holds it until then: the legs row
+    /// says it in the words the place is refused with, and Send stays. Each
+    /// case the legs row once promised a bracket Send refuses, the ticket's
+    /// `drops` names.
     #[tokio::test(flavor = "multi_thread")]
-    async fn the_legs_row_says_which_exits_taji_holds() {
+    async fn the_ticket_says_which_pairs_taji_holds_and_drops_those_send_refuses() {
         let (_dir, model) = crate::tree::tests::sim_model().await;
         let account = crate::tree::tests::ACCOUNT;
         let spot = d(1260, 2);
         model.mark("RKLB", spot, taji_types::clock::now());
-        let mut draft = Draft::human("equity:RKLB".parse().unwrap(), d(1250, 2), spot, Side::Buy);
-        draft.session = Some(EquitySession::Regular);
-        draft.pairs = vec![pair(d(1350, 2), d(1200, 2))];
-        model.stage(draft).expect("the draft stages");
-        let staged = model.draft().expect("a draft");
+        let staged = |price: Decimal| {
+            let mut draft = Draft::human("equity:RKLB".parse().unwrap(), price, spot, Side::Buy);
+            draft.session = Some(EquitySession::Regular);
+            draft.pairs = vec![pair(price + Decimal::ONE, price - d(50, 2))];
+            model.stage(draft).expect("the draft stages");
+            model.draft().expect("a draft")
+        };
+        let dropped =
+            |draft: &Draft, held: bool| drops(draft, &model.protection("RKLB"), account, held);
+
+        let limit = staged(d(1250, 2));
+        assert_eq!(
+            dropped(&limit, false),
+            None,
+            "a limit on a flat book sends its bracket"
+        );
         let Err(taji_trading::TradingError::HeldExits { detail, .. }) =
-            model.placing_check(&staged, false)
+            model.placing_check(&limit, false)
         else {
             panic!("the sim leaves the pair to Taji until the entry is done");
         };
-        let order = staged.order(account);
+        let order = limit.order(account);
         let face = super::payload(
             &order,
-            &staged,
-            size_draft(&staged, Some(Decimal::ONE)).expect("a size"),
+            &limit,
+            size_draft(&limit, Some(Decimal::ONE)).expect("a size"),
             None,
             routed(),
-            super::drops(&staged, &model.protection("RKLB"), account, false),
+            super::drops(&limit, &model.protection("RKLB"), account, false),
             &Funds::default(),
             at(EquitySession::Regular),
             None,
@@ -3218,37 +3195,14 @@ pub(crate) mod tests {
         assert!(legs.starts_with("take 13.50 · stop 12.00 × "), "{legs}");
         assert!(legs.ends_with(&format!(" — {detail}")), "{legs}");
         assert_eq!((&v["drops"], &v["can_send"]), (&Value::Null, &json!(true)));
-    }
-
-    /// Each case the legs row once promised a bracket Send refuses, staged on
-    /// the sim book as the window stages it: the ticket's `drops` names it.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_ticket_drops_the_pairs_send_refuses() {
-        let (_dir, model) = crate::tree::tests::sim_model().await;
-        let account = crate::tree::tests::ACCOUNT;
-        let spot = d(1260, 2);
-        model.mark("RKLB", spot, taji_types::clock::now());
-        let staged = |price: Decimal, held: bool| {
-            let mut draft = Draft::human("equity:RKLB".parse().unwrap(), price, spot, Side::Buy);
-            draft.session = Some(EquitySession::Regular);
-            draft.pairs = vec![pair(price + Decimal::ONE, price - d(50, 2))];
-            model.stage(draft).expect("the draft stages");
-            let draft = model.draft().expect("a draft");
-            drops(&draft, &model.protection("RKLB"), account, held)
-        };
 
         assert_eq!(
-            staged(d(1250, 2), false),
-            None,
-            "a limit on a flat book sends its bracket"
-        );
-        assert_eq!(
-            staged(d(1300, 2), false),
+            dropped(&staged(d(1300, 2)), false),
             None,
             "a buy over the spot is a stop entry and sends its bracket"
         );
         assert_eq!(
-            staged(d(1250, 2), true).as_deref(),
+            dropped(&staged(d(1250, 2)), true).as_deref(),
             Some("a bracket rides an entry on a flat equity:RKLB"),
             "over shares the row holds"
         );
@@ -3297,89 +3251,81 @@ pub(crate) mod tests {
         assert_eq!(v["account"], format!("routed: {ACCOUNT}"));
     }
 
-    /// The TIF chips arm what they say: a draft moved to GTC builds a GTC
-    /// intent, and the gate table — the last face before the click — prints it.
+    /// The TIF and session chips arm what they say: the word reaches the
+    /// intent, the gate table — the last face before the click — prints it, and
+    /// its chip alone is lit.
     #[test]
-    fn a_gtc_draft_arms_a_gtc_order() {
-        let (mut staged, size) = face(Actor::Human);
-        assert_eq!(staged.tif, Tif::Day, "a fresh draft stands for the day");
-        staged.tif = Tif::Gtc;
+    fn a_chip_arms_the_order_it_says() {
+        let (fresh, size) = face(Actor::Human);
+        assert_eq!(fresh.tif, Tif::Day, "a fresh draft stands for the day");
+        let shown = |staged: &Draft| {
+            let order = staged.order(ACCOUNT);
+            payload(
+                &order,
+                staged,
+                size,
+                Some(&Ok(Verdict::Allowed)),
+                routed(),
+                None,
+                &Funds {
+                    per_point: Some(Decimal::ONE),
+                    ..Funds::default()
+                },
+                EquitySession::Regular,
+            )
+        };
+        let chips = |v: &Value, which: &str| -> Value {
+            (v["controls"][which].as_array().expect("chips").iter())
+                .map(|c| json!([c["label"], c["value"], c["on"]]))
+                .collect()
+        };
 
-        let order = staged.order(ACCOUNT);
-        assert_eq!(order.kind.tif(), Tif::Gtc, "the chip reached the intent");
-
-        let v = payload(
-            &order,
-            &staged,
-            size,
-            Some(&Ok(Verdict::Allowed)),
-            routed(),
-            None,
-            &Funds {
-                per_point: Some(Decimal::ONE),
-                ..Funds::default()
-            },
-            EquitySession::Regular,
-        );
-        let rows = v["gate"].as_array().expect("gate rows");
-        let tif_row = rows
-            .iter()
-            .find(|r| r[0] == "time in force")
-            .expect("the gate names the time in force");
-        assert_eq!(tif_row[1], "GTC");
-        let chips = v["controls"]["tif"].as_array().expect("the tif chips");
-        assert_eq!(chips[1]["label"], "GTC");
-        assert_eq!(chips[1]["on"], true, "the armed chip is the lit one");
-        assert_eq!(chips[0]["on"], false);
-        assert_eq!(chips[2]["disabled"], true, "IOC is still not armed");
-    }
-
-    /// The session chips arm what they say: a 24H draft builds a `24h`
-    /// intent, and the gate table — the last face before the click — prints
-    /// the session's wire word.
-    #[test]
-    fn a_24h_draft_arms_a_24h_order() {
-        let (mut staged, size) = face(Actor::Human);
-        staged.session = Some(EquitySession::H24);
-
-        let order = staged.order(ACCOUNT);
+        let mut gtc = fresh.clone();
+        gtc.tif = Tif::Gtc;
         assert_eq!(
-            order.kind.session(),
-            taji_brokerage::EquitySession::H24,
-            "the chip reached the intent"
+            gtc.order(ACCOUNT).kind.tif(),
+            Tif::Gtc,
+            "the GTC chip reached the intent"
+        );
+        let v = shown(&gtc);
+        assert_eq!(gated(&v, "time in force"), "GTC");
+        assert_eq!(
+            chips(&v, "tif"),
+            json!([
+                ["DAY", "DAY", false],
+                ["GTC", "GTC", true],
+                ["IOC", "IOC", false]
+            ])
+        );
+        assert_eq!(
+            v["controls"]["tif"][2]["disabled"], true,
+            "IOC is still not armed"
         );
 
-        let v = payload(
-            &order,
-            &staged,
-            size,
-            Some(&Ok(Verdict::Allowed)),
-            routed(),
-            None,
-            &Funds {
-                per_point: Some(Decimal::ONE),
-                ..Funds::default()
-            },
-            EquitySession::Regular,
+        let mut night = fresh;
+        night.session = Some(EquitySession::H24);
+        assert_eq!(
+            night.order(ACCOUNT).kind.session(),
+            EquitySession::H24,
+            "the 24H chip reached the intent"
         );
-        let rows = v["gate"].as_array().expect("gate rows");
-        let session_row = rows
-            .iter()
-            .find(|r| r[0] == "session")
-            .expect("the gate names the session");
-        assert_eq!(session_row[1], "24h");
-        let chips = v["controls"]["session"].as_array().expect("session chips");
-        assert_eq!(chips[2]["label"], "24H");
-        assert_eq!(chips[2]["value"], "24h");
-        assert_eq!(chips[2]["on"], true, "the armed chip is the lit one");
-        assert_eq!(chips[0]["on"], false);
-        assert_eq!(chips[1]["on"], false);
+        let v = shown(&night);
+        assert_eq!(gated(&v, "session"), "24h");
+        assert_eq!(
+            chips(&v, "session"),
+            json!([
+                ["REGULAR", "regular", false],
+                ["EXTENDED", "extended", false],
+                ["24H", "24h", true]
+            ])
+        );
     }
 
     /// The mock's `trade.ticket.size`: the share count falls out of the budget
-    /// and the stop, and says so.
+    /// and the stop, and says so. Every figure states its basis; no figure
+    /// without one.
     #[test]
-    fn the_quantity_states_the_arithmetic_that_produced_it() {
+    fn every_figure_states_the_arithmetic_that_produced_it() {
         let mut draft = Draft::human(
             "equity:AMD".parse().unwrap(),
             d(5400, 2),
@@ -3396,6 +3342,14 @@ pub(crate) mod tests {
         assert_eq!(stat(&v, "Risk to stop")["value"], "$449.90");
         assert_eq!(stat(&v, "Reward to take")["value"], "$1,390.60");
         assert_eq!(stat(&v, "R multiple")["value"], "3.09R");
+
+        let (staged, size) = face(Actor::Human);
+        for v in [v, built(&staged, size, Some(Ok(Verdict::Allowed)))] {
+            for row in v["stats"].as_array().expect("stats") {
+                let basis = row["basis"].as_str().unwrap_or_default();
+                assert!(!basis.is_empty(), "{row} has a figure and no basis");
+            }
+        }
     }
 
     /// A figure past the Decimal range reads nothing rather than ending the
@@ -3422,58 +3376,53 @@ pub(crate) mod tests {
         assert!(gate.iter().all(|row| row[0] != "notional"), "{gate:?}");
     }
 
-    /// Every figure states its basis; no figure without one.
+    /// The face carries the draft symbol's own tick and multiplier, so the window
+    /// sizes a draft whatever chart is focused. An option draft's instrument is
+    /// the option's own, its underlying named (an SPXW option's the `$SPX`
+    /// index), not its root's equity.
     #[test]
-    fn no_figure_appears_without_its_basis() {
-        let (staged, size) = face(Actor::Human);
-        let v = built(&staged, size, Some(Ok(Verdict::Allowed)));
-        for row in v["stats"].as_array().expect("stats") {
-            let basis = row["basis"].as_str().unwrap_or_default();
-            assert!(!basis.is_empty(), "{row} has a figure and no basis");
+    fn the_ticket_carries_the_drafts_own_instrument() {
+        for (symbol, price, spot, fact, value) in [
+            (
+                "future:MNQZ26",
+                d(21000, 0),
+                d(21010, 0),
+                "/facts/multiplier",
+                "2",
+            ),
+            (
+                "option:SPXW261218C06000000",
+                d(10, 0),
+                d(10, 0),
+                "/underlying",
+                "index:$SPX",
+            ),
+        ] {
+            let (staged, size) = seated(Draft::human(
+                symbol.parse().unwrap(),
+                price,
+                spot,
+                Side::Buy,
+            ));
+            let v = built(&staged, size, None);
+            assert_eq!(
+                v["instrument"],
+                json!(crate::tree::instrument_spec(&crate::it(symbol))),
+                "{symbol}"
+            );
+            assert_eq!(
+                v["instrument"].pointer(fact),
+                Some(&json!(value)),
+                "{symbol}{fact}"
+            );
         }
     }
 
-    /// The face carries the draft symbol's own tick and multiplier, so the window
-    /// sizes a draft whatever chart is focused.
+    /// A future draft has a face in contracts, with no dollar notional until
+    /// its point value is known. With it the ticket states its notional (never
+    /// a guessed margin), its risk per contract and what one tick is worth.
     #[test]
-    fn the_ticket_carries_the_symbols_instrument() {
-        let (staged, size) = seated(Draft::human(
-            "future:MNQZ26".parse().unwrap(),
-            d(21000, 0),
-            d(21010, 0),
-            Side::Buy,
-        ));
-        let v = built(&staged, size, None);
-        assert_eq!(
-            v["instrument"],
-            json!(crate::tree::instrument_spec(&crate::it("future:MNQZ26")))
-        );
-        assert_eq!(v["instrument"]["facts"]["multiplier"], "2");
-    }
-
-    /// An option draft's instrument is the option's own, its underlying named
-    /// (an SPXW option's the `$SPX` index), not its root's equity.
-    #[test]
-    fn an_option_ticket_carries_the_options_instrument() {
-        let (staged, size) = seated(Draft::human(
-            "option:SPXW261218C06000000".parse().unwrap(),
-            d(10, 0),
-            d(10, 0),
-            Side::Buy,
-        ));
-        let v = built(&staged, size, None);
-        assert_eq!(
-            v["instrument"],
-            json!(crate::tree::instrument_spec(&crate::it(
-                "option:SPXW261218C06000000"
-            )))
-        );
-        assert_eq!(v["instrument"]["underlying"], "index:$SPX");
-    }
-
-    /// A future draft has a face: contracts, and no dollar notional.
-    #[test]
-    fn a_future_draft_has_a_face_in_contracts() {
+    fn a_future_ticket_counts_contracts_and_states_dollars_by_its_point_value() {
         let mut draft = Draft::human(
             "future:MNQZ26".parse().unwrap(),
             d(21000, 0),
@@ -3485,56 +3434,10 @@ pub(crate) mod tests {
         let v = built(&staged, size, Some(Ok(Verdict::Allowed)));
         assert_eq!(v["header"], "MNQZ26 · BUY · LIMIT 21000.00");
         assert_eq!(v["send"], "Send — 2 contracts MNQZ26 LIMIT");
+        assert_eq!(gated(&v, "quantity"), "2 contracts");
         let rows = v["gate"].as_array().expect("gate rows");
-        assert!(!rows.is_empty());
-        let quantity = rows
-            .iter()
-            .find(|r| r[0] == "quantity")
-            .expect("a quantity row");
-        assert_eq!(quantity[1], "2 contracts");
         assert!(!rows.iter().any(|r| r[0] == "notional"), "{rows:?}");
-    }
 
-    /// A future ticket names its class, so the page offers it no session.
-    /// With no point value known its risk is in points, and the budget sizes
-    /// nothing rather than reading points as dollars.
-    #[test]
-    fn a_future_ticket_without_a_multiplier_counts_points() {
-        let mut draft = Draft::human(
-            "future:MNQZ26".parse().unwrap(),
-            d(21000, 0),
-            d(21010, 0),
-            Side::Buy,
-        );
-        draft.risk_budget = Some(d(100, 0));
-        draft.pairs = vec![pair(d(21050, 0), d(20990, 0))];
-        let (staged, size) = seated(draft);
-        assert!(!size.derived);
-        let v = built(&staged, size, Some(Ok(Verdict::Allowed)));
-        assert_eq!(v["class"], "Future");
-        assert_eq!(
-            stat(&v, "Risk to stop")["value"],
-            format!("{:.2} pts", size.qty * d(10, 0))
-        );
-        for row in v["stats"].as_array().expect("stats") {
-            let basis = row["basis"].as_str().expect("basis");
-            assert!(!basis.contains("per share"), "{basis}");
-        }
-        let basis = stat(&v, "Quantity")["basis"].clone();
-        assert!(
-            basis
-                .as_str()
-                .expect("basis")
-                .contains("point value is not known"),
-            "{basis}"
-        );
-        assert_eq!(stat(&v, "Cost"), Value::Null, "a cost is never guessed");
-    }
-
-    /// With its point value a future states its notional (never a guessed
-    /// margin), its risk per contract and what one tick is worth.
-    #[test]
-    fn a_future_ticket_states_its_notional_and_tick() {
         let mut draft = Draft::human(
             "future:MNQZ26".parse().unwrap(),
             d(24850, 0),
@@ -3559,6 +3462,55 @@ pub(crate) mod tests {
             json!({"label": "Tick", "value": "$0.50", "basis": "$0.50 = 0.25 pt × $2"})
         );
         assert_eq!(stat(&v, "Cost"), Value::Null);
+    }
+
+    /// A future ticket names its class, so the page offers it no session. With
+    /// no point value known its risk is in points, and the budget sizes nothing
+    /// rather than reading points as dollars; with it a $100 budget over a
+    /// 10-point stop on a $2 point is 5 contracts, and the risk is dollars.
+    #[test]
+    fn a_futures_budget_sizes_by_its_multiplier_never_by_points() {
+        let mut draft = Draft::human(
+            "future:MNQZ26".parse().unwrap(),
+            d(21000, 0),
+            d(21010, 0),
+            Side::Buy,
+        );
+        draft.risk_budget = Some(d(100, 0));
+        draft.pairs = vec![pair(d(21050, 0), d(20990, 0))];
+
+        let (staged, size) = seated(draft.clone());
+        assert!(!size.derived);
+        let v = built(&staged, size, Some(Ok(Verdict::Allowed)));
+        assert_eq!(v["class"], "Future");
+        assert_eq!(
+            stat(&v, "Risk to stop")["value"],
+            format!("{:.2} pts", size.qty * d(10, 0))
+        );
+        for row in v["stats"].as_array().expect("stats") {
+            let basis = row["basis"].as_str().expect("basis");
+            assert!(!basis.contains("per share"), "{basis}");
+        }
+        let basis = stat(&v, "Quantity")["basis"].clone();
+        assert!(
+            basis
+                .as_str()
+                .expect("basis")
+                .contains("point value is not known"),
+            "{basis}"
+        );
+        assert_eq!(stat(&v, "Cost"), Value::Null, "a cost is never guessed");
+
+        let (staged, size) = seated_at(draft, Some(d(2, 0)));
+        assert_eq!(size.qty, d(5, 0));
+        let v = built_at(&staged, size, Some(Ok(Verdict::Allowed)), Some(d(2, 0)));
+        let risk = stat(&v, "Risk to stop");
+        assert_eq!(risk["value"], "$100.00");
+        assert_eq!(risk["basis"], "10 pt × $2 × 5 contracts to stop 20,990.00");
+        assert_eq!(
+            stat(&v, "Quantity")["basis"],
+            "= $100.00 ÷ (10.00 pts × $2 per contract) to the stops"
+        );
     }
 
     /// The face over a live `quote` of `bid`/`ask`, as the wire reads it.
@@ -3715,9 +3667,10 @@ pub(crate) mod tests {
     }
 
     /// The distance counts on the ladder the face serves, the venue's, not
-    /// the table's: a nickel ladder reads a quarter's gap as five ticks.
+    /// the table's: a nickel ladder reads a quarter's gap as five ticks. An
+    /// option's penny ladder counts 2.95 to 3.10 as five cents then two nickels.
     #[test]
-    fn the_prices_sit_against_the_quote_on_the_ladder_the_face_serves() {
+    fn a_distance_counts_on_the_ladder_served_each_rung_in_its_own_increment() {
         let (staged, size) = seated(Draft::human(
             "equity:AAPL".parse().unwrap(),
             d(34075, 2),
@@ -3733,51 +3686,11 @@ pub(crate) mod tests {
             "the venue's nickel"
         );
         assert_eq!(on(None), Value::Null, "no ladder known");
-    }
 
-    /// An option's penny ladder: 2.95 to 3.10 is five cents then two nickels.
-    #[test]
-    fn ticks_count_each_rung_in_its_own_increment() {
         let penny = Ticks::penny();
         assert_eq!(ticks_between(&penny, d(310, 2), d(295, 2)), d(-7, 0));
         assert_eq!(ticks_between(&penny, d(295, 2), d(310, 2)), d(7, 0));
         assert_eq!(ticks_between(&penny, d(120, 2), d(120, 2)), Decimal::ZERO);
-    }
-
-    /// An equity's tick is worth its rung at the anchor: a cent at $1 and
-    /// over, a hundredth of one under.
-    #[test]
-    fn an_equitys_tick_is_valued_at_its_rung() {
-        for (price, value, basis) in [
-            (d(18500, 2), "$0.01", "$0.01 = 0.01 pt × $1"),
-            (d(50, 2), "$0.0001", "$0.0001 = 0.0001 pt × $1"),
-        ] {
-            let (staged, size) = seated(Draft::human(
-                "equity:AAPL".parse().unwrap(),
-                price,
-                price,
-                Side::Buy,
-            ));
-            let v = built(&staged, size, Some(Ok(Verdict::Allowed)));
-            assert_eq!(
-                stat(&v, "Tick"),
-                json!({"label": "Tick", "value": value, "basis": basis})
-            );
-        }
-    }
-
-    /// A symbol with no tick Taji knows has no default pair, but its exits
-    /// stay open: the person states the prices.
-    #[test]
-    fn exits_stay_open_without_a_known_tick() {
-        for symbol in ["crypto:BTC/USD", "equity:AAPL"] {
-            let draft = Draft::human(symbol.parse().unwrap(), d(100, 0), d(100, 0), Side::Buy);
-            assert_eq!(
-                crate::wire::to_wire(controls(&draft, EquitySession::Regular))["exits"],
-                json!({"disabled": false}),
-                "{symbol}"
-            );
-        }
     }
 
     /// A single leg costs its premium times the shares a contract carries, and
@@ -3890,79 +3803,27 @@ pub(crate) mod tests {
                 .collect()
         };
         assert_eq!(disabled(&v["controls"]["session"]), ["EXTENDED", "24H"]);
+        for chip in v["controls"]["session"].as_array().expect("chips") {
+            let why = (chip["disabled"] == true).then_some(NOT_SENT);
+            assert_eq!(chip["reason"].as_str(), why, "{chip}");
+        }
         assert_eq!(disabled(&v["controls"]["tif"]), ["DAY", "IOC"]);
     }
 
-    /// A pair sized in dollars says so, in its base, at its own decimals; and
-    /// no row sends its bracket.
-    #[test]
-    fn a_crypto_ticket_names_its_dollars() {
-        let mut draft = Draft::human(
-            "crypto:DOGE/USD".parse().unwrap(),
-            d(12345, 5),
-            d(12391, 5),
-            Side::Buy,
-        );
-        draft.notional = Some(d(500, 0));
-        let (staged, size) = seated_at(draft, Some(Decimal::ONE));
-        let v = built_at(
-            &staged,
-            size,
-            Some(Ok(Verdict::Allowed)),
-            Some(Decimal::ONE),
-        );
-        assert_eq!(v["header"], "DOGE/USD · BUY · LIMIT 0.12345");
-        assert_eq!(v["send"], "Send — 4,050.22276225 DOGE LIMIT");
-        assert_eq!(stat(&v, "Quantity")["value"], "4,050.22276225");
-        assert_eq!(
-            stat(&v, "Quantity")["basis"],
-            "= $500.00 ÷ 0.12345, to the pair's step"
-        );
-        assert_eq!(
-            stat(&v, "Cost"),
-            json!({"label": "Cost", "value": "$500.00", "basis": "$500.00 → 4,050.22276225 DOGE at 0.12345"})
-        );
-        let mut paired = staged.clone();
-        paired.pairs = vec![pair(d(13000, 5), d(12000, 5))];
-        assert_eq!(
-            drops(&paired, &ProtectionCapability::default(), ACCOUNT, false).as_deref(),
-            Some("alpaca_paper_0000 does not send a crypto bracket")
-        );
-    }
-
-    /// With the point value a $100 budget over a 10-point stop on a $2 point
-    /// is 5 contracts, and the risk is dollars again.
-    #[test]
-    fn a_future_budget_sizes_by_its_multiplier() {
-        let mut draft = Draft::human(
-            "future:MNQZ26".parse().unwrap(),
-            d(21000, 0),
-            d(21010, 0),
-            Side::Buy,
-        );
-        draft.risk_budget = Some(d(100, 0));
-        draft.pairs = vec![pair(d(21050, 0), d(20990, 0))];
-        let (staged, size) = seated_at(draft, Some(d(2, 0)));
-        assert_eq!(size.qty, d(5, 0));
-        let v = built_at(&staged, size, Some(Ok(Verdict::Allowed)), Some(d(2, 0)));
-        let risk = stat(&v, "Risk to stop");
-        assert_eq!(risk["value"], "$100.00");
-        assert_eq!(risk["basis"], "10 pt × $2 × 5 contracts to stop 20,990.00");
-        assert_eq!(
-            stat(&v, "Quantity")["basis"],
-            "= $100.00 ÷ (10.00 pts × $2 per contract) to the stops"
-        );
-    }
-
     /// An agent draft wears the chip, its one line of rationale, and the
-    /// verbatim — and the source it goes as says Agent.
+    /// verbatim — and the source it goes as says Agent. A pane's wears its own
+    /// chip and verbatim and names the pane; a human's wears no actor face.
     #[test]
-    fn an_agent_draft_carries_the_chip_the_rationale_and_the_verbatim() {
-        let (staged, size) = face(Actor::Agent {
+    fn a_draft_wears_the_chip_of_the_agent_or_pane_that_staged_it() {
+        let on = |actor: Actor| {
+            let (staged, size) = face(actor);
+            built(&staged, size, Some(Ok(Verdict::Allowed)))
+        };
+        let v = on(Actor::Agent {
             session_id: "sess-1".into(),
             rationale: "third test of this shelf; the prior two held".into(),
         });
-        let v = built(&staged, size, Some(Ok(Verdict::Allowed)));
+        assert_eq!(gated(&v, "source"), "Agent(\"taji-agent\")");
         assert_eq!(v["actor"]["chip"], "PROPOSAL · agent");
         assert_eq!(
             v["actor"]["rationale"],
@@ -3973,30 +3834,9 @@ pub(crate) mod tests {
             "The agent stages through the same catalog your click uses; sending waits for you or an approval."
         );
         assert_eq!(v["actor"]["origin"], json!([]));
-        let source = v["gate"]
-            .as_array()
-            .expect("gate")
-            .iter()
-            .find(|r| r[0] == "source")
-            .expect("a source row")[1]
-            .clone();
-        assert_eq!(source, "Agent(\"taji-agent\")");
-    }
+        assert!(v["actor"]["pane"].is_null(), "{v}");
 
-    fn pane(written: bool) -> Actor {
-        Actor::Pane(PaneRef {
-            plugin: "scalper".into(),
-            version: "3".into(),
-            written,
-        })
-    }
-
-    /// A pane's draft wears its chip and verbatim, names the pane, and goes as
-    /// the person's.
-    #[test]
-    fn a_pane_draft_carries_its_chip_the_verbatim_and_the_pane() {
-        let (staged, size) = face(pane(true));
-        let v = built(&staged, size, Some(Ok(Verdict::Allowed)));
+        let v = on(pane(true));
         assert_eq!(v["actor"]["chip"], "STAGED · scalper@3's pane");
         assert_eq!(
             v["actor"]["verbatim"],
@@ -4009,15 +3849,18 @@ pub(crate) mod tests {
             v["actor"]["pane"],
             json!({"plugin": "scalper", "version": "3", "written": true})
         );
-        let (staged, size) = face(pane(false));
-        let v = built(&staged, size, Some(Ok(Verdict::Allowed)));
+        let v = on(pane(false));
         assert_eq!(v["actor"]["chip"], "STAGED · scalper 3's pane");
-        let (staged, size) = face(Actor::Agent {
-            session_id: "sess-1".into(),
-            rationale: "the shelf held".into(),
-        });
-        let v = built(&staged, size, Some(Ok(Verdict::Allowed)));
-        assert!(v["actor"]["pane"].is_null(), "{v}");
+
+        assert!(on(Actor::Human)["actor"].is_null());
+    }
+
+    fn pane(written: bool) -> Actor {
+        Actor::Pane(PaneRef {
+            plugin: "scalper".into(),
+            version: "3".into(),
+            written,
+        })
     }
 
     /// A kept comparison bracketing each of `symbols`, a row apiece.
@@ -4090,52 +3933,24 @@ pub(crate) mod tests {
         assert!(face["actor"]["instruments"].is_null(), "{face}");
     }
 
+    /// The ticket says the gate's reason as a sentence, never its `Debug`
+    /// shape, and a refused draft withdraws its own send. The gate stays the
+    /// guard — this only stops the face offering a click it already knows is
+    /// refused.
     #[test]
-    fn a_human_draft_wears_no_actor_face() {
-        let (staged, size) = face(Actor::Human);
-        let v = built(&staged, size, Some(Ok(Verdict::Allowed)));
-        assert!(v["actor"].is_null());
-    }
-
-    /// A refusal is shown verbatim, and nothing else on the face pretends it
-    /// did not happen.
-    #[test]
-    fn a_refusal_renders_the_reason_verbatim() {
+    fn a_refused_verdict_says_its_reason_and_withdraws_the_send() {
         let (staged, size) = face(Actor::Human);
         let v = built(&staged, size, Some(Ok(refusal())));
-        assert!(
-            v["disposition"]["chip"]
-                .as_str()
-                .expect("a chip")
-                .starts_with("REFUSED · "),
-            "{v}"
-        );
-        assert_eq!(v["disposition"]["tone"], "bad");
-    }
-
-    /// The ticket says the gate's reason as a sentence, never its `Debug` shape.
-    #[test]
-    fn a_refusal_chip_is_a_sentence() {
-        let (staged, size) = face(Actor::Human);
-        let v = built(&staged, size, Some(Ok(refusal())));
+        assert_eq!(v["can_send"], false);
         assert_eq!(v["disposition"]["chip"], "REFUSED · qty must be positive");
-    }
-
-    /// A refused draft withdraws its own send. The gate stays the guard — this
-    /// only stops the face offering a click it already knows is refused.
-    #[test]
-    fn a_refused_verdict_withdraws_the_send() {
-        let (staged, size) = face(Actor::Human);
-        assert_eq!(built(&staged, size, Some(Ok(refusal())))["can_send"], false);
-        assert_eq!(
-            built(&staged, size, Some(Ok(Verdict::Allowed)))["can_send"],
-            true
-        );
-        assert_eq!(built(&staged, size, None)["can_send"], true);
-        assert_eq!(
-            built(&staged, size, Some(Err("the gate is out".into())))["can_send"],
-            true
-        );
+        assert_eq!(v["disposition"]["tone"], "bad");
+        for (case, verdict) in [
+            ("allowed", Some(Ok(Verdict::Allowed))),
+            ("not answered yet", None),
+            ("the gate is out", Some(Err("the gate is out".into()))),
+        ] {
+            assert_eq!(built(&staged, size, verdict)["can_send"], true, "{case}");
+        }
     }
 
     /// A refused route is `no_route` with its reason: the venue's own words.
@@ -4207,31 +4022,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The render's asset facts live and die with the render: kept when the
-    /// answer is the current one, dropped with a stale one, cleared by a new
-    /// draft.
-    #[test]
-    fn the_ticket_keeps_the_asset_of_its_render() {
-        let asset = AssetFacts {
-            min_notional: Some(Decimal::TEN),
-            ..AssetFacts::default()
-        };
-        let mut t = TicketState::default();
-        let first = t.touched().expect("nothing in flight");
-        t.touched();
-        let again = t
-            .landed(first, Ok(Verdict::Allowed), None, asset.clone())
-            .expect("the later edit is unanswered");
-        assert_eq!(t.asset, AssetFacts::default(), "a stale render is dropped");
-        assert!(
-            t.landed(again, Ok(Verdict::Allowed), None, asset.clone())
-                .is_none()
-        );
-        assert_eq!(t.asset, asset);
-        t.reset(Uuid::nil());
-        assert_eq!(t.asset, AssetFacts::default());
-    }
-
     /// `RejectReason` is not nameable here — `taji` declares no `stadium`, and
     /// `dependency_audit.rs` keeps it that way — so the simplest refusal is
     /// deserialized into the variant `Verdict::Refused` infers.
@@ -4242,51 +4032,32 @@ pub(crate) mod tests {
         )
     }
 
-    /// The legs row says what the click actually sends.
-    #[test]
-    fn the_legs_row_names_the_bracket_this_send_carries() {
-        let (staged, size) = face(Actor::Human);
-        let v = built(&staged, size, Some(Ok(Verdict::Allowed)));
-        let legs = v["legs"].as_str().expect("legs");
-        assert_eq!(
-            legs,
-            "take 214.10 · stop 211.85 × 818 — sent with the entry as one venue bracket",
-        );
-
-        let mut runner = staged.clone();
-        runner.pairs.push(ExitPair {
-            take: None,
-            stop: d(21185, 2),
-            on: None,
-        });
-        assert!(
-            super::legs(&runner, None, None)
-                .ends_with("sent with the entry as one venue bracket and an OTO"),
-            "a stop-only pair is the OTO"
-        );
-
-        let mut naked = staged.clone();
-        naked.pairs.clear();
-        let v = built(&naked, size, Some(Ok(Verdict::Allowed)));
-        assert_eq!(v["legs"], "none — naked entry");
-    }
-
     /// The debounce: one render on the wire, and an edit that arrives while it
-    /// is out is re-issued rather than dropped or doubled.
+    /// is out is re-issued rather than dropped or doubled. The render's asset
+    /// facts live and die with it: kept when the answer is the current one,
+    /// dropped with a stale one, cleared by a new draft.
     #[test]
     fn one_render_is_in_flight_at_a_time_and_a_stale_one_is_dropped() {
+        let asset = AssetFacts {
+            min_notional: Some(Decimal::TEN),
+            ..AssetFacts::default()
+        };
         let mut t = TicketState::default();
         let first = t.touched().expect("nothing in flight");
         assert!(t.touched().is_none(), "the second edit does not spawn");
         let again = t
-            .landed(first, Ok(Verdict::Allowed), None, AssetFacts::default())
+            .landed(first, Ok(Verdict::Allowed), None, asset.clone())
             .expect("the later edit is unanswered");
         assert!(t.verdict.is_none(), "a stale render never reaches the face");
+        assert_eq!(t.asset, AssetFacts::default(), "a stale render is dropped");
         assert!(
-            t.landed(again, Ok(Verdict::Allowed), None, AssetFacts::default())
+            t.landed(again, Ok(Verdict::Allowed), None, asset.clone())
                 .is_none()
         );
         assert_eq!(t.verdict, Some(Ok(Verdict::Allowed)));
+        assert_eq!(t.asset, asset);
+        t.reset(Uuid::nil());
+        assert_eq!(t.asset, AssetFacts::default());
     }
 
     mod requote {
@@ -4555,23 +4326,30 @@ pub(crate) mod tests {
 
         /// (a) and (d): rows of the `spread:` stream re-quote the open ticket
         /// with no edit, its net the legs' at those quotes; one leg ticked
-        /// alone re-quotes nothing.
+        /// alone re-quotes nothing. A re-quote asks no vendor: no legs read, no
+        /// render (so no gate and no venue preview), the verdict and the
+        /// venue's estimate as staged.
         #[tokio::test(flavor = "multi_thread")]
-        async fn a_leg_tick_requotes_the_open_spreads_net() {
+        async fn a_leg_tick_requotes_the_open_spreads_net_and_asks_no_vendor() {
             let plane = Legs::quoting((500, 520), (300, 310));
             let (_dir, bridge, mut tickets) = staged(&plane).await;
+            let (reads, token) = (plane.reads(), tickets[ACCOUNT].token);
+            let (verdict, venue) = (
+                tickets[ACCOUNT].verdict.clone(),
+                serde_json::to_value(&preview(&tickets).venue).expect("json"),
+            );
             let mut held = BTreeMap::new();
-            let now = Instant::now();
-            let mut requoted = |tickets: &mut BTreeMap<_, _>| {
-                faces(&bridge, &mut held, tickets, plane.as_ref(), now)
+            let t0 = Instant::now();
+            let mut requoted = |tickets: &mut BTreeMap<_, _>, at: Instant| {
+                faces(&bridge, &mut held, tickets, plane.as_ref(), at)
             };
             assert_eq!(preview(&tickets).net.expect("a net").mid, px(205));
-            assert!(requoted(&mut tickets).is_empty(), "nothing ticked");
+            assert!(requoted(&mut tickets, t0).is_empty(), "nothing ticked");
 
             assert!(plane.tick(0, (530, 550)));
-            assert!(requoted(&mut tickets).is_empty(), "one leg has no tick");
+            assert!(requoted(&mut tickets, t0).is_empty(), "one leg has no tick");
             assert!(plane.tick(1, (300, 310)));
-            assert_eq!(requoted(&mut tickets), vec![ACCOUNT.to_string()]);
+            assert_eq!(requoted(&mut tickets, t0), vec![ACCOUNT.to_string()]);
             let renewed = preview(&tickets).net.expect("a net");
             assert_eq!(renewed.mid, px(235));
             assert_eq!(preview(&tickets).natural, Some(renewed.ask));
@@ -4582,6 +4360,22 @@ pub(crate) mod tests {
                 (quotes.get(&leg.id())).map(|(bid, ask)| (*bid, *ask, Some(at)))
             });
             assert_eq!(Some(renewed), net);
+
+            let mut requotes = 0;
+            for i in 1..=10 {
+                assert!(plane.tick(0, (500 + i, 520 + i)));
+                let at = t0 + REQUOTE * u32::try_from(i).expect("small");
+                requotes += requoted(&mut tickets, at).len();
+            }
+            assert_eq!(requotes, 10);
+            assert_eq!(plane.reads(), reads, "no legs read");
+            let ticket = &tickets[ACCOUNT];
+            assert_eq!((ticket.token, ticket.busy()), (token, false), "no render");
+            assert_eq!(ticket.verdict, verdict);
+            assert_eq!(
+                serde_json::to_value(&preview(&tickets).venue).expect("json"),
+                venue
+            );
         }
 
         /// (b): ten ticks inside [`REQUOTE`] re-quote once, and the last once
@@ -4613,45 +4407,6 @@ pub(crate) mod tests {
                 asked(&mut tickets, t0 + REQUOTE * 4),
                 0,
                 "nothing ticked since"
-            );
-        }
-
-        /// A re-quote asks no vendor: no legs read, no render (so no gate and
-        /// no venue preview), the verdict and the venue's estimate as staged.
-        #[tokio::test(flavor = "multi_thread")]
-        async fn a_requote_asks_no_vendor() {
-            let plane = Legs::quoting((500, 520), (300, 310));
-            let (_dir, bridge, mut tickets) = staged(&plane).await;
-            let (reads, token) = (plane.reads(), tickets[ACCOUNT].token);
-            let (verdict, venue) = (
-                tickets[ACCOUNT].verdict.clone(),
-                serde_json::to_value(&preview(&tickets).venue).expect("json"),
-            );
-            let mut held = BTreeMap::new();
-            let t0 = Instant::now();
-            let opened = faces(&bridge, &mut held, &mut tickets, plane.as_ref(), t0);
-            assert!(opened.is_empty(), "the hold opens");
-            assert!(plane.tick(1, (300, 310)));
-            let mut requotes = 0;
-            for i in 0..10 {
-                assert!(plane.tick(0, (500 + i, 520 + i)));
-                requotes += faces(
-                    &bridge,
-                    &mut held,
-                    &mut tickets,
-                    plane.as_ref(),
-                    t0 + REQUOTE * u32::try_from(i).expect("small"),
-                )
-                .len();
-            }
-            assert_eq!(requotes, 10);
-            assert_eq!(plane.reads(), reads, "no legs read");
-            let ticket = &tickets[ACCOUNT];
-            assert_eq!((ticket.token, ticket.busy()), (token, false), "no render");
-            assert_eq!(ticket.verdict, verdict);
-            assert_eq!(
-                serde_json::to_value(&preview(&tickets).venue).expect("json"),
-                venue
             );
         }
 
@@ -4819,38 +4574,6 @@ pub(crate) mod tests {
             assert_eq!(preview(&tickets).net.expect("a net").mid, px(245));
         }
 
-        /// (c): a cleared or placed draft drops its spread's hold and nothing
-        /// re-quotes.
-        #[tokio::test(flavor = "multi_thread")]
-        async fn a_cleared_or_placed_spread_stops_requoting() {
-            for place in [false, true] {
-                let plane = Legs::quoting((500, 520), (300, 310));
-                let (_dir, bridge, mut tickets) = staged(&plane).await;
-                let model = &bridge.models[0];
-                let mut held = BTreeMap::new();
-                let now = Instant::now();
-                faces(&bridge, &mut held, &mut tickets, plane.as_ref(), now);
-                assert_eq!(held.len(), 1);
-                if place {
-                    let _ = model.place(false).await;
-                } else {
-                    model.clear_draft(&Actor::Human).expect("cleared");
-                }
-                assert!(model.draft().is_none(), "place {place}");
-                assert!(
-                    plane.tick(0, (530, 550)),
-                    "the hold is up until the next pass"
-                );
-                assert!(plane.tick(1, (300, 310)));
-                let due = faces(&bridge, &mut held, &mut tickets, plane.as_ref(), now);
-                assert!(due.is_empty() && held.is_empty(), "place {place}");
-                assert!(
-                    !plane.tick(0, (530, 550)),
-                    "the upstream detached, place {place}"
-                );
-            }
-        }
-
         /// A lone put tracking `track` staged over the spread, its render
         /// landed: its rev.
         async fn track_put(
@@ -4874,57 +4597,76 @@ pub(crate) mod tests {
             held[ACCOUNT].track(draft).expect("it tracks").held
         }
 
-        /// A tracking lone draft is re-priced off its row on its ladder,
-        /// keeps its rev, and its face is re-pushed.
+        /// A tracking lone draft is re-priced off its row on its ladder, keeps
+        /// its rev, and its face is re-pushed; a shut source holds the price,
+        /// the face says why, and its next row resumes it. A relaunch, which
+        /// restores the draft but no ticket state, tracks alike.
         #[tokio::test(flavor = "multi_thread")]
-        async fn a_tracking_draft_reprices_off_its_row_under_its_rev() {
-            let plane = Legs::quoting((500, 520), (300, 310));
-            let (_dir, bridge, mut tickets) = staged(&plane).await;
-            let rev = track_put(&bridge, &mut tickets, Track::Mid).await;
-            let mut held = BTreeMap::new();
-            let t0 = Instant::now();
-            assert_eq!(
-                faces(&bridge, &mut held, &mut tickets, &plane, t0),
-                vec![ACCOUNT.to_string()],
-                "the hold opens with no quote"
-            );
-            let staged = bridge.models[0].draft().expect("the put");
-            assert_eq!(held_words(&held, &staged).as_deref(), Some(NO_QUOTE));
-            assert_eq!(held[ACCOUNT].ticks(&staged), ladder(&staged));
+        async fn a_tracking_draft_follows_its_row_and_holds_its_price_while_its_source_is_shut() {
+            for relaunched in [false, true] {
+                let case = format!("relaunched {relaunched}");
+                let plane = Legs::quoting((500, 520), (300, 310));
+                let (_dir, bridge, mut tickets) = staged(&plane).await;
+                let rev = track_put(&bridge, &mut tickets, Track::Mid).await;
+                if relaunched {
+                    tickets.clear();
+                }
+                let mut held = BTreeMap::new();
+                let t0 = Instant::now();
+                assert_eq!(
+                    faces(&bridge, &mut held, &mut tickets, plane.as_ref(), t0),
+                    vec![ACCOUNT.to_string()],
+                    "{case}: the hold opens with no quote"
+                );
+                let staged = bridge.models[0].draft().expect("the put");
+                assert_eq!(
+                    held_words(&held, &staged).as_deref(),
+                    Some(NO_QUOTE),
+                    "{case}"
+                );
+                assert_eq!(held[ACCOUNT].ticks(&staged), ladder(&staged), "{case}");
 
-            assert!(plane.tick(0, (540, 561)));
-            assert_eq!(
-                faces(&bridge, &mut held, &mut tickets, &plane, t0 + REQUOTE),
-                vec![ACCOUNT.to_string()]
-            );
-            let moved = bridge.models[0].draft().expect("the put");
-            assert_eq!(
-                (moved.price, moved.rev),
-                (px(550), rev),
-                "5.505 buys at 5.50"
-            );
-            assert_eq!(moved.track, Some(Track::Mid));
-            assert_eq!(held_words(&held, &moved), None);
-        }
+                assert!(plane.tick(0, (540, 561)));
+                let at = t0 + REQUOTE;
+                assert_eq!(
+                    faces(&bridge, &mut held, &mut tickets, plane.as_ref(), at),
+                    vec![ACCOUNT.to_string()],
+                    "{case}: re-priced"
+                );
+                let moved = bridge.models[0].draft().expect("the put");
+                assert_eq!(
+                    (moved.price, moved.rev),
+                    (px(550), rev),
+                    "{case}: 5.505 buys at 5.50"
+                );
+                assert_eq!(moved.track, Some(Track::Mid), "{case}");
+                assert_eq!(held_words(&held, &moved), None, "{case}");
 
-        /// A relaunch restores the draft but no ticket state: it still holds
-        /// in words with no quote, and its first row re-prices it.
-        #[tokio::test(flavor = "multi_thread")]
-        async fn a_relaunched_tracking_draft_reprices_with_no_ticket_state() {
-            let plane = Legs::quoting((500, 520), (300, 310));
-            let (_dir, bridge, mut tickets) = staged(&plane).await;
-            track_put(&bridge, &mut tickets, Track::Mid).await;
-            tickets.clear();
-            let mut held = BTreeMap::new();
-            let t0 = Instant::now();
-            faces(&bridge, &mut held, &mut tickets, &plane, t0);
-            let staged = bridge.models[0].draft().expect("the put");
-            assert_eq!(held_words(&held, &staged).as_deref(), Some(NO_QUOTE));
+                plane.shut();
+                let at = t0 + REQUOTE * 2;
+                assert_eq!(
+                    faces(&bridge, &mut held, &mut tickets, plane.as_ref(), at),
+                    vec![ACCOUNT.to_string()],
+                    "{case}: shut"
+                );
+                let draft = bridge.models[0].draft().expect("the put");
+                assert_eq!(draft.price, px(550), "{case}: the price holds");
+                assert_eq!(
+                    held_words(&held, &draft).as_deref(),
+                    Some(NO_QUOTE),
+                    "{case}: shut"
+                );
 
-            assert!(plane.tick(0, (540, 561)));
-            faces(&bridge, &mut held, &mut tickets, &plane, t0 + REQUOTE);
-            let moved = bridge.models[0].draft().expect("the put");
-            assert_eq!((moved.price, held_words(&held, &moved)), (px(550), None));
+                assert!(plane.tick(0, (600, 620)));
+                let at = t0 + REQUOTE * 3;
+                faces(&bridge, &mut held, &mut tickets, plane.as_ref(), at);
+                let draft = bridge.models[0].draft().expect("the put");
+                assert_eq!(
+                    (draft.price, held_words(&held, &draft)),
+                    (px(610), None),
+                    "{case}: resumed"
+                );
+            }
         }
 
         /// Ten rows inside [`REQUOTE`] re-price once; the newest once more
@@ -4946,34 +4688,6 @@ pub(crate) mod tests {
             assert_eq!(price(), px(540), "the first row alone");
             faces(&bridge, &mut held, &mut tickets, &plane, t0 + REQUOTE * 2);
             assert_eq!(price(), px(630), "the newest");
-        }
-
-        /// A shut source holds the tracked price and the face says why; its
-        /// next row resumes it.
-        #[tokio::test(flavor = "multi_thread")]
-        async fn a_shut_source_holds_the_tracked_price() {
-            let plane = Legs::quoting((500, 520), (300, 310));
-            let (_dir, bridge, mut tickets) = staged(&plane).await;
-            track_put(&bridge, &mut tickets, Track::Mid).await;
-            let mut held = BTreeMap::new();
-            let t0 = Instant::now();
-            faces(&bridge, &mut held, &mut tickets, &plane, t0);
-            assert!(plane.tick(0, (540, 560)));
-            faces(&bridge, &mut held, &mut tickets, &plane, t0 + REQUOTE);
-
-            plane.shut();
-            assert_eq!(
-                faces(&bridge, &mut held, &mut tickets, &plane, t0 + REQUOTE * 2),
-                vec![ACCOUNT.to_string()]
-            );
-            let draft = bridge.models[0].draft().expect("the put");
-            assert_eq!(draft.price, px(550), "the price holds");
-            assert_eq!(held_words(&held, &draft).as_deref(), Some(NO_QUOTE));
-
-            assert!(plane.tick(0, (600, 620)));
-            faces(&bridge, &mut held, &mut tickets, &plane, t0 + REQUOTE * 3);
-            let draft = bridge.models[0].draft().expect("the put");
-            assert_eq!((draft.price, held_words(&held, &draft)), (px(610), None));
         }
 
         /// A delayed row holds a live draft's price in words, the rule
@@ -5080,30 +4794,39 @@ pub(crate) mod tests {
             );
         }
 
-        /// A placed or cleared tracking draft drops its hold: nothing
-        /// re-prices or re-pushes.
+        /// (c): a placed or cleared draft, the spread or a tracking put, drops
+        /// its hold: nothing re-quotes, re-prices or re-pushes.
         #[tokio::test(flavor = "multi_thread")]
-        async fn a_placed_or_cleared_tracking_draft_stops() {
-            for place in [false, true] {
+        async fn a_placed_or_cleared_draft_drops_its_hold() {
+            for (tracking, place) in [(false, false), (false, true), (true, false), (true, true)] {
+                let case = format!("tracking {tracking}, place {place}");
                 let plane = Legs::quoting((500, 520), (300, 310));
                 let (_dir, bridge, mut tickets) = staged(&plane).await;
-                track_put(&bridge, &mut tickets, Track::Mid).await;
+                let mut next = Duration::ZERO;
+                if tracking {
+                    track_put(&bridge, &mut tickets, Track::Mid).await;
+                    next = REQUOTE;
+                }
                 let model = &bridge.models[0];
                 let mut held = BTreeMap::new();
                 let t0 = Instant::now();
-                faces(&bridge, &mut held, &mut tickets, &plane, t0);
+                faces(&bridge, &mut held, &mut tickets, plane.as_ref(), t0);
+                assert_eq!(held.len(), 1, "{case}");
                 if place {
                     let _ = model.place(false).await;
                 } else {
                     model.clear_draft(&Actor::Human).expect("cleared");
                 }
-                assert!(model.draft().is_none(), "place {place}");
-                assert!(
-                    plane.tick(0, (540, 560)),
-                    "the hold is up until the next pass"
-                );
-                let due = faces(&bridge, &mut held, &mut tickets, &plane, t0 + REQUOTE);
-                assert!(due.is_empty() && held.is_empty(), "place {place}");
+                assert!(model.draft().is_none(), "{case}");
+                for (leg, quote) in [(0, (530, 550)), (1, (300, 310))] {
+                    assert!(
+                        plane.tick(leg, quote),
+                        "{case}: the hold is up until the next pass"
+                    );
+                }
+                let due = faces(&bridge, &mut held, &mut tickets, plane.as_ref(), t0 + next);
+                assert!(due.is_empty() && held.is_empty(), "{case}");
+                assert!(!plane.tick(0, (530, 550)), "{case}: the upstream detached");
             }
         }
 

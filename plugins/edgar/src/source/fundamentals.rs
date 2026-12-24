@@ -1160,34 +1160,6 @@ mod tests {
         at_end(&fundamentals_rows(body, SEEN), line, Period::Annual, end)
     }
 
-    /// WMT files `Revenues` (the total) and the net-sales part, both
-    /// standard `Revenue` at 1.0: the total serves.
-    #[test]
-    fn a_revenue_tie_serves_the_total() {
-        let rows = [
-            (
-                "Revenue",
-                "us-gaap_RevenueFromContractWithCustomerExcludingAssessedTax",
-                1.0,
-                "2026-01-31",
-                "700000000000",
-            ),
-            (
-                "Revenue",
-                "us-gaap_Revenues",
-                1.0,
-                "2026-01-31",
-                "710000000000",
-            ),
-        ];
-        let body = json!({"symbol": "T", "kind": "income", "filings": [
-            income_filing("k", "2026-03-13 06:00:00", "2025-02-01", &rows)]});
-        assert_eq!(
-            annual(&body, Line::Revenue, "2026-01-31"),
-            Some(d("710000000000"))
-        );
-    }
-
     /// COST's filing states no total operating expenses or other income, and
     /// files its pretax row as its parent's income (standard `NetIncome`, 0.5):
     /// each is the filing's own lines' sum, never a stated line replaced.
@@ -1397,244 +1369,268 @@ mod tests {
         assert!(!in_depth(&filing("8-K", "2022-04-01"), at));
     }
 
-    /// Under edgartools 6.5.0, `us-gaap_CommonStockValue` lost its `CommonEquity`
-    /// mapping (`standard: null`); `Line::CommonStock` still serves the filed
-    /// concept (KO FY2023 10-K `0000000004-24-000001`: `1,000,000,000`).
-    #[test]
-    fn common_stock_serves_filed_concept_without_standard() {
-        let body = json!({"symbol": "KO", "kind": "balance", "filings": [{
-            "accession": "0000000004-24-000001",
-            "form": "10-K",
-            "filed": "2024-02-20",
-            "accepted_et": "2024-02-20 07:45:00",
-            "items": [
-                {
-                    "statement": "income",
-                    "concept": "us-gaap_Revenues",
-                    "standard": "Revenue",
-                    "confidence": 1.0,
-                    "values": {"duration_2023-01-01_2023-12-31": "45000000000"}
-                },
-                {
-                    "statement": "balance",
-                    "concept": "us-gaap_CommonStockValue",
-                    "standard": null,
-                    "confidence": null,
-                    "values": {
-                        "instant_2023-12-31": "1000000000",
-                        "instant_2022-12-31": "1000000000"
-                    }
-                }
-            ]
-        }]});
-        let got: Vec<_> = fundamentals_rows(&body, SEEN)
-            .into_iter()
-            .filter(|r| r.line == Some(Line::CommonStock) && r.period == Some(Period::Annual))
-            .map(|r| (r.period_end_date.unwrap().to_string(), r.value.unwrap()))
-            .collect();
-        assert_eq!(
-            got,
-            vec![
-                ("2022-12-31".into(), d("1000000000")),
-                ("2023-12-31".into(), d("1000000000")),
-            ]
-        );
-    }
+    /// `(statement, concept, standard, confidence, values)` of one filed row.
+    type Filed<'a> = (
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+        Option<f64>,
+        &'a [(&'a str, &'a str)],
+    );
 
-    /// Under edgartools 6.5.0, `MarketableSecuritiesNoncurrent`,
-    /// `ContractWithCustomerLiabilityCurrent`, and `TreasuryStockCommonValue`
-    /// map to `LongtermInvestments`, `DeferredRevenueCurrent`, and
-    /// `TreasuryShares`, so the standard ids alone serve the same values without
-    /// filed-concept overrides in `LINES`.
-    #[test]
-    fn standard_ids_serve_reclassified_concepts_without_overrides() {
-        let aapl = json!({"symbol": "AAPL", "kind": "balance", "filings": [{
-            "accession": "0000000001-26-000001",
-            "form": "10-K",
-            "filed": "2026-11-03",
-            "accepted_et": "2026-11-03 08:00:00",
-            "items": [
-                {
-                    "statement": "income",
-                    "concept": "us-gaap_RevenueFromContractWithCustomerExcludingAssessedTax",
-                    "standard": "Revenue",
-                    "confidence": 1.0,
-                    "values": {"duration_2025-09-28_2026-09-26": "400000000000"}
-                },
-                {
-                    "statement": "balance",
-                    "concept": "us-gaap_MarketableSecuritiesNoncurrent",
-                    "standard": "LongtermInvestments",
-                    "confidence": 0.9,
-                    "values": {"instant_2026-09-26": "80000000000"}
-                },
-                {
-                    "statement": "balance",
-                    "concept": "us-gaap_ContractWithCustomerLiabilityCurrent",
-                    "standard": "DeferredRevenueCurrent",
-                    "confidence": 0.9,
-                    "values": {"instant_2026-09-26": "9000000000"}
-                }
-            ]
-        }]});
-        let aapl_got: BTreeMap<_, _> = fundamentals_rows(&aapl, SEEN)
-            .into_iter()
-            .filter(|r| r.period == Some(Period::Annual))
-            .map(|r| (r.line.unwrap().word(), r.value.unwrap()))
-            .collect();
-        assert_eq!(
-            aapl_got.get(Line::LongTermInvestments.word()),
-            Some(&d("80000000000"))
-        );
-        assert_eq!(
-            aapl_got.get(Line::DeferredRevenueCurrent.word()),
-            Some(&d("9000000000"))
-        );
-
-        let xom = json!({"symbol": "XOM", "kind": "balance", "filings": [{
-            "accession": "0000000005-26-000001",
-            "form": "10-K",
-            "filed": "2026-02-18",
-            "accepted_et": "2026-02-18 16:00:00",
-            "items": [
-                {
-                    "statement": "income",
-                    "concept": "us-gaap_SalesRevenueNet",
-                    "standard": "Revenue",
-                    "confidence": 1.0,
-                    "values": {"duration_2025-01-01_2025-12-31": "320000000000"}
-                },
-                {
-                    "statement": "balance",
-                    "concept": "us-gaap_TreasuryStockCommonValue",
-                    "standard": "TreasuryShares",
-                    "confidence": 0.9,
-                    "values": {"instant_2025-12-31": "250000000000"}
-                }
-            ]
-        }]});
-        let xom_got: BTreeMap<_, _> = fundamentals_rows(&xom, SEEN)
-            .into_iter()
-            .filter(|r| r.period == Some(Period::Annual))
-            .map(|r| (r.line.unwrap().word(), r.value.unwrap()))
-            .collect();
-        assert_eq!(
-            xom_got.get(Line::TreasuryStock.word()),
-            Some(&d("-250000000000"))
-        );
-    }
-
-    /// `UNREAD` suppresses edgartools 6.5.0 mappings whose concept means
-    /// something else (`CashAcquiredFromAcquisition`,
-    /// `ProceedsFromPaymentsToMinorityShareholders`,
-    /// `AccountsPayableAndAccruedLiabilitiesCurrentAndNoncurrent`), while
-    /// preserving the true concepts under those same standard ids.
-    #[test]
-    fn unread_concepts_do_not_serve_misclassified_lines() {
-        let xom = json!({"symbol": "XOM", "kind": "ratios", "filings": [{
-            "accession": "0000000005-26-000001",
-            "form": "10-K",
-            "filed": "2026-02-18",
-            "accepted_et": "2026-02-18 16:00:00",
-            "items": [
-                {
-                    "statement": "income",
-                    "concept": "us-gaap_SalesRevenueNet",
-                    "standard": "Revenue",
-                    "confidence": 1.0,
-                    "values": {"duration_2025-01-01_2025-12-31": "320000000000"}
-                },
-                {
-                    "statement": "balance",
-                    "concept": "us-gaap_AccountsPayableAndAccruedLiabilitiesCurrent",
-                    "standard": "TradePayables",
-                    "confidence": 1.0,
-                    "values": {"instant_2025-12-31": "60000000000"}
-                },
-                {
-                    "statement": "cash_flow",
-                    "concept": "us-gaap_CashAcquiredFromAcquisition",
-                    "standard": "AcquisitionsNet",
-                    "confidence": 0.9,
-                    "values": {
-                        "duration_2025-01-01_2025-12-31": "0",
-                        "duration_2024-01-01_2024-12-31": "750000000",
-                        "duration_2023-01-01_2023-12-31": "0"
-                    }
-                },
-                {
-                    "statement": "cash_flow",
-                    "concept": "us-gaap_ProceedsFromPaymentsToMinorityShareholders",
-                    "standard": "StockIssuanceProceeds",
-                    "confidence": 0.9,
-                    "values": {
-                        "duration_2025-01-01_2025-12-31": "-700000000",
-                        "duration_2024-01-01_2024-12-31": "-800000000",
-                        "duration_2023-01-01_2023-12-31": "-900000000"
-                    }
-                }
-            ]
-        }]});
-        let xom_rows = fundamentals_rows(&xom, SEEN);
-        assert!(
-            !xom_rows
-                .iter()
-                .any(|r| r.line == Some(Line::PurchaseOfBusiness)),
-            "CashAcquiredFromAcquisition must not answer purchase_of_business"
-        );
-        assert!(
-            !xom_rows.iter().any(|r| r.line == Some(Line::SaleOfStock)),
-            "ProceedsFromPaymentsToMinorityShareholders must not answer sale_of_stock"
-        );
-        let xom_ap: Vec<_> = xom_rows
+    /// A body of one 10-K, `[accession, filed, accepted_et]`.
+    fn one_10k(symbol: &str, kind: &str, filing: [&str; 3], items: &[Filed<'_>]) -> Value {
+        let items: Vec<Value> = items
             .iter()
-            .filter(|r| r.line == Some(Line::AccountsPayable) && r.period == Some(Period::Annual))
-            .map(|r| (r.period_end_date.unwrap().to_string(), r.value.unwrap()))
-            .collect();
-        assert_eq!(xom_ap, vec![("2025-12-31".into(), d("60000000000"))]);
-
-        let jpm = json!({"symbol": "JPM", "kind": "ratios", "filings": [{
-            "accession": "0000000006-26-000001",
-            "form": "10-K",
-            "filed": "2026-02-13",
-            "accepted_et": "2026-02-13 16:20:00",
-            "items": [
-                {
-                    "statement": "balance",
-                    "concept": "us-gaap_AccountsPayableAndAccruedLiabilitiesCurrentAndNoncurrent",
-                    "standard": "TradePayables",
-                    "confidence": 0.5,
-                    "values": {"instant_2025-12-31": "300000000000"}
-                },
-                {
-                    "statement": "cash_flow",
-                    "concept": "us-gaap_PaymentsToAcquireBusinessesNetOfCashAcquired",
-                    "standard": "AcquisitionsNet",
-                    "confidence": 1.0,
-                    "values": {
-                        "duration_2025-01-01_2025-12-31": "0",
-                        "duration_2024-01-01_2024-12-31": "2000000000",
-                        "duration_2023-01-01_2023-12-31": "10000000000"
-                    }
-                }
-            ]
-        }]});
-        let jpm_rows = fundamentals_rows(&jpm, SEEN);
-        assert!(
-            !jpm_rows
-                .iter()
-                .any(|r| r.line == Some(Line::AccountsPayable)),
-            "AccountsPayableAndAccruedLiabilitiesCurrentAndNoncurrent must not answer accounts_payable"
-        );
-        let jpm_pob: Vec<_> = jpm_rows
-            .iter()
-            .filter(|r| {
-                r.line == Some(Line::PurchaseOfBusiness)
-                    && r.period == Some(Period::Annual)
-                    && r.period_end_date == "2024-12-31".parse().ok()
+            .map(|(statement, concept, standard, confidence, values)| {
+                let values: BTreeMap<&str, &str> = values.iter().copied().collect();
+                json!({"statement": statement, "concept": concept, "standard": standard,
+                    "confidence": confidence, "values": values})
             })
-            .map(|r| r.value.unwrap())
             .collect();
-        assert_eq!(jpm_pob, vec![d("-2000000000")]);
+        let [accession, filed, accepted] = filing;
+        json!({"symbol": symbol, "kind": kind, "filings": [{"accession": accession, "form": "10-K",
+            "filed": filed, "accepted_et": accepted, "items": items}]})
+    }
+
+    /// A line and its every annual `(end, value)`.
+    type Served = (Line, &'static [(&'static str, &'static str)]);
+
+    /// Under edgartools 6.5.0 a line is served by its standard ids alone where
+    /// they map right, by the filed concept where the mapping is gone
+    /// (`us-gaap_CommonStockValue`, `standard: null`), by the preferred concept
+    /// where two tie, and never by an `UNREAD` concept mapped to a standard that
+    /// means something else, while the true concepts under those ids still serve.
+    #[test]
+    fn a_line_is_served_by_the_concepts_that_mean_it_and_no_other() {
+        let wmt = [
+            (
+                "Revenue",
+                "us-gaap_RevenueFromContractWithCustomerExcludingAssessedTax",
+                1.0,
+                "2026-01-31",
+                "700000000000",
+            ),
+            (
+                "Revenue",
+                "us-gaap_Revenues",
+                1.0,
+                "2026-01-31",
+                "710000000000",
+            ),
+        ];
+        let cases: [(&str, Value, &[Served], &[Line]); 6] = [
+            (
+                "WMT files the total and its net-sales part, both `Revenue` at 1.0",
+                json!({"symbol": "T", "kind": "income", "filings": [
+                    income_filing("k", "2026-03-13 06:00:00", "2025-02-01", &wmt)]}),
+                &[(Line::Revenue, &[("2026-01-31", "710000000000")])],
+                &[],
+            ),
+            (
+                "KO's CommonStockValue has no standard",
+                one_10k(
+                    "KO",
+                    "balance",
+                    ["0000000004-24-000001", "2024-02-20", "2024-02-20 07:45:00"],
+                    &[
+                        (
+                            "income",
+                            "us-gaap_Revenues",
+                            Some("Revenue"),
+                            Some(1.0),
+                            &[("duration_2023-01-01_2023-12-31", "45000000000")],
+                        ),
+                        (
+                            "balance",
+                            "us-gaap_CommonStockValue",
+                            None,
+                            None,
+                            &[
+                                ("instant_2023-12-31", "1000000000"),
+                                ("instant_2022-12-31", "1000000000"),
+                            ],
+                        ),
+                    ],
+                ),
+                &[(
+                    Line::CommonStock,
+                    &[("2022-12-31", "1000000000"), ("2023-12-31", "1000000000")],
+                )],
+                &[],
+            ),
+            (
+                "AAPL's long-term securities and deferred revenue, by standard alone",
+                one_10k(
+                    "AAPL",
+                    "balance",
+                    ["0000000001-26-000001", "2026-11-03", "2026-11-03 08:00:00"],
+                    &[
+                        (
+                            "income",
+                            "us-gaap_RevenueFromContractWithCustomerExcludingAssessedTax",
+                            Some("Revenue"),
+                            Some(1.0),
+                            &[("duration_2025-09-28_2026-09-26", "400000000000")],
+                        ),
+                        (
+                            "balance",
+                            "us-gaap_MarketableSecuritiesNoncurrent",
+                            Some("LongtermInvestments"),
+                            Some(0.9),
+                            &[("instant_2026-09-26", "80000000000")],
+                        ),
+                        (
+                            "balance",
+                            "us-gaap_ContractWithCustomerLiabilityCurrent",
+                            Some("DeferredRevenueCurrent"),
+                            Some(0.9),
+                            &[("instant_2026-09-26", "9000000000")],
+                        ),
+                    ],
+                ),
+                &[
+                    (Line::LongTermInvestments, &[("2026-09-26", "80000000000")]),
+                    (
+                        Line::DeferredRevenueCurrent,
+                        &[("2026-09-26", "9000000000")],
+                    ),
+                ],
+                &[],
+            ),
+            (
+                "XOM's treasury stock, by standard alone",
+                one_10k(
+                    "XOM",
+                    "balance",
+                    ["0000000005-26-000001", "2026-02-18", "2026-02-18 16:00:00"],
+                    &[
+                        (
+                            "income",
+                            "us-gaap_SalesRevenueNet",
+                            Some("Revenue"),
+                            Some(1.0),
+                            &[("duration_2025-01-01_2025-12-31", "320000000000")],
+                        ),
+                        (
+                            "balance",
+                            "us-gaap_TreasuryStockCommonValue",
+                            Some("TreasuryShares"),
+                            Some(0.9),
+                            &[("instant_2025-12-31", "250000000000")],
+                        ),
+                    ],
+                ),
+                &[(Line::TreasuryStock, &[("2025-12-31", "-250000000000")])],
+                &[],
+            ),
+            (
+                "XOM's CashAcquiredFromAcquisition and ProceedsFromPaymentsToMinorityShareholders",
+                one_10k(
+                    "XOM",
+                    "ratios",
+                    ["0000000005-26-000001", "2026-02-18", "2026-02-18 16:00:00"],
+                    &[
+                        (
+                            "income",
+                            "us-gaap_SalesRevenueNet",
+                            Some("Revenue"),
+                            Some(1.0),
+                            &[("duration_2025-01-01_2025-12-31", "320000000000")],
+                        ),
+                        (
+                            "balance",
+                            "us-gaap_AccountsPayableAndAccruedLiabilitiesCurrent",
+                            Some("TradePayables"),
+                            Some(1.0),
+                            &[("instant_2025-12-31", "60000000000")],
+                        ),
+                        (
+                            "cash_flow",
+                            "us-gaap_CashAcquiredFromAcquisition",
+                            Some("AcquisitionsNet"),
+                            Some(0.9),
+                            &[
+                                ("duration_2025-01-01_2025-12-31", "0"),
+                                ("duration_2024-01-01_2024-12-31", "750000000"),
+                                ("duration_2023-01-01_2023-12-31", "0"),
+                            ],
+                        ),
+                        (
+                            "cash_flow",
+                            "us-gaap_ProceedsFromPaymentsToMinorityShareholders",
+                            Some("StockIssuanceProceeds"),
+                            Some(0.9),
+                            &[
+                                ("duration_2025-01-01_2025-12-31", "-700000000"),
+                                ("duration_2024-01-01_2024-12-31", "-800000000"),
+                                ("duration_2023-01-01_2023-12-31", "-900000000"),
+                            ],
+                        ),
+                    ],
+                ),
+                &[(Line::AccountsPayable, &[("2025-12-31", "60000000000")])],
+                &[Line::PurchaseOfBusiness, Line::SaleOfStock],
+            ),
+            (
+                "JPM's AccountsPayableAndAccruedLiabilitiesCurrentAndNoncurrent",
+                one_10k(
+                    "JPM",
+                    "ratios",
+                    ["0000000006-26-000001", "2026-02-13", "2026-02-13 16:20:00"],
+                    &[
+                        (
+                            "balance",
+                            "us-gaap_AccountsPayableAndAccruedLiabilitiesCurrentAndNoncurrent",
+                            Some("TradePayables"),
+                            Some(0.5),
+                            &[("instant_2025-12-31", "300000000000")],
+                        ),
+                        (
+                            "cash_flow",
+                            "us-gaap_PaymentsToAcquireBusinessesNetOfCashAcquired",
+                            Some("AcquisitionsNet"),
+                            Some(1.0),
+                            &[
+                                ("duration_2025-01-01_2025-12-31", "0"),
+                                ("duration_2024-01-01_2024-12-31", "2000000000"),
+                                ("duration_2023-01-01_2023-12-31", "10000000000"),
+                            ],
+                        ),
+                    ],
+                ),
+                &[(
+                    Line::PurchaseOfBusiness,
+                    &[
+                        ("2023-12-31", "-10000000000"),
+                        ("2024-12-31", "-2000000000"),
+                        ("2025-12-31", "0"),
+                    ],
+                )],
+                &[Line::AccountsPayable],
+            ),
+        ];
+        for (case, body, served, never) in cases {
+            let rows = fundamentals_rows(&body, SEEN);
+            for line in never {
+                assert!(
+                    !rows.iter().any(|r| r.line == Some(*line)),
+                    "{case} must not answer {}",
+                    line.word()
+                );
+            }
+            for (line, want) in served {
+                let got: Vec<(String, Decimal)> = rows
+                    .iter()
+                    .filter(|r| r.line == Some(*line) && r.period == Some(Period::Annual))
+                    .map(|r| (r.period_end_date.unwrap().to_string(), r.value.unwrap()))
+                    .collect();
+                let want: Vec<(String, Decimal)> = want
+                    .iter()
+                    .map(|(end, value)| ((*end).to_string(), d(value)))
+                    .collect();
+                assert_eq!(got, want, "{case}: {}", line.word());
+            }
+        }
     }
 }

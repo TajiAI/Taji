@@ -1,5 +1,5 @@
 //! The reads and refusals left over on a booted kernel: the sim account's
-//! reads, the order door's route and its kind's schema, the draft's edit, the link node's halves and its in-flight verbs,
+//! reads, the order door's route and its kind's schema, the link node's halves and its in-flight verbs,
 //! the root, the Desk summary and the catalogs (by kind, by words, one row), the plugin list, the
 //! Agent panel's adapters and its search, the link forms as flows, the unlinked channels and the unset remote.
 
@@ -16,7 +16,6 @@ pub const COVERS: &[(&str, fn())] = &[
     ("/describe/trading/book", sim_reads),
     ("trading/orders/{class}/route", route),
     ("/describe/trading/orders/equity", route),
-    ("trading/{account}/draft/edit", draft_edit),
     ("/read/link/accounts", link_halves),
     ("/read/link/data", link_halves),
     ("/read/link/forms", link_halves),
@@ -35,17 +34,17 @@ pub const COVERS: &[(&str, fn())] = &[
     ("/describe/plugins", plugins),
     ("/read/agent/adapters", plugins),
     ("/read/agent/search", plugins),
-    ("/read/channels", channels),
-    ("channels/link", channels),
-    ("channels/unlink", channels),
-    ("channels/send", channels),
-    ("/read/voice", voice),
-    ("voice/link", voice),
-    ("voice/unlink", voice),
-    ("/read/remote", remote),
-    ("remote/stop", remote),
-    ("remote/forget", remote),
-    ("remote/sign_out", remote),
+    ("/read/channels", unlinked_channels_and_voice),
+    ("channels/link", unlinked_channels_and_voice),
+    ("channels/unlink", unlinked_channels_and_voice),
+    ("channels/send", unlinked_channels_and_voice),
+    ("/read/voice", unlinked_channels_and_voice),
+    ("voice/link", unlinked_channels_and_voice),
+    ("voice/unlink", unlinked_channels_and_voice),
+    ("/read/remote", unset_remote),
+    ("remote/stop", unset_remote),
+    ("remote/forget", unset_remote),
+    ("remote/sign_out", unset_remote),
     ("/read/flows", flows),
     ("flow/open", flows),
     ("flow/mark", flows),
@@ -67,7 +66,11 @@ fn get(kernel: &Kernel, path: &str) -> Value {
 /// `path` posted `body`, answered `code` with the refusal word `error`.
 fn refused(kernel: &Kernel, path: &str, body: Value, (code, error): (u16, &str)) {
     let (got, said) = kernel.post(path, &body);
-    assert_eq!((got, said["error"].as_str()), (code, Some(error)), "{said}");
+    assert_eq!(
+        (got, said["error"].as_str()),
+        (code, Some(error)),
+        "{path}: {said}"
+    );
 }
 
 /// The sim declares its capability, holds no break, and refuses what only a
@@ -130,49 +133,6 @@ fn route() {
     assert_eq!(orders["rows"], json!([]), "route placed an order");
     let schema = get(&kernel, "/describe/trading/orders/equity");
     assert!(schema["$defs"]["Exec"].is_object(), "{schema}");
-}
-
-/// An edit with nothing staged is refused; on a staged limit, each naming the
-/// rev the last answer gave, it moves the quantity, then the price and side,
-/// each read back off the ticket.
-#[test]
-fn draft_edit() {
-    let kernel = boot();
-    refused(
-        &kernel,
-        "/verb/trading/taji_sim/draft/edit",
-        json!({"qty": "3", "rev": "00000000-0000-0000-0000-000000000000"}),
-        (409, "nothing_staged"),
-    );
-
-    let (code, staged) = kernel.post(
-        "/verb/trading/taji_sim/draft/stage",
-        &json!({
-            "symbol": "equity:FAKE", "side": "buy", "price": "50", "spot": "101.15",
-            "qty": "1", "order_type": "limit", "tif": "GTC",
-        }),
-    );
-    assert_eq!(code, 200, "{staged}");
-
-    let (code, edited) = kernel.post(
-        "/verb/trading/taji_sim/draft/edit",
-        &json!({"qty": "3", "rev": staged["rev"]}),
-    );
-    assert_eq!(code, 200, "{edited}");
-    let ticket = get(&kernel, "/read/trading/taji_sim/ticket");
-    assert_eq!(ticket["rev"], edited["rev"], "{ticket}");
-    assert_eq!(ticket["header"], "FAKE · BUY · LIMIT 50.00", "{ticket}");
-    assert_eq!(ticket["stats"][0]["value"], "3", "{ticket}");
-
-    let (code, edited) = kernel.post(
-        "/verb/trading/taji_sim/draft/edit",
-        &json!({"price": "55", "side": "sell", "rev": edited["rev"]}),
-    );
-    assert_eq!(code, 200, "{edited}");
-    let ticket = get(&kernel, "/read/trading/taji_sim/ticket");
-    assert_eq!(ticket["rev"], edited["rev"], "{ticket}");
-    assert_eq!(ticket["header"], "FAKE · SELL · LIMIT 55.00", "{ticket}");
-    assert_eq!(ticket["stats"][0]["value"], "3", "{ticket}");
 }
 
 /// Each `/read/link/<half>` is that field of `/read/link`; nothing is in
@@ -433,10 +393,36 @@ fn flows() {
     );
 }
 
-/// Every compiled-in channel reads `unlinked`; a link or unlink names no such
-/// channel, and a send finds none linked.
+/// The remote-access arm reads `unset` until a link, with no phone, and a stop
+/// there changes nothing. Each verb refuses a phone or session it does not hold.
 #[test]
-fn channels() {
+fn unset_remote() {
+    let kernel = boot();
+    let node = get(&kernel, "/read/remote");
+    assert_eq!(
+        (&node["state"], &node["via"], &node["devices"]),
+        (&json!("unset"), &json!("Tailscale"), &json!([])),
+        "{node}"
+    );
+    let (code, stopped) = kernel.json("POST", "/verb/remote/stop", "{}");
+    assert_eq!((code, &stopped), (200, &node), "{stopped}");
+    for (path, body, error) in [
+        ("/verb/remote/forget", json!({"device": "nope"}), "device"),
+        (
+            "/verb/remote/sign_out",
+            json!({"session": "nope"}),
+            "unknown",
+        ),
+    ] {
+        refused(&kernel, path, body, (404, error));
+    }
+}
+
+/// Every compiled-in channel reads `unlinked`; so do this build's voice
+/// providers, each with its arm's voices. Each verb refuses a channel or
+/// provider it does not hold, and a send finds no channel linked.
+#[test]
+fn unlinked_channels_and_voice() {
     let kernel = boot();
     let rows = get(&kernel, "/read/channels");
     let rows = rows.as_array().unwrap();
@@ -451,26 +437,6 @@ fn channels() {
         "{rows:?}"
     );
 
-    let none = (404, "no_channel");
-    refused(
-        &kernel,
-        "/verb/channels/link",
-        json!({"channel": "nope"}),
-        none,
-    );
-    refused(
-        &kernel,
-        "/verb/channels/unlink",
-        json!({"channel": "nope"}),
-        none,
-    );
-    refused(&kernel, "/verb/channels/send", json!({"text": "hi"}), none);
-}
-
-/// This build's voice providers, all unlinked, each with its arm's voices; a provider it does not hold is refused.
-#[test]
-fn voice() {
-    let kernel = boot();
     let mut rows = get(&kernel, "/read/voice");
     let arms: [&dyn Voice; 2] = [
         &taji_openai::OpenAi::default(),
@@ -499,40 +465,26 @@ fn voice() {
             {"id": "gemini", "name": "Gemini", "fields": ["key"], "state": "unlinked", "error": null},
         ])
     );
-    let none = (404, "provider");
-    refused(
-        &kernel,
-        "/verb/voice/link",
-        json!({"provider": "nope"}),
-        none,
-    );
-    refused(
-        &kernel,
-        "/verb/voice/unlink",
-        json!({"provider": "nope"}),
-        none,
-    );
-}
 
-/// The remote-access arm reads `unset` until a link, with no phone; a
-/// stop there changes nothing, and no phone is there to forget or sign out.
-#[test]
-fn remote() {
-    let kernel = boot();
-    let node = get(&kernel, "/read/remote");
-    assert_eq!(
-        (&node["state"], &node["via"], &node["devices"]),
-        (&json!("unset"), &json!("Tailscale"), &json!([])),
-        "{node}"
-    );
-    let (code, stopped) = kernel.json("POST", "/verb/remote/stop", "{}");
-    assert_eq!((code, &stopped), (200, &node), "{stopped}");
-    let (code, forgot) = kernel.json("POST", "/verb/remote/forget", r#"{"device":"nope"}"#);
-    assert_eq!(
-        (code, &forgot["error"]),
-        (404, &json!("device")),
-        "{forgot}"
-    );
-    let (code, out) = kernel.json("POST", "/verb/remote/sign_out", r#"{"session":"nope"}"#);
-    assert_eq!((code, &out["error"]), (404, &json!("unknown")), "{out}");
+    for (path, body, error) in [
+        (
+            "/verb/channels/link",
+            json!({"channel": "nope"}),
+            "no_channel",
+        ),
+        (
+            "/verb/channels/unlink",
+            json!({"channel": "nope"}),
+            "no_channel",
+        ),
+        ("/verb/channels/send", json!({"text": "hi"}), "no_channel"),
+        ("/verb/voice/link", json!({"provider": "nope"}), "provider"),
+        (
+            "/verb/voice/unlink",
+            json!({"provider": "nope"}),
+            "provider",
+        ),
+    ] {
+        refused(&kernel, path, body, (404, error));
+    }
 }

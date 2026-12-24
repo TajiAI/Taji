@@ -151,8 +151,10 @@ fn stamped_at(body: &Value) -> i64 {
         .as_second()
 }
 
-/// The pull: `format`, a body as long as `body_len`, one `request` entry per call
-/// in order, no key anywhere.
+/// The pull: no key anywhere, `format`, a body as long as `body_len`, one
+/// `request` entry per call in order. Both pages of each answer are in the body
+/// in page order, and the replay of that one body is the live answer, the later
+/// page's quote winning.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chain_pull_keeps_every_call_and_no_key() {
     let now = taji_types::clock::now().as_second();
@@ -164,13 +166,23 @@ async fn a_chain_pull_keeps_every_call_and_no_key() {
         tokio::runtime::Handle::current(),
         store.clone(),
     );
-    hub.serve_product(taji_alpaca::provider(), &chain_unit(&[]), &store)
+    let ask = chain_unit(&[]);
+    let live = hub
+        .serve_product(taji_alpaca::provider(), &ask, &store)
         .await
         .expect("a chain");
     let pull = the_pull(&store);
+    let body = pull.body.as_deref().expect("a body");
+    let (text, request) = (
+        String::from_utf8(body.to_vec()).expect("text"),
+        pull.request.to_string(),
+    );
+    for secret in [KEY, SECRET] {
+        assert!(!text.contains(secret) && !request.contains(secret));
+    }
+    assert!(!request.to_uppercase().contains("APCA"), "{request}");
     assert_eq!(pull.format.as_deref(), Some(CHAINS_FORMAT));
     assert_eq!(pull.status, "ok");
-    let body = pull.body.as_deref().expect("a body");
     assert_eq!(pull.body_len, Some(i64::try_from(body.len()).unwrap()));
     let urls: Vec<&str> = pull
         .request
@@ -191,36 +203,6 @@ async fn a_chain_pull_keeps_every_call_and_no_key() {
     .into();
     assert_eq!(urls, want);
     assert_eq!(pull.request[3]["params"]["feed"], "opra");
-    let (text, request) = (
-        String::from_utf8(body.to_vec()).expect("text"),
-        pull.request.to_string(),
-    );
-    for secret in [KEY, SECRET] {
-        assert!(!text.contains(secret) && !request.contains(secret));
-    }
-    assert!(!request.to_uppercase().contains("APCA"), "{request}");
-}
-
-/// Both pages of each answer are in the body in page order, and the replay of that
-/// one body is the live answer, the later page's quote winning.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_multi_page_chain_replays_in_page_order() {
-    let now = taji_types::clock::now().as_second();
-    let server = vendor(now).await;
-    let (_tmp, store) = a_store();
-    let hub = seated(
-        &server.uri(),
-        Vec::new(),
-        tokio::runtime::Handle::current(),
-        store.clone(),
-    );
-    let ask = chain_unit(&[]);
-    let live = hub
-        .serve_product(taji_alpaca::provider(), &ask, &store)
-        .await
-        .expect("a chain");
-    let body = the_pull(&store).body.expect("a body");
-    let text = String::from_utf8(body.clone()).expect("text");
     let at = |needle: String| text.find(&needle).expect(&needle);
     let (call, put) = (occ(now, 14, 'C', 270), occ(now, 14, 'P', 270));
     assert!(at(format!("\"symbol\":\"{call}\"")) < at(format!("\"symbol\":\"{put}\"")));
@@ -228,7 +210,7 @@ async fn a_multi_page_chain_replays_in_page_order() {
     let mut replay = raw::parse(
         taji_alpaca::provider(),
         CHAINS_FORMAT,
-        &[Bytes::from(body)],
+        &[Bytes::copy_from_slice(body)],
         &ask,
         stamped_at(&live),
     )

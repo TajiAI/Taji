@@ -1,7 +1,7 @@
 name: advisories
 
 # Advisories and yanked crates change without a commit, so they gate no merge (ci.yml's ci-pass): a pull request that
-# touches a manifest or lockfile shows them, and the daily run opens or updates an issue when one turns red.
+# touches a manifest, a lockfile or a workflow shows them, and the daily run opens or updates an issue when one turns red.
 on:
   schedule:
     - cron: "17 6 * * *"
@@ -15,9 +15,11 @@ on:
       - "**/package.json"
       - "**/pnpm-lock.yaml"
       - "**/requirements.lock"
+      - "**/checkers.lock"
+      - "**/bun.lock"
       - "**/go.mod"
       - "**/go.sum"
-      - .github/workflows/advisories.yml
+      - ".github/workflows/**"
 
 permissions:
   contents: read
@@ -47,7 +49,14 @@ jobs:
             --lockfile=docs-site/pnpm-lock.yaml
             --lockfile=requirements.txt:substrate/taji-python/requirements.lock
             --lockfile=requirements.txt:plugins/pyvendor/requirements.lock
+            --lockfile=requirements.txt:substrate/taji-python/checkers.lock
+            --lockfile=engine/crates/taji-host/checkers/bun.lock
             --lockfile=go.mod:plugins/tailscale/sidecar/go.mod
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: "1.33.1"
+          collect: workflows
+          advanced-security: false
       - run: rustup toolchain install
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
@@ -56,11 +65,18 @@ jobs:
       - run: cargo deny check advisories
         working-directory: substrate
       - run: cargo deny --manifest-path substrate/taji-sdk/Cargo.toml --config substrate/deny.toml check advisories
-      - run: cargo deny --manifest-path plugins/keyed/Cargo.toml --config deny.toml check advisories
-      - run: cargo deny --manifest-path plugins/outsider/Cargo.toml --config deny.toml check advisories
+      # The other workspaces, ci.yml's `workspaces` matrix among them; one red one hides none after it.
+      - run: |
+          red=0
+          for dir in plugins/keyed plugins/outsider packages/taji-rs plugins/taji-gex plugins/taji-darkpool plugins/taji-orderflow docs/plugins/examples/sidecars/sidecars docs/plugins/examples/strategy/strategy; do
+            echo "== $dir"
+            cargo deny --manifest-path "$dir/Cargo.toml" --config deny.toml check advisories || red=1
+          done
+          exit $red
       # Go at .mise.toml's line; govulncheck needs mise's go first on PATH.
       - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
+          version: "2026.12.15"
           cache: false
           install_args: go
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...

@@ -253,36 +253,11 @@ fn read_link() {
     assert!(link["last"]["verb"].is_null(), "{link}");
 }
 
-/// The agent's token loses the vault's sealing acts and parks the vault's lifetime and an account's rename.
-#[test]
-fn agent_scope() {
-    let mut kernel = boot();
-    let agent = std::fs::read_to_string(kernel.root.path().join("state/agent-token"))
-        .unwrap()
-        .trim()
-        .to_string();
-    let full = std::mem::replace(&mut kernel.token, agent);
-
-    let (code, said) = kernel.verb("vault/mint", "{}");
-    assert_eq!(code, 403, "{said}");
-    refused(&said, "scope");
-    // The vault's lifetime is the user's: the agent's ask waits for them.
-    let (code, said) = kernel.verb("vault/ttl", r#"{"hours":null}"#);
-    assert_eq!(code, 202, "{said}");
-    assert!(said["approval"].is_string(), "{said}");
-    let body = json!({ "id": "taji_sim", "alias": "agent's book" }).to_string();
-    let (code, said) = kernel.verb("account/alias", &body);
-    assert_eq!(code, 202, "{said}");
-    assert!(said["approval"].is_string(), "{said}");
-
-    kernel.token = full;
-    assert_eq!(kernel.vault(), ("unsealed".into(), json!(12)));
-    assert_eq!(kernel.sim_row()["alias"], "sim");
-}
-
-/// The agent's parked ask waits in `/read/approvals` until the user declines
-/// it; the wire token can neither approve it nor take it into the ticket (only
-/// Taji's own window does), so nothing runs.
+/// The agent's token is refused the vault's sealing acts, and its asks for the
+/// vault's lifetime and an account's rename park: each waits in
+/// `/read/approvals` until the user declines it, and the wire token can neither
+/// approve it nor take it into the ticket (only Taji's own window does), so
+/// nothing runs.
 #[test]
 fn parked_until_answered() {
     let mut kernel = boot();
@@ -291,27 +266,50 @@ fn parked_until_answered() {
         .trim()
         .to_string();
     let full = kernel.token.clone();
-    let park = |kernel: &mut Kernel, hours: &str| {
+    let ask = |kernel: &mut Kernel, path: &str, body: &str| {
         kernel.token = agent.clone();
-        let (code, said) = kernel.verb("vault/ttl", &format!(r#"{{"hours":{hours}}}"#));
-        assert_eq!(code, 202, "{said}");
+        let answer = kernel.verb(path, body);
         kernel.token = full.clone();
+        answer
+    };
+    let park = |kernel: &mut Kernel, path: &str, body: &str| {
+        let (code, said) = ask(kernel, path, body);
+        assert_eq!(code, 202, "{path}: {said}");
         said["approval"].as_str().unwrap().to_string()
     };
+    let lifetime = r#"{"hours":null}"#;
+    let rename = json!({ "id": "taji_sim", "alias": "agent's book" }).to_string();
 
-    let id = park(&mut kernel, "null");
+    let (code, said) = ask(&mut kernel, "vault/mint", "{}");
+    assert_eq!(code, 403, "{said}");
+    refused(&said, "scope");
+    let id = park(&mut kernel, "vault/ttl", lifetime);
+    let renamed = park(&mut kernel, "account/alias", &rename);
+    assert_eq!(kernel.vault(), ("unsealed".into(), json!(12)));
+    assert_eq!(kernel.sim_row()["alias"], "sim");
+
     let (code, held) = kernel.json("GET", "/read/approvals", "");
     assert_eq!(code, 200, "{held}");
-    assert!(held.to_string().contains(&id), "{held}");
+    for id in [&id, &renamed] {
+        assert!(held.to_string().contains(id), "{id}: {held}");
+    }
     let (code, said) = kernel.json("POST", &format!("/verb/approvals/{id}/decline"), "{}");
     assert_eq!(code, 200, "{said}");
     assert_eq!(kernel.vault(), ("unsealed".into(), json!(12)));
 
-    let id = park(&mut kernel, "null");
+    let id = park(&mut kernel, "vault/ttl", lifetime);
     for verb in ["approve", "edit"] {
         let (code, said) = kernel.json("POST", &format!("/verb/approvals/{id}/{verb}"), "{}");
         assert_eq!(code, 403, "{verb}: {said}");
         refused(&said, "hand");
     }
     assert_eq!(kernel.vault(), ("unsealed".into(), json!(12)));
+
+    // On the user's token the same two asks run.
+    for (path, body) in [("vault/ttl", lifetime), ("account/alias", rename.as_str())] {
+        let (code, said) = kernel.verb(path, body);
+        assert_eq!(code, 200, "{path}: {said}");
+    }
+    assert_eq!(kernel.vault(), ("unsealed".into(), Value::Null));
+    assert_eq!(kernel.sim_row()["alias"], "agent's book");
 }

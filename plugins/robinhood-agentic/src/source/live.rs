@@ -80,15 +80,18 @@ pub(crate) mod tests {
         RobinhoodAgentic::with_window(shared(launch, dir))
     }
 
-    /// The window option starts the window once, down as starting with its Reopen until ready; off, it is not down.
+    /// The window option starts the window once, down as starting with its Reopen until ready; off, it is not down. A
+    /// reopen of a down window lets its sidecar start again; one while off does nothing.
     /// No hub: facts are admitted once per id per process.
     #[tokio::test]
-    async fn the_window_option_starts_and_stops_the_window() {
+    async fn the_window_option_starts_reopens_and_stops_the_window() {
         let launch = std::sync::Arc::new(Unanswered::default());
         let dir = tempfile::tempdir().unwrap();
         let source = robinhood(&launch, dir.path());
         assert_eq!(source.option_state("window"), None);
         assert!(!source.reopens(), "nothing to reopen while off");
+        source.reopen();
+        assert_eq!(launch.anew.load(Ordering::SeqCst), 0, "off");
 
         let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
         source.option(&cx, "other", true);
@@ -106,6 +109,8 @@ pub(crate) mod tests {
             Some("Robinhood's window is starting")
         );
         assert!(source.reopens(), "a down window reopens");
+        source.reopen();
+        assert_eq!(launch.anew.load(Ordering::SeqCst), 1, "down");
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(launch.starts.load(Ordering::SeqCst), 1, "one window");
         assert_eq!(
@@ -115,21 +120,6 @@ pub(crate) mod tests {
 
         source.option(&cx, "window", false);
         assert_eq!(source.option_state("window"), None);
-    }
-
-    /// A reopen of a down window lets its sidecar start again; one while off does nothing.
-    #[tokio::test]
-    async fn a_reopen_lets_the_sidecar_start_again() {
-        let launch = std::sync::Arc::new(Unanswered::default());
-        let dir = tempfile::tempdir().unwrap();
-        let source = robinhood(&launch, dir.path());
-        source.reopen();
-        assert_eq!(launch.anew.load(Ordering::SeqCst), 0, "off");
-        let cx = Cx::new(FACTS.id, taji_plugin::Post::new(|_| {}));
-        source.option(&cx, "window", true);
-        source.reopen();
-        assert_eq!(launch.anew.load(Ordering::SeqCst), 1, "down");
-        source.option(&cx, "window", false);
     }
 
     /// The option declares what only it serves, and each is a read.

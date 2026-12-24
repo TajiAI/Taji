@@ -216,33 +216,31 @@ async fn the_key_rides_the_auth_frame_and_never_the_url() {
     assert_eq!(fake.heard()[0], json!({"action": "auth", "params": KEY}));
 }
 
+/// `History` only where both hosts refuse the key: a connection held elsewhere
+/// or a socket that never answered says nothing about the plan.
 #[tokio::test]
-async fn the_probe_reads_realtime_delayed_or_history() {
+async fn the_probe_reads_realtime_delayed_history_or_unknown() {
     let yes = Fake::new("auth_success").await;
     let no = Fake::new("auth_failed").await;
-    assert_eq!(
-        stream(&yes, &no).probe(Cluster::Stocks).await,
-        Some(Access::Realtime)
-    );
-    assert_eq!(
-        stream(&no, &yes).probe(Cluster::Stocks).await,
-        Some(Access::Delayed { late_s: 900 })
-    );
-    assert_eq!(
-        stream(&no, &no).probe(Cluster::Stocks).await,
-        Some(Access::History)
-    );
-}
-
-#[tokio::test]
-async fn max_connections_at_auth_is_not_a_delayed_key() {
     let full = Fake::new("max_connections").await;
-    let delayed = Fake::new("auth_success").await;
-    assert_eq!(stream(&full, &delayed).probe(Cluster::Options).await, None);
-    assert!(
-        delayed.paths().is_empty(),
-        "the delayed host is never asked"
-    );
+    assert_eq!(stream(&full, &yes).probe(Cluster::Options).await, None);
+    assert!(yes.paths().is_empty(), "the delayed host is never asked");
+    let (yes, no, nowhere) = (yes.host.as_str(), no.host.as_str(), "ws://127.0.0.1:9");
+    for (case, realtime, delayed, access) in [
+        ("real-time takes the key", yes, no, Some(Access::Realtime)),
+        (
+            "delayed alone takes it",
+            no,
+            yes,
+            Some(Access::Delayed { late_s: 900 }),
+        ),
+        ("neither takes it", no, no, Some(Access::History)),
+        ("delayed is unreachable", no, nowhere, None),
+        ("real-time is unreachable", nowhere, no, None),
+    ] {
+        let live = over((realtime.into(), delayed.into()));
+        assert_eq!(live.probe(Cluster::Stocks).await, access, "{case}");
+    }
 }
 
 /// The server holds a dropped slot 10–30 s, so `max_connections` waits the
@@ -270,16 +268,6 @@ fn a_stable_session_restarts_the_backoff() {
     assert_eq!(super::next_attempt(u32::MAX, Duration::ZERO), u32::MAX);
 }
 
-/// A socket that never answered says nothing about the plan.
-#[tokio::test]
-async fn an_unreachable_host_reads_unknown_not_history() {
-    let no = Fake::new("auth_failed").await;
-    let live = over((no.host.clone(), "ws://127.0.0.1:9".into()));
-    assert_eq!(live.probe(Cluster::Stocks).await, None);
-    let live = over(("ws://127.0.0.1:9".into(), no.host.clone()));
-    assert_eq!(live.probe(Cluster::Stocks).await, None);
-}
-
 #[tokio::test]
 async fn an_open_cluster_answers_the_probe_without_a_second_socket() {
     let no = Fake::new("auth_failed").await;
@@ -297,41 +285,60 @@ async fn an_open_cluster_answers_the_probe_without_a_second_socket() {
     assert_eq!(delayed.paths().len(), 1, "no second socket");
 }
 
+/// A second aggregate that lands after its minute's `AM` is not a forming
+/// minute: that minute is closed.
 #[tokio::test]
 async fn seconds_fold_into_one_forming_minute_and_the_minute_closes_it() {
-    let fake = Fake::new("auth_success").await;
-    let live = stream(&fake, &fake);
-    let mut bars = live
-        .subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
-        .await
-        .expect("subscribed");
-    settle(&fake, "the subscribe", || {
-        subscribed(&fake, "AM.AAPL,A.AAPL")
-    })
-    .await;
     let ms = MINUTE * 1000;
-    fake.elements(
-        0,
-        json!([
-            {"ev": "A", "sym": "AAPL", "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 10, "s": ms + 1000, "e": ms + 2000},
-            {"ev": "A", "sym": "AAPL", "o": 1.5, "h": 3.0, "l": 1.0, "c": 2.0, "v": 5, "s": ms + 2000, "e": ms + 3000},
-            {"ev": "AM", "sym": "AAPL", "o": 1.0, "h": 3.0, "l": 0.5, "c": 2.0, "v": 15, "s": ms, "e": ms + 60_000},
-            {"ev": "A", "sym": "AAPL", "o": 2.5, "h": 2.5, "l": 2.5, "c": 2.5, "v": 1, "s": ms + 60_000, "e": ms + 61_000},
-        ]),
-    );
-    let mut got = Vec::new();
-    for _ in 0..4 {
-        got.push(bar(next(&mut bars).await.expect("a bar")));
+    for (case, elements, want) in [
+        (
+            "two seconds, their minute, the next one's first second",
+            json!([
+                {"ev": "A", "sym": "AAPL", "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 10, "s": ms + 1000, "e": ms + 2000},
+                {"ev": "A", "sym": "AAPL", "o": 1.5, "h": 3.0, "l": 1.0, "c": 2.0, "v": 5, "s": ms + 2000, "e": ms + 3000},
+                {"ev": "AM", "sym": "AAPL", "o": 1.0, "h": 3.0, "l": 0.5, "c": 2.0, "v": 15, "s": ms, "e": ms + 60_000},
+                {"ev": "A", "sym": "AAPL", "o": 2.5, "h": 2.5, "l": 2.5, "c": 2.5, "v": 1, "s": ms + 60_000, "e": ms + 61_000},
+            ]),
+            vec![
+                (MINUTE, [1.0, 2.0, 0.5, 1.5, 10.0], false),
+                (MINUTE, [1.0, 3.0, 0.5, 2.0, 15.0], false),
+                (MINUTE, [1.0, 3.0, 0.5, 2.0, 15.0], true),
+                (MINUTE + 60, [2.5, 2.5, 2.5, 2.5, 1.0], false),
+            ],
+        ),
+        (
+            "a second late for its closed minute is dropped",
+            json!([
+                {"ev": "A", "sym": "AAPL", "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 10, "s": ms + 1000},
+                {"ev": "AM", "sym": "AAPL", "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 10, "s": ms},
+                {"ev": "A", "sym": "AAPL", "o": 1.6, "h": 1.6, "l": 1.6, "c": 1.6, "v": 1, "s": ms + 59_000},
+                {"ev": "A", "sym": "AAPL", "o": 2.5, "h": 2.5, "l": 2.5, "c": 2.5, "v": 1, "s": ms + 60_000},
+            ]),
+            vec![
+                (MINUTE, [1.0, 2.0, 0.5, 1.5, 10.0], false),
+                (MINUTE, [1.0, 2.0, 0.5, 1.5, 10.0], true),
+                (MINUTE + 60, [2.5, 2.5, 2.5, 2.5, 1.0], false),
+            ],
+        ),
+    ] {
+        eprintln!("case: {case}");
+        let fake = Fake::new("auth_success").await;
+        let live = stream(&fake, &fake);
+        let mut bars = live
+            .subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
+            .await
+            .expect("subscribed");
+        settle(&fake, "the subscribe", || {
+            subscribed(&fake, "AM.AAPL,A.AAPL")
+        })
+        .await;
+        fake.elements(0, elements);
+        let mut got = Vec::new();
+        for _ in 0..want.len() {
+            got.push(bar(next(&mut bars).await.expect("a bar")));
+        }
+        assert_eq!(got, want, "{case}");
     }
-    assert_eq!(
-        got,
-        [
-            (MINUTE, [1.0, 2.0, 0.5, 1.5, 10.0], false),
-            (MINUTE, [1.0, 3.0, 0.5, 2.0, 15.0], false),
-            (MINUTE, [1.0, 3.0, 0.5, 2.0, 15.0], true),
-            (MINUTE + 60, [2.5, 2.5, 2.5, 2.5, 1.0], false),
-        ]
-    );
 }
 
 /// A 1s subscription takes each `A` frame as a closed 1 s bar, shares the
@@ -593,35 +600,6 @@ async fn each_channel_reaches_its_own_consumer() {
     assert!(trades.try_recv().is_err(), "MSFT is nobody's");
 }
 
-#[tokio::test]
-async fn a_status_error_lapses_one_subscription_and_the_socket_lives() {
-    let fake = Fake::new("auth_success").await;
-    let live = stream(&fake, &fake);
-    let mut trades = live
-        .subscribe_ticks(Channel::Trade, &it("equity:AAPL"))
-        .expect("subscribed");
-    settle(&fake, "trades", || subscribed(&fake, "T.AAPL")).await;
-    let mut luld = live
-        .subscribe_ticks(Channel::Luld, &it("equity:AAPL"))
-        .expect("subscribed");
-    settle(&fake, "luld", || subscribed(&fake, "LULD.AAPL")).await;
-    let refusal = "Your plan doesn't include LULD.AAPL";
-    fake.elements(
-        0,
-        json!([{"ev": "status", "status": "error", "message": refusal}]),
-    );
-    let lapse = next(&mut luld).await.expect("the lapse");
-    assert_eq!(
-        (lapse["status"].clone(), lapse["message"].clone()),
-        (json!("error"), json!(refusal))
-    );
-    assert_eq!(next(&mut luld).await, None, "then closed");
-    let t = json!({"ev": "T", "sym": "AAPL", "p": 1.5, "t": 1});
-    fake.elements(0, json!([t]));
-    assert_eq!(next(&mut trades).await, Some(t));
-    assert_eq!(fake.paths().len(), 1);
-}
-
 /// An unnamed status answers the oldest subscribe still waiting, not the
 /// newest: LULD sent before AM is LULD's error.
 #[tokio::test]
@@ -654,59 +632,50 @@ async fn an_unnamed_error_answers_the_oldest_subscribe_waiting() {
     assert!(bar(next(&mut bars).await.expect("AM lives")).2, "AM lives");
 }
 
-/// A second aggregate that lands after its minute's `AM` is not a forming
-/// minute: that minute is closed.
 #[tokio::test]
-async fn a_late_second_after_its_minute_closed_is_dropped() {
-    let fake = Fake::new("auth_success").await;
-    let live = stream(&fake, &fake);
-    let mut bars = live
-        .subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
-        .await
-        .expect("subscribed");
-    settle(&fake, "the subscribe", || {
-        subscribed(&fake, "AM.AAPL,A.AAPL")
-    })
-    .await;
-    let ms = MINUTE * 1000;
-    fake.elements(
-        0,
-        json!([
-            {"ev": "A", "sym": "AAPL", "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 10, "s": ms + 1000},
-            {"ev": "AM", "sym": "AAPL", "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 10, "s": ms},
-            {"ev": "A", "sym": "AAPL", "o": 1.6, "h": 1.6, "l": 1.6, "c": 1.6, "v": 1, "s": ms + 59_000},
-            {"ev": "A", "sym": "AAPL", "o": 2.5, "h": 2.5, "l": 2.5, "c": 2.5, "v": 1, "s": ms + 60_000},
-        ]),
-    );
-    let mut got = Vec::new();
-    for _ in 0..3 {
-        let (time, _, closed) = bar(next(&mut bars).await.expect("a bar"));
-        got.push((time, closed));
+async fn an_error_lapses_exactly_the_subscription_it_names_and_the_socket_lives() {
+    for (case, (other, other_item, held), (channel, item, named), refusal, t) in [
+        (
+            "one channel of a ticker, not its other",
+            (Channel::Trade, "equity:AAPL", "T.AAPL"),
+            (Channel::Luld, "equity:AAPL", "LULD.AAPL"),
+            "Your plan doesn't include LULD.AAPL",
+            json!({"ev": "T", "sym": "AAPL", "p": 1.5, "t": 1}),
+        ),
+        (
+            "`T.AAPL`, not `T.A`",
+            (Channel::Trade, "equity:A", "T.A"),
+            (Channel::Trade, "equity:AAPL", "T.AAPL"),
+            "not authorized: T.AAPL",
+            json!({"ev": "T", "sym": "A", "p": 1.5, "t": 1}),
+        ),
+    ] {
+        eprintln!("case: {case}");
+        let fake = Fake::new("auth_success").await;
+        let live = stream(&fake, &fake);
+        let mut lives = live
+            .subscribe_ticks(other, &it(other_item))
+            .expect("subscribed");
+        settle(&fake, held, || subscribed(&fake, held)).await;
+        let mut refused = live
+            .subscribe_ticks(channel, &it(item))
+            .expect("subscribed");
+        settle(&fake, named, || subscribed(&fake, named)).await;
+        fake.elements(
+            0,
+            json!([{"ev": "status", "status": "error", "message": refusal}]),
+        );
+        let lapse = next(&mut refused).await.expect("the lapse");
+        assert_eq!(
+            (lapse["status"].clone(), lapse["message"].clone()),
+            (json!("error"), json!(refusal)),
+            "{case}"
+        );
+        assert_eq!(next(&mut refused).await, None, "{case}: then closed");
+        fake.elements(0, json!([t]));
+        assert_eq!(next(&mut lives).await, Some(t), "{case}: {held} lives");
+        assert_eq!(fake.paths().len(), 1, "{case}");
     }
-    assert_eq!(got, [(MINUTE, false), (MINUTE, true), (MINUTE + 60, false)]);
-}
-
-/// `T.AAPL` names AAPL's subscription and not `T.A`'s.
-#[tokio::test]
-async fn an_error_lapses_exactly_the_subscription_it_names() {
-    let fake = Fake::new("auth_success").await;
-    let live = stream(&fake, &fake);
-    let mut a = live
-        .subscribe_ticks(Channel::Trade, &it("equity:A"))
-        .expect("subscribed");
-    settle(&fake, "A", || subscribed(&fake, "T.A")).await;
-    let mut aapl = live
-        .subscribe_ticks(Channel::Trade, &it("equity:AAPL"))
-        .expect("subscribed");
-    settle(&fake, "AAPL", || subscribed(&fake, "T.AAPL")).await;
-    fake.elements(
-        0,
-        json!([{"ev": "status", "status": "error", "message": "not authorized: T.AAPL"}]),
-    );
-    assert_eq!(next(&mut aapl).await.expect("the lapse")["status"], "error");
-    let t = json!({"ev": "T", "sym": "A", "p": 1.5, "t": 1});
-    fake.elements(0, json!([t]));
-    assert_eq!(next(&mut a).await, Some(t), "T.A lives");
 }
 
 #[tokio::test]

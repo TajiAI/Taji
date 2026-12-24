@@ -112,7 +112,7 @@ The routes' full contracts are the `channels` rows of the `//!` header of `engin
 - **One gate on Identify.** Discord resets the token at 1,000 Identify calls a day, so `identify_url` is the one path to a new session: it waits out the backoff, reads `session_start_limit` from `GET /gateway/bot` and, at `remaining` 0, waits `reset_after` with no socket; a reply naming no `reset_after` holds nothing, as a 429 naming no seconds holds nothing, and the kernel's 5-second rerun asks `GET /gateway/bot` again, which sends no Identify. Taji runs one shard, so `max_concurrency` adds nothing: the 5-second floor of the backoff already keeps to one Identify per 5 seconds. discord.js reads the same object and refuses to connect when `remaining` is short ([WebSocketManager.ts](https://github.com/discordjs/discord.js/blob/5b4ffe60fcaad4f1a8a5ae19813bf2bdf9b20559/packages/ws/src/ws/WebSocketManager.ts#L344-L351) lines 344 to 351), and resumes whenever it holds a session ([`WebSocketShard.ts`](https://github.com/discordjs/discord.js/blob/5b4ffe60fcaad4f1a8a5ae19813bf2bdf9b20559/packages/ws/src/ws/WebSocketShard.ts#L317-L321) lines 317 to 321); Taji waits instead of refusing, because the row should mend itself once Discord's count resets.
 - **A frame's title is the message text.** The title is what a notification previews on your lock screen, so it goes in `content`, and the body goes in an embed (`plugins/discord/src/lib.rs` `send_framed`).
 - **A press strips the buttons.** `ack_interaction` answers type 7 with empty `components`, taking the buttons off the message as the channel design asks of every arm that draws them; the kernel spends the card's token on its first answer either way. It is spawned at once, inside Discord's 3-second window, after which the interaction token no longer answers ([Receiving and responding](https://docs.discord.com/developers/interactions/receiving-and-responding)). A failure is logged, not retried, and the buttons stay: the press already reached the kernel, which spent the card, so a second press answers "No such request." (`NO_SUCH` in `engine/crates/taji/src/wire/channels.rs`). The README says so.
-- **The kernel renders markup, the arm sends it.** `Markup::Discord` escapes Discord's markers `*_~|` and the backtick, keeps headings up to `###`, fences tables and leaves URLs intact (`engine/crates/taji/src/wire/markup.rs`, `markdown_becomes_discords`). One renderer serves every channel; the arm never parses Markdown.
+- **The kernel renders markup, the arm sends it.** `Markup::Discord` escapes Discord's markers `*_~|` and the backtick, keeps headings up to `###`, fences tables and leaves URLs intact (`engine/crates/taji/src/wire/markup.rs`, `markdown_becomes_each_channels_markup`). One renderer serves every channel; the arm never parses Markdown.
 - **`Failed` carries the kernel's next move.** `Unreached` reruns, `Refused` waits for you, and a word (`invalid_key`, `no_dm`) shows the manifest's sentence on the row and in the link sheet.
 - **One base URL for tests.** `Discord::at(api)` overrides REST, and the Gateway URL comes from `GET {api}/gateway`, so one mock server reroutes both halves.
 - **The token never leaves the kernel.** It is sealed in the vault, handed to the arm by value, and absent from every read ([ADR 0005](../../docs/decisions/0005-no-key-reaches-a-client.md)). A channel is a platform interface any messaging app fills; Slack, iMessage and the webhook are its other arms ([ADR 0004](../../docs/decisions/0004-capabilities-through-the-hub.md)).
@@ -211,7 +211,7 @@ An alert with no body and no replies posts `{"content": "Time alert: 09:35 ET"}`
 
 **A picture** (`send_with_a_picture_is_a_multipart_with_the_png`): one `multipart/form-data` body with a part `payload_json`, `{"content": "AAPL", "attachments": [{"id": 0, "filename": "taji.png"}]}`, and a part `files[0]` of type `image/png`.
 
-**No shared server** (`send_to_an_owner_who_shares_no_server_is_no_dm`): Create DM answers 400 `{"code": 50007, "message": "Cannot send messages to this user"}`, and `send` fails with `Failed::Word("no_dm")`.
+**No shared server** (`a_dm_discord_will_not_open_is_no_dm_with_no_shared_server_else_refused`): Create DM answers 400 `{"code": 50007, "message": "Cannot send messages to this user"}`, and `send` fails with `Failed::Word("no_dm")`.
 
 **The Gateway** (`plugins/discord/src/gateway.rs`, `identifies_hears_only_a_users_dm_and_resumes_after_a_drop`). The server says Hello, and the arm identifies:
 
@@ -252,12 +252,12 @@ The arm posts `POST /interactions/p8/p10/callback` with `{"type": 7, "data": {"c
 
 ## Testing
 
-**Offline, no key.** `cargo test -p taji-discord` runs the eighteen tests in `plugins/discord/src/lib.rs` and `plugins/discord/src/gateway.rs`: `wiremock` stands in for REST, and a local `tokio-tungstenite` server plays the Gateway (Hello, Identify, Ready, dispatches, a drop, a Resume, close 4004, op 9, an interaction and its callback). `a_rerun_after_a_failed_identify_waits_before_identifying_again`, `no_session_starts_left_waits_out_reset_after_without_identifying` and `no_session_starts_left_and_no_reset_named_says_so_without_identifying` hold the Identify gate; `a_429_refuses_every_call_unsent_until_its_retry_after` and `the_dm_opens_once_per_owner_until_a_new_link` hold REST pacing.
+**Offline, no key.** `cargo test -p taji-discord` runs the fifteen tests in `plugins/discord/src/lib.rs` and `plugins/discord/src/gateway.rs`: `wiremock` stands in for REST, and a local `tokio-tungstenite` server plays the Gateway (Hello, Identify, Ready, dispatches, a drop, a Resume, close 4004, op 9, an interaction and its callback). `a_rerun_after_a_failed_identify_waits_before_identifying_again` and `no_session_starts_left_says_when_it_connects_again_without_identifying` hold the Identify gate; `a_429_refuses_every_call_unsent_until_its_retry_after` and `the_dm_opens_once_per_owner_until_a_new_link` hold REST pacing.
 
 The kernel's side runs against fake arms:
 
 - `cargo test -p taji --lib -- channels`: the owner rule (`only_the_owner_reaches_the_agent`), pairing, cards, typing, alerts, cutting.
-- `cargo test -p taji --lib -- markup`: `markdown_becomes_discords`.
+- `cargo test -p taji --lib -- markup`: `markdown_becomes_each_channels_markup`.
 - `cargo test -p taji --lib -- agent`: a question asked with origin `discord`.
 
 `cargo test -p taji-open --test routes` checks that `discord` is among the compiled plugins.

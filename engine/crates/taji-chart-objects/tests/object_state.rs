@@ -68,42 +68,48 @@ fn aabb_at(t_min: f64, t_max: f64, p_min: f64, p_max: f64) -> ChartAabb {
 }
 
 #[test]
-fn new_state_is_empty() {
-    let state = ChartObjectState::new();
-    assert!(state.objects.is_empty(), "objects starts empty");
-    assert_eq!(state.spatial_index.len(), 0, "spatial_index starts empty");
-    assert!(state.spatial_index.is_empty());
-    assert_eq!(state.undo_stack.len(), 0, "undo_stack starts empty");
-    assert!(state.undo_stack.is_empty());
-    assert_eq!(state.undo_stack.cursor(), 0);
-}
+fn a_new_state_is_empty_and_add_and_remove_keep_objects_and_index_in_step() {
+    for (case, added, removed) in [
+        ("one object, removed", 1, 1),
+        ("100 objects, half of them removed", 100, 50),
+    ] {
+        let mut state = ChartObjectState::new();
+        assert!(state.objects.is_empty(), "objects starts empty");
+        assert_eq!(state.spatial_index.len(), 0, "spatial_index starts empty");
+        assert!(state.spatial_index.is_empty());
+        assert_eq!(state.undo_stack.len(), 0, "undo_stack starts empty");
+        assert!(state.undo_stack.is_empty());
+        assert_eq!(state.undo_stack.cursor(), 0);
 
-#[test]
-fn add_then_remove_round_trip() {
-    let mut state = ChartObjectState::new();
-    let obj = Box::new(MutObj::new(aabb_at(0.0, 1.0, 0.0, 1.0)));
-    let id = state.add(obj).expect("add succeeds");
+        let mut ids = Vec::with_capacity(added);
+        for i in 0..added {
+            let t = i as f64 * 10.0;
+            let p = i as f64 * 5.0;
+            let obj = Box::new(MutObj::new(aabb_at(t, t + 1.0, p, p + 1.0)));
+            let id = state.add(obj).expect("add succeeds");
+            ids.push(id);
+            assert_eq!(state.objects.len(), i + 1, "{case}: add {i}");
+            assert_eq!(state.spatial_index.len(), i + 1, "{case}: add {i}");
+            assert!(state.objects.contains_key(&id), "{case}: add {i}");
+        }
 
-    assert_eq!(state.objects.len(), 1, "add inserts into objects");
-    assert_eq!(
-        state.spatial_index.len(),
-        1,
-        "add inserts into spatial_index"
-    );
-    assert!(state.objects.contains_key(&id));
+        for (i, id) in ids.iter().take(removed).enumerate() {
+            let gone = state.remove(*id);
+            assert!(gone.is_some(), "{case}: remove {i} returns the object");
+            assert_eq!(state.objects.len(), added - i - 1, "{case}: remove {i}");
+            assert_eq!(
+                state.spatial_index.len(),
+                added - i - 1,
+                "{case}: remove {i}"
+            );
+        }
 
-    let removed = state.remove(id);
-    assert!(removed.is_some(), "remove returns the removed object");
-    assert_eq!(state.objects.len(), 0, "remove deletes from objects");
-    assert_eq!(
-        state.spatial_index.len(),
-        0,
-        "remove deletes from spatial_index"
-    );
-
-    // Removing an unknown id is a graceful no-op.
-    let again = state.remove(id);
-    assert!(again.is_none(), "remove of missing id returns None");
+        let again = state.remove(ids[0]);
+        assert!(again.is_none(), "{case}: remove of missing id returns None");
+        for id in ids.iter().skip(removed) {
+            assert!(state.objects.contains_key(id), "{case}: the rest stay");
+        }
+    }
 }
 
 #[test]
@@ -177,45 +183,34 @@ fn mutate_updates_spatial_index_when_aabb_changes() {
 }
 
 #[test]
-fn mutate_unknown_id_returns_unknown_object() {
-    let mut state = ChartObjectState::new();
+fn mutate_refuses_an_id_it_does_not_hold_and_one_the_spatial_index_lost() {
     let phantom = ObjectId::new(); // never inserted
-    let result = state.mutate(phantom, |_obj| {});
-    assert!(
-        matches!(result, Err(ChartCommandError::UnknownObject { id }) if id == phantom),
-        "mutate on missing id returns UnknownObject {{ id }}, got: {result:?}"
-    );
-}
 
-#[test]
-fn add_remove_round_trip_100_objects() {
-    let mut state = ChartObjectState::new();
-    let mut ids = Vec::with_capacity(100);
-    for i in 0..100 {
-        let t = i as f64 * 10.0;
-        let p = i as f64 * 5.0;
-        let obj = Box::new(MutObj::new(aabb_at(t, t + 1.0, p, p + 1.0)));
-        let id = state.add(obj).expect("add succeeds");
-        ids.push(id);
-        assert_eq!(state.objects.len(), i + 1);
-        assert_eq!(state.spatial_index.len(), i + 1);
-    }
-    assert_eq!(state.objects.len(), 100);
-    assert_eq!(state.spatial_index.len(), 100);
+    // Dropping the spatial entry directly is the caller bug (add/mutate/remove
+    // bypassed) that must surface as a typed error, not a panic.
+    let mut out_of_sync = ChartObjectState::new();
+    let obj = Box::new(MutObj::new(aabb_at(0.0, 1.0, 0.0, 1.0)));
+    let unindexed = out_of_sync.add(obj).expect("add succeeds");
+    out_of_sync.spatial_index.remove(unindexed);
+    assert_eq!(out_of_sync.objects.len(), 1);
+    assert_eq!(out_of_sync.spatial_index.len(), 0);
 
-    // Remove the first half; assert both maps shrink in lockstep.
-    for (i, id) in ids.iter().take(50).enumerate() {
-        let removed = state.remove(*id);
-        assert!(removed.is_some(), "removed object {i} exists");
-        assert_eq!(state.objects.len(), 100 - i - 1);
-        assert_eq!(state.spatial_index.len(), 100 - i - 1);
-    }
-    assert_eq!(state.objects.len(), 50);
-    assert_eq!(state.spatial_index.len(), 50);
-
-    // The remaining 50 ids should all still resolve in both maps.
-    for id in ids.iter().skip(50) {
-        assert!(state.objects.contains_key(id));
+    for (case, mut state, id, refusal) in [
+        (
+            "an id never added",
+            ChartObjectState::new(),
+            phantom,
+            ChartCommandError::UnknownObject { id: phantom },
+        ),
+        (
+            "an object without its spatial entry",
+            out_of_sync,
+            unindexed,
+            ChartCommandError::SpatialIndexInvariantViolation { id: unindexed },
+        ),
+    ] {
+        let error = state.mutate(id, |_obj| {}).expect_err(case);
+        assert_eq!(format!("{error:?}"), format!("{refusal:?}"), "{case}");
     }
 }
 
@@ -277,28 +272,4 @@ fn add_rejects_duplicate_id_without_overwrite_or_double_insert() {
         near_dup.is_empty(),
         "rejected duplicate left no spatial entry at its location"
     );
-}
-
-#[test]
-fn mutate_returns_spatial_index_invariant_violation_when_index_out_of_sync() {
-    // Cover the third observable outcome of mutate() — `id`
-    // lives in `objects` but has no matching `spatial_index` entry. Caller
-    // bug surface (someone bypassed add()/mutate()/remove()); mutate() must
-    // surface a typed error instead of panicking.
-    let mut state = ChartObjectState::new();
-    let obj = Box::new(MutObj::new(aabb_at(0.0, 1.0, 0.0, 1.0)));
-    let id = state.add(obj).expect("add succeeds");
-    // Force the invariant violation: drop the spatial-index entry directly,
-    // leaving the object in `objects`.
-    state.spatial_index.remove(id);
-    assert_eq!(state.objects.len(), 1);
-    assert_eq!(state.spatial_index.len(), 0);
-
-    let result = state.mutate(id, |_obj| {});
-    match result {
-        Err(ChartCommandError::SpatialIndexInvariantViolation { id: err_id }) => {
-            assert_eq!(err_id, id);
-        }
-        other => panic!("expected SpatialIndexInvariantViolation, got {other:?}"),
-    }
 }

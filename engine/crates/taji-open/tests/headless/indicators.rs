@@ -8,10 +8,19 @@ use serde_json::json;
 use super::*;
 
 pub const COVERS: &[(&str, fn())] = &[
-    ("desk/{desk}/indicators/check", check),
+    (
+        "desk/{desk}/indicators/check",
+        a_check_stores_nothing_and_each_changed_write_stores_a_version,
+    ),
     ("desk/{desk}/indicators/compare", compares),
-    ("desk/{desk}/indicators/write", writes_versions),
-    ("desk/{desk}/indicators/{name}/seat", writes_versions),
+    (
+        "desk/{desk}/indicators/write",
+        a_check_stores_nothing_and_each_changed_write_stores_a_version,
+    ),
+    (
+        "desk/{desk}/indicators/{name}/seat",
+        a_check_stores_nothing_and_each_changed_write_stores_a_version,
+    ),
     ("/get/indicators", draws_and_relaunches),
     ("/read/desk/{desk}/chart/indicators", draws_and_relaunches),
 ];
@@ -136,77 +145,11 @@ pub(super) fn quit(mut kernel: Kernel) -> tempfile::TempDir {
 }
 
 /// Check answers without storing: a good source reports its plot, a bad one
-/// its error position, a failing test is in the report, and the Desk's catalog
-/// holds none of them.
+/// its error position, and the Desk's catalog holds neither. Write stores
+/// versions: the same source stores nothing, a changed one is the next, a seated
+/// older one is what the bare name reads, an uncompilable source is refused.
 #[test]
-fn check() {
-    let kernel = boot();
-    let desk = active_desk(&kernel);
-
-    let (code, said) = indicators(&kernel, &desk, "check", json!({ "source": script("") }));
-    assert_eq!(code, 200, "{said}");
-    assert_eq!(said["errors"], json!([]), "{said}");
-    assert_eq!(said["report"]["plots"][0]["name"], "v", "{said}");
-
-    let (code, said) = indicators(&kernel, &desk, "check", json!({ "source": BROKEN }));
-    assert_eq!(code, 200, "{said}");
-    assert!(said["report"].is_null(), "{said}");
-    assert!(said["errors"][0]["line"].as_u64().unwrap() >= 1, "{said}");
-
-    let (code, _) = kernel.json(
-        "GET",
-        &format!("/read/desk/{desk}/catalog/indicator/close_line"),
-        "",
-    );
-    assert_eq!(code, 404, "check stored a definition");
-}
-
-/// Compare reads one session of the fake's 1m bars, each closing at 100 plus
-/// its minute of the hour plus one, in cents: an average of 20 agrees with
-/// itself on the 371 bars it draws, and with the one value worked out by hand
-/// (minutes 30 to 49); a plot it does not draw is refused naming those it does.
-#[test]
-fn compares() {
-    // Fri 2026-11-13's open, 14:30Z.
-    const OPEN: i64 = 1_794_580_200;
-    let kernel = boot();
-    let desk = active_desk(&kernel);
-    let sma = json!({ "definition": "sma", "params": { "period": 20 }, "plot": "sma" });
-    let compare = |b: Value| {
-        let ask = json!({
-            "symbol": "equity:FAKE", "timeframe": "1m", "from": OPEN, "to": OPEN + 390 * 60,
-            "a": sma, "b": b,
-        });
-        indicators(&kernel, &desk, "compare", ask)
-    };
-
-    let (code, said) = compare(sma.clone());
-    let same = json!({
-        "compared": 371, "same": 371, "differ": [], "differing": 0,
-        "only_a": 0, "only_b": 0, "from": OPEN,
-    });
-    assert_eq!((code, &said), (200, &same));
-
-    let by_hand = json!({ "values": [{ "at": OPEN + 19 * 60, "value": "100.405" }] });
-    let (code, said) = compare(by_hand);
-    assert_eq!(code, 200, "{said}");
-    assert_eq!(
-        (&said["compared"], &said["same"], &said["only_a"]),
-        (&json!(1), &json!(1), &json!(370)),
-        "{said}"
-    );
-
-    let (code, said) = compare(json!({ "definition": "sma", "plot": "smb" }));
-    assert_eq!((code, &said["error"]), (400, &json!("bad_ask")), "{said}");
-    let reason = said["reason"].as_str().unwrap_or_default();
-    assert!(reason.contains("plot is one of sma, ma,"), "{said}");
-}
-
-/// Write stores versions: the same source stores nothing, a changed one is
-/// the next, a seated older one is what the bare name reads, an uncompilable
-/// source is refused.
-#[test]
-fn writes_versions() {
+fn a_check_stores_nothing_and_each_changed_write_stores_a_version() {
     let kernel = boot();
     let desk = active_desk(&kernel);
     let catalog = |definition: &str| {
@@ -216,6 +159,16 @@ fn writes_versions() {
             "",
         )
     };
+
+    let (code, said) = indicators(&kernel, &desk, "check", json!({ "source": script("") }));
+    assert_eq!(code, 200, "{said}");
+    assert_eq!(said["errors"], json!([]), "{said}");
+    assert_eq!(said["report"]["plots"][0]["name"], "v", "{said}");
+    let (code, said) = indicators(&kernel, &desk, "check", json!({ "source": BROKEN }));
+    assert_eq!(code, 200, "{said}");
+    assert!(said["report"].is_null(), "{said}");
+    assert!(said["errors"][0]["line"].as_u64().unwrap() >= 1, "{said}");
+    assert_eq!(catalog("close_line").0, 404, "check stored a definition");
 
     let (code, said) = indicators(
         &kernel,
@@ -264,6 +217,47 @@ fn writes_versions() {
     assert_eq!(code, 422, "{said}");
     assert_eq!(said["error"], "compile", "{said}");
     assert_eq!(catalog("close_line@3").0, 404, "a refused write stored");
+}
+
+/// Compare reads one session of the fake's 1m bars, each closing at 100 plus
+/// its minute of the hour plus one, in cents: an average of 20 agrees with
+/// itself on the 371 bars it draws, and with the one value worked out by hand
+/// (minutes 30 to 49); a plot it does not draw is refused naming those it does.
+#[test]
+fn compares() {
+    // Fri 2026-11-13's open, 14:30Z.
+    const OPEN: i64 = 1_794_580_200;
+    let kernel = boot();
+    let desk = active_desk(&kernel);
+    let sma = json!({ "definition": "sma", "params": { "period": 20 }, "plot": "sma" });
+    let compare = |b: Value| {
+        let ask = json!({
+            "symbol": "equity:FAKE", "timeframe": "1m", "from": OPEN, "to": OPEN + 390 * 60,
+            "a": sma, "b": b,
+        });
+        indicators(&kernel, &desk, "compare", ask)
+    };
+
+    let (code, said) = compare(sma.clone());
+    let same = json!({
+        "compared": 371, "same": 371, "differ": [], "differing": 0,
+        "only_a": 0, "only_b": 0, "from": OPEN,
+    });
+    assert_eq!((code, &said), (200, &same));
+
+    let by_hand = json!({ "values": [{ "at": OPEN + 19 * 60, "value": "100.405" }] });
+    let (code, said) = compare(by_hand);
+    assert_eq!(code, 200, "{said}");
+    assert_eq!(
+        (&said["compared"], &said["same"], &said["only_a"]),
+        (&json!(1), &json!(1), &json!(370)),
+        "{said}"
+    );
+
+    let (code, said) = compare(json!({ "definition": "sma", "plot": "smb" }));
+    assert_eq!((code, &said["error"]), (400, &json!("bad_ask")), "{said}");
+    let reason = said["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("plot is one of sma, ma,"), "{said}");
 }
 
 /// Probe 1's ten accepted sources (`research/indicator-runtime-rust/verify/authoring`),

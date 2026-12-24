@@ -521,6 +521,11 @@ const AGENT_RUNTIME: &[&str] = &["taji_pane_layout", "taji-pane-layout"];
 /// a ceiling. Same technique as `taji-trading/tests/dependency_audit.rs`.
 #[test]
 fn the_trading_module_never_names_the_agent_runtime() {
+    let named = |line: &str| AGENT_RUNTIME.iter().find(|n| line.contains(**n));
+    assert!(
+        named("use taji_pane_layout::Desks;").is_some(),
+        "the deny-list still matches a violation"
+    );
     let dir = Path::new(concat!(
         env!("TAJI_CHECKOUT"),
         "/engine/crates/taji/src/trading"
@@ -533,7 +538,7 @@ fn the_trading_module_never_names_the_agent_runtime() {
         }
         let text = std::fs::read_to_string(&path).expect("a readable source file");
         for (n, line) in text.lines().enumerate() {
-            if let Some(name) = AGENT_RUNTIME.iter().find(|n| line.contains(**n)) {
+            if let Some(name) = named(line) {
                 hits.push(format!("{}:{}: {name} in {line}", path.display(), n + 1));
             }
         }
@@ -543,11 +548,4 @@ fn the_trading_module_never_names_the_agent_runtime() {
         "the agent runtime must not be named under src/trading:\n{}",
         hits.join("\n")
     );
-}
-
-/// The guard on the guard: the deny-list still matches something.
-#[test]
-fn the_agent_runtime_deny_list_still_matches() {
-    let violation = "use taji_pane_layout::Desks;";
-    assert!(AGENT_RUNTIME.iter().any(|n| violation.contains(n)));
 }

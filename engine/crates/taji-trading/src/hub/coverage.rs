@@ -192,45 +192,44 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_minute_between_stream_bars_is_no_gap() {
-        // Bars at MINUTE and MINUTE + 120: the stream vouched the minute between.
-        let held = [(MINUTE - 3_600, MINUTE)];
-        let stream = [(MINUTE, MINUTE + 180)];
-        assert_eq!(
-            gaps(&held, &stream, MINUTE - 3_600, MINUTE + 180),
-            Vec::new()
-        );
-    }
-
-    #[test]
-    fn a_quiet_tip_is_no_gap() {
-        let held = [(MINUTE - 3_600, MINUTE)];
-        let stream = [(MINUTE, MINUTE + 60)];
-        assert_eq!(
-            gaps(&held, &stream, MINUTE - 3_600, MINUTE + 3_600),
-            Vec::new()
-        );
-    }
-
-    /// A Regular-session read from Friday to Monday is held whole: the vendor
-    /// answered the weekend, which has no minutes.
-    #[test]
-    fn a_regular_session_across_a_weekend_is_no_gap() {
+    fn what_nothing_vouches_before_the_tip_is_a_gap() {
         let (friday, monday) = (at("2026-09-18T13:30:00Z"), at("2026-09-21T13:30:00Z"));
-        let held = [(friday, monday)];
-        let stream = [(monday, monday + 1_800)];
-        assert_eq!(gaps(&held, &stream, friday, monday + 1_800), Vec::new());
-    }
-
-    #[test]
-    fn what_nothing_vouches_is_a_gap() {
-        let held = [(MINUTE - 3_600, MINUTE)];
-        let stream = [(MINUTE + 120, MINUTE + 180), (MINUTE + 300, MINUTE + 300)];
-        assert_eq!(
-            gaps(&held, &stream, MINUTE - 7_200, MINUTE + 3_600),
-            vec![(MINUTE - 7_200, MINUTE - 3_600), (MINUTE, MINUTE + 120)],
-            "an empty span vouches nothing",
-        );
+        for (case, held, stream, from, through, want) in [
+            (
+                "a minute without a bar the stream was connected through",
+                (MINUTE - 3_600, MINUTE),
+                &[(MINUTE, MINUTE + 180)][..],
+                MINUTE - 3_600,
+                MINUTE + 180,
+                Vec::new(),
+            ),
+            (
+                "a quiet tip",
+                (MINUTE - 3_600, MINUTE),
+                &[(MINUTE, MINUTE + 60)][..],
+                MINUTE - 3_600,
+                MINUTE + 3_600,
+                Vec::new(),
+            ),
+            (
+                "a Regular session over a weekend the vendor answered",
+                (friday, monday),
+                &[(monday, monday + 1_800)][..],
+                friday,
+                monday + 1_800,
+                Vec::new(),
+            ),
+            (
+                "either side of the held span: an empty one vouches nothing",
+                (MINUTE - 3_600, MINUTE),
+                &[(MINUTE + 120, MINUTE + 180), (MINUTE + 300, MINUTE + 300)][..],
+                MINUTE - 7_200,
+                MINUTE + 3_600,
+                vec![(MINUTE - 7_200, MINUTE - 3_600), (MINUTE, MINUTE + 120)],
+            ),
+        ] {
+            assert_eq!(gaps(&[held], stream, from, through), want, "{case}");
+        }
     }
 
     /// The `step` bar starts of `[open, close)`.
@@ -241,126 +240,128 @@ mod tests {
     }
 
     #[test]
-    fn thanksgiving_expects_no_bars_and_the_day_after_closes_at_one() {
-        let mut shown = bars("2026-11-25T14:30:00Z", "2026-11-25T21:00:00Z", 60);
-        shown.extend(bars("2026-11-27T14:30:00Z", "2026-11-27T18:00:00Z", 60));
-        shown.extend(bars("2026-11-30T14:30:00Z", "2026-11-30T21:00:00Z", 60));
-        let vouched = [(at("2026-11-25T14:30:00Z"), at("2026-11-30T21:00:00Z"))];
-        assert_eq!(
-            suspect(&shown, &vouched, AAPL, Timeframe::OneMinute),
-            Vec::new()
-        );
-        shown.retain(|&t| !(at("2026-11-27T17:57:00Z")..at("2026-11-27T18:00:00Z")).contains(&t));
-        assert_eq!(
-            suspect(&shown, &vouched, AAPL, Timeframe::OneMinute),
-            vec![(at("2026-11-27T17:57:00Z"), at("2026-11-27T18:00:00Z"))],
-        );
-    }
+    fn a_dense_series_suspects_only_the_bars_its_calendar_expects() {
+        use Timeframe::{Daily, FiveMinute, OneMinute};
+        let without = |bars: &[i64], (from, to): (i64, i64)| -> Vec<i64> {
+            (bars.iter().copied())
+                .filter(|t| !(from..to).contains(t))
+                .collect()
+        };
 
-    #[test]
-    fn the_cme_daily_break_expects_no_bars() {
+        let mut holiday = bars("2026-11-25T14:30:00Z", "2026-11-25T21:00:00Z", 60);
+        holiday.extend(bars("2026-11-27T14:30:00Z", "2026-11-27T18:00:00Z", 60));
+        holiday.extend(bars("2026-11-30T14:30:00Z", "2026-11-30T21:00:00Z", 60));
+        let holidays_vouched = [(at("2026-11-25T14:30:00Z"), at("2026-11-30T21:00:00Z"))];
+        let half_days_last = (at("2026-11-27T17:57:00Z"), at("2026-11-27T18:00:00Z"));
+
         let es = ("ESZ26", InstrumentClass::Future, EquitySession::Extended);
-        let mut shown = bars("2026-12-15T20:00:00Z", "2026-12-15T22:00:00Z", 60);
-        shown.extend(bars("2026-12-15T23:00:00Z", "2026-12-16T00:00:00Z", 60));
-        let vouched = [(at("2026-12-15T20:00:00Z"), at("2026-12-16T00:00:00Z"))];
-        assert_eq!(
-            suspect(&shown, &vouched, es, Timeframe::OneMinute),
-            Vec::new()
-        );
-    }
+        let mut globex = bars("2026-12-15T20:00:00Z", "2026-12-15T22:00:00Z", 60);
+        globex.extend(bars("2026-12-15T23:00:00Z", "2026-12-16T00:00:00Z", 60));
 
-    #[test]
-    fn a_thin_series_has_no_suspect_run() {
         let session = bars("2026-12-16T14:30:00Z", "2026-12-16T21:00:00Z", 60);
-        let shown: Vec<i64> = session
-            .iter()
-            .copied()
-            .step_by(5)
+        let close = at("2026-12-16T21:00:00Z");
+        let vouched = [(session[0], close)];
+        let thin: Vec<i64> = (session.iter().copied().step_by(5))
             .flat_map(|t| [t, t + 60])
             .collect();
-        let vouched = [(session[0], at("2026-12-16T21:00:00Z"))];
-        assert_eq!(
-            suspect(&shown, &vouched, AAPL, Timeframe::OneMinute),
-            Vec::new()
-        );
-    }
-
-    #[test]
-    fn a_dense_series_missing_three_minutes_has_one_suspect_run() {
-        let session = bars("2026-12-16T14:30:00Z", "2026-12-16T21:00:00Z", 60);
-        let vouched = [(session[0], at("2026-12-16T21:00:00Z"))];
         let hole = (session[100], session[103]);
-        let shown: Vec<i64> = session
-            .iter()
-            .copied()
-            .filter(|t| !(hole.0..hole.1).contains(t))
-            .collect();
-        assert_eq!(
-            suspect(&shown, &vouched, AAPL, Timeframe::OneMinute),
-            vec![hole]
-        );
-        let two: Vec<i64> = session
-            .iter()
-            .copied()
-            .filter(|t| !(session[100]..session[102]).contains(t))
-            .collect();
-        assert_eq!(
-            suspect(&two, &vouched, AAPL, Timeframe::OneMinute),
-            Vec::new(),
-            "two minutes is no run"
-        );
-        let unvouched = [(session[0], hole.0), (hole.1, at("2026-12-16T21:00:00Z"))];
-        assert_eq!(
-            suspect(&shown, &unvouched, AAPL, Timeframe::OneMinute),
-            Vec::new(),
-            "what nothing vouched is a gap's"
-        );
-        let fives = bars("2026-12-16T14:30:00Z", "2026-12-17T21:00:00Z", 300)
+
+        let fives: Vec<i64> = bars("2026-12-16T14:30:00Z", "2026-12-17T21:00:00Z", 300)
             .into_iter()
             .filter(|&t| {
-                super::super::chart_session(
-                    "AAPL",
-                    InstrumentClass::Equity,
-                    EquitySession::Regular,
-                    t,
-                )
-                .is_some()
+                let (symbol, class, hours) = AAPL;
+                super::super::chart_session(symbol, class, hours, t).is_some()
             })
-            .filter(|&t| t != session[100])
-            .collect::<Vec<_>>();
-        assert_eq!(
-            suspect(
-                &fives,
-                &[(session[0], at("2026-12-17T21:00:00Z"))],
-                AAPL,
-                Timeframe::FiveMinute
-            ),
-            vec![(session[100], session[105])],
-            "one 5m bar is a run",
-        );
-    }
+            .collect();
 
-    #[test]
-    fn a_daily_series_missing_a_session_has_one_suspect_run() {
         let holidays =
             ["2026-06-19", "2026-07-03", "2026-09-07"].map(|d| at(&format!("{d}T00:00:00Z")));
         let missing = at("2026-08-12T00:00:00Z");
-        let days = bars("2026-06-01T00:00:00Z", "2026-10-01T00:00:00Z", 86_400);
         let weekday = |t: &i64| (t.div_euclid(86_400) + 3).rem_euclid(7) < 5;
-        let sessions: Vec<i64> = days
+        let days: Vec<i64> = bars("2026-06-01T00:00:00Z", "2026-10-01T00:00:00Z", 86_400)
             .into_iter()
             .filter(weekday)
             .filter(|t| !holidays.contains(t))
             .collect();
-        let vouched = [(sessions[0], at("2026-10-01T00:00:00Z"))];
-        assert_eq!(
-            suspect(&sessions, &vouched, AAPL, Timeframe::Daily),
-            Vec::new()
-        );
-        let shown: Vec<i64> = sessions.into_iter().filter(|&t| t != missing).collect();
-        assert_eq!(
-            suspect(&shown, &vouched, AAPL, Timeframe::Daily),
-            vec![(missing, missing + 86_400)],
-        );
+        let days_vouched = [(days[0], at("2026-10-01T00:00:00Z"))];
+
+        for (case, shown, vouched, on, tf, want) in [
+            (
+                "Thanksgiving, and the day after's 13:00 close",
+                holiday.clone(),
+                &holidays_vouched[..],
+                AAPL,
+                OneMinute,
+                None,
+            ),
+            (
+                "the half day's last three minutes",
+                without(&holiday, half_days_last),
+                &holidays_vouched[..],
+                AAPL,
+                OneMinute,
+                Some(half_days_last),
+            ),
+            (
+                "the CME daily break",
+                globex,
+                &[(at("2026-12-15T20:00:00Z"), at("2026-12-16T00:00:00Z"))][..],
+                es,
+                OneMinute,
+                None,
+            ),
+            ("a thin series", thin, &vouched[..], AAPL, OneMinute, None),
+            (
+                "three minutes",
+                without(&session, hole),
+                &vouched[..],
+                AAPL,
+                OneMinute,
+                Some(hole),
+            ),
+            (
+                "two minutes is no run",
+                without(&session, (session[100], session[102])),
+                &vouched[..],
+                AAPL,
+                OneMinute,
+                None,
+            ),
+            (
+                "what nothing vouched is a gap's",
+                without(&session, hole),
+                &[(session[0], hole.0), (hole.1, close)][..],
+                AAPL,
+                OneMinute,
+                None,
+            ),
+            (
+                "one 5m bar is a run",
+                without(&fives, (session[100], session[100] + 1)),
+                &[(session[0], at("2026-12-17T21:00:00Z"))][..],
+                AAPL,
+                FiveMinute,
+                Some((session[100], session[105])),
+            ),
+            (
+                "every session's day",
+                days.clone(),
+                &days_vouched[..],
+                AAPL,
+                Daily,
+                None,
+            ),
+            (
+                "one session's day",
+                without(&days, (missing, missing + 1)),
+                &days_vouched[..],
+                AAPL,
+                Daily,
+                Some((missing, missing + 86_400)),
+            ),
+        ] {
+            let want: Vec<(i64, i64)> = want.into_iter().collect();
+            assert_eq!(suspect(&shown, vouched, on, tf), want, "{case}");
+        }
     }
 }

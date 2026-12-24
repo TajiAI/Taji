@@ -7214,6 +7214,23 @@ pub(crate) mod tests {
             "the tick moved its last point"
         );
         assert!(Arc::ptr_eq(&moved, &store.series(ids[0]).unwrap()));
+
+        // A recompute writes every row, though each is what it was.
+        let bars = ohlcv(200);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (engine, ids) = self::engine(&bars, &[RSI]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let before = store.series(ids[0]).expect("its series");
+        store.event(&key(), &Event::Reload, engine.bars(), false);
+        let after = store.series(ids[0]).expect("its series");
+        assert!(!Arc::ptr_eq(&before, &after), "a recompute is a new handle");
+        let rows = |s: &Arc<Vec<Series>>| -> Vec<(i64, u64)> {
+            s[0].points
+                .iter()
+                .map(|p| (p.time, p.value.to_bits()))
+                .collect()
+        };
+        assert_eq!(rows(&before), rows(&after), "the same rows recomputed");
     }
 
     /// After a write, a series is its last handle's points before the first
@@ -7316,36 +7333,24 @@ pub(crate) mod tests {
         assert_eq!(written.since(5 + WRITTEN as u64), Some(6 + WRITTEN as i64));
     }
 
+    /// The drawn series goes on the pass its binding is gone from, the
+    /// instance once unread past the grace.
     #[test]
-    fn a_recompute_is_a_new_handle() {
-        let bars = ohlcv(200);
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (engine, ids) = engine(&bars, &[RSI]);
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        let before = store.series(ids[0]).expect("its series");
-        store.event(&key(), &Event::Reload, engine.bars(), false);
-        let after = store.series(ids[0]).expect("its series");
-        assert!(!Arc::ptr_eq(&before, &after));
-        let rows = |s: &Arc<Vec<Series>>| -> Vec<(i64, u64)> {
-            s[0].points
-                .iter()
-                .map(|p| (p.time, p.value.to_bits()))
-                .collect()
-        };
-        assert_eq!(rows(&before), rows(&after), "the same rows recomputed");
-    }
-
-    #[test]
-    fn a_binding_gone_from_the_pass_drops_its_series() {
+    fn a_binding_gone_from_the_pass_drops_its_series_at_once_and_its_instance_after_the_grace() {
         let mut store = Store::new(IndicatorHost::of(defs::DEFS));
         let (engine, ids) = engine(&ohlcv(60), &[EMA]);
-        let now = Instant::now();
-        pass(&mut store, &[(1, &engine)], now);
+        let t0 = Instant::now();
+        pass(&mut store, &[(1, &engine)], t0);
+        assert_eq!(store.instance_count(), 1);
         assert!(store.series(ids[0]).is_some());
         assert!(store.drawn.borrow().contains_key(&ids[0]));
-        pass(&mut store, &[], now);
+        pass(&mut store, &[], t0);
         assert!(store.drawn.borrow().is_empty(), "its handle is let go");
         assert!(store.series(ids[0]).is_none());
+        pass(&mut store, &[], t0 + GRACE - Duration::from_secs(1));
+        assert_eq!(store.instance_count(), 1, "inside the grace");
+        pass(&mut store, &[], t0 + GRACE + Duration::from_secs(1));
+        assert_eq!(store.instance_count(), 0, "past it");
     }
 
     /// The loop's intake merges a forming tick over its bar's last one
@@ -7412,87 +7417,59 @@ pub(crate) mod tests {
         assert_eq!(apply(backlog.into_iter().collect()), apply(whole));
     }
 
+    /// Bars that move as a whole recompute the instance once over the whole
+    /// series, reported from its first bar. A gap's fill, folded and sent by
+    /// `data::Sub::send_bars`, is one `HistoricalExtension` inside the held
+    /// span; inside a held bucket (a 5m bar short the minute a re-dial lost)
+    /// it is that bucket's bar again, and replaces the held one at its time.
     #[test]
-    fn a_restatement_recomputes_from_the_origin() {
-        let mut bars = ohlcv(200);
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (mut engine, ids) = engine(&bars, &[RSI]);
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        store.drain_changed();
-
-        bars[120].close = d(500.0);
-        engine.set_data(bars.clone());
-        store.event(&key(), &Event::Reload, engine.bars(), false);
-        reads(&store, ids[0], &bars, &batch(RSI, &bars));
-        assert_eq!(changed(&mut store), vec![(ids[0], bars[0].time)]);
-    }
-
-    #[test]
-    fn a_backfill_recomputes_from_the_new_origin() {
+    fn a_restatement_a_backfill_and_a_fill_each_recompute_the_whole_series_once() {
         let all = ohlcv(300);
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (mut engine, ids) = engine(&all[100..], &[EMA]);
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        store.drain_changed();
-
-        engine.merge_historical(all[..100].to_vec());
-        store.event(&key(), &Event::Reload, engine.bars(), false);
-        reads(&store, ids[0], &all, &batch(EMA, &all));
-        assert_eq!(changed(&mut store), vec![(ids[0], all[0].time)]);
-    }
-
-    /// A gap's fill, folded and sent by `data::Sub::send_bars`, is one
-    /// `HistoricalExtension` inside the held span: the engine merges it and
-    /// the instance recomputes once over the whole series, from the first bar it moved.
-    #[test]
-    fn a_mended_hole_recomputes_over_the_whole_series_once() {
-        let all = ohlcv(300);
+        let held = ohlcv(200);
+        let mut restated = held.clone();
+        restated[120].close = d(500.0);
         let holed: Vec<OHLCV> = all[..100].iter().chain(&all[200..]).copied().collect();
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (mut engine, ids) = engine(&holed, &[EMA]);
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        store.drain_changed();
-
-        let mend = DataMessage::HistoricalExtension {
-            bars: all[100..200].to_vec(),
-            request_id: 1,
-            key: key(),
-        };
-        let event = Event::of(&mend, true).expect("a mend moves the bars");
-        assert!(matches!(event, Event::Reload));
-        if let DataMessage::HistoricalExtension { bars, .. } = &mend {
-            engine.merge_historical(bars.clone());
-        }
-        store.event(&key(), &event, engine.bars(), false);
-        reads(&store, ids[0], &all, &batch(EMA, &all));
-        assert_eq!(changed(&mut store), vec![(ids[0], all[0].time)]);
-    }
-
-    /// A fill inside a held bucket (a 5m bar short the minute a re-dial lost)
-    /// is that bucket's bar again: it replaces the held one at its time and
-    /// the instance recomputes over it.
-    #[test]
-    fn a_filled_bucket_replaces_its_held_bar_and_recomputes() {
-        let all = ohlcv(300);
         let mut short = all.clone();
         short[150].close = short[150].open;
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (mut engine, ids) = engine(&short, &[EMA]);
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        store.drain_changed();
+        for (case, spec, held, sent, want) in [
+            ("a restatement", RSI, &held[..], None, &restated),
+            ("a backfill", EMA, &all[100..], Some(&all[..100]), &all),
+            ("a mended hole", EMA, &holed[..], Some(&all[100..200]), &all),
+            (
+                "a filled bucket",
+                EMA,
+                &short[..],
+                Some(&all[150..151]),
+                &all,
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+            let (mut engine, ids) = engine(held, &[spec]);
+            pass(&mut store, &[(1, &engine)], Instant::now());
+            store.drain_changed();
 
-        let fill = DataMessage::HistoricalExtension {
-            bars: vec![all[150]],
-            request_id: 1,
-            key: key(),
-        };
-        let event = Event::of(&fill, true).expect("a fill moves the bars");
-        if let DataMessage::HistoricalExtension { bars, .. } = &fill {
-            engine.merge_historical(bars.clone());
+            let event = match sent {
+                None => {
+                    engine.set_data(want.clone());
+                    Event::Reload
+                }
+                Some(bars) => {
+                    let sent = DataMessage::HistoricalExtension {
+                        bars: bars.to_vec(),
+                        request_id: 1,
+                        key: key(),
+                    };
+                    engine.merge_historical(bars.to_vec());
+                    Event::of(&sent, true).expect("it moves the bars")
+                }
+            };
+            assert!(matches!(event, Event::Reload), "{case}");
+            assert_eq!(engine.bars(), want.as_slice(), "{case}");
+            store.event(&key(), &event, engine.bars(), false);
+            reads(&store, ids[0], want, &batch(spec, want));
+            assert_eq!(changed(&mut store), vec![(ids[0], want[0].time)], "{case}");
         }
-        store.event(&key(), &event, engine.bars(), false);
-        assert_eq!(engine.bars()[150], all[150], "the held bar replaced");
-        reads(&store, ids[0], &all, &batch(EMA, &all));
     }
 
     #[test]
@@ -7547,19 +7524,6 @@ pub(crate) mod tests {
             changed(&mut store).is_empty(),
             "a pane leaving changes nothing"
         );
-    }
-
-    #[test]
-    fn an_unread_instance_is_dropped_after_the_grace() {
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (engine, _) = engine(&ohlcv(30), &[EMA]);
-        let t0 = Instant::now();
-        pass(&mut store, &[(1, &engine)], t0);
-        assert_eq!(store.instance_count(), 1);
-        pass(&mut store, &[], t0 + GRACE - Duration::from_secs(1));
-        assert_eq!(store.instance_count(), 1);
-        pass(&mut store, &[], t0 + GRACE + Duration::from_secs(1));
-        assert_eq!(store.instance_count(), 0);
     }
 
     /// Column rows released at 10, 25 and 40 minutes into `bars`, as bound.
@@ -7921,26 +7885,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn bollinger_frames_a_fill_between_its_plots() {
-        let (meta, _) = framed("bollinger");
-        assert_eq!(
-            json_of(&meta, "fills")[0]["between"],
-            json!({"plots": [1, 2]})
-        );
-    }
-
-    #[test]
-    fn ichimoku_frames_its_leads_with_an_offset() {
-        let (_, fields) = framed("ichimoku");
-        let offsets: Vec<(String, i32)> = fields
-            .iter()
-            .filter_map(|f| Some((f["title"].clone(), f.get("offset")?.parse().ok()?)))
-            .collect();
-        assert!(offsets.len() >= 2, "the leads shift: {offsets:?}");
-        assert!(offsets.iter().all(|(_, o)| *o != 0));
-    }
-
-    #[test]
     fn an_unchecked_row_frames_hidden_until_a_binding_checks_it() {
         let hidden = |fields: &[HashMap<String, String>]| -> Vec<String> {
             fields
@@ -7964,16 +7908,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_fill_to_a_constant_is_framed_and_aroons_is_painted_by_the_oscillators_sign() {
+    fn a_fill_frames_what_it_runs_between_and_aroons_is_painted_by_the_oscillators_sign() {
         let (meta, _) = framed("ulcer_index");
         assert_eq!(
             json_of(&meta, "fills"),
             json!([{"between": {"plot_at": [0, 0.0]}, "title": "Plots Background", "colors": ["#2196f3"], "alpha": 0.1}])
         );
-        let (meta, _) = framed("bb_percent_b");
-        let fills = json_of(&meta, "fills");
-        assert_eq!(fills[1]["between"], json!({"level_at": [0, 100.0]}));
-        assert_eq!(fills[2]["between"], json!({"level_at": [2, -100.0]}));
+        for (name, fill, between) in [
+            ("bollinger", 0_usize, json!({"plots": [1, 2]})),
+            ("bb_percent_b", 1, json!({"level_at": [0, 100.0]})),
+            ("bb_percent_b", 2, json!({"level_at": [2, -100.0]})),
+        ] {
+            let (meta, _) = framed(name);
+            assert_eq!(
+                json_of(&meta, "fills")[fill]["between"],
+                between,
+                "{name} fill {fill}"
+            );
+        }
         let batch = framed_batch("aroon_osc", &ohlcv(200));
         let osc = floats(&batch, "osc");
         let want: Vec<Option<u8>> = osc
@@ -7985,7 +7937,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_legend_reads_its_inputs_with_their_keys() {
+    fn a_legend_reads_its_inputs_with_their_keys_and_the_offset_setting_where_the_def_asks() {
         let (meta, _) = framed("macd");
         let legend = json_of(&meta, "legend");
         let words: Vec<String> = std::iter::once(meta["name"].clone())
@@ -8008,6 +7960,28 @@ pub(crate) mod tests {
             keys,
             [Some("source"), Some("fast"), Some("slow"), Some("signal")]
         );
+
+        // Where the def asks for it and holds no `offset` of its own.
+        let legend = |name: &str, offset: i32| -> Vec<String> {
+            let def = defs::by_name(name).unwrap();
+            look(
+                def,
+                &(def.defaults)(),
+                &settings::Style::default(),
+                "close",
+                offset,
+                Timeframe::OneMinute,
+            )
+            .legend
+            .into_iter()
+            .map(|(word, _)| word)
+            .collect()
+        };
+        assert_eq!(legend("vwma", 0), ["20", "close", "0"]);
+        assert_eq!(legend("vwma", -3), ["20", "close", "-3"]);
+        for name in ["alma", "lsma"] {
+            assert_eq!(legend(name, -3), legend(name, 0), "{name}: its own param");
+        }
     }
 
     #[test]
@@ -8030,7 +8004,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn parabolic_sars_tree_series_is_one_marker() {
+    fn parabolic_sar_is_one_marker_in_the_tree_and_one_cross_column_on_the_wire() {
         let mut store = Store::new(IndicatorHost::of(defs::DEFS));
         let params = (defs::by_name("parabolic_sar").unwrap().defaults)().to_string();
         let (engine, ids) = engine(&ohlcv(80), &[("parabolic_sar", &params)]);
@@ -8042,6 +8016,13 @@ pub(crate) mod tests {
             OutputRenderKind::Marker(MarkerShape::Circle)
         );
         assert_eq!(series[0].style.width, 3.0);
+        let schema = batch_of(&store, ids[0]).schema();
+        assert_eq!(schema.fields().len(), 2, "its time and its column");
+        let sar = schema.field(1);
+        assert_eq!(
+            (sar.name().as_str(), sar.metadata()["kind"].as_str()),
+            ("sar", "cross")
+        );
     }
 
     fn owned(m: &arrow::datatypes::Metadata) -> HashMap<String, String> {
@@ -8142,27 +8123,56 @@ pub(crate) mod tests {
         }
     }
 
+    /// The cloud is painted per bar in its own palette, or in a style's whose
+    /// words keep their alpha.
     #[test]
-    fn ichimokus_cloud_fill_is_painted_and_its_leads_shift_25() {
+    fn ichimokus_cloud_is_painted_in_its_palette_or_a_styles_and_its_lines_shift_25() {
         let ichimoku = defs::by_name("ichimoku").unwrap();
-        let batch = framed_batch("ichimoku", &ohlcv(200));
-        let schema = batch.schema();
-        let fills: Value = serde_json::from_str(&schema.metadata()["fills"]).unwrap();
-        assert_eq!(fills[0]["title"], "Cloud Fill");
-        assert_eq!(fills[0]["colors"], json!(["#43a047", "#f44336"]));
-        assert_eq!(fills[0]["alpha"], json!(0.1));
-        assert_eq!(fills[0]["between"], json!({"plots": [3, 4]}));
-        assert_eq!(
-            schema.field_with_name("fill:0").unwrap().metadata()["of"],
-            "fill:0"
-        );
-        let got = slots(&batch, "fill:0");
-        assert_eq!(got, painted_rows(ichimoku, 0, &batch));
-        assert!(got.contains(&Some(0)) && got.contains(&Some(1)));
-        for lead in ["senkou_a", "senkou_b"] {
+        let styled = json!({"fills": [{"colors": ["#00E676E6", "#E040FBE6"]}]});
+        for (case, style, colors) in [
+            ("its own", None, json!(["#43a047", "#f44336"])),
+            ("a style's", Some(styled), json!(["#00e676e6", "#e040fbe6"])),
+        ] {
+            let mut params = (ichimoku.defaults)();
+            if let Some(style) = style {
+                params["style"] = style;
+            }
+            let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+            let (engine, ids) = engine(&ohlcv(200), &[("ichimoku", &params.to_string())]);
+            pass(&mut store, &[(1, &engine)], Instant::now());
+            let batch = batch_of(&store, ids[0]);
+            let schema = batch.schema();
+            let fills = json_of(&owned(schema.metadata()), "fills");
+            assert_eq!(fills[0]["title"], "Cloud Fill", "{case}");
+            assert_eq!(fills[0]["colors"], colors, "{case}");
+            assert_eq!(fills[0]["alpha"], json!(0.1), "{case}");
+            assert_eq!(fills[0]["between"], json!({"plots": [3, 4]}), "{case}");
             assert_eq!(
-                schema.field_with_name(lead).unwrap().metadata()["offset"],
-                "25"
+                schema.field_with_name("fill:0").unwrap().metadata()["of"],
+                "fill:0",
+                "{case}"
+            );
+            let got = slots(&batch, "fill:0");
+            assert_eq!(got, painted_rows(ichimoku, 0, &batch), "{case}");
+            assert!(
+                got.contains(&Some(0)) && got.contains(&Some(1)),
+                "{case}: both colours"
+            );
+            let offsets: Vec<(&str, &str)> = schema
+                .fields()
+                .iter()
+                .filter_map(|f| Some((f.name().as_str(), f.metadata().get("offset")?.as_str())))
+                .collect();
+            assert_eq!(
+                offsets,
+                [
+                    ("chikou", "-25"),
+                    ("senkou_a", "25"),
+                    ("senkou_b", "25"),
+                    ("kumo_upper", "25"),
+                    ("kumo_lower", "25"),
+                ],
+                "{case}: 0 is omitted"
             );
         }
     }
@@ -8225,30 +8235,6 @@ pub(crate) mod tests {
             })
             .collect();
         assert_eq!(order, [0, 1], "slot columns follow fill order");
-    }
-
-    #[test]
-    fn the_legend_prints_the_offset_setting_only_where_the_def_asks_and_holds_none() {
-        let legend = |name: &str, offset: i32| -> Vec<String> {
-            let def = defs::by_name(name).unwrap();
-            look(
-                def,
-                &(def.defaults)(),
-                &settings::Style::default(),
-                "close",
-                offset,
-                Timeframe::OneMinute,
-            )
-            .legend
-            .into_iter()
-            .map(|(word, _)| word)
-            .collect()
-        };
-        assert_eq!(legend("vwma", 0), ["20", "close", "0"]);
-        assert_eq!(legend("vwma", -3), ["20", "close", "-3"]);
-        for name in ["alma", "lsma"] {
-            assert_eq!(legend(name, -3), legend(name, 0), "{name}: its own param");
-        }
     }
 
     #[test]
@@ -8326,18 +8312,6 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(got, want);
         assert!(got.contains(&Some(0)) && got.contains(&Some(1)));
-    }
-
-    #[test]
-    fn sar_frames_one_cross_column() {
-        let batch = framed_batch("parabolic_sar", &ohlcv(80));
-        let schema = batch.schema();
-        assert_eq!(schema.fields().len(), 2);
-        let sar = schema.field(1);
-        assert_eq!(
-            (sar.name().as_str(), sar.metadata()["kind"].as_str()),
-            ("sar", "cross")
-        );
     }
 
     fn binding_mut(engine: &mut ChartEngine, id: ObjectId) -> &mut IndicatorBinding {
@@ -8460,32 +8434,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// A def whose source sets `format.price` with a precision
-    /// serves it while the binding's style sets none.
+    /// A binding's style is what its batch serves; where it sets no
+    /// precision, the one its def's source sets with `format.price`, if any.
     #[test]
-    fn a_defs_source_precision_serves_until_the_style_sets_one() {
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (engine, ids) = engine(
-            &ohlcv(60),
-            &[
-                ("cci", "{}"),
-                ("cci", r#"{"style": {"precision": 5}}"#),
-                ("sma", "{}"),
-            ],
-        );
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        let precision = |k: usize| {
-            owned(batch_of(&store, ids[k]).schema().metadata())
-                .get("precision")
-                .cloned()
-        };
-        assert_eq!(precision(0).as_deref(), Some("2"));
-        assert_eq!(precision(1).as_deref(), Some("5"));
-        assert_eq!(precision(2), None);
-    }
-
-    #[test]
-    fn a_bound_instances_row_serves_the_plot_style_price_line_line_and_level_edits() {
+    fn a_bindings_batch_serves_its_plot_and_level_styles_and_its_precision_over_the_defs() {
         let mut params = (defs::by_name("rsi").unwrap().defaults)();
         params["style"] = json!({
             "plots": {"rsi": {
@@ -8494,7 +8446,15 @@ pub(crate) mod tests {
             "levels": [{"value": 65.0, "line": "solid", "color": "#ABCDEF80"}],
         });
         let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (engine, ids) = engine(&ohlcv(60), &[("rsi", &params.to_string())]);
+        let (engine, ids) = engine(
+            &ohlcv(60),
+            &[
+                ("rsi", &params.to_string()),
+                ("cci", "{}"),
+                ("cci", r#"{"style": {"precision": 5}}"#),
+                ("sma", "{}"),
+            ],
+        );
         pass(&mut store, &[(1, &engine)], Instant::now());
         let batch = batch_of(&store, ids[0]);
         let schema = batch.schema();
@@ -8512,39 +8472,33 @@ pub(crate) mod tests {
         );
         assert_eq!(levels[1]["value"], json!(50.0));
         assert_eq!(levels[1]["line"], "dashed");
+
+        let precision = |k: usize| {
+            owned(batch_of(&store, ids[k]).schema().metadata())
+                .get("precision")
+                .cloned()
+        };
+        assert_eq!(precision(1).as_deref(), Some("2"), "cci's own");
+        assert_eq!(precision(2).as_deref(), Some("5"), "the style's over it");
+        assert_eq!(precision(3), None, "sma sets none");
     }
 
     #[test]
-    fn a_fill_palette_with_alpha_serves_its_words_and_the_per_bar_slot() {
-        let mut params = (defs::by_name("ichimoku").unwrap().defaults)();
-        params["style"] = json!({"fills": [{"colors": ["#00E676E6", "#E040FBE6"]}]});
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (engine, ids) = engine(&ohlcv(200), &[("ichimoku", &params.to_string())]);
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        let batch = batch_of(&store, ids[0]);
-        let fills = json_of(&owned(batch.schema().metadata()), "fills");
-        assert_eq!(fills[0]["colors"], json!(["#00e676e6", "#e040fbe6"]));
-        assert_eq!(fills[0]["alpha"], json!(0.1));
-        let got = slots(&batch, "fill:0");
-        assert_eq!(
-            got,
-            painted_rows(defs::by_name("ichimoku").unwrap(), 0, &batch)
-        );
-        assert!(got.contains(&Some(0)) && got.contains(&Some(1)));
-    }
-
-    #[test]
-    fn bindings_that_differ_only_in_style_share_one_instance() {
-        let plain = ("ema", r#"{"period": 9}"#);
+    fn bindings_on_one_pane_share_an_instance_only_where_their_style_alone_differs() {
+        let bars = ohlcv(200);
+        let ema21 = ("ema", r#"{"period": 21}"#);
         let styled = (
             "ema",
             r##"{"period": 9, "style": {"plots": {"ema": {"color": "#123456", "width": 2}}}}"##,
         );
         let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (engine, ids) = engine(&ohlcv(60), &[plain, styled]);
+        let (engine, ids) = engine(&bars, &[VOLUME, EMA, ema21, styled]);
         pass(&mut store, &[(1, &engine)], Instant::now());
-        assert_eq!(store.instance_count(), 1);
-        let (a, b) = (store.read(ids[0]).unwrap(), store.read(ids[1]).unwrap());
+        assert_eq!(store.instance_count(), 3, "the styled EMA(9) is EMA(9)'s");
+        for (id, spec) in ids.iter().zip([VOLUME, EMA, ema21, EMA]) {
+            reads(&store, *id, &bars, &batch(spec, &bars));
+        }
+        let (a, b) = (store.read(ids[1]).unwrap(), store.read(ids[3]).unwrap());
         assert_eq!(a.look.outputs[0].color, "#2962ff");
         assert_eq!(
             (b.look.outputs[0].color.as_str(), b.look.outputs[0].width),
@@ -8552,8 +8506,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// `offset` is drawn, not computed: an edit moves every plot's served
-    /// offset (a def's own plus the setting) on the same instance.
     #[test]
     fn a_faulted_bindings_style_edit_keeps_its_instance() {
         let params = json!({"source": {"binding": "missing", "plot": "x"}});
@@ -8571,8 +8523,11 @@ pub(crate) mod tests {
         assert_eq!(store.instance_count(), 1);
     }
 
+    /// `offset` is drawn, not computed: the setting moves every plot's served
+    /// offset (a def's own plus the setting), and an edit of it keeps the
+    /// same instance.
     #[test]
-    fn an_offset_edit_moves_the_served_offsets_and_recomputes_nothing() {
+    fn an_offset_shifts_every_plots_served_offset_and_an_edit_of_it_recomputes_nothing() {
         let params = (defs::by_name("alligator").unwrap().defaults)();
         let mut store = Store::new(IndicatorHost::of(defs::DEFS));
         let (mut engine, ids) = engine(&ohlcv(200), &[("alligator", &params.to_string())]);
@@ -8611,6 +8566,15 @@ pub(crate) mod tests {
             assert_eq!(offset(&after, plot), offset(&before, plot) - 2, "{plot}");
         }
         assert_eq!(offset(&after, "jaw"), 6);
+
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let (engine, ids) = self::engine(&ohlcv(60), &[("donchian", r#"{"offset": 3}"#)]);
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let schema = batch_of(&store, ids[0]).schema();
+        for plot in ["basis", "upper", "lower"] {
+            let field = schema.field_with_name(plot).unwrap();
+            assert_eq!(field.metadata()["offset"], "3", "donchian {plot}");
+        }
     }
 
     #[test]
@@ -8634,20 +8598,6 @@ pub(crate) mod tests {
         };
         assert_eq!(shown(Timeframe::Daily), json!(false));
         assert_eq!(shown(Timeframe::FiveMinute), json!(true));
-    }
-
-    #[test]
-    fn bindings_on_one_pane_each_read_their_own_instance() {
-        let bars = ohlcv(200);
-        let ema21 = ("ema", r#"{"period": 21}"#);
-        let specs = [VOLUME, EMA, ema21];
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (engine, ids) = engine(&bars, &specs);
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        assert_eq!(store.instance_count(), 3);
-        for (id, spec) in ids.iter().zip(specs) {
-            reads(&store, *id, &bars, &batch(spec, &bars));
-        }
     }
 
     fn frozen_and_live(store: &mut Store, frozen: &ChartEngine, live: &ChartEngine) {
@@ -9021,9 +8971,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_watched_series_no_pane_carries_is_fed_by_its_holder() {
+    fn a_watched_series_no_pane_carries_is_fed_by_its_holders_messages_alone() {
         let all = ohlcv(60);
         let (mut store, id) = holding();
+        assert!(
+            !store.hear(&loaded(id + 1, &ohlcv(30))),
+            "another listener's"
+        );
+        assert!(!store.held.get(&msft()).unwrap().loaded);
         assert!(
             store.watched(uuid::Uuid::nil(), 0, "rsi").is_none(),
             "no rows before the load"
@@ -9068,43 +9023,40 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_watched_key_a_pane_binding_holds_opens_no_holder_and_reads_its_rows() {
+    fn a_series_has_a_holder_only_while_it_is_watched_and_no_live_pane_carries_it() {
+        // A key a pane's binding holds: none opens, and the slot reads the pane's rows.
         let all = ohlcv(60);
         let mut store = Store::new(IndicatorHost::of(defs::DEFS));
         store.set_subscriber(crate::data::Subscriber::none());
         store.set_watched(vec![watching(0, key(), RSI)]);
-        let (engine, ids) = engine(&all, &[RSI]);
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        assert_eq!(store.held_request(&key()), None);
+        let (carrying, ids) = engine(&all, &[RSI]);
+        pass(&mut store, &[(1, &carrying)], Instant::now());
+        assert_eq!(store.held_request(&key()), None, "a pane carries it");
         assert_eq!(store.instance_count(), 1);
         let (rows, _) = rsi_rows(&store);
         bitwise(&rows, store.read(ids[0]).unwrap().columns[0]);
-    }
 
-    #[test]
-    fn an_unwatched_series_drops_its_holder_and_its_instance_after_the_grace() {
+        // A live pane comes onto a held series.
+        let (mut store, _) = holding();
+        let (bare, _) = engine(&ohlcv(30), &[]);
+        let pane = Pane {
+            id: 1,
+            series: msft(),
+            engine: &bare,
+            live: true,
+        };
+        store.pass(&[pane], &[], Instant::now());
+        assert_eq!(store.held_request(&msft()), None, "a pane took it over");
+
+        // A held series is watched no more: its instance outlives the holder by the grace.
         let (mut store, _) = holding();
         store.set_watched(vec![]);
         let t0 = Instant::now();
         store.pass(&[], &[], t0);
-        assert_eq!(store.held_request(&msft()), None);
+        assert_eq!(store.held_request(&msft()), None, "unwatched");
         assert_eq!(store.instance_count(), 1);
         store.pass(&[], &[], t0 + GRACE + Duration::from_secs(1));
         assert_eq!(store.instance_count(), 0);
-    }
-
-    #[test]
-    fn a_live_pane_on_a_holders_series_drops_the_holder() {
-        let (mut store, _) = holding();
-        let (engine, _) = engine(&ohlcv(30), &[]);
-        let pane = Pane {
-            id: 1,
-            series: msft(),
-            engine: &engine,
-            live: true,
-        };
-        store.pass(&[pane], &[], Instant::now());
-        assert_eq!(store.held_request(&msft()), None);
     }
 
     #[test]
@@ -9129,14 +9081,6 @@ pub(crate) mod tests {
             None,
             "no subscriber, no holders"
         );
-    }
-
-    #[test]
-    fn a_message_for_another_listener_is_not_heard() {
-        let (mut store, id) = holding();
-        assert!(!store.hear(&loaded(id + 1, &ohlcv(30))));
-        assert!(store.watched(uuid::Uuid::nil(), 0, "rsi").is_none());
-        assert!(!store.held.get(&msft()).unwrap().loaded);
     }
 
     /// The pipeline sends each message once per listener, so the store hears a
@@ -9705,13 +9649,19 @@ taji::export!(Syminfo);
 
     /// A zero-output custom holds a row per bar and no column; its frame is
     /// `start_dt` and its drawings, which a Rows slice after a tick carries.
+    /// It is no plot source.
     #[test]
-    fn heavy_a_zero_output_custom_streams_start_dt_and_its_drawings() {
+    fn heavy_a_zero_output_custom_streams_start_dt_and_its_drawings_and_no_plot() {
         let all = ohlcv(200);
         let (mut store, _, _) = scripted(&[("zigzag", 1, ZIGZAG_RS), ("blank", 1, BLANK)]);
         let (mut engine, _) = engine(&all[..199], &[]);
         let zigzag = seat(&mut engine, "zigzag", json!({"deviation": 1}));
         let blank = seat(&mut engine, "blank", json!({}));
+        let sma = seat(
+            &mut engine,
+            "sma",
+            reading(zigzag, "zigzag", json!({"period": 9})),
+        );
         pass(&mut store, &[(1, &engine)], Instant::now());
         for id in [zigzag, blank] {
             let read = store.read(id).unwrap();
@@ -9719,6 +9669,12 @@ taji::export!(Syminfo);
             assert!(read.columns.is_empty() && read.paints.is_empty());
             assert!(read.fault.is_none());
         }
+        let read = store.read(sma).unwrap();
+        assert_eq!(
+            read.fault.as_ref().map(ToString::to_string).as_deref(),
+            Some("source: Zig Zag has no plot zigzag")
+        );
+        assert!(read.times.is_empty());
         let framed = |id| {
             taji_brokerage::read::decode_ipc(&store.read(id).unwrap().ipc(id, None, None)).unwrap()
         };
@@ -9900,25 +9856,6 @@ taji::export!(Net);
         };
         assert_eq!(unit("net").as_deref(), Some("usd"));
         assert_eq!(unit("raw"), None);
-    }
-
-    #[test]
-    fn heavy_a_zero_output_binding_is_no_plot_source() {
-        let (mut store, _, _) = scripted(&[("zigzag", 1, ZIGZAG_RS)]);
-        let (mut engine, _) = engine(&ohlcv(60), &[]);
-        let zigzag = seat(&mut engine, "zigzag", json!({}));
-        let sma = seat(
-            &mut engine,
-            "sma",
-            reading(zigzag, "zigzag", json!({"period": 9})),
-        );
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        let read = store.read(sma).unwrap();
-        assert_eq!(
-            read.fault.as_ref().map(ToString::to_string).as_deref(),
-            Some("source: Zig Zag has no plot zigzag")
-        );
-        assert!(read.times.is_empty());
     }
 
     /// The manifest's `pane: "own"` places it: the store's look, the frame's
@@ -10128,16 +10065,25 @@ taji::export!(Boom);
         u32::try_from(i + 1).expect("a line")
     }
 
+    /// A throw empties the script's rows and names its fault, once and for good; the next pass
+    /// faults and empties what reads its plot.
     #[test]
-    fn heavy_a_throw_at_a_bar_empties_its_rows_and_names_the_fault() {
+    fn heavy_a_throw_at_a_bar_empties_its_rows_and_its_readers_and_names_the_fault() {
         let all = ohlcv(320);
         let source = boom(all[305].time);
         let (mut store, _, _) = scripted(&[("boom", 1, &source)]);
         let (mut engine, ids) = engine(&all[..300], &[RSI]);
         let custom = seat(&mut engine, "boom", json!({}));
+        let reader = seat(
+            &mut engine,
+            "sma",
+            reading(custom, "v", json!({"period": 9})),
+        );
         pass(&mut store, &[(1, &engine)], Instant::now());
         assert_eq!(store.read(custom).unwrap().times.len(), 300);
         assert!(store.read(custom).unwrap().fault.is_none());
+        assert!(store.read(reader).unwrap().fault.is_none());
+        reads_an_ma_over(&store, reader, custom, 0, &all[..300]);
         store.drain_changed();
 
         for o in &all[300..306] {
@@ -10168,6 +10114,14 @@ taji::export!(Boom);
             "resent whole"
         );
 
+        pass(&mut store, &[(1, &engine)], Instant::now());
+        let read = store.read(reader).unwrap();
+        assert_eq!(
+            read.fault,
+            Some(format!("source: Boom faulted: {fault}").into())
+        );
+        assert!(read.times.is_empty(), "a faulted source's reader");
+
         for o in &all[306..] {
             live(&mut store, &mut engine, tick(o, 90.0), false);
             live(&mut store, &mut engine, *o, true);
@@ -10180,18 +10134,21 @@ taji::export!(Boom);
         reads(&store, ids[0], &all, &batch(RSI, &all));
     }
 
+    /// Params a script refuses fault their binding, naming a Desk custom by
+    /// its `name@N`, though a newer version refuses what the last took, and a
+    /// plugin's script by its bare name.
     #[test]
-    fn heavy_params_a_newer_version_refuses_fault_the_bare_binding() {
+    fn heavy_params_a_script_refuses_fault_a_custom_by_its_version_and_a_plugins_by_its_name() {
         let bars = ohlcv(120);
         let (mut store, customs, desk) = scripted(&[("x", 1, CROSS_RS)]);
-        let (mut engine, _) = engine(&bars, &[]);
-        let bare = seat(&mut engine, "x", json!({"ma_length": 9}));
-        pass(&mut store, &[(1, &engine)], Instant::now());
+        let (mut chart, _) = engine(&bars, &[]);
+        let bare = seat(&mut chart, "x", json!({"ma_length": 9}));
+        pass(&mut store, &[(1, &chart)], Instant::now());
         assert!(store.read(bare).unwrap().fault.is_none());
         reads(&store, bare, &bars, &lane_batch(CROSS_RS, &bars));
 
         customs.insert(Some(desk), version("x", 2, RSI_RS));
-        pass(&mut store, &[(1, &engine)], Instant::now());
+        pass(&mut store, &[(1, &chart)], Instant::now());
         let read = store.read(bare).unwrap();
         assert_eq!(
             read.fault.as_ref().map(ToString::to_string).as_deref(),
@@ -10199,10 +10156,7 @@ taji::export!(Boom);
         );
         assert!(read.times.is_empty());
         assert_eq!(read.look.definition, "x@2");
-    }
 
-    #[test]
-    fn heavy_params_fault_a_plugin_script_by_its_bare_name() {
         let bars = ohlcv(60);
         let host = IndicatorHost::of(defs::DEFS);
         let owner = taji_indicators_host::Owner {
@@ -10255,22 +10209,6 @@ taji::export!(Boom);
         assert_eq!(store.instance_count(), 1);
     }
 
-    #[test]
-    fn heavy_params_that_canonicalize_alike_share_one_instance() {
-        let bars = ohlcv(100);
-        let (mut store, _, _) = scripted(&[("x", 1, RSI_RS)]);
-        let (mut engine, _) = engine(&bars, &[]);
-        let a = seat(&mut engine, "x", json!({}));
-        let b = seat(&mut engine, "x", json!({"length": 14.0}));
-        let c = seat(&mut engine, "x@1", json!({"length": 14}));
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        assert_eq!(store.instance_count(), 1);
-        let want = lane_batch(RSI_RS, &bars);
-        for id in [a, b, c] {
-            reads(&store, id, &bars, &want);
-        }
-    }
-
     /// `rest` with a `source` reading `plot` of `upstream`.
     fn reading(upstream: ObjectId, plot: &str, mut rest: Value) -> Value {
         rest["source"] = json!({"binding": upstream.0.to_string(), "plot": plot});
@@ -10296,19 +10234,32 @@ taji::export!(Boom);
         reads(store, sma, bars, &want);
     }
 
+    /// Two bindings reading OBV's plot share one instance over its column,
+    /// and their legend names it.
     #[test]
-    fn an_ma_of_obv_streams_over_obvs_column() {
+    fn an_ma_of_obv_streams_over_its_column_shares_its_twins_instance_and_names_it() {
         let all = ohlcv(102);
         let mut store = Store::new(IndicatorHost::of(defs::DEFS));
         let (mut engine, ids) = engine(&all[..100], &[("obv", "{}")]);
-        let sma = seat(
-            &mut engine,
-            "sma",
-            reading(ids[0], "obv", json!({"period": 9})),
-        );
+        let params = reading(ids[0], "obv", json!({"period": 9}));
+        let sma = seat(&mut engine, "sma", params.clone());
+        let twin = seat(&mut engine, "sma@1", params);
         pass(&mut store, &[(1, &engine)], Instant::now());
+        assert_eq!(store.instance_count(), 2, "OBV's and the averages'");
         reads_an_ma_over(&store, sma, ids[0], 0, engine.bars());
-        assert!(store.read(sma).unwrap().fault.is_none());
+        reads_an_ma_over(&store, twin, ids[0], 0, engine.bars());
+        let read = store.read(sma).unwrap();
+        assert!(read.fault.is_none());
+        assert_eq!(
+            read.look.legend,
+            vec![
+                ("9".to_string(), Some("period".to_string())),
+                (
+                    "OBV: OnBalanceVolume".to_string(),
+                    Some("source".to_string())
+                ),
+            ]
+        );
         for o in &all[100..] {
             live(&mut store, &mut engine, tick(o, 90.0), false);
             reads_an_ma_over(&store, sma, ids[0], 0, engine.bars());
@@ -10333,24 +10284,12 @@ taji::export!(Boom);
         assert_eq!(legend[1], ("hl2".to_string(), Some("source".to_string())));
     }
 
-    #[test]
-    fn two_bindings_reading_one_plot_share_an_instance() {
-        let bars = ohlcv(60);
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (mut engine, ids) = engine(&bars, &[("obv", "{}")]);
-        let params = reading(ids[0], "obv", json!({"period": 9}));
-        let a = seat(&mut engine, "sma", params.clone());
-        let b = seat(&mut engine, "sma@1", params);
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        assert_eq!(store.instance_count(), 2);
-        reads_an_ma_over(&store, a, ids[0], 0, &bars);
-        reads_an_ma_over(&store, b, ids[0], 0, &bars);
-    }
-
+    /// A cycle, a source no pane holds, one without the plot, one whose
+    /// `make` refuses, and one removed since the last pass.
     #[test]
     fn a_source_that_cannot_resolve_faults_its_binding() {
         let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (mut engine, ids) = engine(&ohlcv(60), &[("obv", "{}")]);
+        let (mut engine, ids) = engine(&ohlcv(60), &[("obv", "{}"), ("obv", r#"{"bogus": 1}"#)]);
         let (a, b, gone) = (ObjectId::new(), ObjectId::new(), ObjectId::new());
         seat_as(
             &mut engine,
@@ -10373,6 +10312,16 @@ taji::export!(Boom);
             &mut engine,
             "sma",
             reading(ids[0], "nope", json!({"period": 9})),
+        );
+        let of_refused = seat(
+            &mut engine,
+            "sma",
+            reading(ids[1], "obv", json!({"period": 9})),
+        );
+        let of_obv = seat(
+            &mut engine,
+            "sma",
+            reading(ids[0], "obv", json!({"period": 9})),
         );
         let ichimoku = seat(&mut engine, "ichimoku", json!({"source": "hl2"}));
         store.set_watched(vec![watching(
@@ -10404,24 +10353,22 @@ taji::export!(Boom);
             store.watched(uuid::Uuid::nil(), 0, "sma"),
             Some(Err(unbound))
         );
-        assert!(store.read(ids[0]).unwrap().fault.is_none());
-    }
-
-    #[test]
-    fn removing_a_source_faults_its_reader_on_the_next_pass() {
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (mut engine, ids) = engine(&ohlcv(60), &[("obv", "{}")]);
-        let sma = seat(
-            &mut engine,
-            "sma",
-            reading(ids[0], "obv", json!({"period": 9})),
+        assert!(store.read(ids[1]).is_none(), "skipped");
+        let fault = store.read(of_refused).unwrap().fault.clone();
+        let fault = fault.expect("a fault");
+        assert!(
+            fault
+                .message
+                .starts_with("source: OBV faulted: unknown field"),
+            "{fault}"
         );
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        assert!(store.read(sma).unwrap().fault.is_none());
+        assert!(store.read(ids[0]).unwrap().fault.is_none());
+        assert!(store.read(of_obv).unwrap().fault.is_none());
+
         engine.chart_objects_mut().objects.remove(&ids[0]).unwrap();
         pass(&mut store, &[(1, &engine)], Instant::now());
         let fault = format!("source: no indicator {} on this pane", ids[0].0);
-        assert_eq!(store.read(sma).unwrap().fault, Some(fault.into()));
+        assert_eq!(store.read(of_obv).unwrap().fault, Some(fault.into()));
     }
 
     /// obv, an SMA of it, and an EMA of that, on one engine over `bars`.
@@ -10490,28 +10437,6 @@ taji::export!(Boom);
     }
 
     #[test]
-    fn a_plot_sources_legend_names_the_upstream_and_its_plot() {
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (mut engine, ids) = engine(&ohlcv(40), &[("obv", "{}")]);
-        let sma = seat(
-            &mut engine,
-            "sma",
-            reading(ids[0], "obv", json!({"period": 9})),
-        );
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        assert_eq!(
-            store.read(sma).unwrap().look.legend,
-            vec![
-                ("9".to_string(), Some("period".to_string())),
-                (
-                    "OBV: OnBalanceVolume".to_string(),
-                    Some("source".to_string())
-                ),
-            ]
-        );
-    }
-
-    #[test]
     fn readers_of_two_plots_of_one_upstream_are_two_instances() {
         let bars = ohlcv(80);
         let mut store = Store::new(IndicatorHost::of(defs::DEFS));
@@ -10533,55 +10458,11 @@ taji::export!(Boom);
         assert_eq!(legend[1].0, "MACD: Histogram");
     }
 
+    /// Params that canonicalize alike share one instance: `14.0` and `14`, a
+    /// default named or left out, a pin on the latest version, bound or in an
+    /// alert's slot, of a built-in or a custom.
     #[test]
-    fn a_source_whose_make_refuses_faults_its_reader() {
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (mut engine, ids) = engine(&ohlcv(40), &[("obv", r#"{"bogus": 1}"#)]);
-        let sma = seat(
-            &mut engine,
-            "sma",
-            reading(ids[0], "obv", json!({"period": 9})),
-        );
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        assert!(store.read(ids[0]).is_none(), "skipped");
-        let fault = store.read(sma).unwrap().fault.clone().expect("a fault");
-        assert!(
-            fault
-                .message
-                .starts_with("source: OBV faulted: unknown field"),
-            "{fault}"
-        );
-    }
-
-    #[test]
-    fn heavy_a_source_that_throws_faults_its_reader_on_the_next_pass() {
-        let all = ohlcv(320);
-        let (mut store, _, _) = scripted(&[("boom", 1, &boom(all[305].time))]);
-        let (mut engine, _) = engine(&all[..300], &[]);
-        let up = seat(&mut engine, "boom", json!({}));
-        let sma = seat(&mut engine, "sma", reading(up, "v", json!({"period": 9})));
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        assert!(store.read(sma).unwrap().fault.is_none());
-        reads_an_ma_over(&store, sma, up, 0, &all[..300]);
-
-        for o in &all[300..306] {
-            live(&mut store, &mut engine, *o, true);
-        }
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        let thrown = store.read(up).unwrap().fault.clone().expect("it threw");
-        let read = store.read(sma).unwrap();
-        assert_eq!(
-            read.fault,
-            Some(format!("source: Boom faulted: {thrown}").into())
-        );
-        assert!(read.times.is_empty());
-    }
-
-    /// An alert reads the chart's own instance however either names its
-    /// params: a binding naming a default, one leaving it out, and an alert
-    /// slot leaving it out share one.
-    #[test]
-    fn heavy_params_that_differ_only_by_defaults_share_one_instance() {
+    fn heavy_params_that_canonicalize_alike_or_differ_only_by_defaults_share_one_instance() {
         let bars = ohlcv(60);
         let mut store = Store::new(IndicatorHost::of(defs::DEFS));
         let (mut engine, ids) = engine(&bars, &[RSI]);
@@ -10595,10 +10476,16 @@ taji::export!(Boom);
         bitwise(&rsi_rows(&store).0, &want[0]);
         assert_eq!(store.read(bare).unwrap().look.legend[0].0, "14");
 
+        let bars = ohlcv(100);
         let (mut store, _, desk) = scripted(&[("x", 1, RSI_RS)]);
         let (mut scripted, _) = self::engine(&bars, &[]);
-        let named = seat(&mut scripted, "x", json!({"length": 14}));
-        let bare = seat(&mut scripted, "x", json!({}));
+        let bound = [
+            ("x", json!({})),
+            ("x", json!({"length": 14.0})),
+            ("x", json!({"length": 14})),
+            ("x@1", json!({"length": 14})),
+        ]
+        .map(|(name, params)| seat(&mut scripted, name, params));
         store.set_watched(vec![Watched {
             desk,
             ..watching(0, key(), ("x", "{}"))
@@ -10606,8 +10493,9 @@ taji::export!(Boom);
         pass(&mut store, &[(1, &scripted)], Instant::now());
         assert_eq!(store.instance_count(), 1);
         let want = lane_batch(RSI_RS, &bars);
-        reads(&store, named, &bars, &want);
-        reads(&store, bare, &bars, &want);
+        for id in bound {
+            reads(&store, id, &bars, &want);
+        }
     }
 
     /// SPY on `tf`, the regular session.
@@ -10775,16 +10663,20 @@ taji::export!(Boom);
         );
     }
 
+    /// `calc` copies the 1h rows onto the 5m bars closing them, a MACD's
+    /// histogram colours with them and an Alligator's lines each drawn at its
+    /// own offset, as its script's `timeframe=""`.
     #[test]
-    fn a_1h_macd_on_5m_copies_the_1h_rows_hist_colors() {
+    fn a_1h_macd_and_alligator_on_5m_copy_the_1h_rows_with_their_colors_and_offsets() {
         let five = regular(&DAYS, (9, 30), 300);
         let hour = regular(&DAYS, (9, 30), 3600);
         let mut store = Store::new(IndicatorHost::of(defs::DEFS));
         store.set_subscriber(crate::data::Subscriber::none());
         let macd = r#"{"fast": 12, "slow": 26, "signal": 9, "calc": "1h"}"#;
-        let (engine, ids) = engine(&five, &[("macd", macd)]);
+        let (engine, ids) = engine(&five, &[("macd", macd), ("alligator", r#"{"calc": "1h"}"#)]);
         spy_pass(&mut store, &engine);
         load_hours(&mut store, &engine, &hour);
+        let picked = picks(&five, &hour, true);
 
         let def = defs::by_name("macd").unwrap();
         let cols = stream(
@@ -10800,33 +10692,16 @@ taji::export!(Boom);
                     .slot(&cols, Candle::default(), &Value::Null, k)
             })
             .collect();
-        let want: Vec<Option<u8>> = picks(&five, &hour, true)
-            .into_iter()
-            .map(|k| k.and_then(|k| hourly[k]))
-            .collect();
+        let want: Vec<Option<u8>> = picked.iter().map(|k| k.and_then(|k| hourly[k])).collect();
         let batch = batch_of(&store, ids[0]);
         assert_eq!(batch.schema().metadata()["calc"], "1h");
         let got = slots(&batch, "hist:color");
         assert_eq!(got, want);
         let seen: HashSet<u8> = got.iter().flatten().copied().collect();
         assert!(seen.len() >= 2, "the 1h colours vary: {seen:?}");
-    }
-
-    /// Alligator with `calc` copies the 1h lines onto the 5m bars closing
-    /// them, each drawn at its own offset, as its script's `timeframe=""`.
-    #[test]
-    fn a_1h_alligator_on_5m_copies_the_1h_lines_at_their_offsets() {
-        let five = regular(&DAYS, (9, 30), 300);
-        let hour = regular(&DAYS, (9, 30), 3600);
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        store.set_subscriber(crate::data::Subscriber::none());
-        let (engine, ids) = engine(&five, &[("alligator", r#"{"calc": "1h"}"#)]);
-        spy_pass(&mut store, &engine);
-        load_hours(&mut store, &engine, &hour);
 
         let cols = stream(("alligator", "{}"), &spy(Timeframe::OneHour), &hour);
-        let picked = picks(&five, &hour, true);
-        let batch = batch_of(&store, ids[0]);
+        let batch = batch_of(&store, ids[1]);
         assert_eq!(batch.schema().metadata()["calc"], "1h");
         for (i, (plot, offset)) in [("jaw", "8"), ("teeth", "5"), ("lips", "3")]
             .into_iter()
@@ -10840,19 +10715,6 @@ taji::export!(Boom);
             bitwise(&floats(&batch, plot), &want);
             let field = batch.schema().field_with_name(plot).unwrap().clone();
             assert_eq!(field.metadata()["offset"], offset, "{plot}");
-        }
-    }
-
-    /// Donchian's Offset shifts all three plots, as its script's.
-    #[test]
-    fn a_donchian_offset_shifts_every_plot() {
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (engine, ids) = engine(&ohlcv(60), &[("donchian", r#"{"offset": 3}"#)]);
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        let batch = batch_of(&store, ids[0]);
-        for plot in ["basis", "upper", "lower"] {
-            let field = batch.schema().field_with_name(plot).unwrap().clone();
-            assert_eq!(field.metadata()["offset"], "3", "{plot}");
         }
     }
 
@@ -11291,36 +11153,73 @@ taji::export!(Boom);
         assert_eq!(read.look.origin, Some(origin));
     }
 
+    /// A session VWAP opens a period at its first bar, its origin's though
+    /// mid-session, and at each trading day's open: on a futures chart the
+    /// Globex open, 18:00 ET the evening before, not midnight or 09:30.
     #[test]
-    fn a_session_vwap_starts_at_a_mid_session_origin() {
-        let bars = eth();
-        let series = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::FifteenMinute);
-        let mut params = (defs::by_name("vwap").unwrap().defaults)();
-        params["origin"] = json!(bars[10].time);
-        let (engine, ids) = engine(&bars, &[("vwap", &params.to_string())]);
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let pane = Pane {
-            id: 1,
-            series,
-            engine: &engine,
-            live: true,
-        };
-        store.pass(&[pane], &[], Instant::now());
-        let read = store.read(ids[0]).unwrap();
-        assert_eq!(read.times[0], bars[10].time);
-        let vwap = read.columns[0];
-        assert!(vwap.iter().all(|v| v.is_finite()));
-        // A bar that opens a period: its VWAP is its own hlc3 × volume over volume.
-        let own = |o: &OHLCV| {
-            let v = px::to_f64(o.volume);
-            (px::to_f64(o.high) + px::to_f64(o.low) + px::to_f64(o.close)) / 3.0 * v / v
-        };
-        assert_eq!(vwap[0].to_bits(), own(&bars[10]).to_bits());
-        assert_eq!(
-            read.times[54], bars[64].time,
-            "the next session's first bar"
-        );
-        assert_eq!(vwap[54].to_bits(), own(&bars[64]).to_bits());
+    fn a_session_vwap_opens_a_period_at_its_origin_and_at_each_trading_days_open() {
+        let equity = eth();
+        let origin = equity[10].time;
+        // `eth` holds 64 bars a session.
+        let sessions: Vec<i64> = std::iter::once(origin)
+            .chain(equity.iter().step_by(64).skip(1).map(|o| o.time))
+            .collect();
+        let globex: Vec<i64> = [19, 20, 21]
+            .into_iter()
+            .map(|day| {
+                let date = jiff::civil::date(2026, 10, day);
+                taji_brokerage::calendar::et_wall_instant(date, 18, 0)
+                    .unwrap()
+                    .as_second()
+            })
+            .collect();
+        // 23 hourly bars per Globex day, 18:00 to the 17:00 close.
+        let times: Vec<i64> = globex
+            .iter()
+            .flat_map(|&open| (0..23).map(move |k| open + k * 3600))
+            .collect();
+        let futures: Vec<OHLCV> = ohlcv(times.len())
+            .into_iter()
+            .zip(&times)
+            .map(|(o, &time)| OHLCV { time, ..o })
+            .collect();
+        for (symbol, tf, bars, origin, opens) in [
+            (
+                "equity:AAPL",
+                Timeframe::FifteenMinute,
+                equity,
+                Some(origin),
+                sessions,
+            ),
+            ("future:ESZ26", Timeframe::OneHour, futures, None, globex),
+        ] {
+            let series = SubscriptionKey::new(crate::it(symbol), tf);
+            let mut params = (defs::by_name("vwap").unwrap().defaults)();
+            if let Some(at) = origin {
+                params["origin"] = json!(at);
+            }
+            let (engine, ids) = engine(&bars, &[("vwap", &params.to_string())]);
+            let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+            pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
+            let read = store.read(ids[0]).unwrap();
+            let bars: Vec<&OHLCV> = (bars.iter())
+                .filter(|o| origin.is_none_or(|at| o.time >= at))
+                .collect();
+            let times: Vec<i64> = bars.iter().map(|o| o.time).collect();
+            assert_eq!(read.times, times.as_slice(), "{symbol}");
+            let vwap = read.columns[0];
+            assert!(vwap.iter().all(|v| v.is_finite()), "{symbol}");
+            // A bar that opens a period: its VWAP is its own hlc3 × volume over volume.
+            let resets: Vec<i64> = (bars.iter().zip(vwap))
+                .filter(|(o, vwap)| {
+                    let v = px::to_f64(o.volume);
+                    let hlc3 = (px::to_f64(o.high) + px::to_f64(o.low) + px::to_f64(o.close)) / 3.0;
+                    vwap.to_bits() == (hlc3 * v / v).to_bits()
+                })
+                .map(|(o, _)| o.time)
+                .collect();
+            assert_eq!(resets, opens, "{symbol}");
+        }
     }
 
     /// 5m bars with the random-walk values of [`ohlcv`] over each `(from, to)`
@@ -11375,71 +11274,83 @@ taji::export!(Boom);
         assert_eq!(ends[0], first + 300);
     }
 
-    /// A session VWAP restarts at the view's open alone: on 24h at 20:00, and
-    /// not at 04:00, 09:30 or 16:00; the post-market bars move it.
+    /// A VWAP restarts at its session's open alone: on 24h at 20:00, not at
+    /// 04:00, 09:30 or 16:00, and by the week at Sunday's 20:00, not at
+    /// Monday's; ES's Globex day opens at 18:00 ET the evening before.
     #[test]
-    fn a_24h_session_vwap_resets_at_each_2000_only() {
-        let bars = five_minutes(&[(et(9, 20, 0), et(10, 20, 0) + 3600)]);
+    fn a_vwap_resets_at_its_sessions_open_only() {
+        let each = |from: (i8, i8), to: (i8, i8)| {
+            [10, 11]
+                .map(|day| (et(day, from.0, from.1), et(day, to.0, to.1)))
+                .to_vec()
+        };
+        let nights = vec![(et(9, 20, 0), et(10, 20, 0) + 3600)];
+        for (case, symbol, session, anchor, spans, want) in [
+            (
+                "24h",
+                "equity:AAPL",
+                EquitySession::H24,
+                "session",
+                nights.clone(),
+                [et(9, 20, 0), et(10, 20, 0)],
+            ),
+            (
+                "24h by the week",
+                "equity:AAPL",
+                EquitySession::H24,
+                "week",
+                vec![(et(7, 15, 0), et(7, 20, 0)), (et(9, 20, 0), et(11, 5, 0))],
+                [et(7, 15, 0), et(9, 20, 0)],
+            ),
+            (
+                "extended",
+                "equity:AAPL",
+                EquitySession::Extended,
+                "session",
+                each((4, 0), (20, 0)),
+                [et(10, 4, 0), et(11, 4, 0)],
+            ),
+            (
+                "regular",
+                "equity:AAPL",
+                EquitySession::Regular,
+                "session",
+                each((9, 30), (16, 0)),
+                [et(10, 9, 30), et(11, 9, 30)],
+            ),
+            (
+                "a future, extended",
+                "future:ESZ25",
+                EquitySession::Extended,
+                "session",
+                vec![(et(9, 18, 0), et(10, 17, 0)), (et(10, 18, 0), et(11, 6, 0))],
+                [et(9, 18, 0), et(10, 18, 0)],
+            ),
+            (
+                "a future, regular",
+                "future:ESZ25",
+                EquitySession::Regular,
+                "session",
+                each((9, 30), (16, 15)),
+                [et(10, 9, 30), et(11, 9, 30)],
+            ),
+        ] {
+            let series =
+                SubscriptionKey::new(crate::it(symbol), Timeframe::FiveMinute).session(session);
+            let (resets, _) = vwap_resets(&series, &five_minutes(&spans), anchor);
+            assert_eq!(resets, want, "{case}");
+        }
+
         let series = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::FiveMinute)
             .session(EquitySession::H24);
-        let (resets, vwap) = vwap_resets(&series, &bars, "session");
-        assert_eq!(resets, [et(9, 20, 0), et(10, 20, 0)]);
+        let bars = five_minutes(&nights);
+        let (_, vwap) = vwap_resets(&series, &bars, "session");
         let at = |t: i64| bars.iter().position(|o| o.time == t).unwrap();
         assert_ne!(
             vwap[at(et(10, 17, 0))].to_bits(),
-            vwap[at(et(10, 15, 55))].to_bits()
+            vwap[at(et(10, 15, 55))].to_bits(),
+            "the post-market bars move it"
         );
-    }
-
-    /// A week VWAP on a 24h chart restarts at the week's first session open,
-    /// Sunday 20:00, and not at Monday's 20:00.
-    #[test]
-    fn a_24h_week_vwap_resets_at_sunday_2000_only() {
-        let bars = five_minutes(&[(et(7, 15, 0), et(7, 20, 0)), (et(9, 20, 0), et(11, 5, 0))]);
-        let series = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::FiveMinute)
-            .session(EquitySession::H24);
-        let (resets, _) = vwap_resets(&series, &bars, "week");
-        assert_eq!(resets, [et(7, 15, 0), et(9, 20, 0)]);
-    }
-
-    #[test]
-    fn an_extended_session_vwap_resets_at_0400_only() {
-        let day = |d| (et(d, 4, 0), et(d, 20, 0));
-        let bars = five_minutes(&[day(10), day(11)]);
-        let series = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::FiveMinute)
-            .session(EquitySession::Extended);
-        let (resets, _) = vwap_resets(&series, &bars, "session");
-        assert_eq!(resets, [et(10, 4, 0), et(11, 4, 0)]);
-    }
-
-    #[test]
-    fn a_regular_session_vwap_resets_at_0930_only() {
-        let day = |d| (et(d, 9, 30), et(d, 16, 0));
-        let bars = five_minutes(&[day(10), day(11)]);
-        let series = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::FiveMinute)
-            .session(EquitySession::Regular);
-        let (resets, _) = vwap_resets(&series, &bars, "session");
-        assert_eq!(resets, [et(10, 9, 30), et(11, 9, 30)]);
-    }
-
-    /// ES's Globex day opens at 18:00 ET the evening before.
-    #[test]
-    fn a_futures_extended_session_vwap_resets_at_1800_only() {
-        let bars = five_minutes(&[(et(9, 18, 0), et(10, 17, 0)), (et(10, 18, 0), et(11, 6, 0))]);
-        let series = SubscriptionKey::new(crate::it("future:ESZ25"), Timeframe::FiveMinute)
-            .session(EquitySession::Extended);
-        let (resets, _) = vwap_resets(&series, &bars, "session");
-        assert_eq!(resets, [et(9, 18, 0), et(10, 18, 0)]);
-    }
-
-    #[test]
-    fn a_futures_regular_session_vwap_resets_at_0930_only() {
-        let day = |d| (et(d, 9, 30), et(d, 16, 15));
-        let bars = five_minutes(&[day(10), day(11)]);
-        let series = SubscriptionKey::new(crate::it("future:ESZ25"), Timeframe::FiveMinute)
-            .session(EquitySession::Regular);
-        let (resets, _) = vwap_resets(&series, &bars, "session");
-        assert_eq!(resets, [et(10, 9, 30), et(11, 9, 30)]);
     }
 
     #[test]
@@ -12640,9 +12551,11 @@ h: Series = d.bars("h").interval_input("tf").symbol_input("sym").done();"#,
     /// Past the cap, chart bars from the earliest whose intrabars through the
     /// newest fit are served whole, every earlier one empty, never a part;
     /// the chart bar holding the first held intrabar is whole only on an
-    /// intraday chart opening on it; a daily bar holds its session's.
+    /// intraday chart opening on it; a daily bar holds its session date's
+    /// alone, past the undated rows outside every session window before and
+    /// after them.
     #[test]
-    fn intrabars_are_whole_within_the_cap_and_empty_before() {
+    fn intrabars_are_whole_within_the_cap_and_a_daily_bars_are_its_sessions_alone() {
         let minutes = regular(&[24, 25], (9, 30), 60);
         let up = held_on(&spy(Timeframe::OneMinute), &minutes);
         let (five, ends) = classified_on(
@@ -12665,6 +12578,7 @@ h: Series = d.bars("h").interval_input("tf").symbol_input("sym").done();"#,
         let late = held_on(&spy(Timeframe::OneMinute), &minutes[1..]);
         assert!(at(&late, 0, INTRABARS).is_empty());
         assert_eq!(at(&late, 1, INTRABARS).len(), 5);
+
         let days: Vec<OHLCV> = [24, 25]
             .map(|day| OHLCV {
                 time: jiff::civil::date(2025, 11, day)
@@ -12680,12 +12594,7 @@ h: Series = d.bars("h").interval_input("tf").symbol_input("sym").done();"#,
         let r = intrabars(&up, &daily[1], ends[1], INTRABARS);
         assert_eq!(r.len(), 390);
         assert_eq!(up.times[r.start], et(25, 9, 30));
-    }
 
-    /// A daily bar's intrabars are its session date's rows alone, past the
-    /// undated rows outside every session window before and after them.
-    #[test]
-    fn a_daily_bars_intrabars_skip_undated_rows() {
         let mut minutes = regular(&[24, 25], (0, 0), 60);
         let o = minutes[0];
         for day in [24, 25] {
@@ -12698,17 +12607,6 @@ h: Series = d.bars("h").interval_input("tf").symbol_input("sym").done();"#,
         let up = held_on(&spy(Timeframe::OneMinute), &minutes);
         let dates = &up.cols[5];
         assert!(dates.iter().any(|d| d.is_nan()));
-        let days: Vec<OHLCV> = [24, 25]
-            .map(|day| OHLCV {
-                time: jiff::civil::date(2025, 11, day)
-                    .to_zoned_datetime(jiff::tz::TimeZone::UTC)
-                    .unwrap()
-                    .timestamp()
-                    .as_second(),
-                ..minutes[0]
-            })
-            .to_vec();
-        let (daily, ends) = classified_on(&spy(Timeframe::Daily), &days);
         for (i, end) in [(0, ends[0]), (1, ends[1]), (1, i64::MAX)] {
             let want: Vec<usize> = (0..dates.len())
                 .filter(|&k| dates[k] == daily[i].date)
@@ -12734,10 +12632,12 @@ h: Series = d.bars("h").interval_input("tf").symbol_input("sym").done();"#,
     }
 
     /// A Globex daily bar's intrabars run from its session's 18:00 ET open
-    /// the evening before, across midnight, to its 17:00 close.
+    /// the evening before, across midnight, to its 17:00 close; a weekly
+    /// bar's are every session's of its week, the Friday after Thanksgiving's
+    /// short one last. The bar holding the first held intrabar is not whole.
     #[test]
-    fn a_globex_daily_bars_intrabars_span_midnight() {
-        let series = |tf| SubscriptionKey::new(crate::it("future:ESZ25"), tf);
+    fn a_globex_daily_and_a_weekly_bars_intrabars_are_their_sessions_whole() {
+        let globex = |tf| SubscriptionKey::new(crate::it("future:ESZ25"), tf);
         // Every minute of the sessions dated the 24th and 25th.
         let times: Vec<i64> = [23, 24]
             .into_iter()
@@ -12746,36 +12646,46 @@ h: Series = d.bars("h").interval_input("tf").symbol_input("sym").done();"#,
                 (0..23 * 60).map(move |k| open + k * 60)
             })
             .collect();
-        let minutes: Vec<OHLCV> = ohlcv(times.len())
+        let nights: Vec<OHLCV> = ohlcv(times.len())
             .into_iter()
             .zip(&times)
             .map(|(o, &time)| OHLCV { time, ..o })
             .collect();
-        let up = held_on(&series(Timeframe::OneMinute), &minutes);
-        let (daily, ends) =
-            classified_on(&series(Timeframe::Daily), &midnights(&[24, 25], minutes[0]));
-        assert!(intrabars(&up, &daily[0], ends[0], INTRABARS).is_empty());
-        let r = intrabars(&up, &daily[1], ends[1], INTRABARS);
-        assert_eq!(r, 23 * 60..2 * 23 * 60);
-        assert_eq!(up.times[r.start], et(24, 18, 0));
-        assert_eq!(up.times[r.end - 1], et(25, 16, 59));
-    }
-
-    /// A weekly bar's intrabars are every session's of its week, the
-    /// Friday after Thanksgiving's short one last; the week holding the first
-    /// held intrabar is not whole.
-    #[test]
-    fn a_weekly_bars_intrabars_are_its_weeks_sessions() {
-        let minutes = regular(&[17, 18, 19, 20, 21, 24, 25, 26, 28], (9, 30), 60);
-        let up = held_on(&spy(Timeframe::OneMinute), &minutes);
-        let (weekly, ends) =
-            classified_on(&spy(Timeframe::Weekly), &midnights(&[17, 24], minutes[0]));
-        assert!(intrabars(&up, &weekly[0], ends[0], INTRABARS).is_empty());
-        let r = intrabars(&up, &weekly[1], ends[1], INTRABARS);
-        assert_eq!(r, 5 * 390..minutes.len());
-        assert_eq!(r.len(), 3 * 390 + 210);
-        assert_eq!(up.times[r.start], et(24, 9, 30));
-        assert_eq!(up.times[r.end - 1], et(28, 12, 59));
+        let weeks = regular(&[17, 18, 19, 20, 21, 24, 25, 26, 28], (9, 30), 60);
+        for (case, on, long, days, minutes, rows, first, last) in [
+            (
+                "a Globex day",
+                globex(Timeframe::OneMinute),
+                globex(Timeframe::Daily),
+                [24, 25],
+                nights,
+                23 * 60..2 * 23 * 60,
+                et(24, 18, 0),
+                et(25, 16, 59),
+            ),
+            (
+                "a week",
+                spy(Timeframe::OneMinute),
+                spy(Timeframe::Weekly),
+                [17, 24],
+                weeks,
+                5 * 390..5 * 390 + 3 * 390 + 210,
+                et(24, 9, 30),
+                et(28, 12, 59),
+            ),
+        ] {
+            let up = held_on(&on, &minutes);
+            let (bars, ends) = classified_on(&long, &midnights(&days, minutes[0]));
+            assert!(
+                intrabars(&up, &bars[0], ends[0], INTRABARS).is_empty(),
+                "{case}: the first is not whole"
+            );
+            let r = intrabars(&up, &bars[1], ends[1], INTRABARS);
+            assert_eq!(r, rows, "{case}");
+            assert_eq!(r.end, minutes.len(), "{case}: through the last held");
+            assert_eq!(up.times[r.start], first, "{case}");
+            assert_eq!(up.times[r.end - 1], last, "{case}");
+        }
     }
 
     /// On an extended-hours chart a `calc` of a day or longer reads a 1m
@@ -13971,86 +13881,6 @@ price: NumberColumn = d.number(s, "price");"#
         );
     }
 
-    /// A built-in reading `statistics {stat: "iv"}` plots its newest row's
-    /// price, NaN before the first row knowable by a bar's close.
-    #[test]
-    fn a_built_in_reads_a_product() {
-        use taji_brokerage::reference::{Stat, statistics};
-        use taji_indicators::stream::{self, Stream};
-        #[derive(serde::Deserialize, Default)]
-        #[serde(deny_unknown_fields)]
-        struct NoParams {}
-        #[derive(Clone)]
-        struct Held(f64);
-        impl Stream for Held {
-            type Params = NoParams;
-            const OUTPUTS: &'static [&'static str] = &["iv"];
-            fn new(_: &NoParams) -> Self {
-                Self(f64::NAN)
-            }
-            fn next(&mut self, _: &Bar, _: f64, out: &mut [f64]) {
-                out[0] = self.0;
-            }
-            fn product(&mut self, _: usize, last: &[f64], _: &[f64]) {
-                self.0 = last[0];
-            }
-        }
-        let def = Def {
-            name: "held_iv",
-            legend: &[],
-            products: |_| {
-                vec![defs::Read {
-                    product: "statistics",
-                    words: json!({"stat": "iv"}),
-                    columns: &["price"],
-                }]
-            },
-            defaults: || json!({}),
-            schema: || json!({"properties": {}, "required": [], "type": "object", "x-order": ["calc", "calc_closes"]}),
-            make: stream::step::<Held>,
-            ..*defs::by_name("hv").unwrap()
-        };
-        let mut store = Store::new(IndicatorHost::of(Box::leak(Box::new([def]))));
-        let (series, bars) = daily(8);
-        let (mut engine, _) = engine(&bars, &[]);
-        let id = seat(&mut engine, "held_iv", json!({}));
-        let now = Instant::now();
-        pass_on(&mut store, &series, &[(1, &engine)], now);
-        let at = store.classified(&series, &bars).1[2];
-        store.set_read_products(Arc::new(move |_, p, asked, _| {
-            assert_eq!((p, asked["stat"].as_str()), (DataProduct::Statistics, "iv"));
-            let row = statistics::Row {
-                symbol: "SPY".into(),
-                ts_event: at * 1_000_000_000,
-                ts_init: at * 1_000_000_000,
-                stat: Some(Stat::of_word("iv").expect("a stat")),
-                price: rust_decimal::Decimal::from_f64_retain(0.15),
-                ..Default::default()
-            };
-            Ok(ProductAnswer {
-                batches: vec![statistics::to_batch(&[row]).expect("a batch")],
-                providers: vec!["ibkr".into()],
-                ..Default::default()
-            })
-        }));
-        until(
-            &mut store,
-            &series,
-            &engine,
-            now,
-            "the row never arrived",
-            |s| {
-                (s.instances.values())
-                    .any(|i| matches!(&i.recipe, Recipe::Product(r) if !r.knowable.is_empty()))
-            },
-        );
-        let read = store.read(id).unwrap();
-        assert_eq!(read.fault, None);
-        let iv = read.columns[0];
-        assert!(iv[..2].iter().all(|v| v.is_nan()), "{iv:?}");
-        assert!(iv[3..].iter().all(|&v| (v - 0.15).abs() < 1e-9), "{iv:?}");
-    }
-
     /// Two scripts reading one product under the same words, one of them
     /// its default, share one instance.
     #[test]
@@ -14124,6 +13954,7 @@ value: NumberColumn = d.number(p, "value");"#,
     fn leads_with(store: &Store, id: ObjectId, want: &[Vec<f64>]) {
         let read = store.read(id).unwrap();
         assert_eq!(read.fault, None);
+        assert!(read.columns.len() >= want.len(), "a column missing");
         for (got, want) in read.columns.iter().zip(want) {
             bitwise(got, want);
         }
@@ -14686,198 +14517,145 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
         format!("{:?}", [cols[0][i], cols[1][i], cols[2][i]])
     }
 
-    /// A future's prior-day levels are its previous trade date's daily bar,
-    /// not that session's regular-hours high, low and
-    /// last close, on every bar of the next Globex session, as the header's
-    /// previous close picks it; the chart's first session reads the daily bar
-    /// before the chart, and a session's own daily bar, closed by its last
-    /// bar, moves nothing inside it.
+    /// Prior-day levels are the previous trade date's daily bar on every bar
+    /// of a session, as the header's previous close picks it. A future's
+    /// Globex session reads neither that date's regular-hours high, low and
+    /// last close nor its own daily bar, closed by its last bar, and the
+    /// chart's first session the daily bar before the chart. An equity's
+    /// pre-market reads them too; that daily bar missing (the 21st's), every
+    /// level is NaN, never an older day's.
     #[test]
-    fn a_futures_prior_day_levels_are_the_previous_daily_bar() {
+    fn prior_day_levels_are_the_previous_daily_bar_as_the_header_picks_it() {
         let opens = [et(23, 18, 0), et(24, 18, 0)];
         // 30m Globex bars from each 18:00 ET open to the 17:00 close.
         let times: Vec<i64> = opens
             .iter()
             .flat_map(|&open| (0..46).map(move |k| open + k * 1800))
             .collect();
-        let bars: Vec<OHLCV> = ohlcv(times.len())
+        let globex: Vec<OHLCV> = ohlcv(times.len())
             .into_iter()
             .zip(&times)
             .map(|(o, &time)| OHLCV { time, ..o })
             .collect();
-        let series = SubscriptionKey::new(crate::it("future:ESZ25"), Timeframe::ThirtyMinute);
-        let daily = [
-            (21, 120.0, 80.0, 90.0),
-            (24, 130.0, 70.0, 110.0),
-            (25, 1000.0, 1.0, 500.0),
-        ];
-        let cols = prior_day_levels_on(&series, &bars, &daily);
-        let rth_high = bars
+        let rth_high = globex
             .iter()
             .filter(|o| (et(24, 9, 30)..et(24, 16, 15)).contains(&o.time))
             .map(|o| px::to_f64(o.high))
             .fold(f64::MIN, f64::max);
         assert_ne!(rth_high, 130.0);
-        for (i, o) in bars.iter().enumerate() {
-            let want = if o.time < opens[1] {
-                [120.0, 80.0, 90.0]
-            } else {
-                [130.0, 70.0, 110.0]
-            };
-            assert_eq!(header_prior(&series, o.time, &daily), want);
-            assert_eq!(
-                levels_at(&cols, i),
-                format!("{want:?}"),
-                "bar {i} at {}",
-                o.time
-            );
+        let future = SubscriptionKey::new(crate::it("future:ESZ25"), Timeframe::ThirtyMinute);
+        let future_days = [
+            (21, 120.0, 80.0, 90.0),
+            (24, 130.0, 70.0, 110.0),
+            (25, 1000.0, 1.0, 500.0),
+        ];
+        let thirty = eth_thirty(&[(24, 32), (25, 32)]);
+        let equity = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::ThirtyMinute)
+            .session(EquitySession::Extended);
+        let equity_days = [(20, 120.0, 80.0, 90.0), (24, 130.0, 70.0, 110.0)];
+        for (case, series, bars, daily, second, first_reads) in [
+            (
+                "a future",
+                &future,
+                &globex,
+                &future_days[..],
+                opens[1],
+                [120.0, 80.0, 90.0],
+            ),
+            (
+                "an equity",
+                &equity,
+                &thirty,
+                &equity_days[..],
+                et(25, 4, 0),
+                [f64::NAN; 3],
+            ),
+        ] {
+            let cols = prior_day_levels_on(series, bars, daily);
+            for (i, o) in bars.iter().enumerate() {
+                let want = if o.time < second {
+                    first_reads
+                } else {
+                    [130.0, 70.0, 110.0]
+                };
+                let header = header_prior(series, o.time, daily);
+                assert_eq!(
+                    format!("{header:?}"),
+                    format!("{want:?}"),
+                    "{case}: the header at {}",
+                    o.time
+                );
+                assert_eq!(
+                    levels_at(&cols, i),
+                    format!("{want:?}"),
+                    "{case}: bar {i} at {}",
+                    o.time
+                );
+            }
         }
     }
 
-    /// An equity's pdc is the header's previous close, its previous
-    /// session's vendor daily close, on every bar of the session, its
-    /// pre-market included; that daily bar missing (the 21st's), every level
-    /// is NaN, never an older day's.
+    /// A frozen pane holds no daily series: daily-based Pivot Points fold
+    /// their own regular-hours bars, faulting nothing, and Prior Day Levels,
+    /// the vendor's daily bar alone, fault why rather than drawing empty.
     #[test]
-    fn an_equitys_pdc_is_the_previous_vendor_daily_close() {
+    fn a_frozen_pane_holds_no_daily_bars_so_pivots_fold_their_own_and_prior_day_levels_fault() {
         let thirty = eth_thirty(&[(24, 32), (25, 32)]);
         let series = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::ThirtyMinute)
             .session(EquitySession::Extended);
-        let daily = [(20, 120.0, 80.0, 90.0), (24, 130.0, 70.0, 110.0)];
-        let cols = prior_day_levels_on(&series, &thirty, &daily);
-        for (i, o) in thirty.iter().enumerate() {
-            let want = if o.time < et(25, 4, 0) {
-                [f64::NAN; 3]
-            } else {
-                [130.0, 70.0, 110.0]
+        let days = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::Daily)
+            .session(EquitySession::Extended);
+        for (name, params, fault) in [
+            ("pivot_point_levels", r#"{"anchor": "daily"}"#, None),
+            (
+                "prior_day_levels",
+                "{}",
+                Some("daily bars need a live chart"),
+            ),
+        ] {
+            let (frozen, ids) = engine(&thirty, &[(name, params)]);
+            let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+            store.set_subscriber(crate::data::Subscriber::none());
+            let pane = Pane {
+                id: 1,
+                series: series.clone(),
+                engine: &frozen,
+                live: false,
             };
-            let header = header_prior(&series, o.time, &daily);
-            assert_eq!(format!("{header:?}"), format!("{want:?}"));
+            store.pass(&[pane], &[], Instant::now());
+            assert_eq!(store.held_request(&days), None, "{name}");
+            let read = store.read(ids[0]).unwrap();
             assert_eq!(
-                levels_at(&cols, i),
-                format!("{want:?}"),
-                "bar {i} at {}",
-                o.time
+                read.fault.as_ref().map(ToString::to_string).as_deref(),
+                fault,
+                "{name}"
             );
+            if fault.is_none() {
+                let at = thirty.iter().position(|o| o.time == et(25, 9, 30)).unwrap();
+                assert_eq!(read.columns[0][at], regular_pivot(&thirty, 24));
+            }
         }
-    }
-
-    /// On a frozen pane daily-based Pivot Points read no daily bars and fold
-    /// their own regular-hours bars, faulting nothing.
-    #[test]
-    fn frozen_daily_based_pivots_fold_their_own_bars() {
-        let thirty = eth_thirty(&[(24, 32), (25, 32)]);
-        let series = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::ThirtyMinute)
-            .session(EquitySession::Extended);
-        let (frozen, ids) = engine(&thirty, &[("pivot_point_levels", r#"{"anchor": "daily"}"#)]);
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        store.set_subscriber(crate::data::Subscriber::none());
-        let pane = Pane {
-            id: 1,
-            series: series.clone(),
-            engine: &frozen,
-            live: false,
-        };
-        store.pass(&[pane], &[], Instant::now());
-        let days = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::Daily)
-            .session(EquitySession::Extended);
-        assert_eq!(store.held_request(&days), None);
-        let read = store.read(ids[0]).unwrap();
-        assert_eq!(read.fault, None);
-        let at = thirty.iter().position(|o| o.time == et(25, 9, 30)).unwrap();
-        assert_eq!(read.columns[0][at], regular_pivot(&thirty, 24));
-    }
-
-    /// On a frozen pane Prior Day Levels, the vendor's daily bar alone, hold
-    /// no daily series and fault why rather than drawing empty.
-    #[test]
-    fn frozen_prior_day_levels_fault_needing_a_live_chart() {
-        let thirty = eth_thirty(&[(24, 32), (25, 32)]);
-        let series = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::ThirtyMinute)
-            .session(EquitySession::Extended);
-        let (frozen, ids) = engine(&thirty, &[("prior_day_levels", "{}")]);
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        store.set_subscriber(crate::data::Subscriber::none());
-        let pane = Pane {
-            id: 1,
-            series: series.clone(),
-            engine: &frozen,
-            live: false,
-        };
-        store.pass(&[pane], &[], Instant::now());
-        let days = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::Daily)
-            .session(EquitySession::Extended);
-        assert_eq!(store.held_request(&days), None);
-        let read = store.read(ids[0]).unwrap();
-        assert_eq!(
-            read.fault.as_ref().map(ToString::to_string).as_deref(),
-            Some("daily bars need a live chart")
-        );
-    }
-
-    /// A futures chart's session VWAP resets at each Globex trading day's
-    /// open, 18:00 ET the evening before, not at midnight or 09:30.
-    #[test]
-    fn a_futures_session_vwap_resets_at_the_globex_open() {
-        let opens: Vec<i64> = [19, 20, 21]
-            .into_iter()
-            .map(|day| {
-                let date = jiff::civil::date(2026, 10, day);
-                taji_brokerage::calendar::et_wall_instant(date, 18, 0)
-                    .unwrap()
-                    .as_second()
-            })
-            .collect();
-        // 23 hourly bars per Globex day, 18:00 to the 17:00 close.
-        let times: Vec<i64> = opens
-            .iter()
-            .flat_map(|&open| (0..23).map(move |k| open + k * 3600))
-            .collect();
-        let bars: Vec<OHLCV> = ohlcv(times.len())
-            .into_iter()
-            .zip(&times)
-            .map(|(o, &time)| OHLCV { time, ..o })
-            .collect();
-        let series = SubscriptionKey::new(crate::it("future:ESZ26"), Timeframe::OneHour);
-        let params = (defs::by_name("vwap").unwrap().defaults)().to_string();
-        let (engine, ids) = engine(&bars, &[("vwap", &params)]);
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
-        let read = store.read(ids[0]).unwrap();
-        // A reset bar's VWAP is its own: hlc3 × volume over volume.
-        let resets: Vec<i64> = (0..bars.len())
-            .filter(|&i| {
-                let (o, v) = (&bars[i], px::to_f64(bars[i].volume));
-                let hlc3 = (px::to_f64(o.high) + px::to_f64(o.low) + px::to_f64(o.close)) / 3.0;
-                read.columns[0][i].to_bits() == (hlc3 * v / v).to_bits()
-            })
-            .map(|i| bars[i].time)
-            .collect();
-        assert_eq!(resets, opens);
     }
 
     /// The fire `poll_watches` makes, in-process: an alert on a pinned
     /// `macd@1` hist reads the chart binding's instance, and crosses 0 on the
-    /// first event whose last hist changes sign, its `of_value` that hist.
+    /// first event whose last hist changes sign, its `of_value` that hist;
+    /// so does one whose source is the chart's OBV (`{binding, plot}`).
     #[test]
-    fn a_macd_hist_alert_fires_on_the_event_its_last_hist_changes_sign() {
+    fn a_macd_hist_alert_reads_the_charts_instance_and_fires_where_its_last_hist_changes_sign() {
         let all = ohlcv(400);
-        let params = (defs::by_name("macd").expect("a built-in").defaults)();
-        let (engine, ids) = engine(&all[..200], &[("macd", params.to_string().as_str())]);
-        hist_alert_fires_on_its_sign_change(&all, engine, ids[0], params);
-    }
-
-    /// An alert slot whose source is the chart's OBV (`{binding, plot}`)
-    /// reads the chart's MACD of OBV, one key, and fires where its hist
-    /// changes sign.
-    #[test]
-    fn an_alert_on_a_plot_source_reads_the_charts_instance_and_fires_on_its_bar() {
-        let all = ohlcv(400);
-        let (mut engine, ids) = engine(&all[..200], &[("obv", "{}")]);
         let defaults = (defs::by_name("macd").expect("a built-in").defaults)();
+
+        eprintln!("case: the MACD of the close");
+        let spec = defaults.to_string();
+        let (close, ids) = engine(&all[..200], &[("macd", spec.as_str())]);
+        hist_alert_fires_on_its_sign_change(&all, close, ids[0], defaults.clone());
+
+        eprintln!("case: the MACD of the chart's OBV");
+        let (mut obv, ids) = engine(&all[..200], &[("obv", "{}")]);
         let params = reading(ids[0], "obv", defaults);
-        let macd = seat(&mut engine, "macd", params.clone());
-        hist_alert_fires_on_its_sign_change(&all, engine, macd, params);
+        let macd = seat(&mut obv, "macd", params.clone());
+        hist_alert_fires_on_its_sign_change(&all, obv, macd, params);
     }
 
     /// With its Desk switched off screen, an alert on the MACD of the Desk's
@@ -14998,10 +14776,6 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
             .collect()
     }
 
-    /// `engine` over `all[..200]` holding `macd`, a MACD binding over
-    /// `params`, and an alert on its hist crossing 0: the slot reads the
-    /// binding's instance, and over `all[200..]`'s ticks and closes fires on
-    /// the first event whose last hist changes sign, its `of_value` that hist.
     /// A study's series of a built-in and of a script equal the chart
     /// binding's rows over one span, bit for bit, and over a prefix are the
     /// whole span's prefix; a script reading an anchor is the named gap.
@@ -15173,6 +14947,10 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
         assert!(why.ends_with("not yet"), "{why}");
     }
 
+    /// `engine` over `all[..200]` holding `macd`, a MACD binding over
+    /// `params`, and an alert on its hist crossing 0: the slot reads the
+    /// binding's instance, and over `all[200..]`'s ticks and closes fires on
+    /// the first event whose last hist changes sign, its `of_value` that hist.
     fn hist_alert_fires_on_its_sign_change(
         all: &[OHLCV],
         mut engine: ChartEngine,
@@ -15401,11 +15179,14 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
         None
     }
 
-    /// A held hole mended under an EMA alert moves the EMA's newest value
-    /// across the alert's price: a cross only the repaired history made,
-    /// which re-baselines the alert rather than firing it.
+    /// Bars rewritten under an EMA alert, by a held hole mended or by its
+    /// instance rebuilt on its key (evicted, then built off other bars), move
+    /// the EMA's newest value across the alert's price: a cross only the
+    /// repaired history made, which re-baselines the alert rather than firing
+    /// it. A live cross fires after either, and with no reload.
     #[test]
-    fn a_mended_hole_rebaselines_an_indicator_alert() {
+    fn an_indicator_alert_rebaselines_on_rewritten_bars_and_fires_on_a_live_cross() {
+        type Rewrite<'a> = &'a dyn Fn(&mut Store, &mut ChartEngine);
         let all = ohlcv(300);
         let holed: Vec<OHLCV> = all[..100].iter().chain(&all[200..]).copied().collect();
         let (holed_ema, full_ema) = (last_ema(&holed), last_ema(&all));
@@ -15413,63 +15194,41 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
             (holed_ema - full_ema).abs() > 1e-6,
             "the hole moved nothing"
         );
-        let price = (holed_ema + full_ema) / 2.0;
-        let (mut store, mut engine, mut watch, zone) = ema_alert(&holed, price);
-        engine.merge_historical(all[100..200].to_vec());
-        store.event(&key(), &Event::Reload, engine.bars(), false);
-        assert!(
-            ema_poll(&mut store, &engine, &mut watch, &zone, 2).is_none(),
-            "a mend's cross fired"
-        );
-        // A live cross after the re-baseline is genuine and fires.
-        let back = if full_ema > price {
-            price - 50.0
+        let between = (holed_ema + full_ema) / 2.0;
+        let back = if full_ema > between {
+            between - 50.0
         } else {
-            price + 50.0
+            between + 50.0
         };
-        let fired = drive(&mut store, &mut engine, &mut watch, &zone, &all[299], back);
-        assert!(fired.is_some(), "the live cross after the mend never fired");
-        let now = last_ema(engine.bars());
-        assert_eq!(
-            now > price,
-            holed_ema > price,
-            "fired before the EMA crossed back"
-        );
-    }
-
-    /// With no reload, a live cross fires as ever.
-    #[test]
-    fn a_live_cross_with_no_reload_fires() {
-        let all = ohlcv(300);
-        let ema = last_ema(&all);
-        let (mut store, mut engine, mut watch, zone) = ema_alert(&all, ema + 1.0);
-        let fired = drive(
-            &mut store,
-            &mut engine,
-            &mut watch,
-            &zone,
-            &all[299],
-            ema + 60.0,
-        );
-        assert!(fired.is_some(), "a live cross never fired");
-        assert!(last_ema(engine.bars()) > ema + 1.0);
-    }
-
-    /// An instance rebuilt on its key (evicted, then built off other bars)
-    /// re-baselines an alert reading it, as a reload does.
-    #[test]
-    fn a_rebuilt_instance_rebaselines_an_indicator_alert() {
-        let all = ohlcv(300);
-        let holed: Vec<OHLCV> = all[..100].iter().chain(&all[200..]).copied().collect();
-        let (holed_ema, full_ema) = (last_ema(&holed), last_ema(&all));
-        let price = (holed_ema + full_ema) / 2.0;
-        let (mut store, mut engine, mut watch, zone) = ema_alert(&holed, price);
-        store.instances.clear();
-        engine.set_data(all.clone());
-        assert!(
-            ema_poll(&mut store, &engine, &mut watch, &zone, 2).is_none(),
-            "a rebuilt instance's cross fired"
-        );
+        let mended: Rewrite = &|store, engine| {
+            engine.merge_historical(all[100..200].to_vec());
+            store.event(&key(), &Event::Reload, engine.bars(), false);
+        };
+        let rebuilt: Rewrite = &|store, engine| {
+            store.instances.clear();
+            engine.set_data(all.clone());
+        };
+        for (case, bars, price, rewrite, close) in [
+            ("a mended hole", &holed, between, Some(mended), back),
+            ("a rebuilt instance", &holed, between, Some(rebuilt), back),
+            ("no reload", &all, full_ema + 1.0, None, full_ema + 60.0),
+        ] {
+            let (mut store, mut engine, mut watch, zone) = ema_alert(bars, price);
+            if let Some(rewrite) = rewrite {
+                rewrite(&mut store, &mut engine);
+                assert!(
+                    ema_poll(&mut store, &engine, &mut watch, &zone, 2).is_none(),
+                    "{case}: the rewrite's cross fired"
+                );
+            }
+            let fired = drive(&mut store, &mut engine, &mut watch, &zone, &all[299], close);
+            assert!(fired.is_some(), "{case}: the live cross never fired");
+            assert_eq!(
+                last_ema(engine.bars()) > price,
+                full_ema < price,
+                "{case}: fired before the EMA crossed"
+            );
+        }
     }
 
     const EMA_1H: (&str, &str) = ("ema", r#"{"period": 20, "calc": "1h"}"#);
@@ -15880,43 +15639,44 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
 
     /// A product column's read is checked as a script's `data.product` entry
     /// is: a float word passes, a word out of bounds and a text column do not.
+    /// A `trades` column read off the tape is checked against the tape's
+    /// seconds, not a print's: `buy_volume` passes, `price` does not.
     #[test]
-    fn a_product_column_is_checked_as_a_data_product_entry_is() {
+    fn a_product_column_is_checked_against_its_products_words_and_served_columns() {
         toy_walls();
-        let column = |column: &str, rate: Value| taji_pane_layout::ProductColumn {
-            name: "toy-k2.walls".into(),
-            column: column.into(),
-            words: [("rate_pct".to_string(), rate)].into(),
-            label: None,
+        let walls = |column: &str, rate: Value| {
+            product_column(&taji_pane_layout::ProductColumn {
+                name: "toy-k2.walls".into(),
+                column: column.into(),
+                words: [("rate_pct".to_string(), rate)].into(),
+                label: None,
+            })
         };
-        let (_, words) = product_column(&column("call_wall", json!(4.5))).expect("takes");
+        let (_, words) = walls("call_wall", json!(4.5)).expect("takes");
         assert_eq!(words, r#"{"rate_pct":4.5}"#);
         assert!(
-            product_column(&column("call_wall", json!(40)))
+            walls("call_wall", json!(40))
                 .err()
                 .is_some_and(|why| why.starts_with("word rate_pct: ")),
         );
         assert_eq!(
-            product_column(&column("name", json!(4))).err().as_deref(),
+            walls("name", json!(4)).err().as_deref(),
             Some("toy-k2.walls: no number or bool column name")
         );
-    }
 
-    /// A `trades` column read off the tape is checked against the tape's
-    /// seconds, not a print's: `buy_volume` passes, `price` does not.
-    #[test]
-    fn a_trades_tape_column_is_checked_against_the_tapes_schema() {
-        let column = |column: &str| taji_pane_layout::ProductColumn {
-            name: "trades".into(),
-            column: column.into(),
-            words: [("tape".to_string(), json!("1s"))].into(),
-            label: None,
+        let tape = |column: &str| {
+            product_column(&taji_pane_layout::ProductColumn {
+                name: "trades".into(),
+                column: column.into(),
+                words: [("tape".to_string(), json!("1s"))].into(),
+                label: None,
+            })
         };
-        let (picked, words) = product_column(&column("buy_volume")).expect("takes");
+        let (picked, words) = tape("buy_volume").expect("takes");
         assert_eq!(words, r#"{"tape":"1s"}"#);
         assert_eq!(picked.columns[picked.pick[0]].0, "buy_volume");
         assert_eq!(
-            product_column(&column("price")).err().as_deref(),
+            tape("price").err().as_deref(),
             Some("trades: no number or bool column price")
         );
     }
@@ -16214,19 +15974,25 @@ wall: NumberColumn = d.number(p, "call_wall");"#,
     }
 
     #[test]
-    fn a_layer_binds_and_serves_its_read_and_shader_with_no_rows() {
+    fn a_layer_serves_its_shader_and_a_read_that_follows_its_words_and_never_its_style() {
         let host = gex_host(true);
         let (mut engine, _) = engine(&ohlcv(30), &[]);
-        let walls = add_layer(
-            &host,
-            &mut engine,
+        let mut add = |definition: &str, params: Value| {
+            add_layer(&host, &mut engine, definition, params).expect("binds")
+        };
+        let walls = add(
             "taji-gex.walls",
             json!({"lens": "delta", "style": {"opacity": 0.6}}),
-        )
-        .expect("binds");
-        let flat = add_layer(&host, &mut engine, "taji-gex.flat", json!({})).expect("binds");
+        );
+        let flat = add("taji-gex.flat", json!({}));
+        let plain = add("taji-gex.walls", json!({}));
+        let styled = add("taji-gex.walls", json!({"style": {"opacity": 0.2}}));
+        let delta = add("taji-gex.walls", json!({"lens": "delta"}));
         let mut store = Store::new(host);
         pass(&mut store, &[(1, &engine)], Instant::now());
+        let read = |id| layer_batch(&store, id).0["reads"].clone();
+        assert_eq!(read(plain), read(styled), "a style is no word");
+        assert_ne!(read(plain), read(delta), "a word is");
         live(&mut store, &mut engine, ohlcv(31)[30], true);
 
         let (meta, fields, rows) = layer_batch(&store, walls);
@@ -16295,21 +16061,6 @@ wall: NumberColumn = d.number(p, "call_wall");"#,
         };
         let style = json!({"ramp": "slate", "scale": "sqrt", "lower_percentile": 25});
         layer.words(&json!({"style": style})).expect("accepts");
-    }
-
-    #[test]
-    fn a_layers_read_follows_its_words_and_never_its_style() {
-        let host = gex_host(true);
-        let (mut engine, _) = engine(&ohlcv(10), &[]);
-        let mut add = |params| add_layer(&host, &mut engine, "taji-gex.walls", params).unwrap();
-        let plain = add(json!({}));
-        let styled = add(json!({"style": {"opacity": 0.2}}));
-        let delta = add(json!({"lens": "delta"}));
-        let mut store = Store::new(host);
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        let reads = |id| layer_batch(&store, id).0["reads"].clone();
-        assert_eq!(reads(plain), reads(styled));
-        assert_ne!(reads(plain), reads(delta));
     }
 
     #[test]

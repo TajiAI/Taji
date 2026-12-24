@@ -26,12 +26,13 @@ const { connect: wirePort } = await import("../../../packages/plugin/frame/chann
 const { served } = await import("../../../packages/plugin/frame/boot");
 const { BEAT_MS, held, restart, stopped } = await import("../../../packages/plugin/frame/hung");
 const { API } = await import("../../../packages/plugin/frame/channel");
+const { HELLO_MS } = await import("../../../packages/plugin/frame/host");
+const { held: timers, hold } = await import("../../../packages/plugin/state/timers.fake");
 const { install } = await import("../../mock/app/kernel");
 const { default: Installed, pageId, pageTip, pluginOf } = await import("./installed");
 const { default: Canvas } = await import("./Canvas");
 const { KEPT_MAX } = await import("./installed");
 const { closeTopmost } = await import("../../../packages/plugin/ui/overlays");
-const { held: timers, hold } = await import("../../../packages/plugin/state/timers.fake");
 
 const OUTSIDER: PluginRow = {
   id: "outsider",
@@ -201,6 +202,27 @@ test("in Taji's window the watchdog starts at the frame's hello: a frame that ne
   } finally {
     globalThis.setInterval = every;
   }
+});
+
+test("a frame that says no hello says it did not start beside Restart, which mounts a new frame that can", async () => {
+  await open(true);
+  await settle(() => pane()?.querySelector("iframe") !== null);
+  const silent = pane().querySelector<HTMLIFrameElement>("iframe.framed")!;
+  Object.defineProperty(silent, "contentWindow", { value: { postMessage: () => {} } });
+  const release = hold();
+  try {
+    await act(async () => silent.dispatchEvent(new Event("load")));
+    await act(async () => timers.find((one) => one.ms === HELLO_MS)!.fn());
+  } finally {
+    release();
+  }
+  expect(pane().querySelector('[data-eid="framed.off"]')?.textContent).toBe("Outsider did not start: its frame said no hello in 10 sRestart");
+  await act(async () => (pane().querySelector('[data-eid="frame.restart"]') as HTMLButtonElement).click());
+  await settle(() => pane()?.querySelector("iframe") !== null);
+  const again = pane().querySelector("iframe.framed")!;
+  expect(again).not.toBe(silent);
+  await hello(again);
+  expect(pane().querySelector('[data-eid="framed.off"]')).toBeNull();
 });
 
 test("in a local plain browser no frame is made and the pane says it runs only in Taji's window", async () => {

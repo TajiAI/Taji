@@ -1830,36 +1830,32 @@ mod tests {
 
     /// Long only: an effect that states what the side already does sends the
     /// same order as no effect at all (one intent id, so one `ref_id`).
-    fn assert_sends_the_plain_order(side: Side, effect: PositionIntentEffect) {
+    #[test]
+    fn an_effect_the_side_already_states_sends_the_plain_order() {
         let account = AccountRef::new("RH1EXAMPLE01").expect("a fake number");
         let px = Decimal::from(100);
-        let with = equity(
-            side,
-            Exec::Limit(px),
-            Tif::Day,
-            Decimal::ONE,
-            None,
-            Some(effect),
-        );
-        let plain = OrderIntent {
-            intent_id: with.intent_id,
-            ..equity(side, Exec::Limit(px), Tif::Day, Decimal::ONE, None, None)
-        };
-        let (order, _) = equity_order(&account, &with, thursday("10:00"))
-            .expect("an effect the side already states");
-        let (plain, _) =
-            equity_order(&account, &plain, thursday("10:00")).expect("the plain order");
-        assert_eq!(order, plain);
-    }
-
-    #[test]
-    fn a_sell_that_closes_the_long_sends_the_plain_sell() {
-        assert_sends_the_plain_order(Side::Sell, PositionIntentEffect::Close);
-    }
-
-    #[test]
-    fn a_buy_that_opens_is_the_plain_buy() {
-        assert_sends_the_plain_order(Side::Buy, PositionIntentEffect::Open);
+        for (side, effect) in [
+            (Side::Sell, PositionIntentEffect::Close),
+            (Side::Buy, PositionIntentEffect::Open),
+        ] {
+            let with = equity(
+                side,
+                Exec::Limit(px),
+                Tif::Day,
+                Decimal::ONE,
+                None,
+                Some(effect),
+            );
+            let plain = OrderIntent {
+                intent_id: with.intent_id,
+                ..equity(side, Exec::Limit(px), Tif::Day, Decimal::ONE, None, None)
+            };
+            let (order, _) = equity_order(&account, &with, thursday("10:00"))
+                .expect("an effect the side already states");
+            let (plain, _) =
+                equity_order(&account, &plain, thursday("10:00")).expect("the plain order");
+            assert_eq!(order, plain, "{side:?} {effect:?}");
+        }
     }
 
     /// A `24h` limit is the venue's 24 Hour Market order, `all_day_hours`,
@@ -1913,71 +1909,70 @@ mod tests {
         assert_eq!(placed.native_id.as_deref(), Some("rh-ord-1"));
     }
 
-    fn saturday_noon() -> jiff::ZonedDateTime {
-        format!("2026-09-19T12:00:00[{ET_ZONE}]")
-            .parse()
-            .expect("an ET instant")
-    }
-
-    /// Each session is the venue's word by name; `Extended` only inside its
-    /// 07:00–20:00 ET weekday window.
+    /// Each session is the venue's word by name; `Extended` only from 07:00 ET to the calendar's
+    /// extended close: 20:00 on a weekday, 17:00 on a half day, never on a holiday or a weekend.
     #[test]
-    fn the_session_word_is_the_venues_by_name() {
+    fn the_session_word_is_the_venues_by_name_and_extended_follows_the_calendar() {
         use EquitySession::{Extended, H24, Regular};
-        for at in ["06:59", "07:00", "18:30", "20:00", "23:00"] {
-            let t = || thursday(at);
-            assert_eq!(venue_session(Regular, t()), Some("regular_hours"), "{at}");
-            assert_eq!(venue_session(H24, t()), Some("all_day_hours"), "{at}");
+        let regular = Some("regular_hours");
+        let all_day = Some("all_day_hours");
+        let extended = Some("extended_hours");
+        let any_hour = || vec!["06:59", "07:00", "18:30", "20:00", "23:00"];
+        for (case, day, session, times, word) in [
+            ("a Thursday", "2026-09-17", Regular, any_hour(), regular),
+            ("a Thursday", "2026-09-17", H24, any_hour(), all_day),
+            (
+                "a Thursday inside the extended hours",
+                "2026-09-17",
+                Extended,
+                vec!["07:00", "18:30", "19:59"],
+                extended,
+            ),
+            (
+                "a Thursday outside the extended hours",
+                "2026-09-17",
+                Extended,
+                vec!["06:59", "20:00", "23:00"],
+                None,
+            ),
+            ("a Saturday", "2026-09-19", Extended, vec!["12:00"], None),
+            ("a Saturday", "2026-09-19", H24, vec!["12:00"], all_day),
+            ("a Saturday", "2026-09-19", Regular, vec!["12:00"], regular),
+            ("Thanksgiving", "2026-11-26", Extended, vec!["10:00"], None),
+            (
+                "a half day",
+                "2026-11-27",
+                Extended,
+                vec!["07:00", "13:30", "16:59"],
+                extended,
+            ),
+            (
+                "a half day's extended close",
+                "2026-11-27",
+                Extended,
+                vec!["17:00"],
+                None,
+            ),
+        ] {
+            for time in times {
+                let at: jiff::ZonedDateTime = format!("{day}T{time}:00[{ET_ZONE}]")
+                    .parse()
+                    .expect("an ET instant");
+                assert_eq!(
+                    venue_session(session, at),
+                    word,
+                    "{case} {session:?} {time}"
+                );
+            }
         }
-        for at in ["07:00", "18:30", "19:59"] {
-            assert_eq!(
-                venue_session(Extended, thursday(at)),
-                Some("extended_hours")
-            );
-        }
-        for at in ["06:59", "20:00", "23:00"] {
-            assert_eq!(venue_session(Extended, thursday(at)), None, "{at}");
-        }
-        assert_eq!(venue_session(Extended, saturday_noon()), None);
-        assert_eq!(venue_session(H24, saturday_noon()), Some("all_day_hours"));
-        assert_eq!(
-            venue_session(Regular, saturday_noon()),
-            Some("regular_hours")
-        );
-    }
-
-    /// The calendar bounds `Extended`: a weekday holiday is shut all day, and
-    /// a half day's extended session ends at 17:00 ET.
-    #[test]
-    fn extended_follows_the_session_calendar() {
-        let at = |day: &str, time: &str| -> jiff::ZonedDateTime {
-            format!("{day}T{time}:00[{ET_ZONE}]")
-                .parse()
-                .expect("an ET instant")
-        };
-        // Thanksgiving, then the half day after it.
-        assert_eq!(
-            venue_session(EquitySession::Extended, at("2026-11-26", "10:00")),
-            None
-        );
-        for time in ["07:00", "13:30", "16:59"] {
-            assert_eq!(
-                venue_session(EquitySession::Extended, at("2026-11-27", time)),
-                Some("extended_hours"),
-                "{time}"
-            );
-        }
-        assert_eq!(
-            venue_session(EquitySession::Extended, at("2026-11-27", "17:00")),
-            None
-        );
     }
 
     /// The plan gate reads this: an equity pair rests as the venue's OCO over a
     /// held position, nothing else rests, and the adapter trades its three books
-    /// and no future.
+    /// and no future. Option orders take the regular and the 24h session, not the
+    /// extended one.
     #[test]
-    fn the_adapter_declares_an_equity_pair_on_position_and_serves_bars() {
+    fn the_adapter_declares_its_three_books_and_an_equity_pair_on_position() {
         let caps = robinhood_agentic_capabilities();
         assert!(caps.get(InstrumentClass::Equity).trade);
         assert!(caps.get(InstrumentClass::Equity).data);
@@ -1996,6 +1991,10 @@ mod tests {
                 .contains(&OrderWord::Bracket),
             "no entry carries a pair"
         );
+        assert_eq!(
+            caps.get(InstrumentClass::Equity).orders.sessions,
+            SessionSet::all()
+        );
         assert!(caps.get(InstrumentClass::Option).trade);
         assert!(caps.get(InstrumentClass::Option).multi_leg);
         assert!(
@@ -2006,6 +2005,11 @@ mod tests {
                 .contains(&OrderWord::Oco)
         );
         assert!(caps.get(InstrumentClass::Option).index_underlyings);
+        let sessions = &caps.get(InstrumentClass::Option).orders.sessions;
+        assert!(
+            sessions.regular && sessions.h24 && !sessions.extended,
+            "{sessions:?}"
+        );
         assert!(caps.get(InstrumentClass::Crypto).trade);
         assert_eq!(caps.get(InstrumentClass::Crypto).orders.short, Tri::No);
         assert!(!caps.get(InstrumentClass::Future).trade);
@@ -2119,11 +2123,9 @@ mod tests {
         );
     }
 
-    /// A working row is cancelable, a terminal one is not, and an unknown state
-    /// reads as terminal rather than inviting a cancel the venue would refuse.
-    #[test]
-    fn an_order_row_carries_the_venues_own_state_and_a_closed_working_set() {
-        let row = |state: &str| RawOrder {
+    /// A 1-share AAPL buy row in `state`, every other optional field unstated.
+    fn raw_order(state: &str) -> RawOrder {
+        RawOrder {
             order_id: "ord-1".to_string(),
             state: state.to_string(),
             symbol: "AAPL".to_string(),
@@ -2141,61 +2143,88 @@ mod tests {
             ref_id: None,
             dollars: None,
             executions: Vec::new(),
-        };
+        }
+    }
+
+    /// A working row is cancelable, a terminal one is not, and an unknown state
+    /// reads as terminal rather than inviting a cancel the venue would refuse.
+    /// Nothing is made up for what a row leaves out.
+    #[test]
+    fn an_order_row_reads_as_the_venue_states_it_and_only_a_working_one_is_cancelable() {
+        assert!(
+            WORKING_STATES.contains(&"pending_cancelled"),
+            "`get_option_orders`: an order with a cancel request pending can still fill"
+        );
         for working in WORKING_STATES {
-            assert!(snapshot(&row(working)).expect("decodes").cancelable);
+            let snap = snapshot(&raw_order(working)).expect("decodes");
+            assert!(snap.cancelable, "{working}");
         }
         for done in ["filled", "cancelled", "rejected", "something_new"] {
-            let snap = snapshot(&row(done)).expect("decodes");
+            let snap = snapshot(&raw_order(done)).expect("decodes");
             assert!(!snap.cancelable, "{done}");
             assert_eq!(snap.state, done, "the venue's own word, verbatim");
         }
         assert!(
-            snapshot(&row("filled")).expect("decodes").legs[0]
+            snapshot(&raw_order("filled")).expect("decodes").legs[0]
                 .executions
                 .is_empty(),
             "a row stating no aggregates books nothing"
         );
         let unknown_side = RawOrder {
             side: "short".to_string(),
-            ..row("filled")
+            ..raw_order("filled")
         };
-        assert!(snapshot(&unknown_side).is_err());
+        assert!(snapshot(&unknown_side).is_err(), "an unknown side is loud");
+        let dollar_based = RawOrder {
+            quantity: None,
+            ..raw_order("confirmed")
+        };
+        let snap = snapshot(&dollar_based).expect("decodes");
+        assert!(
+            snap.asked.is_none(),
+            "a dollar-based row asks no share count: {:?}",
+            snap.asked
+        );
+        assert!(snap.cancelable, "a dollar-based row");
     }
 
-    /// A fill with no `average_price` is priced from the row's own executions when
-    /// they sum to the fill, still as the one cumulative execution under the order
-    /// id; the venue's own average wins where it states one.
+    /// A row's leg states its `cumulative_quantity` as the venue's cumulative, at 0 too, and none where the row states
+    /// none: a made-up 0 would have stadium reverse the fills it booked. The fill is booked once, under the order id,
+    /// at the venue's own average where it states one, else at its executions' where they sum to it.
     #[test]
-    fn an_unpriced_fill_is_priced_from_its_executions() {
+    fn a_rows_fill_is_its_cumulative_quantity_at_the_average_or_its_executions() {
+        let leg = |state: &str, filled: Option<&str>| {
+            let row = RawOrder {
+                quantity: Some("5".to_string()),
+                cumulative_quantity: filled.map(str::to_string),
+                average_price: Some("120.00".to_string()),
+                ..raw_order(state)
+            };
+            snapshot(&row).expect("decodes").legs.remove(0)
+        };
+        let none = leg("cancelled", Some("0"));
+        assert_eq!(none.filled, Some(Decimal::ZERO));
+        assert!(none.executions.is_empty());
+        let three = leg("partially_filled", Some("3"));
+        assert_eq!(three.filled, Some(Decimal::new(3, 0)));
+        assert_eq!(three.executions.len(), 1);
+        assert_eq!(leg("confirmed", None).filled, None);
+
         let fill = |price: &str, quantity: &str| RawFill {
             price: price.to_string(),
             quantity: quantity.to_string(),
         };
-        let row = |average: Option<&str>, fills: Vec<RawFill>| RawOrder {
-            order_id: "ord-1".to_string(),
-            state: "filled".to_string(),
-            symbol: "AAPL".to_string(),
-            side: "buy".to_string(),
-            quantity: Some("3".to_string()),
-            cumulative_quantity: Some("3".to_string()),
-            average_price: average.map(str::to_string),
-            executions: fills,
-            last_transaction_at: None,
-            price: None,
-            stop_price: None,
-            order_type: None,
-            trigger: None,
-            time_in_force: None,
-            created_at: None,
-            ref_id: None,
-            dollars: None,
+        let filled = |average: Option<&str>, executions: Vec<RawFill>| {
+            let row = RawOrder {
+                quantity: Some("3".to_string()),
+                cumulative_quantity: Some("3".to_string()),
+                average_price: average.map(str::to_string),
+                executions,
+                ..raw_order("filled")
+            };
+            snapshot(&row).expect("decodes").legs.remove(0)
         };
-        let books = snapshot(&row(None, vec![fill("10.00", "1"), fill("13.00", "2")]))
-            .expect("decodes")
-            .legs
-            .remove(0)
-            .executions;
+        let books = filled(None, vec![fill("10.00", "1"), fill("13.00", "2")]).executions;
         assert_eq!(
             books.len(),
             1,
@@ -2204,21 +2233,11 @@ mod tests {
         assert_eq!(books[0].execution_id.as_deref(), Some("ord-1"));
         assert_eq!(books[0].quantity, Decimal::new(3, 0));
         assert_eq!(books[0].price, Decimal::new(12, 0));
-        let short = snapshot(&row(None, vec![fill("10.00", "1"), fill("13.00", "1")]))
-            .expect("decodes")
-            .legs
-            .remove(0);
+        let short = filled(None, vec![fill("10.00", "1"), fill("13.00", "1")]);
         assert!(short.executions.is_empty(), "executions short of the fill");
         assert_eq!(short.filled, Some(Decimal::new(3, 0)));
-        let averaged = snapshot(&row(
-            Some("11.00"),
-            vec![fill("10.00", "1"), fill("13.00", "2")],
-        ))
-        .expect("decodes")
-        .legs
-        .remove(0)
-        .executions;
-        assert_eq!(averaged[0].price, Decimal::new(1100, 2));
+        let averaged = filled(Some("11.00"), vec![fill("10.00", "1"), fill("13.00", "2")]);
+        assert_eq!(averaged.executions[0].price, Decimal::new(1100, 2));
         let json = serde_json::json!({"id": "ord-1", "state": "filled", "symbol": "AAPL",
             "side": "buy", "cumulative_quantity": "3",
             "executions": [{"price": "10.00", "quantity": "1"}, {"price": "13.00", "quantity": "2"}]});
@@ -2233,27 +2252,16 @@ mod tests {
     /// A cancelled or expired row that filled 2 of 5 keeps its own word and its
     /// fill, as does a dollar-based one with a fill, and is a terminal partial
     /// where its fill is unpriced; one claiming all 5 filled contradicts itself
-    /// and is refused.
+    /// and is refused. `failed`, a word stadium has no terminal for, reads as
+    /// `rejected`, or as `cancelled` once part of it filled: a rejected order with
+    /// a fill halts the account.
     #[test]
-    fn a_cancelled_row_with_part_filled_keeps_its_word() {
+    fn a_finished_rows_word_follows_what_it_filled() {
         let row = |state: &str, filled: &str| RawOrder {
-            order_id: "ord-1".to_string(),
-            state: state.to_string(),
-            symbol: "AAPL".to_string(),
-            side: "buy".to_string(),
             quantity: Some("5".to_string()),
             cumulative_quantity: Some(filled.to_string()),
             average_price: Some("120.00".to_string()),
-            last_transaction_at: None,
-            price: None,
-            stop_price: None,
-            order_type: None,
-            trigger: None,
-            time_in_force: None,
-            created_at: None,
-            ref_id: None,
-            dollars: None,
-            executions: Vec::new(),
+            ..raw_order(state)
         };
         for state in ["cancelled", "expired"] {
             let snap = snapshot(&row(state, "2")).expect("decodes");
@@ -2281,138 +2289,12 @@ mod tests {
             snapshot(&row("filled", "5")).expect("decodes").state,
             "filled"
         );
-    }
-
-    /// A row's leg states its `cumulative_quantity` as the venue's cumulative, at 0 too, and none where the row states
-    /// none: a made-up 0 would have stadium reverse the fills it booked.
-    #[test]
-    fn a_rows_leg_states_its_cumulative_quantity() {
-        let leg = |state: &str, filled: Option<&str>| {
-            let row = RawOrder {
-                order_id: "ord-1".to_string(),
-                state: state.to_string(),
-                symbol: "AAPL".to_string(),
-                side: "buy".to_string(),
-                quantity: Some("5".to_string()),
-                cumulative_quantity: filled.map(str::to_string),
-                average_price: Some("120.00".to_string()),
-                last_transaction_at: None,
-                price: None,
-                stop_price: None,
-                order_type: None,
-                trigger: None,
-                time_in_force: None,
-                created_at: None,
-                ref_id: None,
-                dollars: None,
-                executions: Vec::new(),
-            };
-            snapshot(&row).expect("decodes").legs.remove(0)
-        };
-        let none = leg("cancelled", Some("0"));
-        assert_eq!(none.filled, Some(Decimal::ZERO));
-        assert!(none.executions.is_empty());
-        let three = leg("partially_filled", Some("3"));
-        assert_eq!(three.filled, Some(Decimal::new(3, 0)));
-        assert_eq!(three.executions.len(), 1);
-        assert_eq!(leg("confirmed", None).filled, None);
-    }
-
-    /// `failed`, a word stadium has no terminal for, reads as `rejected`, or as `cancelled` once part of it filled: a
-    /// rejected order with a fill halts the account.
-    #[test]
-    fn a_failed_order_reads_as_finished() {
-        let state = |filled: &str| {
-            let row = advanced::tests::leg("ord-1", "failed", false, filled);
-            let row = crate::mcp::calls::order_row("get_equity_orders", &row).expect("a row");
-            snapshot(&row).expect("decodes").state
-        };
-        assert_eq!(state("0.00000000"), "rejected");
-        assert_eq!(state("2"), "cancelled");
-    }
-
-    /// A dollar-based row states `dollar_based_amount` and no `quantity`: it asks
-    /// no share count, and no quantity is made up for it.
-    #[test]
-    fn a_dollar_based_row_asks_no_share_count() {
-        let row = RawOrder {
-            order_id: "ord-1".to_string(),
-            state: "confirmed".to_string(),
-            symbol: "AAPL".to_string(),
-            side: "buy".to_string(),
-            quantity: None,
-            cumulative_quantity: None,
-            average_price: None,
-            last_transaction_at: None,
-            price: None,
-            stop_price: None,
-            order_type: None,
-            trigger: None,
-            time_in_force: None,
-            created_at: None,
-            ref_id: None,
-            dollars: None,
-            executions: Vec::new(),
-        };
-        let snap = snapshot(&row).expect("decodes");
-        assert!(snap.asked.is_none(), "{:?}", snap.asked);
-        assert!(snap.cancelable);
-    }
-
-    /// Listed equity and OCO rows carry Robinhood's own `ref_id`, never the
-    /// `intent_id` sent at place: snapshots drop it and `expected_ref` stakes
-    /// none, so reconcile never reads the venue's ref as a refId forgery.
-    #[tokio::test]
-    async fn listed_orders_never_carry_the_venues_own_ref_id() {
-        use advanced::tests::{leg, linked, pair};
-        let mut equity_row = leg("plain-1", "confirmed", false, "0.00000000");
-        equity_row["ref_id"] = serde_json::json!("venue-minted-equity-ref");
-        let server = venue(&[
-            (
-                "get_advanced_orders",
-                serde_json::json!({"advanced_orders": [pair("adv-1", Some("confirmed"), [
-                    linked(leg("leg-take", "confirmed", false, "0.00000000")),
-                    linked(leg("leg-stop", "confirmed", true, "0.00000000")),
-                ])]}),
-            ),
-            (
-                "get_equity_orders",
-                serde_json::json!({"orders": [equity_row]}),
-            ),
-            ("get_option_orders", serde_json::json!({"orders": []})),
-        ])
-        .await;
-        let broker = broker_at(&server);
-        assert_eq!(broker.expected_ref(&aapl_limit()), None);
-        let rows = broker
-            .orders_since(
-                "",
-                "robinhood_live_999000008",
-                "2026-09-22T00:00:00Z".parse().expect("an instant"),
-            )
-            .await
-            .expect("listed");
-        assert_eq!(rows.len(), 2);
-        for row in &rows {
-            assert_eq!(
-                row.ref_id, None,
-                "order {} leaked venue ref_id",
-                row.order_id
-            );
+        for (filled, word) in [("0.00000000", "rejected"), ("2", "cancelled")] {
+            let failed = advanced::tests::leg("ord-1", "failed", false, filled);
+            let failed = crate::mcp::calls::order_row("get_equity_orders", &failed).expect("a row");
+            let state = snapshot(&failed).expect("decodes").state;
+            assert_eq!(state, word, "failed with {filled} filled");
         }
-    }
-
-    /// `get_option_orders`: an order with a cancel request pending can still fill.
-    #[test]
-    fn a_pending_cancel_is_still_working() {
-        assert!(WORKING_STATES.contains(&"pending_cancelled"));
-    }
-
-    /// Option orders take the regular and the 24h session, not the extended one.
-    #[test]
-    fn the_option_capability_omits_the_extended_session() {
-        let sessions = robinhood_agentic_capabilities().option.orders.sessions;
-        assert!(sessions.regular && sessions.h24 && !sessions.extended);
     }
 
     fn broker_on(session: McpSession) -> RhAgenticBroker {
@@ -2424,21 +2306,6 @@ mod tests {
         );
         broker.readback_pause = std::time::Duration::ZERO;
         broker
-    }
-
-    /// Every attempt refused at connect: nothing left, so no read-back and no
-    /// ambiguity.
-    #[tokio::test]
-    async fn a_place_whose_connection_is_refused_is_not_sent() {
-        let broker = broker_on(crate::mcp::session::tests::session_primed(
-            taji_brokerage::egress::harness::REFUSED.to_string(),
-            std::time::Duration::from_secs(5),
-        ));
-        let err = broker
-            .place_impl(&aapl_limit(), thursday("10:00"))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
     }
 
     fn intent(kind: OrderKind) -> OrderIntent {
@@ -2536,31 +2403,156 @@ mod tests {
 
     /// A place answered without its order: the one row matching what was asked
     /// is adopted, though it states the venue's own `ref_id`, not the one sent.
+    /// A row of another limit or stop price, order type, trigger, time in force or
+    /// dollar amount never is, listed alone or beside the match.
     #[tokio::test]
-    async fn an_unread_place_adopts_the_one_row_matching_what_was_asked() {
-        let now = taji_plugin::clock::now().to_string();
-        let row = |id: &str, price: &str| {
+    async fn an_unread_place_adopts_only_the_one_row_matching_what_was_asked() {
+        let asking = |exec: Exec, shares: Decimal, dollars: Option<Decimal>| {
+            let mut intent = aapl_limit();
+            if let OrderKind::Order {
+                entry,
+                qty,
+                notional,
+                ..
+            } = &mut intent.kind
+            {
+                (*entry, *qty, *notional) = (Some(exec), shares, dollars);
+            }
+            intent
+        };
+        let limit = aapl_limit();
+        let stop = asking(Exec::Stop(Decimal::from(95)), Decimal::ONE, None);
+        let dollars = asking(Exec::Market, Decimal::ZERO, Some(Decimal::new(50, 0)));
+        let stop_limited = asking(
+            Exec::StopLimit {
+                stop: Decimal::from(95),
+                limit: Decimal::from(96),
+            },
+            Decimal::ONE,
+            None,
+        );
+
+        let limit_at = |id: &str, price: &str| {
             serde_json::json!({
                 "id": id, "state": "confirmed", "symbol": "AAPL", "side": "buy",
-                "quantity": "1", "price": price, "created_at": now,
-                "ref_id": "a-ref-the-venue-chose",
+                "quantity": "1", "price": price, "ref_id": "a-ref-the-venue-chose",
             })
         };
-        let server = venue(&[
-            ("place_equity_order", serde_json::json!({})),
+        let of_dollars = |id: &str, dollars: &str| {
+            serde_json::json!({
+                "id": id, "state": "confirmed", "symbol": "AAPL", "side": "buy",
+                "type": "market", "quantity": null, "dollar_based_amount": {"amount": dollars},
+            })
+        };
+        let wrong_stop = serde_json::json!({
+            "id": "wrong-stop", "state": "confirmed", "symbol": "AAPL", "side": "buy",
+            "quantity": "1", "type": "market", "trigger": "stop", "stop_price": "90.00",
+            "time_in_force": "gfd",
+        });
+        let market = serde_json::json!({
+            "id": "market", "state": "confirmed", "symbol": "AAPL", "side": "buy",
+            "quantity": "1", "type": "market", "trigger": "immediate",
+            "time_in_force": "gfd",
+        });
+        let stop_limit = serde_json::json!({
+            "id": "stop-limit", "state": "confirmed", "symbol": "AAPL", "side": "buy",
+            "quantity": "1", "type": "limit", "trigger": "stop", "stop_price": "95.00",
+            "price": "96.00", "time_in_force": "gfd",
+        });
+        let mut wrong_limit = stop_limit.clone();
+        wrong_limit["id"] = serde_json::json!("wrong-limit");
+        wrong_limit["price"] = serde_json::json!("97.00");
+        let wrong_tif = serde_json::json!({
+            "id": "wrong-tif", "state": "confirmed", "symbol": "AAPL", "side": "buy",
+            "quantity": "1", "type": "market", "trigger": "stop", "stop_price": "95.00",
+            "time_in_force": "gtc",
+        });
+        let ours_stop = serde_json::json!({
+            "id": "ours-stop", "state": "confirmed", "symbol": "AAPL", "side": "buy",
+            "quantity": "1", "type": "market", "trigger": "stop", "stop_price": "95.00",
+            "time_in_force": "gfd",
+        });
+        for (case, intent, mut listed, adopted) in [
             (
-                "get_equity_orders",
-                serde_json::json!({"orders": [row("ours", "11.11"), row("other", "12.00")]}),
+                "a limit beside one at another price",
+                &limit,
+                vec![limit_at("ours", "11.11"), limit_at("other", "12.00")],
+                Some("ours"),
             ),
-        ])
-        .await;
-        let broker = broker_at(&server);
-        let placed = broker
-            .place_impl(&aapl_limit(), thursday("10:00"))
-            .await
-            .expect("adopted off the read-back");
-        assert_eq!(placed.order_id, "ours");
-        assert_eq!(broker.book_hint("ours"), Some(Book::Equity));
+            (
+                "a stop against another stop price",
+                &stop,
+                vec![wrong_stop.clone()],
+                None,
+            ),
+            (
+                "a stop against a plain market order",
+                &stop,
+                vec![market.clone()],
+                None,
+            ),
+            (
+                "a stop against a stop-limit",
+                &stop,
+                vec![stop_limit.clone()],
+                None,
+            ),
+            (
+                "a stop against another time in force",
+                &stop,
+                vec![wrong_tif.clone()],
+                None,
+            ),
+            (
+                "a stop beside all four",
+                &stop,
+                vec![wrong_stop, market, stop_limit.clone(), wrong_tif, ours_stop],
+                Some("ours-stop"),
+            ),
+            (
+                "a stop-limit against another limit",
+                &stop_limited,
+                vec![wrong_limit.clone()],
+                None,
+            ),
+            (
+                "a stop-limit beside another limit",
+                &stop_limited,
+                vec![wrong_limit, stop_limit.clone()],
+                Some("stop-limit"),
+            ),
+            (
+                "a dollar buy against other dollars",
+                &dollars,
+                vec![of_dollars("other", "75.00")],
+                None,
+            ),
+            (
+                "a dollar buy beside other dollars",
+                &dollars,
+                vec![of_dollars("other", "75.00"), of_dollars("ours", "50.00")],
+                Some("ours"),
+            ),
+        ] {
+            // Stamped per case: the read-back drops a row opened over 5 s before its place.
+            for row in &mut listed {
+                row["created_at"] = serde_json::json!(taji_plugin::clock::now().to_string());
+            }
+            let server = venue(&[
+                ("place_equity_order", serde_json::json!({})),
+                ("get_equity_orders", serde_json::json!({"orders": listed})),
+            ])
+            .await;
+            let broker = broker_at(&server);
+            match (broker.place_impl(intent, thursday("10:00")).await, adopted) {
+                (Ok(placed), Some(id)) => {
+                    assert_eq!(placed.order_id, id, "{case}");
+                    assert_eq!(broker.book_hint(id), Some(Book::Equity), "{case}");
+                }
+                (Err(BrokerageError::AckedUnconfirmed(_)), None) => {}
+                (other, _) => panic!("{case}: {other:?}"),
+            }
+        }
     }
 
     /// Twenty list writes queued on the lane: none is admitted from the moment a
@@ -2629,6 +2621,10 @@ mod tests {
             .place_impl(&aapl_limit(), thursday("10:00"))
             .await
             .expect("adopted off the read-back");
+        assert!(
+            started.elapsed() >= broker.readback_pause,
+            "read back before its pause was out"
+        );
         let ended = session.last_order_end().expect("a place ended");
         let quiet_until = ended + std::time::Duration::from_secs(2);
         assert_eq!(placed.order_id, "ours");
@@ -2684,116 +2680,6 @@ mod tests {
             matches!(&err, BrokerageError::AckedUnconfirmed(why) if why.contains("place_order did not finish")),
             "{err:?}"
         );
-    }
-
-    /// Read-back compares stop price, order type (and trigger) and time in
-    /// force so an unread stop place never adopts a different stop, a market
-    /// order, a stop-limit or another TIF in the same window.
-    #[tokio::test]
-    async fn readback_distinguishes_stop_price_order_type_and_tif() {
-        let now = taji_plugin::clock::now().to_string();
-        let stop_intent = intent(OrderKind::Order {
-            instrument: Instrument::Equity {
-                symbol: "AAPL".to_string(),
-            },
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(Exec::Stop(Decimal::from(95))),
-            exits: vec![],
-            tif: Tif::Day,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        });
-        let wrong_rows = vec![
-            // Same symbol/side/qty, wrong stop price.
-            serde_json::json!({
-                "id": "wrong-stop", "state": "confirmed", "symbol": "AAPL", "side": "buy",
-                "quantity": "1", "type": "market", "trigger": "stop", "stop_price": "90.00",
-                "time_in_force": "gfd", "created_at": now,
-            }),
-            // Same symbol/side/qty, plain market order (no stop).
-            serde_json::json!({
-                "id": "market", "state": "confirmed", "symbol": "AAPL", "side": "buy",
-                "quantity": "1", "type": "market", "trigger": "immediate",
-                "time_in_force": "gfd", "created_at": now,
-            }),
-            // Same stop price, wrong order type (stop-limit instead of stop-market).
-            serde_json::json!({
-                "id": "stop-limit", "state": "confirmed", "symbol": "AAPL", "side": "buy",
-                "quantity": "1", "type": "limit", "trigger": "stop", "stop_price": "95.00",
-                "price": "96.00", "time_in_force": "gfd", "created_at": now,
-            }),
-            // Same stop price and type, wrong TIF (gtc instead of gfd).
-            serde_json::json!({
-                "id": "wrong-tif", "state": "confirmed", "symbol": "AAPL", "side": "buy",
-                "quantity": "1", "type": "market", "trigger": "stop", "stop_price": "95.00",
-                "time_in_force": "gtc", "created_at": now,
-            }),
-        ];
-        // Each mismatched row alone must NOT be adopted.
-        for wrong in &wrong_rows {
-            let server = venue(&[
-                ("place_equity_order", serde_json::json!({})),
-                ("get_equity_orders", serde_json::json!({"orders": [wrong]})),
-            ])
-            .await;
-            let err = broker_at(&server)
-                .place_impl(&stop_intent, thursday("10:00"))
-                .await
-                .unwrap_err();
-            assert!(
-                matches!(err, BrokerageError::AckedUnconfirmed(_)),
-                "mismatched row {wrong} must not be adopted, got {err:?}"
-            );
-        }
-
-        // Add the exact matching row: only it is adopted.
-        let mut with_match = wrong_rows;
-        with_match.push(serde_json::json!({
-            "id": "ours-stop", "state": "confirmed", "symbol": "AAPL", "side": "buy",
-            "quantity": "1", "type": "market", "trigger": "stop", "stop_price": "95.00",
-            "time_in_force": "gfd", "created_at": now,
-        }));
-        let one = venue(&[
-            ("place_equity_order", serde_json::json!({})),
-            (
-                "get_equity_orders",
-                serde_json::json!({"orders": with_match}),
-            ),
-        ])
-        .await;
-        let adopted = broker_at(&one)
-            .place_impl(&stop_intent, thursday("10:00"))
-            .await
-            .expect("the exact stop row is adopted");
-        assert_eq!(adopted.order_id, "ours-stop");
-    }
-
-    /// A read that fails before a place's send leaves nothing at the venue: not sent, never "may have landed".
-    #[tokio::test]
-    async fn a_place_whose_read_before_the_send_fails_is_not_sent() {
-        let server = venue(&[]).await;
-        answer(
-            &server,
-            serde_json::json!({"name": "get_equity_positions"}),
-            serde_json::json!({"isError": true, "content": [{"type": "text", "text": "API error 500: busy"}]}),
-            1,
-        )
-        .await;
-        let mut sell = aapl_limit();
-        if let OrderKind::Order { side, .. } = &mut sell.kind {
-            *side = Side::Sell;
-        }
-        let err = (broker_at(&server)
-            .place_impl(&sell, thursday("10:00"))
-            .await)
-            .unwrap_err();
-        assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
-        let sent = calls(&server).await;
-        assert!(sent.iter().all(|(tool, _)| tool != "place_equity_order"));
     }
 
     /// An upstream 5xx, 408 or timeout `isError`, or a JSON-RPC internal error,
@@ -3265,31 +3151,6 @@ mod tests {
         );
     }
 
-    /// A review that timed out placed nothing: `NotSent`, no order to reconcile, and no place follows.
-    #[tokio::test]
-    async fn an_oco_whose_review_times_out_is_not_sent() {
-        let server = venue(&[held_aapl("10")]).await;
-        answer(
-            &server,
-            serde_json::json!({"name": "review_advanced_order"}),
-            serde_json::json!({"isError": true, "content": [
-                {"type": "text", "text": "request timed out"}]}),
-            1,
-        )
-        .await;
-        let err = broker_at(&server)
-            .place_impl(&advanced::tests::sell_oco(), thursday("10:00"))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
-        assert!(
-            !calls(&server)
-                .await
-                .iter()
-                .any(|(tool, _)| tool == "place_advanced_order")
-        );
-    }
-
     /// `tool` answers `reply`, ahead of any other answer.
     async fn answers(server: &wiremock::MockServer, tool: &str, reply: wiremock::ResponseTemplate) {
         use wiremock::matchers::{body_partial_json, method, path};
@@ -3304,114 +3165,105 @@ mod tests {
             .await;
     }
 
-    /// A review places nothing, so one the venue answered with a 5xx or a 401 left no order.
+    /// A place that ends before its one send left nothing at the venue, whatever ended it: not sent, never "may have
+    /// landed", and no place follows. A review places nothing, so one that failed is no order to reconcile.
     #[tokio::test]
-    async fn an_oco_whose_review_fails_is_not_sent() {
-        for status in [503, 401] {
-            let server = venue(&[held_aapl("10")]).await;
-            let failed = wiremock::ResponseTemplate::new(status);
-            answers(&server, "review_advanced_order", failed).await;
-            let err = broker_at(&server)
-                .place_impl(&advanced::tests::sell_oco(), thursday("10:00"))
-                .await
-                .unwrap_err();
-            assert!(
-                matches!(err, BrokerageError::NotSent(_)),
-                "{status} {err:?}"
-            );
-            let sent = calls(&server).await;
-            assert!(!sent.iter().any(|(t, _)| t == "place_advanced_order"));
-        }
-    }
+    async fn a_place_that_ends_before_its_send_is_not_sent() {
+        use wiremock::ResponseTemplate;
+        let unreached = broker_on(crate::mcp::session::tests::session_primed(
+            taji_brokerage::egress::harness::REFUSED.to_string(),
+            std::time::Duration::from_secs(5),
+        ));
+        let err = unreached
+            .place_impl(&aapl_limit(), thursday("10:00"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, BrokerageError::NotSent(_)),
+            "every attempt refused at connect: {err:?}"
+        );
 
-    /// A read before the send that stalls past the call's budget sent nothing.
-    #[tokio::test]
-    async fn a_place_whose_read_before_the_send_stalls_is_not_sent() {
-        let server = venue(&[]).await;
-        let stalled =
-            wiremock::ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60));
-        answers(&server, "get_equity_positions", stalled).await;
         let mut sell = aapl_limit();
         if let OrderKind::Order { side, .. } = &mut sell.kind {
             *side = Side::Sell;
         }
-        let mut broker = broker_at(&server);
-        broker.call_budget = std::time::Duration::from_millis(400);
-        let err = broker
-            .place_impl(&sell, thursday("10:00"))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
-        let sent = calls(&server).await;
-        assert!(!sent.iter().any(|(t, _)| t == "place_equity_order"));
-    }
-
-    /// A contract the venue does not list ends the place before its send.
-    #[tokio::test]
-    async fn a_place_of_an_unlisted_option_is_not_sent() {
-        let server = venue(&[(
-            "get_option_instruments",
-            serde_json::json!({"instruments": []}),
-        )])
-        .await;
-        let mut buy = aapl_limit();
+        let mut option = aapl_limit();
         if let OrderKind::Order {
             instrument, effect, ..
-        } = &mut buy.kind
+        } = &mut option.kind
         {
             *instrument = Instrument::of_symbol("AAPL261218C00200000").expect("an option");
             *effect = Some(PositionIntentEffect::Open);
         }
-        let err = broker_at(&server)
-            .place_impl(&buy, thursday("10:00"))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
-        let sent = calls(&server).await;
-        assert!(!sent.iter().any(|(t, _)| t == "place_option_order"));
-    }
-
-    /// A dollar buy with a lost answer adopts the row of its own dollars alone.
-    #[tokio::test]
-    async fn a_dollar_buys_read_back_compares_its_dollars() {
-        let now = taji_plugin::clock::now().to_string();
-        let row = |id: &str, dollars: &str| {
-            serde_json::json!({"id": id, "state": "confirmed", "symbol": "AAPL", "side": "buy",
-                "type": "market", "quantity": null,
-                "dollar_based_amount": {"amount": dollars}, "created_at": now})
+        let oco = advanced::tests::sell_oco();
+        let reply = |result: Value| {
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"jsonrpc": "2.0", "id": 2, "result": result}))
         };
-        let mut buy = aapl_limit();
-        if let OrderKind::Order {
-            entry,
-            qty,
-            notional,
-            ..
-        } = &mut buy.kind
-        {
-            *entry = Some(Exec::Market);
-            *qty = Decimal::ZERO;
-            *notional = Some(Decimal::new(50, 0));
-        }
-        for (rows, adopted) in [
-            (vec![row("other", "75.00")], None),
+        let is_error = |text: &str| {
+            reply(serde_json::json!({"isError": true, "content": [{"type": "text", "text": text}]}))
+        };
+        for (case, intent, read, answered, budget, place) in [
             (
-                vec![row("other", "75.00"), row("ours", "50.00")],
-                Some("ours"),
+                "a sell whose held shares are not read",
+                &sell,
+                "get_equity_positions",
+                is_error("API error 500: busy"),
+                CALL_BUDGET,
+                "place_equity_order",
+            ),
+            (
+                "a sell whose held shares are not read within the call's budget",
+                &sell,
+                "get_equity_positions",
+                ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60)),
+                std::time::Duration::from_millis(400),
+                "place_equity_order",
+            ),
+            (
+                "an option the venue does not list",
+                &option,
+                "get_option_instruments",
+                reply(serde_json::json!({"structuredContent": {"data": {"instruments": []}}})),
+                CALL_BUDGET,
+                "place_option_order",
+            ),
+            (
+                "an OCO whose review times out",
+                &oco,
+                "review_advanced_order",
+                is_error("request timed out"),
+                CALL_BUDGET,
+                "place_advanced_order",
+            ),
+            (
+                "an OCO whose review is answered 503",
+                &oco,
+                "review_advanced_order",
+                ResponseTemplate::new(503),
+                CALL_BUDGET,
+                "place_advanced_order",
+            ),
+            (
+                "an OCO whose review is answered 401",
+                &oco,
+                "review_advanced_order",
+                ResponseTemplate::new(401),
+                CALL_BUDGET,
+                "place_advanced_order",
             ),
         ] {
-            let server = venue(&[
-                ("place_equity_order", serde_json::json!({})),
-                ("get_equity_orders", serde_json::json!({"orders": rows})),
-            ])
-            .await;
-            match (
-                broker_at(&server).place_impl(&buy, thursday("10:00")).await,
-                adopted,
-            ) {
-                (Ok(placed), Some(id)) => assert_eq!(placed.order_id, id),
-                (Err(BrokerageError::AckedUnconfirmed(_)), None) => {}
-                (other, _) => panic!("{other:?}"),
-            }
+            let server = venue(&[held_aapl("10")]).await;
+            answers(&server, read, answered).await;
+            let mut broker = broker_at(&server);
+            broker.call_budget = budget;
+            let err = broker
+                .place_impl(intent, thursday("10:00"))
+                .await
+                .unwrap_err();
+            assert!(matches!(err, BrokerageError::NotSent(_)), "{case}: {err:?}");
+            let sent = calls(&server).await;
+            assert!(!sent.iter().any(|(tool, _)| tool == place), "{case}");
         }
     }
 
@@ -3435,9 +3287,14 @@ mod tests {
     /// An OCO's legs are its own: listed once, under the pair, never again as
     /// equity orders; a link naming its leg by id alone takes it from the same
     /// equity listing, with no read more; a plain equity order still lists.
+    /// Equity and OCO rows carry Robinhood's own `ref_id`, never the `intent_id`
+    /// sent at place: snapshots drop it and `expected_ref` stakes none, so
+    /// reconcile never reads the venue's ref as a refId forgery.
     #[tokio::test]
-    async fn an_ocos_legs_are_never_listed_twice() {
+    async fn a_listing_holds_an_ocos_legs_once_and_never_the_venues_own_ref_id() {
         use advanced::tests::{by_id, leg, linked, pair};
+        let mut plain = leg("plain-1", "confirmed", false, "0.00000000");
+        plain["ref_id"] = serde_json::json!("venue-minted-equity-ref");
         let server = venue(&[
             (
                 "get_advanced_orders",
@@ -3451,13 +3308,15 @@ mod tests {
                 serde_json::json!({"orders": [
                     leg("leg-take", "confirmed", false, "0.00000000"),
                     leg("leg-stop", "confirmed", true, "0.00000000"),
-                    leg("plain-1", "confirmed", false, "0.00000000"),
+                    plain,
                 ]}),
             ),
             ("get_option_orders", serde_json::json!({"orders": []})),
         ])
         .await;
-        let rows = broker_at(&server)
+        let broker = broker_at(&server);
+        assert_eq!(broker.expected_ref(&aapl_limit()), None);
+        let rows = broker
             .orders_since(
                 "",
                 "robinhood_live_999000008",
@@ -3467,6 +3326,13 @@ mod tests {
             .expect("listed");
         let ids: Vec<_> = rows.iter().map(|row| row.order_id.as_str()).collect();
         assert_eq!(ids, ["plain-1", "adv-1"]);
+        for row in &rows {
+            assert_eq!(
+                row.ref_id, None,
+                "order {} leaked venue ref_id",
+                row.order_id
+            );
+        }
         let legs: Vec<_> = rows[1]
             .legs
             .iter()

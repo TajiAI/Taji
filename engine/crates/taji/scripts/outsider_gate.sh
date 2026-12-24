@@ -19,7 +19,7 @@
 # - dev: `taji plugin dev --headless` after each of those checks of a plugin
 #   with a `[process]`, and live on
 #   the scaffold's tape toy.
-# A check that needs a regular US session SKIPs outside one. Exit code = FAIL count.
+# A check that needs a regular US session SKIPs outside one, a shaded layer's on Linux. Exit code = FAIL count.
 #
 # The outsider leg (`docs/plugins/source.md`, tier 2 sources): `plugins/outsider`
 # copied to a fresh `mktemp -d` outside the repo and built there with
@@ -1373,11 +1373,18 @@ say "gex: taji plugin check on every plugins/*/ holding fixtures/"
 for dir in "$ROOT"/plugins/*/; do
   [ -d "$dir/fixtures" ] || continue
   id=$(basename "$dir")
-  { [ ! -f "$dir/Cargo.toml" ] || CARGO_TARGET_DIR=$TARGET cargo build --manifest-path "$dir/Cargo.toml"; } > "$OUT/check-$id.out" 2>&1 \
-    && GATE_TIMING=${GATE_TIMING:-0} CARGO_TARGET_DIR=$TARGET "$KERNEL" plugin check "$dir" >> "$OUT/check-$id.out" 2>&1
-  # Its exit code is its FAIL count.
-  [ $? = "$(grep -c '^FAIL budget: ' "$OUT/check-$id.out")" ]
-  check $? "taji plugin check plugins/$id: $(grep -E '^(PASS|FAIL|SKIP) ' "$OUT/check-$id.out" | cut -d: -f1 | paste -sd, -) $(grep -E '^FAIL |^PASS budget: ' "$OUT/check-$id.out" | paste -sd';' -)"
+  if [ -f "$dir/Cargo.toml" ]; then
+    CARGO_TARGET_DIR=$TARGET cargo build --manifest-path "$dir/Cargo.toml" > "$OUT/build-$id.log" 2>&1
+    check $? "plugins/$id builds: $(tail -1 "$OUT/build-$id.log")"
+  fi
+  if [ "$(uname -s)" = Linux ] && grep -q '^shader = ' "$dir/taji-plugin.toml"; then
+    skip "taji plugin check plugins/$id: Chrome on Linux has no WebGPU for its shaded layer (CI checks it in test-macos)"
+  else
+    GATE_TIMING=${GATE_TIMING:-0} CARGO_TARGET_DIR=$TARGET "$KERNEL" plugin check "$dir" > "$OUT/check-$id.out" 2>&1
+    # Its exit code is its FAIL count.
+    [ $? = "$(grep -c '^FAIL budget: ' "$OUT/check-$id.out")" ]
+    check $? "taji plugin check plugins/$id: $(grep -E '^(PASS|FAIL|SKIP) ' "$OUT/check-$id.out" | cut -d: -f1 | paste -sd, -) $(grep -E '^FAIL |^PASS budget: ' "$OUT/check-$id.out" | paste -sd';' -)"
+  fi
   # `plugin dev` plays fixtures to a backend: a window-only plugin has none.
   grep -qx '\[process\]' "$dir/taji-plugin.toml" || continue
   dev_up "$dir" "$TARGET"

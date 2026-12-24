@@ -2040,48 +2040,37 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_sided_study_reads_a_quote_for_its_newest_events_and_no_more() {
+    fn a_sided_study_asks_a_quote_tail_at_the_entry_bars_end_of_its_newest_events_alone() {
         let bars = compounding(60, 1.03);
-        let asks = std::cell::RefCell::new(Vec::new());
-        let rows = |g: &Get| match g.product {
-            DataProduct::Quotes => {
-                asks.borrow_mut().push(g.to);
-                Ok(quote_batch(99.0, 101.0))
-            }
-            _ => Ok(Vec::new()),
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let study = run_reading(listed_up(40, &bars), &bars, dir.path(), &rows).expect("runs");
-        assert_eq!(asks.borrow().len(), QUOTED);
-        let edge = study.card.rows[0].scored.edge.as_ref().expect("an edge");
-        let net = edge.net.as_ref().expect("a net edge");
-        assert_eq!(net.n, QUOTED, "{}", study.card.text());
-        assert!((net.spread - 0.02).abs() < 1e-12);
-        assert_eq!(study.card.costs, stat::costs(true));
-    }
-
-    #[test]
-    fn each_cost_ask_is_a_tail_at_the_entry_bars_end() {
-        let bars = compounding(60, 1.03);
-        let spec = listed_up(3, &bars);
         let symbol = taji_brokerage::parse_item("equity:AAPL").unwrap();
-        let key = plan(&spec, bars[59].time + 86_400).unwrap().key(symbol);
-        let (_, ends) = crate::indicators::classified_on(&key, &bars);
-        let asks = std::cell::RefCell::new(Vec::new());
-        let rows = |g: &Get| match g.product {
-            DataProduct::Quotes => {
-                asks.borrow_mut().push((g.from, g.limit, g.to));
-                Ok(quote_batch(99.0, 101.0))
-            }
-            _ => Ok(Vec::new()),
-        };
-        let dir = tempfile::tempdir().unwrap();
-        run_reading(spec, &bars, dir.path(), &rows).expect("runs");
-        let want: Vec<_> = (1..=3)
-            .rev()
-            .map(|i| (None, Some(events::QUOTE_TAIL), ends[i]))
-            .collect();
-        assert_eq!(*asks.borrow(), want);
+        for n in [3, 40] {
+            let spec = listed_up(n, &bars);
+            let key = plan(&spec, bars[59].time + 86_400)
+                .unwrap()
+                .key(symbol.clone());
+            let (_, ends) = crate::indicators::classified_on(&key, &bars);
+            let asks = std::cell::RefCell::new(Vec::new());
+            let rows = |g: &Get| match g.product {
+                DataProduct::Quotes => {
+                    asks.borrow_mut().push((g.from, g.limit, g.to));
+                    Ok(quote_batch(99.0, 101.0))
+                }
+                _ => Ok(Vec::new()),
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let study = run_reading(spec, &bars, dir.path(), &rows).expect("runs");
+            let want: Vec<_> = (1..=n)
+                .rev()
+                .take(QUOTED)
+                .map(|i| (None, Some(events::QUOTE_TAIL), ends[i]))
+                .collect();
+            assert_eq!(*asks.borrow(), want, "{n} events");
+            let edge = study.card.rows[0].scored.edge.as_ref().expect("an edge");
+            let net = edge.net.as_ref().expect("a net edge");
+            assert_eq!(net.n, n.min(QUOTED), "{}", study.card.text());
+            assert!((net.spread - 0.02).abs() < 1e-12, "{n}: {}", net.spread);
+            assert_eq!(study.card.costs, stat::costs(true), "{n} events");
+        }
     }
 
     /// A 1-to-`to` forward split ex on `ex`, as the hub types it.
@@ -2121,8 +2110,11 @@ pub(crate) mod tests {
         (bars, edge)
     }
 
+    /// Quoted points are put on the bars' basis by the splits read after
+    /// their event, and dropped where that read is refused; a future's stand
+    /// with none read.
     #[test]
-    fn a_split_after_an_event_scales_its_quoted_points_to_the_bars_basis() {
+    fn quoted_points_are_on_the_bars_split_basis_or_dropped() {
         let thursday = chrono::DateTime::from_timestamp(compounding(4, 1.03)[3].time, 0)
             .unwrap()
             .date_naive();
@@ -2134,22 +2126,15 @@ pub(crate) mod tests {
         let points = net.points.expect("points");
         assert!((points - (gross - 1.5)).abs() < 1e-9, "{points} vs {gross}");
         assert!((net.spread - 0.02).abs() < 1e-12);
-    }
 
-    #[test]
-    fn a_refused_actions_read_keeps_the_net_return_and_drops_its_points() {
         let (_, edge) = quoted_week(&|| Err(Unread::from("corporate_actions: no".to_owned())));
         let net = edge.net.expect("a net edge");
         assert_eq!((net.n, net.points, net.usd), (4, None, None));
         assert!((net.ret - (edge.ret - 0.02)).abs() < 1e-12, "{}", net.ret);
-    }
 
-    #[test]
-    fn a_future_reads_no_corporate_actions_and_keeps_its_points() {
-        let bars = compounding(60, 1.03);
         let rows = |g: &Get| match g.product {
             DataProduct::Quotes => Ok(quote_batch(99.0, 101.0)),
-            other => panic!("asked {other:?}"),
+            other => panic!("asked {other:?} for a future"),
         };
         let list: Vec<_> = (1..=4)
             .map(|i| json!({"symbol": "future:ESZ26", "at_utc": bars[i].time}))
@@ -2160,37 +2145,38 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let study = run_reading(spec, &bars, dir.path(), &rows).expect("runs");
         let edge = study.card.rows[0].scored.edge.expect("an edge");
-        assert!(edge.net.expect("a net edge").points.is_some());
+        assert!(
+            edge.net.expect("a net edge").points.is_some(),
+            "a future's points"
+        );
     }
 
+    /// A study with no edge asks for nothing, and a refused quote read ends
+    /// the asking: each card stays before costs.
     #[test]
-    fn a_study_without_an_edge_reads_no_quote() {
+    fn a_card_with_no_quote_read_stays_before_costs() {
         let bars = compounding(60, 1.03);
-        let rows = |g: &Get| panic!("asked {:?}", g.product);
-        let dir = tempfile::tempdir().unwrap();
         let list: Vec<_> = (1..=10)
             .map(|i| json!({"symbol": "equity:AAPL", "at_utc": bars[i].time}))
             .collect();
-        let spec: Spec = serde_json::from_value(
+        let unsided: Spec = serde_json::from_value(
             json!({"events": {"list": list}, "horizons": [1], "hit": "exceeds", "threshold": 0.01}),
         )
         .expect("a spec");
-        let study = run_reading(spec, &bars, dir.path(), &rows).expect("runs");
-        assert_eq!(study.card.costs, stat::costs(false));
-    }
-
-    #[test]
-    fn a_refused_quote_read_is_asked_once_and_the_card_stays_before_costs() {
-        let bars = compounding(60, 1.03);
-        let asks = std::cell::Cell::new(0);
-        let rows = |_: &Get| {
-            asks.set(asks.get() + 1);
-            Err(Unread::from("quotes: would buy: fetch it".to_owned()))
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let study = run_reading(listed_up(40, &bars), &bars, dir.path(), &rows).expect("runs");
-        assert_eq!(asks.get(), 1);
-        assert_eq!(study.card.costs, stat::costs(false));
+        for (case, spec, asked) in [
+            ("no edge", unsided, 0),
+            ("a refused read", listed_up(40, &bars), 1),
+        ] {
+            let asks = std::cell::Cell::new(0);
+            let rows = |_: &Get| {
+                asks.set(asks.get() + 1);
+                Err(Unread::from("quotes: would buy: fetch it".to_owned()))
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let study = run_reading(spec, &bars, dir.path(), &rows).expect("runs");
+            assert_eq!(asks.get(), asked, "{case}");
+            assert_eq!(study.card.costs, stat::costs(false), "{case}");
+        }
     }
 
     /// A study run with `each_event`, as a playbook whose card leads with it
@@ -2375,6 +2361,14 @@ pub(crate) mod tests {
         let first = run_on(spike(), &bars, dir.path()).expect("runs");
         assert_eq!((first.card.variant, first.card.on_focus), (1, 0));
         assert_eq!(bar(&first), 0.05);
+        // Stored without `carried` or `as`, it loads as carrying none.
+        let path = dir.path().join(STUDIES).join(format!("{}.json", first.id));
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(file.get("carried").is_none(), "{file}");
+        assert!(file["spec"].get("carried").is_none() && file["spec"].get("as").is_none());
+        let kept = stored(dir.path());
+        assert_eq!((kept.len(), kept[0].carried), (1, 0));
         let mut spec = spike();
         spec.revises = Some(first.id.clone());
         let second = run_on(spec.clone(), &bars, dir.path()).expect("runs");
@@ -2397,12 +2391,7 @@ pub(crate) mod tests {
         // A study asking another question starts its own lineage.
         let apart = run_on(listed(&[bars[100].time]), &bars, dir.path()).expect("runs");
         assert_eq!((apart.card.variant, apart.card.on_focus), (1, 3));
-        assert!(
-            dir.path()
-                .join(STUDIES)
-                .join(format!("{}.json", first.id))
-                .is_file()
-        );
+        assert!(path.is_file());
         let mut spec = spike();
         spec.revises = Some("nope".into());
         assert!(run_on(spec, &bars, dir.path()).is_err());
@@ -2469,39 +2458,6 @@ pub(crate) mod tests {
             why,
             "carried and revises together: a revision takes its root's carried"
         );
-    }
-
-    #[test]
-    fn a_stored_study_without_carried_or_as_loads_as_carrying_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let bars = walk(500, Some(0.01));
-        let first = run_on(spike(), &bars, dir.path()).expect("runs");
-        let path = dir.path().join(STUDIES).join(format!("{}.json", first.id));
-        let file: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        assert!(file.get("carried").is_none());
-        assert!(file["spec"].get("carried").is_none() && file["spec"].get("as").is_none());
-        let kept = stored(dir.path());
-        assert_eq!((kept.len(), kept[0].carried), (1, 0));
-        let mut spec = spike();
-        spec.revises = Some(first.id);
-        let second = run_on(spec, &bars, dir.path()).expect("runs");
-        assert_eq!(second.card.variant, 2);
-    }
-
-    #[test]
-    fn as_round_trips() {
-        let spec: Spec = serde_json::from_value(json!({
-            "events": {"list": [{"symbol": "equity:AAPL", "at_utc": 1}]},
-            "as": "gap-fade",
-        }))
-        .expect("a spec");
-        assert_eq!(spec.name.as_deref(), Some("gap-fade"));
-        let back = serde_json::to_value(&spec).unwrap();
-        assert_eq!(back["as"], "gap-fade");
-        assert_eq!(serde_json::from_value::<Spec>(back).unwrap(), spec);
-        let bare = serde_json::to_value(spike()).unwrap();
-        assert!(bare.get("as").is_none() && bare.get("carried").is_none());
     }
 
     /// `n` weekday bars from [`MONDAY`], each close `step` times the last.
@@ -2680,7 +2636,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_narrowed_run_counts_what_the_matching_split_side_does() {
+    fn a_narrowed_run_counts_what_its_split_side_does_and_says_so_in_words() {
         let whole = narrowed(None);
         for holds in [true, false] {
             let only = narrowed(Some(
@@ -2700,11 +2656,8 @@ pub(crate) mod tests {
                 assert_eq!(test(&row.scored), test(side), "holds {holds}");
             }
         }
-    }
 
-    #[test]
-    fn a_narrowed_run_says_so_in_the_cards_words() {
-        assert_eq!(narrowed(None).narrowed, None);
+        assert_eq!(whole.narrowed, None);
         let one = narrowed(Some(json!([{"of": {"trend": 1}, "above": 0}])));
         assert_eq!(
             one.narrowed.as_deref(),
@@ -2771,26 +2724,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// A trigger feature is replayed on each event's own bars: one naming a
-    /// symbol the study does not read is refused, not judged on another's.
-    #[test]
-    fn a_trigger_feature_on_a_symbol_the_study_does_not_read_is_refused() {
-        let mut body = serde_json::to_value(listed(&[MONDAY])).expect("serializes");
-        let on = |symbol: &str| json!([{"of": {"trigger": {"symbol": symbol, "when": "above", "price": 20, "session": "regular"}}, "above": 0}]);
-        body["only"] = on("equity:AAPL");
-        let spec: Spec = serde_json::from_value(body.clone()).expect("a spec");
-        assert!(plan(&spec, MONDAY + 86_400).is_ok());
-        body["only"] = on("index:$VIX");
-        let spec: Spec = serde_json::from_value(body).expect("a spec");
-        let why = plan(&spec, MONDAY + 86_400).unwrap_err();
-        assert!(
-            why.starts_with(
-                "a trigger feature is replayed on the study's symbols: index:$VIX is not one"
-            ),
-            "{why}"
-        );
-    }
-
     #[test]
     fn an_event_whose_narrowing_feature_is_unread_is_dropped() {
         let bars = walk(100, None);
@@ -2806,28 +2739,6 @@ pub(crate) mod tests {
         };
         assert_eq!(card(true).rows[0].scored.events, 2);
         assert_eq!(card(false).rows[0].scored.events, 0);
-    }
-
-    #[test]
-    fn only_is_refused_where_it_cannot_read() {
-        let mut body = serde_json::to_value(spike()).expect("serializes");
-        body["only"] = json!([{"of": "time", "above": 0}]);
-        let spec: Spec = serde_json::from_value(body).expect("a spec");
-        assert!(plan(&spec, MONDAY).is_ok());
-        let refused = |change: fn(&mut Spec)| {
-            let mut one = spec.clone();
-            change(&mut one);
-            plan(&one, MONDAY).unwrap_err()
-        };
-        let why = refused(|s| s.measure = Some(Measure::Window));
-        assert!(
-            why.starts_with("a window's move starts the bar before entry") && why.contains("only"),
-            "{why}"
-        );
-        let why = refused(|s| s.only[0].above = f64::NAN);
-        assert!(why.starts_with("only's above is a figure"), "{why}");
-        let why = refused(|s| s.only[0].of = FeatureOf::Trend(0));
-        assert!(why.starts_with("trend is over one bar or more"), "{why}");
     }
 
     #[test]
@@ -3042,39 +2953,34 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_near_study_an_older_taji_stored_is_refused_its_rank_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let (stored, _) = timed(dir.path());
-        assert_eq!(stored.refused, None);
-        for format in [None, Some(card::FORMAT - 1)] {
-            restamp(dir.path(), &stored.id, format);
-            let older = runs::study(dir.path(), stored.id.parse().unwrap()).unwrap();
-            assert!(!runs::forming(&older));
-            assert_eq!(older.card.as_ref().unwrap().near, None);
-            is_older(&older.refused.unwrap().into());
-        }
-    }
-
-    #[test]
-    fn a_list_serves_a_current_study_whole_and_an_older_near_one_with_its_refusal() {
+    fn a_near_study_an_older_taji_stored_is_refused_its_rank_read_alone_or_listed() {
         let dir = tempfile::tempdir().unwrap();
         let (current, _) = timed(dir.path());
         let (older, _) = timed(dir.path());
-        restamp(dir.path(), &older.id, None);
-        let listed = runs::Runs::default().list(DeskId(uuid::Uuid::nil()), Some(dir.path()));
-        let of = |id: &str| listed.0.iter().find(|run| run.id == id).expect("listed");
-        assert_eq!(of(&current.id), &current);
-        let served = of(&older.id);
-        assert_eq!(served.refused, Some(runs::older()));
-        let card = served.card.as_ref().expect("its card");
-        let rows = |card: &card::Card| serde_json::to_value(&card.rows).unwrap();
-        assert_eq!(card.near, None);
-        assert_eq!(rows(card), rows(older.card.as_ref().unwrap()));
-        let body = serde_json::to_value(served).unwrap();
-        assert_eq!(
-            (&body["refused"]["error"], &body["refused"]["reason"]),
-            (&json!("stored_older"), &json!(runs::OLDER))
-        );
+        assert_eq!(older.refused, None);
+        for format in [None, Some(card::FORMAT - 1)] {
+            restamp(dir.path(), &older.id, format);
+            let read = runs::study(dir.path(), older.id.parse().unwrap()).unwrap();
+            assert!(!runs::forming(&read), "{format:?}");
+            assert_eq!(read.card.as_ref().unwrap().near, None, "{format:?}");
+            is_older(&read.refused.unwrap().into());
+
+            let listed = runs::Runs::default().list(DeskId(uuid::Uuid::nil()), Some(dir.path()));
+            let of = |id: &str| listed.0.iter().find(|run| run.id == id).expect("listed");
+            assert_eq!(of(&current.id), &current, "{format:?}");
+            let served = of(&older.id);
+            assert_eq!(served.refused, Some(runs::older()), "{format:?}");
+            let card = served.card.as_ref().expect("its card");
+            let rows = |card: &card::Card| serde_json::to_value(&card.rows).unwrap();
+            assert_eq!(card.near, None, "{format:?}");
+            assert_eq!(rows(card), rows(older.card.as_ref().unwrap()));
+            let body = serde_json::to_value(served).unwrap();
+            assert_eq!(
+                (&body["refused"]["error"], &body["refused"]["reason"]),
+                (&json!("stored_older"), &json!(runs::OLDER)),
+                "{format:?}"
+            );
+        }
     }
 
     /// A stored study whose spec or card no longer reads is listed refused,
@@ -3612,50 +3518,67 @@ pub(crate) mod tests {
         assert_eq!(study.card.rows[0].scored.events, 1, "{}", study.card.text());
     }
 
-    #[test]
-    fn a_split_on_a_figure_read_now_is_refused_by_c4() {
-        let mut spec = spike();
-        spec.splits = vec![SplitBy {
-            of: FeatureOf::Column {
-                column: "iv_rank".into(),
-            },
-            above: 50.0,
-            sides: None,
-        }];
-        let why = plan(&spec, MONDAY).unwrap_err();
-        assert!(why.starts_with("C4: "), "{why}");
-    }
-
     /// A trigger or an event's column is judged at the entry bar: a window's
     /// move starts the bar before. `near` reads every bar: a trigger is a
-    /// series there, an event's column is none.
+    /// series there, an event's column is none. A trigger is replayed on each
+    /// event's own bars: one naming a symbol the study does not read is
+    /// refused, not judged on another's.
     #[test]
-    fn trigger_and_column_features_are_refused_beside_a_window_and_a_column_in_near() {
+    fn a_trigger_or_column_feature_is_refused_where_it_cannot_be_judged() {
         let trigger = json!({"trigger": {"symbol": "equity:AAPL", "when": "moving_up_pct", "value": 1, "bars": 1, "session": "regular"}});
         let column = json!({"column": "eps_surprise_pct"});
-        let earnings = json!({"product": "earnings", "symbols": ["equity:AAPL"]});
-        for (body, refusal) in [
-            (json!({"splits": [{"of": trigger, "above": 0}]}), None),
-            (json!({"splits": [{"of": column, "above": 0}]}), None),
+        let earnings = json!({
+            "events": {"product": "earnings", "symbols": ["equity:AAPL"]},
+            "horizons": [1],
+        });
+        let list = serde_json::to_value(listed(&[MONDAY])).expect("serializes");
+        let above_20 = |symbol: &str| json!({"only": [{"of": {"trigger": {"symbol": symbol, "when": "above", "price": 20, "session": "regular"}}, "above": 0}]});
+        for (study, now, members, refusal) in [
             (
+                &earnings,
+                MONDAY,
+                json!({"splits": [{"of": trigger, "above": 0}]}),
+                None,
+            ),
+            (
+                &earnings,
+                MONDAY,
+                json!({"splits": [{"of": column, "above": 0}]}),
+                None,
+            ),
+            (
+                &earnings,
+                MONDAY,
                 json!({"splits": [{"of": trigger, "above": 0}], "measure": "window"}),
                 Some("a window's move starts the bar before entry"),
             ),
             (
+                &earnings,
+                MONDAY,
                 json!({"only": [{"of": column, "above": 0}], "measure": "window"}),
                 Some("a window's move starts the bar before entry"),
             ),
-            (json!({"near": [{"of": trigger}]}), None),
+            (&earnings, MONDAY, json!({"near": [{"of": trigger}]}), None),
             (
+                &earnings,
+                MONDAY,
                 json!({"near": [{"of": column}]}),
                 Some("near reads its features at every bar"),
             ),
+            (&list, MONDAY + 86_400, above_20("equity:AAPL"), None),
+            (
+                &list,
+                MONDAY + 86_400,
+                above_20("index:$VIX"),
+                Some("a trigger feature is replayed on the study's symbols: index:$VIX is not one"),
+            ),
         ] {
-            let mut body = body;
-            body["events"] = earnings.clone();
-            body["horizons"] = json!([1]);
+            let mut body = study.clone();
+            for (member, value) in members.as_object().expect("members") {
+                body[member] = value.clone();
+            }
             let spec: Spec = serde_json::from_value(body.clone()).expect("a spec");
-            match (plan(&spec, MONDAY), refusal) {
+            match (plan(&spec, now), refusal) {
                 (Ok(_), None) => {}
                 (Err(why), Some(refusal)) => assert!(why.starts_with(refusal), "{body}: {why}"),
                 (got, _) => panic!("{body}: {got:?}"),
@@ -3664,95 +3587,110 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn splits_near_and_bins_are_refused_where_they_cannot_read() {
-        let time = || SplitBy {
+    fn features_bins_and_a_benchmark_are_refused_where_they_cannot_read() {
+        let plain = spike();
+        let mut whole = spike();
+        whole.splits = vec![SplitBy {
             of: FeatureOf::Time,
             above: 0.0,
             sides: None,
-        };
-        let near = || Feature {
+        }];
+        whole.near = vec![Feature {
             of: FeatureOf::Gap,
             name: None,
-        };
-        let mut spec = spike();
-        spec.splits = vec![time()];
-        spec.near = vec![near()];
-        spec.bins = Some(0.25);
-        assert!(plan(&spec, MONDAY).is_ok());
+        }];
+        whole.bins = Some(0.25);
+        let mut only = serde_json::to_value(spike()).expect("serializes");
+        only["only"] = json!([{"of": "time", "above": 0}]);
+        let only: Spec = serde_json::from_value(only).expect("a spec");
+        let mut benched = spike();
+        benched.benchmark = Some(crate::it("equity:SPY"));
+        let mut touches = spike();
+        touches.hit = Some(Hit::Touches {
+            level: crate::study::Level::Figure(104.0),
+            closes: None,
+        });
+        for (name, spec) in [
+            ("splits, near and bins", &whole),
+            ("only", &only),
+            ("a benchmark", &benched),
+            ("touches", &touches),
+        ] {
+            let planned = plan(spec, MONDAY);
+            assert!(planned.is_ok(), "{name}: {planned:?}");
+        }
+        let window_only = "a window's move starts the bar before entry, so a feature read at the entry bar would see it: splits, only";
         type Change = fn(&mut Spec);
-        let cases: [(&str, Change); 10] = [
-            ("near and bins read one symbol's bars", |s| {
+        let cases: [(&Spec, &str, Change); 17] = [
+            (&whole, "near and bins read one symbol's bars", |s| {
                 s.events = serde_json::from_value(json!({"trigger": {"symbol": "equity:AAPL", "when": "moving_up_pct", "value": 3, "bars": 1, "session": "regular"}, "symbols": ["equity:AAPL", "equity:MSFT"]})).expect("events");
             }),
-            ("near and bins read one symbol's bars", |s| {
+            (&whole, "near and bins read one symbol's bars", |s| {
                 s.events = serde_json::from_value(json!({"rank": "t", "top": 3, "each": "week"}))
                     .expect("events");
                 s.from_utc = Some(0);
             }),
-            ("near and bins count price's own moves", |s| {
+            (&whole, "near and bins count price's own moves", |s| {
                 s.benchmark = Some(crate::it("equity:SPY"));
             }),
-            ("bins is a width in price units above 0", |s| {
-                s.bins = Some(0.0)
+            (&whole, "bins is a width in price units above 0", |s| {
+                s.bins = Some(0.0);
             }),
-            ("bins is a width in price units above 0", |s| {
+            (&whole, "bins is a width in price units above 0", |s| {
                 s.bins = Some(f64::NAN);
             }),
-            ("a window's move starts the bar before entry", |s| {
+            (&whole, "a window's move starts the bar before entry", |s| {
                 s.measure = Some(Measure::Window);
             }),
-            ("trend is over one bar or more", |s| {
+            (&whole, "trend is over one bar or more", |s| {
                 s.near[0].of = FeatureOf::Trend(0);
             }),
-            ("trend is over one bar or more", |s| {
+            (&whole, "trend is over one bar or more", |s| {
                 s.splits[0].of = FeatureOf::Trend(0);
             }),
-            ("a split's above is a figure", |s| {
+            (&whole, "a split's above is a figure", |s| {
                 s.splits[0].above = f64::INFINITY;
             }),
-            ("timeframe weekly: ", |s| {
+            (&whole, "timeframe weekly: ", |s| {
                 s.splits[0].of = FeatureOf::Close {
                     symbol: crate::it("index:$VIX"),
                     timeframe: Some("weekly".into()),
                 };
             }),
+            (&only, window_only, |s| s.measure = Some(Measure::Window)),
+            (&only, "only's above is a figure", |s| {
+                s.only[0].above = f64::NAN;
+            }),
+            (&only, "trend is over one bar or more", |s| {
+                s.only[0].of = FeatureOf::Trend(0);
+            }),
+            // A figure read now, not as it stood at each event.
+            (&plain, "C4: ", |s| {
+                s.splits = vec![SplitBy {
+                    of: FeatureOf::Column {
+                        column: "iv_rank".into(),
+                    },
+                    above: 50.0,
+                    sides: None,
+                }];
+            }),
+            (&benched, "an excursion measures price's own runs", |s| {
+                s.measure = Some(Measure::Excursion);
+            }),
+            (&benched, "a path draws price's own returns", |s| {
+                s.measure = Some(Measure::Path { span: [5, 10] });
+                s.horizons = None;
+            }),
+            (&touches, "touches tests a price level", |s| {
+                s.benchmark = Some(crate::it("equity:SPY"));
+            }),
         ];
-        for (refusal, change) in cases {
+        for (spec, refusal, change) in cases {
             let mut one = spec.clone();
             change(&mut one);
             let why = plan(&one, MONDAY).unwrap_err();
             assert!(why.starts_with(refusal), "{refusal}: {why}");
         }
-    }
-
-    #[test]
-    fn excursion_and_path_with_a_benchmark_are_refused() {
-        let mut spec = spike();
-        spec.benchmark = Some(crate::it("equity:SPY"));
-        assert!(plan(&spec, MONDAY).is_ok());
-        spec.measure = Some(Measure::Excursion);
-        let why = plan(&spec, MONDAY).unwrap_err();
-        assert!(
-            why.starts_with("an excursion measures price's own runs"),
-            "{why}"
-        );
-        spec.measure = Some(Measure::Path { span: [5, 10] });
-        spec.horizons = None;
-        let why = plan(&spec, MONDAY).unwrap_err();
-        assert!(why.starts_with("a path draws price's own returns"), "{why}");
-    }
-
-    #[test]
-    fn touches_with_a_benchmark_is_refused() {
-        let mut spec = spike();
-        spec.hit = Some(Hit::Touches {
-            level: crate::study::Level::Figure(104.0),
-            closes: None,
-        });
-        assert!(plan(&spec, MONDAY).is_ok());
-        spec.benchmark = Some(crate::it("equity:SPY"));
-        let why = plan(&spec, MONDAY).unwrap_err();
-        assert!(why.starts_with("touches tests a price level"), "{why}");
     }
 
     /// A study whose bars the hub served names that provider on its card,

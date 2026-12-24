@@ -36,6 +36,7 @@ ifeq ($(shell uname -s),Darwin)
 	$(MAKE) unlock
 endif
 ifdef FRESH
+	[ ! -e target/fresh/state/wire-token ] || $(FRESH_ENV) $(OUT)/taji quit
 	rm -rf target/fresh
 endif
 	$(if $(FRESH),$(FRESH_ENV) )TAJI_BUNDLED=$(BUNDLED) $(OUT)/taji ui
@@ -66,6 +67,7 @@ check:
 	cargo build --locked -p taji-open
 	cargo fmt --all --check
 	cargo clippy --locked --workspace --all-targets -- -D warnings
+	cargo clippy --locked --workspace --test '*live' -- -D warnings
 	cargo test --locked --no-fail-fast --workspace
 	cd substrate && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --no-fail-fast --workspace
 	for d in plugins/outsider plugins/keyed; do (cd $$d && cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings) || exit 1; done
@@ -97,21 +99,16 @@ test-heavy:
 
 BASE ?= origin/main
 
-## What the change since BASE (default origin/main) can break, by .github/scripts/changes.py: nextest on the affected crates (workspace features), stage 1 then stage 2, every failure of a stage in one run, then TypeScript: every test when a stylesheet or config changed (ts_full), else the tests importing the changed files; then the type-check, since a test never checks a fixture's type against a regenerated wire.ts
+## What the change since BASE (default origin/main) can break, by .github/scripts/changes.py: nextest on the affected crates (workspace features), stage 1 then stage 2, every failure of a stage in one run, then every TypeScript test and the type-check, since a test never checks a fixture's type against a regenerated wire.ts
 test-changed:
 	@set -eu; \
-	out=$$(git diff --name-only $$(git merge-base $(BASE) HEAD) | python3 -I .github/scripts/changes.py); \
+	out=$$({ git diff --name-only $$(git merge-base $(BASE) HEAD); git ls-files --others --exclude-standard; } | python3 -I .github/scripts/changes.py); \
 	pick() { printf '%s\n' "$$out" | sed -n "s/^$$1=//p"; }; \
 	if [ "$$(pick rust)" = true ]; then \
 		filter=$$(pick filter); \
 		$(MAKE) test-unit test-heavy FILTER="$$filter"; \
 	fi; \
-	if [ "$$(pick ts_full)" = true ]; then \
-		$(MAKE) test type-check; \
-	elif [ "$$(pick ts)" = true ]; then \
-		$(MAKE) test TEST_ARGS=--changed=$$(git merge-base $(BASE) HEAD); \
-		$(MAKE) type-check; \
-	fi
+	if [ "$$(pick ts)" = true ]; then $(MAKE) test type-check; fi
 
 ## TypeScript type-check
 type-check:

@@ -2723,8 +2723,8 @@ mod tests {
         "price":70.0,"interval":"D","session":"regular","added_utc":1,"state":"active","fires":[]}"#;
 
     #[test]
-    fn a_watch_saved_before_m4_loads_with_no_tool_and_saves_as_it_was() {
-        let watch: Watch = serde_json::from_str(PRE_M4_WATCH).expect("an old record loads");
+    fn a_watch_saved_before_m4_loads_and_saves_as_it_was_and_a_tool_judgement_round_trips() {
+        let mut watch: Watch = serde_json::from_str(PRE_M4_WATCH).expect("an old record loads");
         assert_eq!(watch.tool, None);
         let Trigger::Level { condition, .. } = &watch.trigger else {
             panic!("a level");
@@ -2743,11 +2743,7 @@ mod tests {
         for (key, value) in old.as_object().unwrap() {
             assert_eq!(saved.get(key), Some(value), "{key}");
         }
-    }
 
-    #[test]
-    fn a_watchs_tool_judgement_round_trips() {
-        let mut watch: Watch = serde_json::from_str(PRE_M4_WATCH).unwrap();
         watch.tool = Some(ToolJudged {
             computed_utc: 1_700_000_000,
             held: true,
@@ -2774,7 +2770,7 @@ mod tests {
     }
 
     #[test]
-    fn each_operand_round_trips_as_itself() {
+    fn each_operand_round_trips_as_itself_and_a_member_it_does_not_take_is_refused() {
         let shapes = [
             (Operand::Value(70.0), serde_json::json!(70.0)),
             (Operand::Price(Spot::Price), serde_json::json!("price")),
@@ -2817,10 +2813,7 @@ mod tests {
             panic!("a product");
         };
         assert!(product.words.is_empty() && product.label.is_none());
-    }
 
-    #[test]
-    fn a_column_with_a_member_it_does_not_take_is_no_operand() {
         for json in [
             serde_json::json!({"product": {"name": "fake.levels", "column": "net", "symbol": "index:SPX"}}),
             serde_json::json!({"tool": {"table": "t1", "column": "rank", "symbol": "equity:SPY"}}),
@@ -2873,7 +2866,7 @@ mod tests {
     }
 
     #[test]
-    fn each_watch_column_round_trips_as_itself() {
+    fn each_watch_column_round_trips_as_itself_and_a_list_saved_before_m4_loads_its_figures() {
         let shapes = [
             (
                 WatchColumn::Figure(WatchFigure::ChangePct),
@@ -2905,14 +2898,12 @@ mod tests {
         assert!(
             refused(serde_json::json!({"tool": {"table": "t1"}, "x": 1})).contains("single key")
         );
-    }
 
-    #[test]
-    fn watchlists_saved_before_m4_load_their_figures() {
         let lists: Watchlists = serde_json::from_str(r#"{"columns":["volume","last"]}"#).unwrap();
         assert_eq!(
             lists.columns,
-            [WatchFigure::Volume, WatchFigure::Last].map(WatchColumn::Figure)
+            [WatchFigure::Volume, WatchFigure::Last].map(WatchColumn::Figure),
+            "a list saved before m4"
         );
     }
 
@@ -3072,31 +3063,22 @@ mod tests {
     //
     // `Empty` constructs and transitions to `Grid` on first insert.
     // Persistence round-trip lives in
-    // `persist::tests::empty_layout_record_round_trips`.
+    // `persist::tests::each_layout_record_round_trips`.
 
-    #[test]
-    fn empty_desk_constructs() {
-        let desk = Desk::new_with_layout(DeskLayout::Empty);
-        assert!(desk.layout.is_empty());
-        assert!(desk.layout.as_grid().is_none());
-        assert_eq!(desk.primary_chart_pane_id, None);
-    }
-
-    #[test]
-    fn an_empty_list_has_no_active_desk() {
-        let stack = Desks::empty();
-        assert!(stack.is_empty());
-        assert!(stack.active().is_none());
-        assert_eq!(stack.primary_chart_pane_id(), None);
-    }
-
-    /// `Empty` → `Grid` on first insert. Mirrors the `install_chart_pane_
+    /// With no chart pane to clone a binding from, SPY 5m is legitimate, not a
+    /// tripped invariant. `Empty` → `Grid` mirrors the `install_chart_pane_
     /// in_active_desk` bootstrap shim (`main.rs`): materialize
     /// `Grid(PaneLayout::create())`, then insert a pane exactly as any other creation path does.
     #[test]
-    fn empty_transitions_to_grid_on_first_insert() {
+    fn an_empty_desk_holds_no_pane_binds_spy_and_is_a_grid_on_its_first_insert() {
         let mut desk = Desk::new_with_layout(DeskLayout::Empty);
         assert!(desk.layout.is_empty());
+        assert!(desk.layout.as_grid().is_none());
+        assert_eq!(desk.primary_chart_pane_id, None);
+
+        let binding = desk.resolve_extra_pane_binding();
+        assert_eq!(binding.symbol, item("SPY"));
+        assert_eq!(binding.timeframe, taji_types::Timeframe::FiveMinute);
 
         desk.layout = DeskLayout::Grid(PaneLayout::create());
         let pane_id: PaneId = 1;
@@ -3110,17 +3092,6 @@ mod tests {
         assert!(grid.pane(pane_id).is_some());
     }
 
-    /// `resolve_extra_pane_binding`'s Tier 3 SPY-5m fallback is legitimate
-    /// (not a tripped invariant) for an `Empty` desk — the state
-    /// has no chart pane to clone a binding from.
-    #[test]
-    fn empty_desk_resolve_extra_pane_binding_falls_back_to_spy_default() {
-        let desk = Desk::new_with_layout(DeskLayout::Empty);
-        let binding = desk.resolve_extra_pane_binding();
-        assert_eq!(binding.symbol, item("SPY"));
-        assert_eq!(binding.timeframe, taji_types::Timeframe::FiveMinute);
-    }
-
     // ── Birth: `set_layout` on an `Empty` desk ─────────────────────────
     //
     // `set_preset` alone refuses an `Empty` desk (a caller that is not
@@ -3128,7 +3099,7 @@ mod tests {
     // the grow-from-0 `dispatch_agent_pane`'s birth branch relies on.
 
     #[test]
-    fn set_preset_alone_still_refuses_grow_from_empty() {
+    fn an_empty_desk_refuses_a_preset_until_its_birth_pane_which_keeps_slot_0() {
         let mut stack = Desks::empty();
         stack.add(Desk::new_with_layout(DeskLayout::Empty));
         assert!(stack.active().unwrap().layout.is_empty());
@@ -3141,14 +3112,6 @@ mod tests {
             stack.active().unwrap().layout.is_empty(),
             "a refused apply must not have mutated the Empty desk"
         );
-    }
-
-    /// The birth pane keeps slot 0 through the grow.
-    #[test]
-    fn birth_from_empty_then_set_preset_grows_from_zero() {
-        let mut stack = Desks::empty();
-        stack.add(Desk::new_with_layout(DeskLayout::Empty));
-        assert!(stack.active().unwrap().layout.is_empty());
 
         let birth_id = stack.mint_pane_id();
         stack.birth_from_empty(birth_id, |id| Box::new(splitter_test_pane(id)));
@@ -3185,13 +3148,16 @@ mod tests {
     // ── Group 1 — Stack construction (gate) ────────────────────
 
     #[test]
-    fn new_stack_carries_one_desk() {
-        let (_tmp, layout) = fresh_pane_layout();
+    fn a_stack_has_no_active_desk_until_its_first_is_added() {
         let mut stack = Desks::empty();
-        stack.add(Desk::new(layout));
+        assert!(stack.is_empty());
+        assert!(stack.active().is_none());
+        assert_eq!(stack.primary_chart_pane_id(), None);
 
+        let (_tmp, layout) = fresh_pane_layout();
+        stack.add(Desk::new(layout));
         assert_eq!(stack.len(), 1);
-        // Active desk is the sole desk created at construction.
+        assert!(!stack.is_empty());
         assert_eq!(stack.active_id().unwrap(), stack.all()[0].id);
     }
 
@@ -3211,31 +3177,17 @@ mod tests {
         assert_eq!(stack.next_pane_id(), 4);
     }
 
-    #[test]
-    fn active_desk_id_invariant_holds_post_construction() {
-        let (_tmp, layout) = fresh_pane_layout();
-        let mut stack = Desks::empty();
-        stack.add(Desk::new(layout));
-
-        // The first desk added is the active one.
-        assert_eq!(stack.active_id().unwrap(), stack.all()[0].id);
-        assert!(!stack.is_empty());
-    }
-
     // ── Group 4 — ID minting (uniqueness across many mints) ────────────────
 
     #[test]
-    fn desk_id_uniqueness_across_1000_mints() {
+    fn desk_ids_are_unique_across_1000_mints_and_saved_as_a_bare_uuid_string() {
         use std::collections::HashSet;
         let mut ids = HashSet::with_capacity(1000);
         for _ in 0..1000 {
             assert!(ids.insert(DeskId::new()), "duplicate DeskId minted");
         }
         assert_eq!(ids.len(), 1000);
-    }
 
-    #[test]
-    fn desk_id_serde_round_trips_as_transparent_uuid_string() {
         let id = DeskId::new();
         let json = serde_json::to_string(&id).expect("serialize");
         // `#[serde(transparent)]` — emits the bare UUID string (with quotes
@@ -3251,64 +3203,40 @@ mod tests {
 
     // ── Single-desk continuity ──────────────
 
-    #[test]
-    fn on_window_resized_single_desk_matches_route_through() {
-        let (_tmp_a, layout_a) = fresh_pane_layout();
-        let (_tmp_b, mut layout_b) = fresh_pane_layout();
-
-        let mut stack = Desks::empty();
-        stack.add(Desk::new(layout_a));
-        let new_bounds = Rect {
-            x: 0.0,
-            y: 0.0,
-            width: 1200.0,
-            height: 800.0,
-        };
-
-        let stack_dirty = stack.on_window_resized(new_bounds);
-        let route_dirty = layout_b.on_window_resized(new_bounds);
-
-        // With one desk, the fan-out result is identical to the
-        // route-through result on a fresh sibling layout (same starter
-        // PaneLayout shape).
-        assert_eq!(stack_dirty, route_dirty);
-        // Active desk's cache is now current — second call with same
-        // bounds returns empty (PaneLayout's idempotent early-return path).
-        let second_call = stack.on_window_resized(new_bounds);
-        assert!(
-            second_call.is_empty(),
-            "idempotent on no-change: cached_window_bounds tracked"
-        );
-    }
-
+    /// Every pane of every desk resizes with the window, the inactive desks'
+    /// too; the same bounds again resize none.
     #[test]
     fn on_window_resized_fans_out_to_all_desks() {
-        let (_tmp_a, layout_a) = fresh_pane_layout();
-        let (_tmp_b, layout_b) = fresh_pane_layout();
-
-        let mut stack = Desks::empty();
-        stack.add(Desk::new(layout_a));
-        // Push a second desk directly, reaching into
-        // the field to stage the multi-desk assertion.
-        stack.desks.push(Desk::new(layout_b));
-        assert_eq!(stack.len(), 2);
-
-        let new_bounds = Rect {
+        let charts = |ids: [PaneId; 2]| {
+            let panes = ids.map(|id| (id, chart_pane_box(id)));
+            desk_of(Preset::TwoCol, panes.into(), ids[0])
+        };
+        let bounds = Rect {
             x: 0.0,
             y: 0.0,
             width: 1024.0,
             height: 768.0,
         };
-        // First call propagates to both desks; second call is idempotent
-        // for both (each PaneLayout's early-return absorbs the no-change path).
-        let _ = stack.on_window_resized(new_bounds);
-        let second_call = stack.on_window_resized(new_bounds);
-        assert!(
-            second_call.is_empty(),
-            "every desk's cached_window_bounds must track the current window — \
-             without fan-out, the inactive desk would still emit dirty reasons \
-             on the second call (its cache lagged)"
-        );
+        for (case, desks) in [
+            ("one desk", vec![[1, 2]]),
+            ("two desks", vec![[1, 2], [3, 4]]),
+        ] {
+            let mut stack = Desks::empty();
+            let mut alone = HashMap::new();
+            for ids in desks {
+                // Pushed, not added: only the first is active.
+                if stack.is_empty() {
+                    stack.add(charts(ids));
+                } else {
+                    stack.desks.push(charts(ids));
+                }
+                let dirty = charts(ids).on_window_resized(bounds);
+                assert_eq!(dirty.len(), 2, "{case}: {dirty:?}");
+                alone.extend(dirty);
+            }
+            assert_eq!(stack.on_window_resized(bounds), alone, "{case}");
+            assert!(stack.on_window_resized(bounds).is_empty(), "{case}: again");
+        }
     }
 
     /// A pane that is no chart.
@@ -3353,23 +3281,7 @@ mod tests {
     // chart pane is always discoverable after a desk switch.
 
     #[test]
-    fn desk_primary_chart_pane_id_defaults_to_none() {
-        let (_tmp, layout) = fresh_pane_layout();
-        let desk = Desk::new(layout);
-        assert!(desk.primary_chart_pane_id.is_none());
-    }
-
-    #[test]
-    fn set_primary_chart_pane_id_writes_field() {
-        let (_tmp, layout) = fresh_pane_layout();
-        let mut desk = Desk::new(layout);
-        let some_id: PaneId = 42;
-        desk.set_primary_chart_pane_id(some_id);
-        assert_eq!(desk.primary_chart_pane_id, Some(some_id));
-    }
-
-    #[test]
-    fn primary_chart_pane_id_returns_active_desks_field() {
+    fn primary_chart_pane_id_is_the_active_desks_none_until_set() {
         let (_tmp_a, layout_a) = fresh_pane_layout();
         let (_tmp_b, layout_b) = fresh_pane_layout();
         let mut stack = Desks::empty();
@@ -3378,8 +3290,11 @@ mod tests {
 
         let id_a: PaneId = 7;
         let id_b: PaneId = 99;
-        stack.desks[0].set_primary_chart_pane_id(id_a);
-        stack.desks[1].set_primary_chart_pane_id(id_b);
+        for (desk, id) in stack.desks.iter_mut().zip([id_a, id_b]) {
+            assert!(desk.primary_chart_pane_id.is_none(), "a new desk has none");
+            desk.set_primary_chart_pane_id(id);
+            assert_eq!(desk.primary_chart_pane_id, Some(id));
+        }
 
         // Active is the first-inserted desk by construction.
         assert_eq!(stack.primary_chart_pane_id(), Some(id_a));
@@ -3432,110 +3347,92 @@ mod tests {
         desk
     }
 
-    #[test]
-    fn closing_a_non_primary_pane_keeps_the_primary_chart_pane_id() {
-        let mut desk = desk_of(
-            Preset::ThreeCol,
-            vec![
-                (1, chart_pane_box(1)),
-                (2, chart_pane_box(2)),
-                (3, chart_pane_box(3)),
-            ],
-            2,
-        );
-        desk.focus(2).unwrap();
-        desk.close_pane(3).unwrap();
-        assert_eq!(
-            desk.primary_chart_pane_id,
-            Some(2),
-            "not repointed to the first chart"
-        );
-    }
-
-    #[test]
-    fn closing_the_primary_chart_pane_repoints_to_the_first_surviving_chart() {
-        let mut desk = desk_of(
-            Preset::ThreeCol,
-            vec![
-                (1, Box::new(splitter_test_pane(1))),
-                (2, chart_pane_box(2)),
-                (3, chart_pane_box(3)),
-            ],
-            3,
-        );
-        desk.close_pane(3).unwrap();
-        assert_eq!(desk.primary_chart_pane_id, Some(2));
-        let grid = desk.layout.as_grid().unwrap();
-        assert!(grid.chart_pane(2).is_some() && grid.pane(3).is_none());
-    }
-
     /// The crate refuses no last chart: a layout of non-chart panes alone has
     /// no chart pane.
     #[test]
-    fn closing_the_sole_chart_pane_leaves_no_chart_pane() {
-        let mut desk = desk_of(
-            Preset::TwoCol,
-            vec![(1, chart_pane_box(1)), (2, Box::new(splitter_test_pane(2)))],
-            1,
-        );
-        desk.close_pane(1).unwrap();
-        assert_eq!(desk.primary_chart_pane_id, None);
-        assert_eq!(desk.layout.as_grid().unwrap().pane_ids(), vec![2]);
+    fn closing_a_pane_keeps_a_live_chart_pane_else_names_the_first_surviving_chart() {
+        let chart = |id: PaneId| (id, chart_pane_box(id));
+        let other = |id: PaneId| -> (PaneId, Box<dyn taji_chart::Pane>) {
+            (id, Box::new(splitter_test_pane(id)))
+        };
+        for (case, preset, panes, primary, focused, closed, want, left) in [
+            (
+                "another pane: not repointed to the first chart",
+                Preset::ThreeCol,
+                vec![chart(1), chart(2), chart(3)],
+                2,
+                Some(2),
+                3,
+                Some(2),
+                vec![1, 2],
+            ),
+            (
+                "the chart pane, a chart surviving",
+                Preset::ThreeCol,
+                vec![other(1), chart(2), chart(3)],
+                3,
+                None,
+                3,
+                Some(2),
+                vec![1, 2],
+            ),
+            (
+                "the sole chart pane",
+                Preset::TwoCol,
+                vec![chart(1), other(2)],
+                1,
+                None,
+                1,
+                None,
+                vec![2],
+            ),
+        ] {
+            let mut desk = desk_of(preset, panes, primary);
+            if let Some(id) = focused {
+                desk.focus(id).unwrap();
+            }
+            desk.close_pane(closed).unwrap();
+            assert_eq!(desk.primary_chart_pane_id, want, "{case}");
+            let grid = desk.layout.as_grid().unwrap();
+            assert_eq!(grid.pane_ids(), left, "{case}");
+            assert!(grid.pane(closed).is_none(), "{case}");
+            assert!(
+                want.is_none_or(|id| grid.chart_pane(id).is_some()),
+                "{case}"
+            );
+        }
     }
 
     // ── `Desk.annotations` per-(desk, symbol) storage ──
 
-    /// A freshly-minted desk starts with an empty annotation map. The user
-    /// has drawn nothing; the substrate is purely additive.
+    /// The storage partition is `(desk, symbol)`: each desk owns an independent
+    /// map, empty until the user draws. An item is parsed once, upper-casing its
+    /// key: a set inserted under `equity:aapl` is reachable as `equity:AAPL`.
     #[test]
-    fn desk_new_annotations_default_empty() {
-        let (_tmp, layout) = fresh_pane_layout();
-        let desk = Desk::new(layout);
-        assert!(
-            desk.annotations.is_empty(),
-            "freshly-minted Desk must have an empty annotations map"
-        );
-    }
-
-    /// Per-(desk, symbol) isolation: inserting an `AnnotationSet` into one
-    /// desk must not leak into a sibling desk. Each desk owns an
-    /// independent map (the storage partition is `(desk, symbol)`).
-    #[test]
-    fn annotations_are_per_desk_isolated() {
-        let (_tmp_a, layout_a) = fresh_pane_layout();
-        let (_tmp_b, layout_b) = fresh_pane_layout();
-        let mut desk_a = Desk::new(layout_a);
-        let desk_b = Desk::new(layout_b);
-
-        let sym: taji_brokerage::Subject = "equity:AAPL".parse().unwrap();
-        desk_a.annotations.insert(
-            sym.clone(),
-            taji_chart_objects::AnnotationSet::new(sym.clone()),
-        );
-
-        // Desk A has the set; desk B's map is untouched (independent maps).
-        assert!(desk_a.annotations.contains_key(&sym));
-        assert!(
-            !desk_b.annotations.contains_key(&sym),
-            "inserting into desk A must not populate desk B"
-        );
-        assert!(desk_b.annotations.is_empty());
-    }
-
-    /// An item is parsed once, upper-casing its key: a set inserted under
-    /// `equity:aapl` is reachable as `equity:AAPL`.
-    #[test]
-    fn annotations_lookup_is_by_item() {
-        let (_tmp, layout) = fresh_pane_layout();
-        let mut desk = Desk::new(layout);
+    fn annotations_are_one_desks_and_looked_up_by_item() {
         let item = |text: &str| text.parse::<taji_brokerage::Subject>().unwrap();
+        for drawn in ["equity:AAPL", "equity:aapl"] {
+            let (_tmp_a, layout_a) = fresh_pane_layout();
+            let (_tmp_b, layout_b) = fresh_pane_layout();
+            let mut desk_a = Desk::new(layout_a);
+            let desk_b = Desk::new(layout_b);
+            assert!(desk_a.annotations.is_empty(), "a new desk has none");
 
-        desk.annotations.insert(
-            item("equity:aapl"),
-            taji_chart_objects::AnnotationSet::new(item("equity:aapl")),
-        );
+            desk_a.annotations.insert(
+                item(drawn),
+                taji_chart_objects::AnnotationSet::new(item(drawn)),
+            );
 
-        let found = desk.annotations.get(&item("equity:AAPL")).expect("the set");
-        assert_eq!(found.symbol.to_string(), "equity:AAPL");
+            let found = desk_a.annotations.get(&item("equity:AAPL"));
+            assert_eq!(
+                found.map(|set| set.symbol.to_string()).as_deref(),
+                Some("equity:AAPL"),
+                "{drawn}"
+            );
+            assert!(
+                desk_b.annotations.is_empty(),
+                "{drawn}: inserting into desk A must not populate desk B"
+            );
+        }
     }
 }

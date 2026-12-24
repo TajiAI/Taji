@@ -2950,16 +2950,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_auth_failed_close_is_a_plan_refusal() {
+    fn a_closed_socket_is_a_plan_refusal_on_auth_failed_and_a_lapse_on_anything_else() {
         let end = ended("auth_failed: authentication failed");
         assert!(
             matches!(&end, TickEvent::PlanRefused(w) if w == "massive: auth_failed: authentication failed"),
             "{end:?}"
         );
-    }
-
-    #[test]
-    fn a_lost_socket_still_lapses() {
         let end = ended("connection reset");
         assert!(
             matches!(&end, TickEvent::Lapsed(w) if w == "connection reset"),
@@ -2968,9 +2964,10 @@ pub(crate) mod tests {
     }
 
     /// A `/v3/snapshot/options` row (`api.massive.com/openapi`'s keys) as its
-    /// chain row, and back off its batch.
+    /// chain row, and back off its batch. A fractional open interest is the
+    /// row's parse error, never truncated.
     #[test]
-    fn a_snapshot_row_round_trips_its_chain_batch() {
+    fn a_snapshot_row_round_trips_its_chain_batch_and_a_fractional_open_interest_refuses_it() {
         let s = json!({"details": {"ticker": "O:AAPL261218C00200000", "shares_per_contract": 100,
             "exercise_style": "american"},
             "last_quote": {"bid": 3.1, "ask": 3.35, "last_updated": 1_790_000_000_000_000_000_i64},
@@ -2985,37 +2982,19 @@ pub(crate) mod tests {
             std::slice::from_ref(&row),
         );
         taji_trading::hub::fake::round_trips(&[row]);
-    }
 
-    /// A fractional open interest is the row's parse error, never truncated.
-    #[test]
-    fn a_fractional_open_interest_refuses_its_row() {
         let s = json!({"details": {"ticker": "O:AAPL261218C00200000"}, "open_interest": 5400.5});
         assert_eq!(chain_row("AAPL", &s), None);
-    }
-
-    /// A span's quote or print sized in a fraction of a share is rounded
-    /// (60.5 to 60, half to even); a coin's keeps its fraction.
-    #[test]
-    fn a_fractional_span_size_is_rounded_but_a_coins() {
-        use rust_decimal::Decimal;
-        let of = |class| ("X", class, crate::provider());
-        let quote = json!({"bid_price":100.5,"bid_size":60.5,"ask_price":100.6,"ask_size":1,"sip_timestamp":1517562000065700400i64,"participant_timestamp":1517562000065700400i64});
-        let print = json!({"price":100.5,"size":10.5,"sip_timestamp":1517562000016036600i64,"participant_timestamp":1517562000016036600i64});
-        let bid = |class| quote_at(of(class), &quote).and_then(|q| q.bid_size);
-        let size = |class| print_at(of(class), &print).and_then(|t| t.size);
-        assert_eq!(bid(InstrumentClass::Equity), Some(Decimal::from(60)));
-        assert_eq!(size(InstrumentClass::Equity), Some(Decimal::from(10)));
-        assert_eq!(bid(InstrumentClass::Crypto), Some(Decimal::new(605, 1)));
-        assert_eq!(size(InstrumentClass::Crypto), Some(Decimal::new(105, 1)));
     }
 
     /// Rows shaped as the trades and quotes paths' answers
     /// (`api.massive.com/openapi`), their figures made up, each with the
     /// `ts_utc` the client stamps: each a tick at its class's stamp, figures
-    /// exact, the condition codes as text, the rest the tick's own.
+    /// exact, the condition codes as text, the rest the tick's own. A quote or
+    /// print sized in a fraction of a share is rounded (60.5 to 60, half to
+    /// even); a coin's keeps its fraction.
     #[test]
-    fn span_rows_are_ticks() {
+    fn span_rows_are_ticks_a_fractional_size_rounded_but_a_coins() {
         use rust_decimal::Decimal;
         let of = |class| ("X", class, crate::provider());
         let stock = json!({"conditions":[12,41],"decimal_size":"100.0","exchange":11,"id":"1","participant_timestamp":1517562000015577000i64,"price":100.5,"sequence_number":1001,"sip_timestamp":1517562000016036600i64,"size":100,"tape":3,"ts_utc":1517562000});
@@ -3070,6 +3049,26 @@ pub(crate) mod tests {
             )
         );
         assert_eq!(quote_at(of(InstrumentClass::Equity), &json!({})), None);
+
+        let quote = json!({"bid_price":100.5,"bid_size":60.5,"ask_price":100.6,"ask_size":1,"sip_timestamp":1517562000065700400i64,"participant_timestamp":1517562000065700400i64});
+        let print = json!({"price":100.5,"size":10.5,"sip_timestamp":1517562000016036600i64,"participant_timestamp":1517562000016036600i64});
+        for (class, bid, size) in [
+            (
+                InstrumentClass::Equity,
+                Decimal::from(60),
+                Decimal::from(10),
+            ),
+            (
+                InstrumentClass::Crypto,
+                Decimal::new(605, 1),
+                Decimal::new(105, 1),
+            ),
+        ] {
+            let quote = quote_at(of(class), &quote).and_then(|q| q.bid_size);
+            assert_eq!(quote, Some(bid), "a {class:?} quote's size");
+            let print = print_at(of(class), &print).and_then(|t| t.size);
+            assert_eq!(print, Some(size), "a {class:?} print's size");
+        }
     }
 
     /// A contract snapshot in the keys the chain's rows read (no recorded
@@ -3901,32 +3900,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// The one sign convention: a tax expense and a benefit both flip, and the
-    /// lines that are not costs (`revenue`) stay as stated.
-    #[test]
-    fn costs_are_negative_and_a_tax_benefit_positive() {
-        use reference::Line;
-        let line = |taxes: i64, line| {
-            let rows = fundamentals_rows(
-                &json!({"rows": [{"kind": "income", "tickers": ["A"], "timeframe": "annual",
-                    "period_end": "2025-12-31", "filing_date": "2026-02-01", "revenue": 100,
-                    "income_taxes": taxes}]}),
-                SEEN,
-            );
-            units_are_the_lines(&rows);
-            rows.iter()
-                .find(|r| r.line == Some(line))
-                .and_then(|r| r.value)
-        };
-        assert_eq!(line(12, Line::IncomeTaxes), Some(d("-12")));
-        assert_eq!(line(-3, Line::IncomeTaxes), Some(d("3")));
-        assert_eq!(line(12, Line::Revenue), Some(d("100")));
-    }
-
     /// `/stocks/financials/v1/income-statements`' shape: one row per line, a
-    /// cost negative (Massive states it positive), a tax benefit positive,
-    /// knowable at the end of its `filing_date` (EDT); `/stocks/v1/short-volume`'s
-    /// at the end of its `date`; `/stocks/vX/float`'s when fetched.
+    /// cost negative (Massive states it positive), a tax benefit positive, a
+    /// line that is no cost as stated, knowable at the end of its `filing_date`
+    /// (EDT); `/stocks/v1/short-volume`'s at the end of its `date`;
+    /// `/stocks/vX/float`'s when fetched.
     #[test]
     fn fundamentals_rows_map_statements_short_volume_and_float() {
         use reference::{FundamentalKind, Line, Period, Unit};
@@ -4054,6 +4032,26 @@ pub(crate) mod tests {
         );
         assert!(reference::fundamentals::to_batch(&rows).is_ok());
         holds(InstrumentClass::Equity, DataProduct::Fundamentals, &rows);
+
+        for (taxes, line, value) in [
+            (12, Line::IncomeTaxes, "-12"),
+            (-3, Line::IncomeTaxes, "3"),
+            (12, Line::Revenue, "100"),
+        ] {
+            let rows = fundamentals_rows(
+                &json!({"rows": [{"kind": "income", "tickers": ["A"], "timeframe": "annual",
+                    "period_end": "2025-12-31", "filing_date": "2026-02-01", "revenue": 100,
+                    "income_taxes": taxes}]}),
+                SEEN,
+            );
+            units_are_the_lines(&rows);
+            let row = rows.iter().find(|r| r.line == Some(line));
+            assert_eq!(
+                row.and_then(|r| r.value),
+                Some(d(value)),
+                "{line:?} of a statement taxed {taxes}"
+            );
+        }
     }
 
     /// A balance sheet and a cash flow map their lines, knowable at the end of
@@ -4936,20 +4934,17 @@ pub(crate) mod tests {
     }
 
     /// A session's contract is the asked symbol, never guessed off a trading
-    /// day: SR3 lists 40 quarters, so `SR3Z1` trades in 2026 as `SR3Z31`.
+    /// day: SR3 lists 40 quarters, so `SR3Z1` trades in 2026 as `SR3Z31`. A
+    /// session still open at the fetch has no settlement yet: a `1session` row
+    /// dated the fetch's New York day is dropped, the day before kept.
     #[test]
-    fn a_settlements_contract_is_the_asked_symbol() {
+    fn a_settlement_is_the_asked_symbols_and_only_of_a_session_that_is_over() {
         let row =
             json!({"session_end_date": "2026-05-01", "settlement_price": 96.1, "ticker": "SR3Z1"});
         let asked = statistics_rows(&json!({"symbol": "SR3Z31", "rows": [row]}), SEEN);
         assert_eq!(asked[0].symbol, "SR3Z31");
         assert_eq!(statistics_rows(&json!({"rows": [row]}), SEEN), vec![]);
-    }
 
-    /// A session still open at the fetch has no settlement yet: a `1session`
-    /// row dated the fetch's New York day is dropped, the day before kept.
-    #[test]
-    fn todays_session_is_not_settled() {
         let day =
             |date| json!({"session_end_date": date, "settlement_price": 96.1, "ticker": "SR3Z6"});
         let rows = statistics_rows(
@@ -5022,47 +5017,38 @@ pub(crate) mod tests {
     }
 
     /// A print takes the last quote at or before its stamp, an equal one
-    /// included; before any quote it has none.
+    /// included; before any quote, or on a plan without option quotes, none.
     #[test]
-    fn a_flow_print_stands_at_the_last_quote_at_or_before_it() {
+    fn a_flow_print_stands_at_the_last_quote_at_or_before_it_or_states_none() {
         use rust_decimal::Decimal;
         let d = |n: i64| Some(Decimal::from(n));
-        let pages = flow(
-            json!([{"ticker": CALL}]),
-            vec![(
-                CALL,
+        for (case, prints, quotes, expected) in [
+            (
+                "quoted",
                 vec![flow_print(5), flow_print(10), flow_print(15)],
-                false,
-            )],
-            Some(vec![(
-                CALL,
-                vec![flow_quote(10, 1, 2), flow_quote(12, 3, 4)],
-                false,
-            )]),
-        );
-        let (prints, clamped) = flow_prints("SPY", pages);
-        let book: Vec<_> = prints
-            .iter()
-            .map(|p| p.as_ref().map(|p| (p.bid, p.ask)))
-            .collect();
-        assert_eq!(
-            book,
-            [Some((None, None)), Some((d(1), d(2))), Some((d(3), d(4)))]
-        );
-        assert!(!clamped);
-    }
-
-    /// A plan without option quotes states no bid or ask on any print.
-    #[test]
-    fn a_quoteless_flow_states_no_bid_or_ask() {
-        let pages = flow(
-            json!([{"ticker": CALL}]),
-            vec![(CALL, vec![flow_print(10)], false)],
-            None,
-        );
-        let (prints, _) = flow_prints("SPY", pages);
-        let p = prints[0].as_ref().expect("a print");
-        assert_eq!((p.bid, p.ask), (None, None));
+                Some(vec![flow_quote(10, 1, 2), flow_quote(12, 3, 4)]),
+                vec![Some((None, None)), Some((d(1), d(2))), Some((d(3), d(4)))],
+            ),
+            (
+                "a plan without option quotes",
+                vec![flow_print(10)],
+                None,
+                vec![Some((None, None))],
+            ),
+        ] {
+            let pages = flow(
+                json!([{"ticker": CALL}]),
+                vec![(CALL, prints, false)],
+                quotes.map(|rows| vec![(CALL, rows, false)]),
+            );
+            let (prints, clamped) = flow_prints("SPY", pages);
+            let book: Vec<_> = prints
+                .iter()
+                .map(|p| p.as_ref().map(|p| (p.bid, p.ask)))
+                .collect();
+            assert_eq!(book, expected, "{case}");
+            assert!(!clamped, "{case}");
+        }
     }
 
     /// The multiplier is the contract's `shares_per_contract`, else none; `O:` is

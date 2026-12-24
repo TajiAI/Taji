@@ -1027,27 +1027,26 @@ mod tests {
         )
     }
 
-    #[test]
-    fn the_stream_urls_are_v3_and_scoped_to_the_clients_own_env() {
-        assert_eq!(
-            orders_stream_url(&client(crate::http::Env::Sim), &["00002"]).expect("url"),
-            "https://sim-api.tradestation.com/v3/brokerage/stream/accounts/00002/orders"
-        );
-        assert_eq!(
-            positions_stream_url(&client(crate::http::Env::Live), &["00002", "5678DEF"])
-                .expect("url"),
-            "https://api.tradestation.com/v3/brokerage/stream/accounts/00002,5678DEF/positions"
-        );
-    }
-
     /// The `changes=true` decision, enforced at the URL rather than documented.
     #[test]
-    fn no_url_this_module_builds_can_reach_the_partial_position_stream() {
+    fn a_stream_url_is_v3_on_the_clients_own_env_and_cannot_reach_the_partial_position_stream() {
         let c = client(crate::http::Env::Sim);
-        for url in [
-            orders_stream_url(&c, &["00002"]).expect("url"),
-            positions_stream_url(&c, &["00002"]).expect("url"),
+        for (url, exact) in [
+            (
+                orders_stream_url(&c, &["00002"]),
+                "https://sim-api.tradestation.com/v3/brokerage/stream/accounts/00002/orders",
+            ),
+            (
+                positions_stream_url(&c, &["00002"]),
+                "https://sim-api.tradestation.com/v3/brokerage/stream/accounts/00002/positions",
+            ),
+            (
+                positions_stream_url(&client(crate::http::Env::Live), &["00002", "5678DEF"]),
+                "https://api.tradestation.com/v3/brokerage/stream/accounts/00002,5678DEF/positions",
+            ),
         ] {
+            let url = url.expect(exact);
+            assert_eq!(url, exact);
             assert!(
                 !url.contains('?'),
                 "no query string is ever appended: {url}"

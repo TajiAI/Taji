@@ -127,7 +127,7 @@ All in `engine/crates/taji-docs/tests/docs.rs`; `cargo test -p taji-docs` runs t
 | `pages_follow_their_template` | a page listed in its `TEMPLATED` table breaks its type's checks above (numbered steps, the closing heading, a Mermaid fence, a "Where " heading, a source of truth, `file=` on every fence but `sh`, `diff` and `mermaid`, a recipe's first other fence from its own example) |
 | `decisions` | an ADR breaks its template or is not indexed |
 | `plugin_pages`, `every_vendor_is_presented` | a plugin page or architecture page breaks its template, or a vendor lacks what [presenting the vendor](../plugins/provider.md#present-the-vendor) asks |
-| `the_vendor_page_is_current` | `docs/reference/vendors.md` is stale: `cargo test -p taji-docs --test docs write_the_vendor_page -- --ignored` |
+| `the_generated_pages_are_current` | `docs/reference/vendors.md` is stale: `cargo test -p taji-docs --test docs write_the_vendor_page -- --ignored` |
 | `schema_defs_documented`, `env_vars_documented` | a reference page misses a schema type or names a variable the code does not read |
 
 A rewritten page joins `TEMPLATED` in the same change.

@@ -2080,153 +2080,91 @@ mod tests {
         );
     }
 
+    /// The dual-seam peek takes the annotation set first, a registry at hand or not.
     #[test]
-    fn delete_removes_a_live_annotation() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let key = dispatch(&mut stack, tid, horizontal_add(PANE, 150.0)).expect("add ok");
-        let id = only_annotation(&stack, &key).id;
-
-        let outcome = dispatch_agent_chart_command(
-            &mut stack,
-            tid,
-            Some(TurnId::new()),
-            None,
-            None,
-            AgentCommand::DeleteObject(DeleteObjectCmd { pane_id: PANE, id }),
-        )
-        .expect("delete ok");
-        // Mutations/deletes mint nothing — the answer omits object_id.
-        assert_eq!(outcome.object_id, None);
-        // The dual-seam peek resolved the id in the annotation set.
-        assert_eq!(outcome.seam, DispatchSeam::Annotations);
-
-        assert!(
-            stack
-                .active()
-                .unwrap()
-                .annotations
-                .get(&key)
-                .is_some_and(|s| s.state.objects.is_empty()),
-            "the annotation was removed"
-        );
+    fn delete_object_removes_a_live_annotation_on_its_own_seam() {
+        let with: Option<&dyn IndicatorRegistry> = Some(&StubRegistry);
+        for (case, registry) in [("no registry", None), ("a registry", with)] {
+            let (mut stack, tid, key, id) = drawn(horizontal_add(PANE, 150.0));
+            let outcome = dispatch_agent_chart_command(
+                &mut stack,
+                tid,
+                Some(TurnId::new()),
+                None,
+                registry,
+                AgentCommand::DeleteObject(DeleteObjectCmd { pane_id: PANE, id }),
+            )
+            .expect(case);
+            assert_eq!(outcome.object_id, None, "{case}: a delete mints nothing");
+            assert_eq!(outcome.seam, DispatchSeam::Annotations, "{case}");
+            assert!(
+                stack
+                    .active()
+                    .unwrap()
+                    .annotations
+                    .get(&key)
+                    .is_some_and(|s| s.state.objects.is_empty()),
+                "{case}: the annotation was removed"
+            );
+            assert_eq!(
+                pane_undo_len(&stack, PANE),
+                0,
+                "{case}: pane stack untouched"
+            );
+        }
     }
 
-    #[test]
-    fn update_patches_live_annotation_and_keeps_agent_provenance() {
+    /// The drawing `add` makes, alone on its desk, and the symbol and id it is found by.
+    fn drawn(add: AgentCommand) -> (Desks, DeskId, Subject, ObjectId) {
         let mut stack = stack_with_chart_pane();
         let tid = stack.active_id().unwrap();
-        let key = dispatch(&mut stack, tid, horizontal_add(PANE, 150.0)).expect("add ok");
+        let key = dispatch(&mut stack, tid, add).expect("add ok");
         let id = only_annotation(&stack, &key).id;
+        (stack, tid, key, id)
+    }
 
+    fn patch_drawing(stack: &mut Desks, tid: DeskId, id: ObjectId, patch: AgentAnnotationPatch) {
         dispatch(
-            &mut stack,
+            stack,
             tid,
             AgentCommand::UpdateAnnotation(UpdateAnnotationCmd {
                 pane_id: PANE,
                 id,
-                patch: AgentAnnotationPatch {
-                    style: None,
-                    label: Some(ClearableLabel::Set("updated".to_string())),
-                    group: None,
-                    z_index: None,
-                },
+                patch,
             }),
         )
         .expect("update ok");
-
-        let ann = only_annotation(&stack, &key);
-        assert_eq!(ann.label.as_deref(), Some("updated"), "label patched");
-        // The mutation patch never touches provenance: the object stays
-        // engine-stamped Agent (the patch contract omits `source`).
-        assert_eq!(ann.source.owner, ObjectOwner::Agent);
     }
 
-    /// A drawing's group is set and cleared by
-    /// `update_annotation`, and read back on the object's node.
-    #[test]
-    fn update_sets_and_clears_a_drawings_group() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let key = dispatch(&mut stack, tid, horizontal_add(PANE, 150.0)).expect("add ok");
-        let id = only_annotation(&stack, &key).id;
-        let group = |stack: &mut Desks, patch: serde_json::Value| {
-            dispatch(
-                stack,
-                tid,
-                AgentCommand::UpdateAnnotation(UpdateAnnotationCmd {
-                    pane_id: PANE,
-                    id,
-                    patch: serde_json::from_value(patch).expect("the wire's patch"),
-                }),
-            )
-            .expect("update ok");
-        };
+    fn wire_patch(patch: serde_json::Value) -> AgentAnnotationPatch {
+        serde_json::from_value(patch).expect("the wire's patch")
+    }
 
-        group(&mut stack, serde_json::json!({"group": {"set": "Levels"}}));
+    /// `update_annotation` sets or clears what its patch names, read back on the object's node.
+    #[test]
+    fn an_update_sets_what_its_patch_names_and_keeps_the_rest() {
+        let (mut stack, tid, key, id) = drawn(horizontal_add(PANE, 150.0));
+        let label = AgentAnnotationPatch {
+            label: Some(ClearableLabel::Set("updated".to_string())),
+            ..AgentAnnotationPatch::default()
+        };
+        patch_drawing(&mut stack, tid, id, label);
+        let ann = only_annotation(&stack, &key);
+        assert_eq!(ann.label.as_deref(), Some("updated"), "label patched");
+        assert_eq!(ann.source.owner, ObjectOwner::Agent, "provenance kept");
+
+        let (mut stack, tid, key, id) = drawn(horizontal_add(PANE, 150.0));
+        let set = wire_patch(serde_json::json!({"group": {"set": "Levels"}}));
+        patch_drawing(&mut stack, tid, id, set);
         let ann = only_annotation(&stack, &key);
         assert_eq!(ann.group.as_deref(), Some("Levels"));
         assert_eq!(serde_json::to_value(&ann).unwrap()["group"], "Levels");
-
-        group(&mut stack, serde_json::json!({"group": "clear"}));
+        let clear = wire_patch(serde_json::json!({"group": "clear"}));
+        patch_drawing(&mut stack, tid, id, clear);
         let ann = only_annotation(&stack, &key);
-        assert_eq!(ann.group, None);
+        assert_eq!(ann.group, None, "group cleared");
         assert!(serde_json::to_value(&ann).unwrap().get("group").is_none());
-    }
 
-    /// A new drawing lands over the symbol's others: `z_index` one past
-    /// their highest, the first at 0.
-    #[test]
-    fn a_new_drawing_paints_over_the_symbols_others() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let key = dispatch(&mut stack, tid, horizontal_add(PANE, 150.0)).expect("add ok");
-        dispatch(&mut stack, tid, horizontal_add(PANE, 160.0)).expect("add ok");
-        let desk = stack.active().unwrap();
-        let mut zs: Vec<i16> = desk.annotations[&key]
-            .state
-            .objects
-            .values()
-            .map(|o| o.z_index())
-            .collect();
-        zs.sort_unstable();
-        assert_eq!(zs, vec![0, 1]);
-    }
-
-    /// Visual order is the drawing's `z_index`, set by `update_annotation`
-    /// and read back on the object's node; a patch without it keeps it.
-    #[test]
-    fn update_sets_a_drawings_z_index() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let key = dispatch(&mut stack, tid, horizontal_add(PANE, 150.0)).expect("add ok");
-        let id = only_annotation(&stack, &key).id;
-        let patch = |stack: &mut Desks, patch: serde_json::Value| {
-            dispatch(
-                stack,
-                tid,
-                AgentCommand::UpdateAnnotation(UpdateAnnotationCmd {
-                    pane_id: PANE,
-                    id,
-                    patch: serde_json::from_value(patch).expect("the wire's patch"),
-                }),
-            )
-            .expect("update ok");
-        };
-
-        patch(&mut stack, serde_json::json!({"z_index": 3}));
-        let ann = only_annotation(&stack, &key);
-        assert_eq!(ann.z_index, 3);
-        assert_eq!(serde_json::to_value(&ann).unwrap()["z_index"], 3);
-
-        patch(&mut stack, serde_json::json!({"label": {"set": "kept"}}));
-        assert_eq!(only_annotation(&stack, &key).z_index, 3);
-    }
-
-    #[test]
-    fn a_restyle_without_text_keeps_the_text_rows() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
         let text = taji_chart_objects::TextStyle {
             color: "#dbdbdb".to_string(),
             size: 20,
@@ -2243,234 +2181,289 @@ mod tests {
         if let AgentCommand::AddAnnotation(cmd) = &mut add {
             cmd.style.text = Some(text.clone());
         }
-        let key = dispatch(&mut stack, tid, add).expect("add ok");
-        let id = only_annotation(&stack, &key).id;
-
-        let restyle = AgentStyle {
-            color: "#ff0000".to_string(),
-            ..agent_style()
-        };
-        dispatch(
-            &mut stack,
-            tid,
-            AgentCommand::UpdateAnnotation(UpdateAnnotationCmd {
-                pane_id: PANE,
-                id,
-                patch: AgentAnnotationPatch {
-                    style: Some(restyle),
-                    label: None,
-                    group: None,
-                    z_index: None,
-                },
+        let (mut stack, tid, key, id) = drawn(add);
+        let restyle = AgentAnnotationPatch {
+            style: Some(AgentStyle {
+                color: "#ff0000".to_string(),
+                ..agent_style()
             }),
-        )
-        .expect("update ok");
-
+            ..AgentAnnotationPatch::default()
+        };
+        patch_drawing(&mut stack, tid, id, restyle);
         let ann = only_annotation(&stack, &key);
         assert_eq!(ann.style.color, 0xffff0000, "colour restyled");
         assert_eq!(ann.style.text, Some(text), "text rows kept");
     }
 
+    /// Visual order is the drawing's `z_index`: one past the symbol's highest when drawn, the first
+    /// at 0, then what `update_annotation` sets, read back on the object's node.
     #[test]
-    fn set_anchors_moves_a_live_annotation_keeping_agent_provenance() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let key = dispatch(&mut stack, tid, horizontal_add(PANE, 150.0)).expect("add ok");
-        let id = only_annotation(&stack, &key).id;
+    fn a_drawing_paints_over_the_symbols_others_until_a_patch_sets_its_z_index() {
+        let (mut stack, tid, key, _) = drawn(horizontal_add(PANE, 150.0));
+        dispatch(&mut stack, tid, horizontal_add(PANE, 160.0)).expect("add ok");
+        let desk = stack.active().unwrap();
+        let mut zs: Vec<i16> = desk.annotations[&key]
+            .state
+            .objects
+            .values()
+            .map(|o| o.z_index())
+            .collect();
+        zs.sort_unstable();
+        assert_eq!(zs, vec![0, 1]);
 
-        dispatch(
-            &mut stack,
-            tid,
-            AgentCommand::SetAnchors(SetAnchorsCmd {
-                pane_id: PANE,
-                id,
-                anchors: AnnotationAnchors::Horizontal {
-                    anchor: Anchor::PriceOnly { price: 175.0 },
-                },
-            }),
-        )
-        .expect("set_anchors ok");
-
+        let (mut stack, tid, key, id) = drawn(horizontal_add(PANE, 150.0));
+        let set = wire_patch(serde_json::json!({"z_index": 3}));
+        patch_drawing(&mut stack, tid, id, set);
         let ann = only_annotation(&stack, &key);
-        match &ann.primitive {
-            AnnotationPrimitive::Horizontal(h) => {
-                assert_eq!(h.anchor, Anchor::PriceOnly { price: 175.0 }, "moved");
-            }
-            other => panic!("expected horizontal, got {other:?}"),
-        }
-        // Geometry edit never touches provenance.
-        assert_eq!(ann.source.owner, ObjectOwner::Agent);
+        assert_eq!(ann.z_index, 3);
+        assert_eq!(serde_json::to_value(&ann).unwrap()["z_index"], 3);
+        let label = wire_patch(serde_json::json!({"label": {"set": "kept"}}));
+        patch_drawing(&mut stack, tid, id, label);
+        assert_eq!(
+            only_annotation(&stack, &key).z_index,
+            3,
+            "a patch without it keeps it"
+        );
     }
 
+    /// Another shape's anchors are refused at `/anchors`, so the model can fix the `kind`.
     #[test]
-    fn set_anchors_shape_mismatch_is_cross_field_at_anchors() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let key = dispatch(&mut stack, tid, horizontal_add(PANE, 150.0)).expect("add ok");
-        let id = only_annotation(&stack, &key).id;
-
-        // Rectangle anchors against a horizontal annotation → AnchorShapeMismatch,
-        // mapped to a precise `/anchors` cross-field rejection (so the model can
-        // fix the `kind`), not the empty-pointer fallthrough.
-        let rej = dispatch(
-            &mut stack,
-            tid,
+    fn set_anchors_moves_a_drawing_and_refuses_another_shapes() {
+        let (mut stack, tid, key, id) = drawn(horizontal_add(PANE, 150.0));
+        let to = |anchors| {
             AgentCommand::SetAnchors(SetAnchorsCmd {
                 pane_id: PANE,
                 id,
-                anchors: AnnotationAnchors::Rectangle {
-                    a: Anchor::TimePrice {
-                        time: 1000.0,
-                        price: 10.0,
-                    },
-                    b: Anchor::TimePrice {
-                        time: 2000.0,
-                        price: 20.0,
-                    },
-                },
-            }),
-        )
-        .expect_err("shape mismatch rejected");
-        assert_eq!(rej.violations.len(), 1, "{rej:?}");
-        assert_eq!(rej.violations[0].code, ViolationCode::CrossFieldInvariant);
-        assert_eq!(rej.violations[0].pointer, "/anchors");
-        let fib = AnnotationAnchors::FibRetracement {
-            a: Anchor::TimePrice {
-                time: 1000.0,
-                price: 10.0,
-            },
-            b: Anchor::TimePrice {
-                time: 2000.0,
-                price: 20.0,
-            },
+                anchors,
+            })
         };
-        let rej = dispatch(
-            &mut stack,
-            tid,
-            AgentCommand::SetAnchors(SetAnchorsCmd {
-                pane_id: PANE,
-                id,
-                anchors: fib,
-            }),
-        )
-        .expect_err("fib anchors on a horizontal rejected");
-        assert_eq!(rej.violations[0].pointer, "/anchors");
-        // The target is untouched (apply rejected before mutation).
-        assert!(matches!(
-            only_annotation(&stack, &key).primitive,
-            AnnotationPrimitive::Horizontal(_)
-        ));
-    }
+        let anchor = |stack: &Desks| match only_annotation(stack, &key).primitive {
+            AnnotationPrimitive::Horizontal(h) => h.anchor,
+            other => panic!("expected horizontal, got {other:?}"),
+        };
+        let a = Anchor::TimePrice {
+            time: 1000.0,
+            price: 10.0,
+        };
+        let b = Anchor::TimePrice {
+            time: 2000.0,
+            price: 20.0,
+        };
+        for (case, anchors) in [
+            ("a rectangle's", AnnotationAnchors::Rectangle { a, b }),
+            ("a fib's", AnnotationAnchors::FibRetracement { a, b }),
+        ] {
+            let rej = dispatch(&mut stack, tid, to(anchors)).expect_err(case);
+            assert_eq!(rej.violations.len(), 1, "{case}: {rej:?}");
+            assert_eq!(
+                rej.violations[0].code,
+                ViolationCode::CrossFieldInvariant,
+                "{case}"
+            );
+            assert_eq!(rej.violations[0].pointer, "/anchors", "{case}");
+            assert_eq!(
+                anchor(&stack),
+                Anchor::PriceOnly { price: 150.0 },
+                "{case}: untouched"
+            );
+        }
 
-    #[test]
-    fn set_anchors_unknown_id_is_unknown_object() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let ghost = ObjectId::new();
-        let rej = dispatch(
-            &mut stack,
-            tid,
-            AgentCommand::SetAnchors(SetAnchorsCmd {
-                pane_id: PANE,
-                id: ghost,
-                anchors: AnnotationAnchors::Horizontal {
-                    anchor: Anchor::PriceOnly { price: 1.0 },
-                },
-            }),
-        )
-        .expect_err("unknown id rejected before apply");
-        assert_eq!(rej.violations[0].code, ViolationCode::UnknownObject);
-        assert_eq!(rej.command_kind.as_deref(), Some("chart.set_anchors"));
-    }
-
-    #[test]
-    fn update_unknown_id_is_unknown_object_and_records_no_undo() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let ghost = ObjectId::new();
-
-        let rej = dispatch(
-            &mut stack,
-            tid,
-            AgentCommand::UpdateAnnotation(UpdateAnnotationCmd {
-                pane_id: PANE,
-                id: ghost,
-                patch: AgentAnnotationPatch::default(),
-            }),
-        )
-        .expect_err("updating a non-existent id is rejected");
-        assert_eq!(rej.violations[0].code, ViolationCode::UnknownObject);
-        assert_eq!(rej.violations[0].pointer, "/id");
-
-        // Same peek-before-apply guarantee as delete: a rejected update must
-        // not create the set or leave a no-op undo entry.
-        assert!(
-            stack
-                .active()
-                .unwrap()
-                .annotations
-                .get(&item("equity:AAPL"))
-                .is_none_or(|s| s.state.undo_stack.is_empty()),
-            "no undo entry recorded for a rejected update"
+        let horizontal = AnnotationAnchors::Horizontal {
+            anchor: Anchor::PriceOnly { price: 175.0 },
+        };
+        dispatch(&mut stack, tid, to(horizontal)).expect("set_anchors ok");
+        assert_eq!(anchor(&stack), Anchor::PriceOnly { price: 175.0 }, "moved");
+        assert_eq!(
+            only_annotation(&stack, &key).source.owner,
+            ObjectOwner::Agent,
+            "provenance kept"
         );
     }
 
+    /// A step left by a refusal, on either seam, would be a ⌘Z that does nothing.
     #[test]
-    fn unknown_desk_is_structured_rejection() {
-        let mut stack = stack_with_chart_pane();
-        // A random desk id that is not the (sole) live desk.
-        let bogus = DeskId::new();
-        let rej = dispatch(&mut stack, bogus, horizontal_add(PANE, 1.0))
-            .expect_err("unknown desk rejected");
-        assert_eq!(rej.violations[0].code, ViolationCode::UnknownDesk);
-        assert_eq!(rej.command_kind.as_deref(), Some("chart.add_annotation"));
-    }
-
-    #[test]
-    fn unknown_pane_is_structured_rejection_at_pane_id() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        // PANE is 1; 999 is not a chart pane in this desk.
-        let rej =
-            dispatch(&mut stack, tid, horizontal_add(999, 1.0)).expect_err("unknown pane rejected");
-        assert_eq!(rej.violations[0].code, ViolationCode::UnknownPane);
-        assert_eq!(rej.violations[0].pointer, "/pane_id");
-    }
-
-    #[test]
-    fn delete_unknown_id_is_unknown_object_and_records_no_undo() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
+    fn a_command_the_dispatcher_refuses_says_why_and_records_nothing() {
         let ghost = ObjectId::new();
+        let elsewhere = Some(DeskId::new());
+        let delete = AgentCommand::DeleteObject(DeleteObjectCmd {
+            pane_id: PANE,
+            id: ghost,
+        });
+        let recorded = |stack: &Desks| {
+            let drawings = &stack.active().unwrap().annotations;
+            (
+                drawings
+                    .get(&item("equity:AAPL"))
+                    .map_or(0, |set| set.state.undo_stack.len()),
+                pane_undo_len(stack, PANE),
+            )
+        };
+        for (case, desk, registry, command, kind, code, pointer, says) in [
+            (
+                "a desk not live",
+                elsewhere,
+                false,
+                horizontal_add(PANE, 1.0),
+                "chart.add_annotation",
+                ViolationCode::UnknownDesk,
+                "",
+                "is not live",
+            ),
+            (
+                "a drawing on a pane not there",
+                None,
+                false,
+                horizontal_add(999, 1.0),
+                "chart.add_annotation",
+                ViolationCode::UnknownPane,
+                "/pane_id",
+                "pane 999",
+            ),
+            (
+                "an indicator on a pane not there",
+                None,
+                true,
+                add_indicator(999),
+                "chart.add_indicator",
+                ViolationCode::UnknownPane,
+                "/pane_id",
+                "pane 999",
+            ),
+            (
+                "anchors of no drawing",
+                None,
+                false,
+                AgentCommand::SetAnchors(SetAnchorsCmd {
+                    pane_id: PANE,
+                    id: ghost,
+                    anchors: AnnotationAnchors::Horizontal {
+                        anchor: Anchor::PriceOnly { price: 1.0 },
+                    },
+                }),
+                "chart.set_anchors",
+                ViolationCode::UnknownObject,
+                "/id",
+                "not a live annotation",
+            ),
+            (
+                "an update of no drawing",
+                None,
+                false,
+                AgentCommand::UpdateAnnotation(UpdateAnnotationCmd {
+                    pane_id: PANE,
+                    id: ghost,
+                    patch: AgentAnnotationPatch::default(),
+                }),
+                "chart.update_annotation",
+                ViolationCode::UnknownObject,
+                "/id",
+                "not a live annotation",
+            ),
+            (
+                "a delete of nothing, no registry",
+                None,
+                false,
+                delete.clone(),
+                "chart.delete_object",
+                ViolationCode::UnknownObject,
+                "/id",
+                "neither",
+            ),
+            (
+                "a delete of nothing on both seams",
+                None,
+                true,
+                delete,
+                "chart.delete_object",
+                ViolationCode::UnknownObject,
+                "/id",
+                "neither",
+            ),
+            (
+                "an update of no indicator",
+                None,
+                true,
+                update(ghost, 9, false, None),
+                "chart.update_indicator",
+                ViolationCode::UnknownObject,
+                "/id",
+                "not a live indicator",
+            ),
+            (
+                "an indicator outside the catalog",
+                None,
+                true,
+                AgentCommand::AddIndicator(taji_chart_objects::AddIndicatorCmd {
+                    pane_id: PANE,
+                    definition: "nope@1".to_string(),
+                    params: serde_json::json!({ "period": 20 }),
+                }),
+                "chart.add_indicator",
+                ViolationCode::UnknownIndicator,
+                "/definition",
+                "nope@1",
+            ),
+            (
+                "an indicator with no registry",
+                None,
+                false,
+                add_indicator(PANE),
+                "chart.add_indicator",
+                ViolationCode::UnsupportedCommand,
+                "",
+                "requires an IndicatorRegistry",
+            ),
+            (
+                "a nav command, misrouted here",
+                None,
+                false,
+                set_symbol(PANE, "equity:NVDA"),
+                "chart.set_symbol",
+                ViolationCode::UnsupportedCommand,
+                "",
+                "view-state",
+            ),
+        ] {
+            let mut stack = stack_with_chart_pane();
+            let tid = stack.active_id().unwrap();
+            let at = desk.unwrap_or(tid);
+            let answer = if registry {
+                dispatch_with_registry(&mut stack, at, &StubRegistry, command).map(|o| o.symbol)
+            } else {
+                dispatch(&mut stack, at, command)
+            };
+            let rej = answer.expect_err(case);
+            let [violation] = rej.violations.as_slice() else {
+                panic!("{case}: {rej:?}");
+            };
+            assert_eq!(violation.code, code, "{case}: {rej:?}");
+            assert_eq!(violation.pointer, pointer, "{case}: {rej:?}");
+            assert!(violation.message.contains(says), "{case}: {rej:?}");
+            assert_eq!(rej.command_kind.as_deref(), Some(kind), "{case}");
+            assert_eq!(recorded(&stack), (0, 0), "{case}: nothing recorded");
 
-        let rej = dispatch(
-            &mut stack,
-            tid,
-            AgentCommand::DeleteObject(DeleteObjectCmd {
-                pane_id: PANE,
-                id: ghost,
-            }),
-        )
-        .expect_err("deleting a non-existent id is rejected");
-        assert_eq!(rej.violations[0].code, ViolationCode::UnknownObject);
-
-        // Peek-before-apply: the rejected delete must NOT have created the set
-        // or recorded an undo entry (which would be a no-op Cmd+Z dud).
-        assert!(
-            stack
-                .active()
-                .unwrap()
-                .annotations
-                .get(&item("equity:AAPL"))
-                .is_none_or(|s| s.state.undo_stack.is_empty()),
-            "no undo entry recorded for a rejected delete"
-        );
+            dispatch(&mut stack, tid, horizontal_add(PANE, 1.0)).expect("a drawing");
+            dispatch_with_registry(&mut stack, tid, &StubRegistry, add_indicator(PANE))
+                .expect("an indicator");
+            assert_eq!(recorded(&stack), (1, 1), "{case}: what applies is recorded");
+        }
     }
 
     // ── Dispatcher indicator arm + dual-seam delete ──────────────
 
+    /// The test pane holding [`add_indicator`]'s binding, and its id.
+    fn with_indicator() -> (Desks, DeskId, ObjectId) {
+        let mut stack = stack_with_chart_pane();
+        let tid = stack.active_id().unwrap();
+        let id = dispatch_with_registry(&mut stack, tid, &StubRegistry, add_indicator(PANE))
+            .expect("add ok")
+            .object_id
+            .expect("minted");
+        (stack, tid, id)
+    }
+
     #[test]
-    fn add_indicator_applies_on_pane_seam_with_provenance_and_undo() {
+    fn an_indicator_is_added_stamped_and_updated_on_the_pane_seam_a_step_each() {
         let mut stack = stack_with_chart_pane();
         let tid = stack.active_id().unwrap();
         let turn = TurnId::new();
@@ -2488,9 +2481,6 @@ mod tests {
         assert_eq!(outcome.seam, DispatchSeam::PaneObjects);
         assert_eq!(outcome.symbol, item("equity:AAPL"));
         let id = outcome.object_id.expect("add_indicator mints an id");
-
-        // The binding landed in the PANE's chart-objects with engine-stamped
-        // Agent provenance (as on the annotation seam).
         let desk = stack.active().unwrap();
         let pane = desk
             .layout
@@ -2512,35 +2502,11 @@ mod tests {
             "desk model stamped at dispatch"
         );
         drop(engine);
+        assert_eq!(pane_undo_len(&stack, PANE), 1, "the add is one step");
 
-        // Record-on-Ok: exactly one undoable entry on the pane stack.
-        assert_eq!(pane_undo_len(&stack, PANE), 1);
-    }
-
-    #[test]
-    fn update_indicator_replaces_params_and_records() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let id = dispatch_with_registry(&mut stack, tid, &StubRegistry, add_indicator(PANE))
-            .expect("add ok")
-            .object_id
-            .expect("minted");
-
-        let outcome = dispatch_with_registry(
-            &mut stack,
-            tid,
-            &StubRegistry,
-            AgentCommand::UpdateIndicator(taji_chart_objects::UpdateIndicatorCmd {
-                pane_id: PANE,
-                id,
-                params: serde_json::json!({ "period": 50 }),
-                preview: false,
-                was: None,
-                expect: None,
-                client: None,
-            }),
-        )
-        .expect("update ok");
+        let outcome =
+            dispatch_with_registry(&mut stack, tid, &StubRegistry, update(id, 50, false, None))
+                .expect("update ok");
         assert_eq!(outcome.seam, DispatchSeam::PaneObjects);
         assert_eq!(outcome.object_id, None, "mutations mint nothing");
 
@@ -2611,17 +2577,35 @@ mod tests {
         }
     }
 
-    /// The settings dialog's previews apply with no undo step; its Ok over
-    /// them, though the chart already shows the draft, is one step whose undo
-    /// returns to the params kept at open and whose redo to the draft.
+    /// The settings dialog's previews apply with no undo step, Cancel (the kept
+    /// params back as a preview) too; its Ok over them, though the chart already
+    /// shows the draft, is one step whose undo returns to the params kept at
+    /// open and whose redo to the draft.
     #[test]
-    fn previews_record_nothing_and_ok_is_one_step_back_to_was() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let id = dispatch_with_registry(&mut stack, tid, &StubRegistry, add_indicator(PANE))
-            .expect("add ok")
-            .object_id
-            .expect("minted");
+    fn previews_and_cancel_record_nothing_and_ok_is_one_step_back_to_was() {
+        let (mut stack, tid, id) = with_indicator();
+        let seq = |stack: &Desks| {
+            stack
+                .active()
+                .unwrap()
+                .layout
+                .as_grid()
+                .unwrap()
+                .chart_pane(PANE)
+                .unwrap()
+                .chart_objects_undo_peek()
+        };
+        let before = seq(&stack);
+        window_with_registry(&mut stack, tid, update(id, 50, true, None)).expect("preview ok");
+        window_with_registry(&mut stack, tid, update(id, 20, true, None)).expect("cancel ok");
+        assert_eq!(
+            period_of(&stack, id),
+            20,
+            "Cancel puts the kept params back"
+        );
+        assert_eq!(pane_undo_len(&stack, PANE), 1, "Cancel records nothing");
+        assert_eq!(seq(&stack), before, "the same top step, nothing to redo");
+
         for period in [5, 50] {
             window_with_registry(&mut stack, tid, update(id, period, true, None))
                 .expect("preview ok");
@@ -2663,34 +2647,6 @@ mod tests {
         );
     }
 
-    /// Cancel puts the kept params back as a preview: the stack is as it was.
-    #[test]
-    fn cancel_after_previews_leaves_the_stack_as_it_was() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let id = dispatch_with_registry(&mut stack, tid, &StubRegistry, add_indicator(PANE))
-            .expect("add ok")
-            .object_id
-            .expect("minted");
-        let seq = |stack: &Desks| {
-            stack
-                .active()
-                .unwrap()
-                .layout
-                .as_grid()
-                .unwrap()
-                .chart_pane(PANE)
-                .unwrap()
-                .chart_objects_undo_peek()
-        };
-        let before = seq(&stack);
-        window_with_registry(&mut stack, tid, update(id, 50, true, None)).expect("preview ok");
-        window_with_registry(&mut stack, tid, update(id, 20, true, None)).expect("cancel ok");
-        assert_eq!(period_of(&stack, id), 20);
-        assert_eq!(pane_undo_len(&stack, PANE), 1);
-        assert_eq!(seq(&stack), before, "the same top step, nothing to redo");
-    }
-
     fn expecting(
         id: ObjectId,
         period: u32,
@@ -2710,29 +2666,70 @@ mod tests {
     }
 
     /// The window's preview, Cancel and Ok carry the params it believes the
-    /// binding holds: another client's edit since refuses each `changed`,
-    /// nothing applied or recorded, so that edit stands and keeps its step.
+    /// binding holds: another client's edit since refuses each `changed`, as a
+    /// `was` the registry would refuse refuses Ok. Nothing is applied or
+    /// recorded, so that edit stands and keeps its step.
     #[test]
-    fn an_edit_elsewhere_refuses_the_windows_expect() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let id = dispatch_with_registry(&mut stack, tid, &StubRegistry, add_indicator(PANE))
-            .expect("add ok")
-            .object_id
-            .expect("minted");
-        window_with_registry(&mut stack, tid, expecting(id, 50, true, None, 20))
-            .expect("the shown params match");
-        // The agent's edit lands mid-preview, recorded.
-        dispatch_with_registry(&mut stack, tid, &StubRegistry, update(id, 30, false, None))
-            .expect("agent ok");
-        assert_eq!(pane_undo_len(&stack, PANE), 2);
-        for (preview, was) in [(true, None), (false, Some(20))] {
-            let rej = window_with_registry(&mut stack, tid, expecting(id, 20, preview, was, 50))
-                .expect_err("the window's view is stale");
-            assert_eq!(rej.violations[0].code, ViolationCode::Changed, "{rej:?}");
-            assert_eq!(period_of(&stack, id), 30, "the agent's edit stands");
-            assert_eq!(pane_undo_len(&stack, PANE), 2, "nothing recorded");
+    fn a_dialog_edit_refused_leaves_the_params_and_the_stack_alone() {
+        for (case, overtaken, to, preview, was, code, held, steps) in [
+            (
+                "a preview after the agent's edit",
+                true,
+                20,
+                true,
+                None,
+                ViolationCode::Changed,
+                30,
+                2,
+            ),
+            (
+                "an Ok after the agent's edit",
+                true,
+                20,
+                false,
+                Some(20),
+                ViolationCode::Changed,
+                30,
+                2,
+            ),
+            (
+                "an Ok whose was is invalid",
+                false,
+                50,
+                false,
+                Some(-1),
+                ViolationCode::InvalidParams,
+                50,
+                1,
+            ),
+        ] {
+            let (mut stack, tid, id) = with_indicator();
+            if overtaken {
+                window_with_registry(&mut stack, tid, expecting(id, 50, true, None, 20))
+                    .expect("the shown params match");
+                dispatch_with_registry(&mut stack, tid, &StubRegistry, update(id, 30, false, None))
+                    .expect("agent ok");
+            } else {
+                window_with_registry(&mut stack, tid, update(id, 50, true, None))
+                    .expect("preview ok");
+            }
+            assert_eq!(pane_undo_len(&stack, PANE), steps, "{case}: before it");
+            let rej = window_with_registry(&mut stack, tid, expecting(id, to, preview, was, 50))
+                .expect_err(case);
+            assert_eq!(rej.violations[0].code, code, "{case}: {rej:?}");
+            assert_eq!(period_of(&stack, id), held, "{case}: nothing applied");
+            assert_eq!(
+                pane_undo_len(&stack, PANE),
+                steps,
+                "{case}: nothing recorded"
+            );
         }
+
+        let (mut stack, tid, _) = with_indicator();
+        let rej = window_with_registry(&mut stack, tid, update(ObjectId::new(), 50, true, None))
+            .expect_err("unknown id refused");
+        assert_eq!(rej.violations[0].code, ViolationCode::UnknownObject);
+        assert_eq!(pane_undo_len(&stack, PANE), 1, "an unknown id's preview");
     }
 
     /// `expect` compares as params: `20.0` is the held `20`.
@@ -2750,40 +2747,6 @@ mod tests {
         }
         window_with_registry(&mut stack, tid, cmd).expect("20.0 is 20");
         assert_eq!(period_of(&stack, id), 50);
-    }
-
-    /// A `was` the registry would refuse refuses Ok: params and stack as they were.
-    #[test]
-    fn an_invalid_was_refuses_ok() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let id = dispatch_with_registry(&mut stack, tid, &StubRegistry, add_indicator(PANE))
-            .expect("add ok")
-            .object_id
-            .expect("minted");
-        window_with_registry(&mut stack, tid, update(id, 50, true, None)).expect("preview ok");
-        let rej = window_with_registry(&mut stack, tid, expecting(id, 50, false, Some(-1), 50))
-            .expect_err("an invalid was");
-        assert_eq!(
-            rej.violations[0].code,
-            ViolationCode::InvalidParams,
-            "{rej:?}"
-        );
-        assert_eq!(period_of(&stack, id), 50);
-        assert_eq!(pane_undo_len(&stack, PANE), 1);
-    }
-
-    /// A refused preview leaves the params and the stack alone.
-    #[test]
-    fn a_refused_preview_records_nothing() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        dispatch_with_registry(&mut stack, tid, &StubRegistry, add_indicator(PANE))
-            .expect("add ok");
-        let rej = window_with_registry(&mut stack, tid, update(ObjectId::new(), 50, true, None))
-            .expect_err("unknown id refused");
-        assert_eq!(rej.violations[0].code, ViolationCode::UnknownObject);
-        assert_eq!(pane_undo_len(&stack, PANE), 1);
     }
 
     /// `preview`, `was`, `expect` and `client` are the window's settings
@@ -2836,209 +2799,40 @@ mod tests {
         }
     }
 
+    /// An indicator's id leaves the pane seam by either command, an undo step kept.
     #[test]
-    fn remove_indicator_clears_binding_and_records() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let id = dispatch_with_registry(&mut stack, tid, &StubRegistry, add_indicator(PANE))
-            .expect("add ok")
-            .object_id
-            .expect("minted");
+    fn remove_indicator_and_delete_object_both_clear_the_binding_and_record() {
+        for (case, by_delete) in [("remove_indicator", false), ("delete_object", true)] {
+            let (mut stack, tid, id) = with_indicator();
+            let command = if by_delete {
+                AgentCommand::DeleteObject(DeleteObjectCmd { pane_id: PANE, id })
+            } else {
+                AgentCommand::RemoveIndicator(taji_chart_objects::RemoveIndicatorCmd {
+                    pane_id: PANE,
+                    id,
+                })
+            };
+            let outcome =
+                dispatch_with_registry(&mut stack, tid, &StubRegistry, command).expect(case);
+            assert_eq!(outcome.seam, DispatchSeam::PaneObjects, "{case}");
 
-        let outcome = dispatch_with_registry(
-            &mut stack,
-            tid,
-            &StubRegistry,
-            AgentCommand::RemoveIndicator(taji_chart_objects::RemoveIndicatorCmd {
-                pane_id: PANE,
-                id,
-            }),
-        )
-        .expect("remove ok");
-        assert_eq!(outcome.seam, DispatchSeam::PaneObjects);
-
-        let desk = stack.active().unwrap();
-        let pane = desk
-            .layout
-            .as_grid()
-            .expect("test fixture stays Grid")
-            .chart_pane(PANE)
-            .expect("pane");
-        assert!(
-            !pane.engine_ref().chart_objects().objects.contains_key(&id),
-            "binding removed"
-        );
-        assert_eq!(pane_undo_len(&stack, PANE), 2, "add + remove both recorded");
-    }
-
-    /// THE dual-seam fix: `delete_object` with an INDICATOR id routes to
-    /// `RemoveIndicator` on the pane seam — clears the binding AND records the
-    /// undo entry (pre-L5a this hard-rejected as `unknown_object`).
-    #[test]
-    fn delete_object_routes_indicator_id_to_remove_indicator() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let id = dispatch_with_registry(&mut stack, tid, &StubRegistry, add_indicator(PANE))
-            .expect("add ok")
-            .object_id
-            .expect("minted");
-
-        let outcome = dispatch_with_registry(
-            &mut stack,
-            tid,
-            &StubRegistry,
-            AgentCommand::DeleteObject(DeleteObjectCmd { pane_id: PANE, id }),
-        )
-        .expect("delete of an indicator id applies via the pane seam");
-        assert_eq!(outcome.seam, DispatchSeam::PaneObjects);
-
-        let desk = stack.active().unwrap();
-        let pane = desk
-            .layout
-            .as_grid()
-            .expect("test fixture stays Grid")
-            .chart_pane(PANE)
-            .expect("pane");
-        assert!(
-            !pane.engine_ref().chart_objects().objects.contains_key(&id),
-            "binding removed"
-        );
-        assert_eq!(
-            pane_undo_len(&stack, PANE),
-            2,
-            "the delete recorded an undoable RemoveIndicator entry"
-        );
-    }
-
-    /// The dual-seam peek prefers the ANNOTATION set: an annotation delete
-    /// still routes to the annotation seam even with a registry present.
-    #[test]
-    fn delete_object_still_prefers_annotation_seam() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let key = dispatch(&mut stack, tid, horizontal_add(PANE, 150.0)).expect("add ok");
-        let id = only_annotation(&stack, &key).id;
-
-        let outcome = dispatch_with_registry(
-            &mut stack,
-            tid,
-            &StubRegistry,
-            AgentCommand::DeleteObject(DeleteObjectCmd { pane_id: PANE, id }),
-        )
-        .expect("annotation delete ok");
-        assert_eq!(outcome.seam, DispatchSeam::Annotations);
-        assert_eq!(pane_undo_len(&stack, PANE), 0, "pane stack untouched");
-    }
-
-    /// Unknown id on the dual-seam delete: BOTH seams peeked, structured
-    /// rejection, NO undo entry recorded on either stack.
-    #[test]
-    fn delete_object_unknown_on_both_seams_rejects_and_records_nothing() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let ghost = ObjectId::new();
-
-        let rej = dispatch_with_registry(
-            &mut stack,
-            tid,
-            &StubRegistry,
-            AgentCommand::DeleteObject(DeleteObjectCmd {
-                pane_id: PANE,
-                id: ghost,
-            }),
-        )
-        .expect_err("unknown on both seams rejected");
-        assert_eq!(rej.violations[0].code, ViolationCode::UnknownObject);
-        assert!(
-            rej.violations[0].message.contains("neither"),
-            "dual-seam message: {rej:?}"
-        );
-        assert_eq!(pane_undo_len(&stack, PANE), 0);
-        assert!(
-            stack
-                .active()
-                .unwrap()
-                .annotations
-                .get(&item("equity:AAPL"))
-                .is_none_or(|s| s.state.undo_stack.is_empty()),
-            "no annotation undo entry either"
-        );
-    }
-
-    #[test]
-    fn update_indicator_unknown_id_is_unknown_object_and_records_nothing() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let rej = dispatch_with_registry(
-            &mut stack,
-            tid,
-            &StubRegistry,
-            AgentCommand::UpdateIndicator(taji_chart_objects::UpdateIndicatorCmd {
-                pane_id: PANE,
-                id: ObjectId::new(),
-                params: serde_json::json!({ "period": 9 }),
-                preview: false,
-                was: None,
-                expect: None,
-                client: None,
-            }),
-        )
-        .expect_err("unknown indicator id rejected");
-        assert_eq!(rej.violations[0].code, ViolationCode::UnknownObject);
-        assert!(rej.violations[0].message.contains("indicator"), "{rej:?}");
-        assert_eq!(pane_undo_len(&stack, PANE), 0);
-    }
-
-    /// A definition outside the bundled catalog is a structured
-    /// `unknown_indicator` at `/definition` — the catalog-bind rejection class
-    /// (registry `HandleMissing` mapped at apply).
-    #[test]
-    fn add_indicator_unknown_definition_is_unknown_indicator() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let rej = dispatch_with_registry(
-            &mut stack,
-            tid,
-            &StubRegistry,
-            AgentCommand::AddIndicator(taji_chart_objects::AddIndicatorCmd {
-                pane_id: PANE,
-                definition: "nope@1".to_string(),
-                params: serde_json::json!({ "period": 20 }),
-            }),
-        )
-        .expect_err("unknown definition rejected");
-        assert_eq!(rej.violations[0].code, ViolationCode::UnknownIndicator);
-        assert_eq!(rej.violations[0].pointer, "/definition");
-        assert!(
-            rej.violations[0].message.contains("nope@1"),
-            "the message names the definition: {rej:?}"
-        );
-        assert_eq!(
-            pane_undo_len(&stack, PANE),
-            0,
-            "record-on-Ok: nothing recorded"
-        );
-    }
-
-    /// No registry (annotation-only dispatch context) + an indicator command
-    /// → structured `unsupported_command` via the `RegistryRequired` mapping.
-    #[test]
-    fn add_indicator_without_registry_is_unsupported_command() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let rej = dispatch(&mut stack, tid, add_indicator(PANE)).expect_err("no registry rejected");
-        assert_eq!(rej.violations[0].code, ViolationCode::UnsupportedCommand);
-        assert_eq!(pane_undo_len(&stack, PANE), 0);
-    }
-
-    #[test]
-    fn add_indicator_unknown_pane_is_unknown_pane() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let rej = dispatch_with_registry(&mut stack, tid, &StubRegistry, add_indicator(999))
-            .expect_err("unknown pane rejected");
-        assert_eq!(rej.violations[0].code, ViolationCode::UnknownPane);
-        assert_eq!(rej.violations[0].pointer, "/pane_id");
+            let desk = stack.active().unwrap();
+            let pane = desk
+                .layout
+                .as_grid()
+                .expect("test fixture stays Grid")
+                .chart_pane(PANE)
+                .expect("pane");
+            assert!(
+                !pane.engine_ref().chart_objects().objects.contains_key(&id),
+                "{case}: binding removed"
+            );
+            assert_eq!(
+                pane_undo_len(&stack, PANE),
+                2,
+                "{case}: the add and its removal both recorded"
+            );
+        }
     }
 
     // ── Indicator projections ───────────────────────────────────────
@@ -3079,85 +2873,69 @@ mod tests {
             .set_bootstrap_state(PaneBootstrapState::Ready);
     }
 
+    /// From AAPL at 5m: the item in its canonical spelling, a pane already there an idempotent no-op.
     #[test]
-    fn plan_nav_returns_none_for_object_commands() {
+    fn a_switch_plans_what_it_names_keeps_the_rest_and_says_when_already_bound() {
         let stack = stack_with_chart_pane();
         let tid = stack.active_id().unwrap();
-        assert!(plan_agent_nav(&stack, tid, &horizontal_add(PANE, 1.0)).is_none());
-        assert!(plan_agent_nav(&stack, tid, &add_indicator(PANE)).is_none());
-    }
-
-    #[test]
-    fn plan_set_symbol_uppercases_and_keeps_current_timeframe() {
-        let stack = stack_with_chart_pane(); // AAPL · 5m
-        let tid = stack.active_id().unwrap();
-        let plan = plan_agent_nav(&stack, tid, &set_symbol(PANE, "equity:nvda"))
-            .expect("nav classified")
-            .expect("valid plan");
-        assert_eq!(
-            plan,
-            NavPlan::Switch {
-                pane_id: PANE,
-                symbol: crate::it("equity:NVDA"),
-                timeframe: Timeframe::FiveMinute,
-                already_bound: false,
-                peers: vec![],
-            }
-        );
-        // Same symbol (any case) → idempotent no-op switch.
-        let plan = plan_agent_nav(&stack, tid, &set_symbol(PANE, "equity:aapl"))
-            .expect("nav classified")
-            .expect("valid plan");
-        assert!(matches!(
-            plan,
-            NavPlan::Switch {
-                already_bound: true,
-                ..
-            }
-        ));
-        let plan = plan_agent_nav(&stack, tid, &set_symbol(PANE, "index:$spx.x"))
-            .expect("nav classified")
-            .expect("valid plan");
-        assert!(
-            matches!(plan, NavPlan::Switch { symbol, .. } if symbol == crate::it("index:$SPX"))
-        );
-    }
-
-    #[test]
-    fn plan_set_timeframe_keeps_symbol_and_detects_already_bound() {
-        let stack = stack_with_chart_pane(); // AAPL · 5m
-        let tid = stack.active_id().unwrap();
-        let plan = plan_agent_nav(
-            &stack,
-            tid,
-            &set_timeframe(PANE, taji_types::Timeframe::Daily),
-        )
-        .expect("nav classified")
-        .expect("valid plan");
-        assert_eq!(
-            plan,
-            NavPlan::Switch {
-                pane_id: PANE,
-                symbol: crate::it("equity:AAPL"),
-                timeframe: Timeframe::Daily,
-                already_bound: false,
-                peers: vec![],
-            }
-        );
-        let plan = plan_agent_nav(
-            &stack,
-            tid,
-            &set_timeframe(PANE, taji_types::Timeframe::FiveMinute),
-        )
-        .expect("nav classified")
-        .expect("valid plan");
-        assert!(matches!(
-            plan,
-            NavPlan::Switch {
-                already_bound: true,
-                ..
-            }
-        ));
+        for (case, command, symbol, timeframe, already_bound) in [
+            (
+                "another symbol",
+                set_symbol(PANE, "equity:nvda"),
+                "equity:NVDA",
+                Timeframe::FiveMinute,
+                false,
+            ),
+            (
+                "its own symbol, in any case",
+                set_symbol(PANE, "equity:aapl"),
+                "equity:AAPL",
+                Timeframe::FiveMinute,
+                true,
+            ),
+            (
+                "an index in a feed's spelling",
+                set_symbol(PANE, "index:$spx.x"),
+                "index:$SPX",
+                Timeframe::FiveMinute,
+                false,
+            ),
+            (
+                "another interval",
+                set_timeframe(PANE, Timeframe::Daily),
+                "equity:AAPL",
+                Timeframe::Daily,
+                false,
+            ),
+            (
+                "its own interval",
+                set_timeframe(PANE, Timeframe::FiveMinute),
+                "equity:AAPL",
+                Timeframe::FiveMinute,
+                true,
+            ),
+        ] {
+            let plan = plan_agent_nav(&stack, tid, &command)
+                .expect("nav classified")
+                .expect("valid plan");
+            assert_eq!(
+                plan,
+                NavPlan::Switch {
+                    pane_id: PANE,
+                    symbol: crate::it(symbol),
+                    timeframe,
+                    already_bound,
+                    peers: vec![],
+                },
+                "{case}"
+            );
+        }
+        for command in [horizontal_add(PANE, 1.0), add_indicator(PANE)] {
+            assert!(
+                plan_agent_nav(&stack, tid, &command).is_none(),
+                "no nav: {command:?}"
+            );
+        }
     }
 
     /// The fixture desk plus chart panes bound to `bindings`, in mint order.
@@ -3191,144 +2969,172 @@ mod tests {
         }
     }
 
+    /// A synced switch moves its half of each peer, a linked one both halves of its group; a peer
+    /// already there, or frozen on a window, stays.
     #[test]
-    fn synced_symbol_fans_to_peers_keeping_their_timeframes_and_skips_bound_ones() {
-        let (mut stack, ids) = stack_with_peers(&[
-            ("equity:MSFT", Timeframe::Daily),
-            ("equity:nvda", Timeframe::FiveMinute),
-        ]);
-        let tid = stack.active_id().unwrap();
-        stack.active_mut().unwrap().sync.symbol = true;
-        let plan = plan_agent_nav(&stack, tid, &set_symbol(PANE, "equity:NVDA"))
-            .expect("nav classified")
-            .expect("valid plan");
-        assert_eq!(
-            peers_of(plan),
-            vec![PaneSwitch {
-                pane_id: ids[0],
-                symbol: crate::it("equity:NVDA"),
-                timeframe: Timeframe::Daily,
-            }],
-            "the pane already on NVDA (any case) is skipped"
-        );
-    }
-
-    #[test]
-    fn synced_interval_fans_to_peers_keeping_their_symbols() {
-        let (mut stack, ids) = stack_with_peers(&[
-            ("equity:MSFT", Timeframe::FiveMinute),
-            ("equity:NVDA", Timeframe::Daily),
-        ]);
-        let tid = stack.active_id().unwrap();
-        stack.active_mut().unwrap().sync.interval = true;
-        let plan = plan_agent_nav(
-            &stack,
-            tid,
-            &set_timeframe(PANE, taji_types::Timeframe::Daily),
-        )
-        .expect("nav classified")
-        .expect("valid plan");
-        assert_eq!(
-            peers_of(plan),
-            vec![PaneSwitch {
-                pane_id: ids[0],
-                symbol: crate::it("equity:MSFT"),
-                timeframe: Timeframe::Daily,
-            }]
-        );
-    }
-
-    /// Sync off, a linked switch moves the panes in its group to its symbol
-    /// and interval both, and no other.
-    #[test]
-    fn a_linked_switch_fans_symbol_and_interval_to_its_group_only() {
-        let (mut stack, ids) = stack_with_peers(&[
-            ("equity:MSFT", Timeframe::Daily),
-            ("equity:NVDA", Timeframe::Daily),
-        ]);
-        let tid = stack.active_id().unwrap();
-        let desk = stack.active_mut().unwrap();
-        for (id, link) in [
-            (PANE, Link::Leaf),
-            (ids[0], Link::Leaf),
-            (ids[1], Link::Heart),
+    fn a_switch_moves_the_peers_its_desks_sync_or_link_names() {
+        let desk = |bindings: &[(&str, Timeframe)], arrange: &dyn Fn(&mut Desk, &[u32])| {
+            let (mut stack, ids) = stack_with_peers(bindings);
+            arrange(stack.active_mut().unwrap(), &ids);
+            (stack, ids)
+        };
+        for (case, (stack, ids), command, want) in [
+            (
+                "symbol synced, the second already on it in any case",
+                desk(
+                    &[
+                        ("equity:MSFT", Timeframe::Daily),
+                        ("equity:nvda", Timeframe::FiveMinute),
+                    ],
+                    &|desk, _| desk.sync.symbol = true,
+                ),
+                set_symbol(PANE, "equity:NVDA"),
+                vec![(0, "equity:NVDA", Timeframe::Daily)],
+            ),
+            (
+                "interval synced, the second already on it",
+                desk(
+                    &[
+                        ("equity:MSFT", Timeframe::FiveMinute),
+                        ("equity:NVDA", Timeframe::Daily),
+                    ],
+                    &|desk, _| desk.sync.interval = true,
+                ),
+                set_timeframe(PANE, Timeframe::Daily),
+                vec![(0, "equity:MSFT", Timeframe::Daily)],
+            ),
+            (
+                "sync off, the first in its link group",
+                desk(
+                    &[
+                        ("equity:MSFT", Timeframe::Daily),
+                        ("equity:NVDA", Timeframe::Daily),
+                    ],
+                    &|desk, ids| {
+                        for (id, link) in [
+                            (PANE, Link::Leaf),
+                            (ids[0], Link::Leaf),
+                            (ids[1], Link::Heart),
+                        ] {
+                            desk.pane_views.entry(id).or_default().link = Some(link);
+                        }
+                    },
+                ),
+                set_symbol(PANE, "equity:TSLA"),
+                vec![(0, "equity:TSLA", Timeframe::FiveMinute)],
+            ),
+            (
+                "symbol synced, the first frozen",
+                desk(
+                    &[
+                        ("equity:MSFT", Timeframe::Daily),
+                        ("equity:NVDA", Timeframe::Daily),
+                    ],
+                    &|desk, ids| {
+                        desk.sync.symbol = true;
+                        desk.layout
+                            .as_grid_mut()
+                            .expect("test fixture stays Grid")
+                            .chart_pane_mut(ids[0])
+                            .expect("the peer")
+                            .set_binding(taji_chart::ChartBinding {
+                                window: Some(taji_types::HistoricalWindow::new(100, 200)),
+                                ..taji_chart::ChartBinding::new(
+                                    crate::it("equity:MSFT"),
+                                    Timeframe::Daily,
+                                )
+                            });
+                    },
+                ),
+                set_symbol(PANE, "equity:TSLA"),
+                vec![(1, "equity:TSLA", Timeframe::Daily)],
+            ),
+            (
+                "sync off, a symbol",
+                desk(&[("equity:MSFT", Timeframe::Daily)], &|_, _| {}),
+                set_symbol(PANE, "equity:NVDA"),
+                vec![],
+            ),
+            (
+                "sync off, an interval",
+                desk(&[("equity:MSFT", Timeframe::Daily)], &|_, _| {}),
+                set_timeframe(PANE, Timeframe::OneHour),
+                vec![],
+            ),
         ] {
-            desk.pane_views.entry(id).or_default().link = Some(link);
-        }
-        let plan = plan_agent_nav(&stack, tid, &set_symbol(PANE, "equity:TSLA"))
-            .expect("nav classified")
-            .expect("valid plan");
-        assert_eq!(
-            peers_of(plan),
-            vec![PaneSwitch {
-                pane_id: ids[0],
-                symbol: crate::it("equity:TSLA"),
-                timeframe: Timeframe::FiveMinute,
-            }]
-        );
-    }
-
-    #[test]
-    fn a_frozen_peer_is_never_rebound_by_sync() {
-        let (mut stack, ids) = stack_with_peers(&[
-            ("equity:MSFT", Timeframe::Daily),
-            ("equity:NVDA", Timeframe::Daily),
-        ]);
-        let tid = stack.active_id().unwrap();
-        let desk = stack.active_mut().unwrap();
-        desk.sync.symbol = true;
-        desk.layout
-            .as_grid_mut()
-            .expect("test fixture stays Grid")
-            .chart_pane_mut(ids[0])
-            .expect("the peer")
-            .set_binding(taji_chart::ChartBinding {
-                window: Some(taji_types::HistoricalWindow::new(100, 200)),
-                ..taji_chart::ChartBinding::new(crate::it("equity:MSFT"), Timeframe::Daily)
-            });
-        let plan = plan_agent_nav(&stack, tid, &set_symbol(PANE, "equity:TSLA"))
-            .expect("nav classified")
-            .expect("valid plan");
-        let peers: Vec<u32> = peers_of(plan).iter().map(|peer| peer.pane_id).collect();
-        assert_eq!(peers, vec![ids[1]]);
-    }
-
-    #[test]
-    fn sync_off_fans_to_no_peer() {
-        let (stack, _) = stack_with_peers(&[("equity:MSFT", Timeframe::Daily)]);
-        let tid = stack.active_id().unwrap();
-        for cmd in [
-            set_symbol(PANE, "equity:NVDA"),
-            set_timeframe(PANE, taji_types::Timeframe::OneHour),
-        ] {
-            let plan = plan_agent_nav(&stack, tid, &cmd)
+            let tid = stack.active_id().unwrap();
+            let plan = plan_agent_nav(&stack, tid, &command)
                 .expect("nav classified")
                 .expect("valid plan");
-            assert!(peers_of(plan).is_empty());
+            let want: Vec<PaneSwitch> = want
+                .into_iter()
+                .map(
+                    |(peer, symbol, timeframe): (usize, &str, Timeframe)| PaneSwitch {
+                        pane_id: ids[peer],
+                        symbol: crate::it(symbol),
+                        timeframe,
+                    },
+                )
+                .collect();
+            assert_eq!(peers_of(plan), want, "{case}");
         }
     }
 
     #[test]
-    fn plan_nav_unknown_desk_and_pane_use_dispatcher_vocabulary() {
+    fn a_nav_plan_refuses_an_unknown_desk_or_pane_and_a_range_on_a_pane_not_revealed() {
         let stack = stack_with_chart_pane();
         let tid = stack.active_id().unwrap();
-        let rej = plan_agent_nav(&stack, DeskId::new(), &set_symbol(PANE, "equity:NVDA"))
-            .expect("nav classified")
-            .expect_err("unknown desk rejected");
-        assert_eq!(rej.violations[0].code, ViolationCode::UnknownDesk);
+        for (case, desk, command, code, pointer) in [
+            (
+                "an unknown desk",
+                DeskId::new(),
+                set_symbol(PANE, "equity:NVDA"),
+                ViolationCode::UnknownDesk,
+                "",
+            ),
+            (
+                "an unknown pane",
+                tid,
+                set_symbol(999, "equity:NVDA"),
+                ViolationCode::UnknownPane,
+                "/pane_id",
+            ),
+            (
+                "a range before the reveal",
+                tid,
+                set_visible_range(PANE, 100, 200),
+                ViolationCode::PaneNotReady,
+                "/pane_id",
+            ),
+        ] {
+            let rej = plan_agent_nav(&stack, desk, &command)
+                .expect("nav classified")
+                .expect_err(case);
+            assert_eq!(rej.violations[0].code, code, "{case}: {rej:?}");
+            assert_eq!(rej.violations[0].pointer, pointer, "{case}: {rej:?}");
+        }
 
-        let rej = plan_agent_nav(&stack, tid, &set_symbol(999, "equity:NVDA"))
+        mark_pane_ready(&stack, PANE);
+        let plan = plan_agent_nav(&stack, tid, &set_visible_range(PANE, 100, 200))
             .expect("nav classified")
-            .expect_err("unknown pane rejected");
-        assert_eq!(rej.violations[0].code, ViolationCode::UnknownPane);
-        assert_eq!(rej.violations[0].pointer, "/pane_id");
+            .expect("ready pane plans");
+        assert_eq!(
+            plan,
+            NavPlan::VisibleRange {
+                pane_id: PANE,
+                start_utc: 100,
+                end_utc: 200,
+                symbol: item("equity:AAPL"),
+            }
+        );
     }
 
-    /// `apply_switch` is active-desk scoped (v1) — a Switch routed to a
-    /// background thread rejects honestly; `set_visible_range` (pane-engine
-    /// only) still plans for the background thread.
+    /// A switch (`apply_switch`) and a structural verb are active-desk scoped
+    /// (v1): routed to a background thread each rejects honestly, while
+    /// `set_visible_range` (pane-engine only) and a focus (desk-local view
+    /// state) still plan for it.
     #[test]
-    fn plan_switch_requires_active_desk_but_visible_range_does_not() {
+    fn a_background_desk_refuses_a_switch_and_a_layout_and_plans_a_visible_range_and_a_focus() {
         let mut stack = stack_with_chart_pane();
         let original = stack.active_id().unwrap();
         mark_pane_ready(&stack, PANE);
@@ -3351,6 +3157,21 @@ mod tests {
                 "{rej:?}"
             );
         }
+        let rej = plan_agent_pane(
+            &stack,
+            original,
+            &set_layout_cmd(taji_chart_objects::AgentLayoutPreset::QuadGrid),
+            &|_| false,
+        )
+        .expect("classified")
+        .expect_err("background structural rejected");
+        match rej {
+            PaneRejection::Schema(r) => {
+                assert_eq!(r.violations[0].code, ViolationCode::UnsupportedCommand);
+                assert!(r.violations[0].message.contains("visible desk"));
+            }
+            other => panic!("expected schema rejection, got {other:?}"),
+        }
 
         // The fixture pane belongs to `original` — Ready was set above while
         // it was active; a viewport navigation needs no active coupling.
@@ -3358,112 +3179,79 @@ mod tests {
             .expect("nav classified")
             .expect("background-desk viewport nav plans");
         assert!(matches!(plan, NavPlan::VisibleRange { .. }));
-    }
-
-    #[test]
-    fn plan_visible_range_rejects_pre_reveal_pane_as_pane_not_ready() {
-        let stack = stack_with_chart_pane(); // bootstrap = Empty (pre-reveal)
-        let tid = stack.active_id().unwrap();
-        let rej = plan_agent_nav(&stack, tid, &set_visible_range(PANE, 100, 200))
-            .expect("nav classified")
-            .expect_err("pre-reveal pane rejected");
-        assert_eq!(rej.violations[0].code, ViolationCode::PaneNotReady);
-        assert_eq!(rej.violations[0].pointer, "/pane_id");
-
-        mark_pane_ready(&stack, PANE);
-        let plan = plan_agent_nav(&stack, tid, &set_visible_range(PANE, 100, 200))
-            .expect("nav classified")
-            .expect("ready pane plans");
-        assert_eq!(
-            plan,
-            NavPlan::VisibleRange {
+        let plan = plan_agent_pane(
+            &stack,
+            original,
+            &AgentCommand::FocusPane(taji_chart_objects::agent_command::FocusPaneCmd {
                 pane_id: PANE,
-                start_utc: 100,
-                end_utc: 200,
-                symbol: item("equity:AAPL"),
-            }
-        );
-    }
-
-    /// The dispatcher backstop: a nav command must never enter the object
-    /// dispatcher (a kernel.rs routing bug) — structured rejection, no panic,
-    /// nothing recorded.
-    #[test]
-    fn object_dispatcher_rejects_nav_commands_structurally() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let rej = dispatch(&mut stack, tid, set_symbol(PANE, "equity:NVDA"))
-            .expect_err("nav never dispatches");
-        assert_eq!(rej.violations[0].code, ViolationCode::UnsupportedCommand);
-        assert!(rej.violations[0].message.contains("view-state"), "{rej:?}");
-        assert_eq!(pane_undo_len(&stack, PANE), 0);
+            }),
+            &|_| false,
+        )
+        .expect("classified")
+        .expect("background focus plans");
+        assert_eq!(plan, PanePlan::FocusPane { pane_id: PANE });
     }
 
     // ── Visible-range rejection mapping + activity labels ─────────
 
+    /// Out of extent is refused at each offending bound with what is loaded, never clamped.
     #[test]
-    fn visible_range_rejection_out_of_extent_points_at_offending_bounds_with_extent() {
-        // Both bounds offend → two precise violations, each carrying the
-        // loaded extent (reject WITH the extent, never
-        // clamp).
-        let rej = visible_range_rejection(
-            "chart.set_visible_range",
-            50,
-            5_000,
-            VisibleRangeError::OutOfExtent {
-                data_start_utc: 100,
-                data_end_utc: 200,
-            },
-        );
-        assert_eq!(rej.violations.len(), 2, "{rej:?}");
-        let start = &rej.violations[0];
-        assert_eq!(start.code, ViolationCode::OutOfRange);
-        assert_eq!(start.pointer, "/from");
-        assert!(start.message.contains("[100, 200]"), "{start:?}");
-        let end = &rej.violations[1];
-        assert_eq!(end.pointer, "/to");
-        assert!(end.message.contains("[100, 200]"), "{end:?}");
-
-        // Only the end offends → one violation at /to.
-        let rej = visible_range_rejection(
-            "chart.set_visible_range",
-            150,
-            5_000,
-            VisibleRangeError::OutOfExtent {
-                data_start_utc: 100,
-                data_end_utc: 200,
-            },
-        );
-        assert_eq!(rej.violations.len(), 1, "{rej:?}");
-        assert_eq!(rej.violations[0].pointer, "/to");
-    }
-
-    #[test]
-    fn visible_range_rejection_maps_remaining_classes() {
-        let rej =
-            visible_range_rejection("chart.set_visible_range", 0, 1, VisibleRangeError::NoData);
-        assert_eq!(rej.violations[0].code, ViolationCode::PaneNotReady);
-
-        let rej = visible_range_rejection(
-            "chart.set_visible_range",
-            0,
-            1,
-            VisibleRangeError::NoBarsInWindow,
-        );
-        assert_eq!(rej.violations[0].code, ViolationCode::OutOfRange);
-        assert!(rej.violations[0].message.contains("desk gap"), "{rej:?}");
-
-        let rej = visible_range_rejection(
-            "chart.set_visible_range",
-            0,
-            1,
-            VisibleRangeError::TooManyBars {
-                bars: 5000,
-                max: 2000,
-            },
-        );
-        assert_eq!(rej.violations[0].code, ViolationCode::OutOfRange);
-        assert!(rej.violations[0].message.contains("5000"), "{rej:?}");
+    fn visible_range_rejection_names_the_bound_and_the_reason() {
+        let extent = || VisibleRangeError::OutOfExtent {
+            data_start_utc: 100,
+            data_end_utc: 200,
+        };
+        for (case, from, to, err, want) in [
+            (
+                "both bounds out",
+                50,
+                5_000,
+                extent(),
+                vec![
+                    (ViolationCode::OutOfRange, "/from", "[100, 200]"),
+                    (ViolationCode::OutOfRange, "/to", "[100, 200]"),
+                ],
+            ),
+            (
+                "the end alone out",
+                150,
+                5_000,
+                extent(),
+                vec![(ViolationCode::OutOfRange, "/to", "[100, 200]")],
+            ),
+            (
+                "no data",
+                0,
+                1,
+                VisibleRangeError::NoData,
+                vec![(ViolationCode::PaneNotReady, "", "no loaded bars")],
+            ),
+            (
+                "no bars in the window",
+                0,
+                1,
+                VisibleRangeError::NoBarsInWindow,
+                vec![(ViolationCode::OutOfRange, "", "desk gap")],
+            ),
+            (
+                "too many bars",
+                0,
+                1,
+                VisibleRangeError::TooManyBars {
+                    bars: 5000,
+                    max: 2000,
+                },
+                vec![(ViolationCode::OutOfRange, "", "5000")],
+            ),
+        ] {
+            let rej = visible_range_rejection("chart.set_visible_range", from, to, err);
+            assert_eq!(rej.violations.len(), want.len(), "{case}: {rej:?}");
+            for (violation, (code, pointer, says)) in rej.violations.iter().zip(want) {
+                assert_eq!(violation.code, code, "{case}: {violation:?}");
+                assert_eq!(violation.pointer, pointer, "{case}: {violation:?}");
+                assert!(violation.message.contains(says), "{case}: {violation:?}");
+            }
+        }
     }
 
     // ── plan_agent_pane + tier-as-data ──────────────────
@@ -3509,7 +3297,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_set_layout_shrink_rejects_would_close_user_panes() {
+    fn plan_set_layout_resolves_a_grows_slots_and_refuses_a_shrink() {
         let (stack, _) = pane_stack_two_panes();
         let tid = stack.active_id().unwrap();
         let rej = plan_agent_pane(
@@ -3531,12 +3319,7 @@ mod tests {
             }
             other => panic!("expected the pinned runtime code, got {other:?}"),
         }
-    }
 
-    #[test]
-    fn plan_set_layout_grow_resolves_slots_and_uppercases_symbols() {
-        let (stack, _) = pane_stack_two_panes();
-        let tid = stack.active_id().unwrap();
         let cmd = AgentCommand::SetLayout(taji_chart_objects::agent_command::SetLayoutCmd {
             preset: taji_chart_objects::AgentLayoutPreset::QuadGrid,
             panes: vec![taji_chart_objects::agent_command::SetLayoutSlot {
@@ -3582,46 +3365,6 @@ mod tests {
             }
             other => panic!("expected SetLayout plan, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn plan_structural_verbs_require_active_desk_focus_does_not() {
-        let mut stack = stack_with_chart_pane();
-        let original = stack.active_id().unwrap();
-        stack
-            .add_below_active(PaneLayout::create())
-            .expect("second desk");
-        assert_ne!(stack.active_id().unwrap(), original);
-
-        // Structural verb routed to the now-background thread → rejected.
-        let rej = plan_agent_pane(
-            &stack,
-            original,
-            &set_layout_cmd(taji_chart_objects::AgentLayoutPreset::QuadGrid),
-            &|_| false,
-        )
-        .expect("classified")
-        .expect_err("background structural rejected");
-        match rej {
-            PaneRejection::Schema(r) => {
-                assert_eq!(r.violations[0].code, ViolationCode::UnsupportedCommand);
-                assert!(r.violations[0].message.contains("visible desk"));
-            }
-            other => panic!("expected schema rejection, got {other:?}"),
-        }
-
-        // focus_pane on the background desk is fine (desk-local view state).
-        let plan = plan_agent_pane(
-            &stack,
-            original,
-            &AgentCommand::FocusPane(taji_chart_objects::agent_command::FocusPaneCmd {
-                pane_id: PANE,
-            }),
-            &|_| false,
-        )
-        .expect("classified")
-        .expect("background focus plans");
-        assert_eq!(plan, PanePlan::FocusPane { pane_id: PANE });
     }
 
     #[test]
@@ -3787,42 +3530,11 @@ mod tests {
         }
     }
 
+    /// `add_pane`, `move_pane` and `resize` refuse a pane, anchor or split the
+    /// layout does not hold, before anything applies; a held one plans.
     #[test]
-    fn plan_add_pane_unknown_anchor_points_at_anchor_field() {
-        let (stack, _) = pane_stack_two_panes();
-        let tid = stack.active_id().unwrap();
-        let rej = plan_agent_pane(
-            &stack,
-            tid,
-            &AgentCommand::AddPane(taji_chart_objects::agent_command::AddPaneCmd {
-                anchor_pane_id: Some(999),
-                position: Some(taji_chart_objects::AgentPanePosition::Right),
-                kind: None,
-                symbol: Some("SPY".into()),
-                timeframe: Some(taji_types::Timeframe::Daily),
-                window: None,
-                props: serde_json::Value::Null,
-                provisional: false,
-                lease: None,
-            }),
-            &|_| false,
-        )
-        .expect("classified")
-        .expect_err("unknown anchor rejected");
-        match rej {
-            PaneRejection::Schema(r) => {
-                assert_eq!(r.violations[0].code, ViolationCode::UnknownPane);
-                assert_eq!(r.violations[0].pointer, "/anchor_pane_id");
-            }
-            other => panic!("expected schema rejection, got {other:?}"),
-        }
-    }
-
-    /// `move_pane` and `resize` refuse a pane, anchor or split the layout
-    /// does not hold, before anything applies; a held one plans.
-    #[test]
-    fn plan_move_pane_and_resize_resolve_their_layout_references() {
-        use taji_chart_objects::agent_command::{MovePaneCmd, ResizeCmd};
+    fn plan_add_move_and_resize_resolve_their_layout_references() {
+        use taji_chart_objects::agent_command::{AddPaneCmd, MovePaneCmd, ResizeCmd};
         let (stack, second) = pane_stack_two_panes();
         let tid = stack.active_id().unwrap();
         let split = stack
@@ -3836,6 +3548,28 @@ mod tests {
             .splits()[0];
         let plan =
             |cmd: AgentCommand| plan_agent_pane(&stack, tid, &cmd, &|_| false).expect("classified");
+        let code = |planned: Result<PanePlan, PaneRejection>| match planned {
+            Err(PaneRejection::Schema(r)) => {
+                (r.violations[0].code, r.violations[0].pointer.clone())
+            }
+            other => panic!("expected a schema rejection, got {other:?}"),
+        };
+        let add = AgentCommand::AddPane(AddPaneCmd {
+            anchor_pane_id: Some(999),
+            position: Some(taji_chart_objects::AgentPanePosition::Right),
+            kind: None,
+            symbol: Some("SPY".into()),
+            timeframe: Some(taji_types::Timeframe::Daily),
+            window: None,
+            props: serde_json::Value::Null,
+            provisional: false,
+            lease: None,
+        });
+        assert_eq!(
+            code(plan(add)),
+            (ViolationCode::UnknownPane, "/anchor_pane_id".to_string()),
+            "add_pane beside a pane not there"
+        );
         let moved = |pane_id, anchor_pane_id| {
             AgentCommand::MovePane(MovePaneCmd {
                 pane_id,
@@ -3843,12 +3577,6 @@ mod tests {
                 position: taji_chart_objects::AgentPanePosition::Below,
                 layout: None,
             })
-        };
-        let code = |planned: Result<PanePlan, PaneRejection>| match planned {
-            Err(PaneRejection::Schema(r)) => {
-                (r.violations[0].code, r.violations[0].pointer.clone())
-            }
-            other => panic!("expected a schema rejection, got {other:?}"),
         };
         assert_eq!(
             code(plan(moved(999, None))),

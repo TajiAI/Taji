@@ -1004,8 +1004,12 @@ mod tests {
         assert_eq!(load(dir.path()).len(), 3);
     }
 
+    /// Windows reads `\` as a separator and a drive or UNC segment as a new
+    /// root, and NTFS (as APFS by default) matches names case-insensitively and
+    /// drops a trailing `.` or space: each of these escapes the desk or names
+    /// another file there, so each is refused on every OS.
     #[test]
-    fn write_file_refuses_what_is_not_its_to_write() {
+    fn write_file_takes_desk_md_and_plain_document_names_within_their_caps_and_refuses_the_rest() {
         let dir = tempfile::tempdir().expect("a temp desk dir");
         for file in [
             "../x",
@@ -1014,38 +1018,6 @@ mod tests {
             "documents/",
             "documents/..",
             "documents/a/b",
-        ] {
-            assert!(
-                matches!(write_file(dir.path(), file, b"x"), Err(WriteError::Name)),
-                "{file}"
-            );
-        }
-        let at_cap = vec![b'a'; MAX_INSTRUCTIONS];
-        write_file(dir.path(), INSTRUCTIONS, &at_cap).expect("64 KiB is allowed");
-        assert!(matches!(
-            write_file(dir.path(), INSTRUCTIONS, &[at_cap, vec![b'a']].concat()),
-            Err(WriteError::TooLong)
-        ));
-        write_file(dir.path(), "documents/plan.md", b"buy the open").expect("a document");
-        assert_eq!(
-            document(dir.path(), "plan.md", None).map(|(bytes, _, body)| (bytes, body)),
-            Some((12, Some(b"buy the open".to_vec())))
-        );
-        assert_eq!(
-            document(dir.path(), "plan.md", Some(11)).map(|(bytes, _, body)| (bytes, body)),
-            Some((12, None))
-        );
-        assert!(document(dir.path(), "../DESK.md", None).is_none());
-    }
-
-    /// Windows reads `\` as a separator and a drive or UNC segment as a new
-    /// root, and NTFS (as APFS by default) matches names case-insensitively and
-    /// drops a trailing `.` or space: each of these escapes the desk or names
-    /// another file there, so each is refused on every OS.
-    #[test]
-    fn write_file_refuses_what_windows_would_resolve_elsewhere() {
-        let dir = tempfile::tempdir().expect("a temp desk dir");
-        for file in [
             r"documents/..\..\x",
             r"documents/a\b",
             "documents/C:",
@@ -1069,6 +1041,25 @@ mod tests {
                 "{file:?}"
             );
         }
+
+        let at_cap = vec![b'a'; MAX_INSTRUCTIONS];
+        write_file(dir.path(), INSTRUCTIONS, &at_cap).expect("64 KiB is allowed");
+        assert!(matches!(
+            write_file(dir.path(), INSTRUCTIONS, &[at_cap, vec![b'a']].concat()),
+            Err(WriteError::TooLong)
+        ));
+
+        write_file(dir.path(), "documents/plan.md", b"buy the open").expect("a document");
+        assert_eq!(
+            document(dir.path(), "plan.md", None).map(|(bytes, _, body)| (bytes, body)),
+            Some((12, Some(b"buy the open".to_vec())))
+        );
+        assert_eq!(
+            document(dir.path(), "plan.md", Some(11)).map(|(bytes, _, body)| (bytes, body)),
+            Some((12, None))
+        );
+        assert!(document(dir.path(), "../DESK.md", None).is_none());
+
         // The longest name whose `.tmp` still fits a filesystem's 255 bytes.
         let long = "a".repeat(MAX_SEGMENT);
         for file in [
@@ -1149,129 +1140,93 @@ mod tests {
     }
 
     #[test]
-    fn indicators_are_sorted_versions_and_foreign_files_are_not() {
+    fn indicators_are_sorted_versions_the_rust_of_a_number_held_twice_and_no_foreign_file() {
         let dir = tempfile::tempdir().expect("a temp desk dir");
-        write_version(&dir.path().join(INDICATORS).join("atr"), "rs", 0, "a", "").expect("written");
         let root = dir.path().join(INDICATORS);
-        fs::create_dir_all(root.join("rsi_ts")).unwrap();
-        for (file, source) in [("2.rs", "two"), ("10.ts", "ten"), ("1.rs", "one")] {
-            fs::write(root.join("rsi_ts").join(file), source).unwrap();
-        }
-        for foreign in [
-            "rsi_ts/01.rs",
-            "rsi_ts/x.rs",
-            "rsi_ts/3.js",
-            "rsi_ts/-1.ts",
-            "rsi_ts/notes.md",
-            "Bad/1.rs",
-            "9lives/1.ts",
+        write_version(&root.join("atr"), "rs", 0, "a", "").expect("written");
+        for (file, source) in [
+            ("rsi_ts/2.rs", "two"),
+            ("rsi_ts/10.ts", "ten"),
+            ("rsi_ts/1.rs", "one"),
+            ("beside/1.ts", "old"),
+            ("beside/2.rs", "new"),
+            ("twice/1.ts", "assemblyscript"),
+            ("twice/1.rs", "rust"),
+            // Foreign, each for its name.
+            ("rsi_ts/01.rs", "x"),
+            ("rsi_ts/x.rs", "x"),
+            ("rsi_ts/3.js", "x"),
+            ("rsi_ts/-1.ts", "x"),
+            ("rsi_ts/notes.md", "x"),
+            ("Bad/1.rs", "x"),
+            ("9lives/1.ts", "x"),
+            ("stray.rs", "x"),
         ] {
-            let file = root.join(foreign);
+            let file = root.join(file);
             fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(file, "x").unwrap();
+            fs::write(file, source).unwrap();
         }
-        fs::write(root.join("stray.rs"), "x").unwrap();
-        let got: Vec<(String, u32, String)> = indicators(dir.path())
-            .into_iter()
-            .map(|s| (s.name, s.n, s.source))
-            .collect();
-        let want = [
-            ("atr", 1, "a"),
-            ("rsi_ts", 1, "one"),
-            ("rsi_ts", 2, "two"),
-            ("rsi_ts", 10, "ten"),
-        ]
-        .map(|(name, n, s)| (name.to_string(), n, s.to_string()));
-        assert_eq!(got, want);
-    }
-
-    #[test]
-    fn an_assemblyscript_version_reads_beside_rust_and_the_next_write_is_above_both() {
-        let dir = tempfile::tempdir().expect("a temp desk dir");
-        let versions = dir.path().join(INDICATORS).join("rsi");
-        fs::create_dir_all(&versions).unwrap();
-        fs::write(versions.join("1.ts"), "old").unwrap();
-        fs::write(versions.join("2.rs"), "new").unwrap();
-        let got: Vec<(u32, bool, String)> = indicators(dir.path())
-            .into_iter()
-            .map(|s| (s.n, s.rust, s.source))
+        let stored = indicators(dir.path());
+        let got: Vec<(&str, u32, bool, &str)> = (stored.iter())
+            .map(|s| (s.name.as_str(), s.n, s.rust, s.source.as_str()))
             .collect();
         assert_eq!(
             got,
-            [(1, false, "old".to_string()), (2, true, "new".to_string())]
+            [
+                ("atr", 1, true, "a"),
+                ("beside", 1, false, "old"),
+                ("beside", 2, true, "new"),
+                ("rsi_ts", 1, true, "one"),
+                ("rsi_ts", 2, true, "two"),
+                ("rsi_ts", 10, false, "ten"),
+                ("twice", 1, true, "rust"),
+            ]
         );
-        assert_eq!(
-            write_version(
-                &dir.path().join(INDICATORS).join("rsi"),
-                "rs",
-                0,
-                "next",
-                ""
-            )
-            .unwrap(),
-            3
-        );
-        assert_eq!(fs::read_to_string(versions.join("3.rs")).unwrap(), "next");
     }
 
     #[test]
-    fn a_write_goes_above_the_last_version_never_into_a_gap() {
-        let dir = tempfile::tempdir().expect("a temp desk dir");
-        let versions = dir.path().join(INDICATORS).join("rsi");
-        fs::create_dir_all(&versions).unwrap();
-        fs::write(versions.join("1.rs"), "one").unwrap();
-        fs::write(versions.join("3.ts"), "three").unwrap();
-        assert_eq!(
-            write_version(
-                &dir.path().join(INDICATORS).join("rsi"),
-                "rs",
-                0,
-                "next",
-                ""
-            )
-            .unwrap(),
-            4
-        );
-        assert_eq!(fs::read_to_string(versions.join("4.rs")).unwrap(), "next");
-        assert!(!versions.join("2.rs").exists());
-    }
-
-    #[test]
-    fn a_number_held_as_both_rust_and_assemblyscript_reads_as_the_rust() {
-        let dir = tempfile::tempdir().expect("a temp desk dir");
-        let versions = dir.path().join(INDICATORS).join("rsi");
-        fs::create_dir_all(&versions).unwrap();
-        fs::write(versions.join("1.ts"), "assemblyscript").unwrap();
-        fs::write(versions.join("1.rs"), "rust").unwrap();
-        let got: Vec<(u32, bool, String)> = indicators(dir.path())
-            .into_iter()
-            .map(|s| (s.n, s.rust, s.source))
-            .collect();
-        assert_eq!(got, [(1, true, "rust".to_string())]);
-    }
-
-    #[test]
-    fn write_version_never_rewrites_a_version_on_disk() {
-        let dir = tempfile::tempdir().expect("a temp desk dir");
-        assert_eq!(
-            write_version(&dir.path().join(INDICATORS).join("x"), "rs", 0, "one", "").unwrap(),
-            1
-        );
-        assert_eq!(
-            write_version(&dir.path().join(INDICATORS).join("x"), "rs", 0, "two", "").unwrap(),
-            2
-        );
-        let one = dir.path().join(INDICATORS).join("x/1.rs");
-        assert_eq!(fs::read_to_string(one).unwrap(), "one");
-    }
-
-    #[test]
-    fn write_version_refuses_past_the_last_version_number() {
-        let dir = tempfile::tempdir().expect("a temp desk dir");
-        let versions = dir.path().join(INDICATORS).join("x");
-        fs::create_dir_all(&versions).unwrap();
-        fs::write(versions.join(format!("{}.ts", u32::MAX)), "last").unwrap();
-        assert!(write_version(&dir.path().join(INDICATORS).join("x"), "rs", 0, "one", "").is_err());
+    fn write_version_goes_above_every_version_on_disk_and_rewrites_none() {
+        let last = format!("{}.ts", u32::MAX);
+        for (case, held, want) in [
+            ("no version", &[][..], Some(1)),
+            ("one version", &[("1.rs", "one")][..], Some(2)),
+            (
+                "an AssemblyScript version below a Rust one",
+                &[("1.ts", "old"), ("2.rs", "new")][..],
+                Some(3),
+            ),
+            (
+                "a gap, never filled",
+                &[("1.rs", "one"), ("3.ts", "three")][..],
+                Some(4),
+            ),
+            (
+                "the last number there is",
+                &[(last.as_str(), "last")][..],
+                None,
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("a temp desk dir");
+            let at = dir.path().join(INDICATORS).join("rsi");
+            for (file, text) in held {
+                fs::create_dir_all(&at).unwrap();
+                fs::write(at.join(file), text).unwrap();
+            }
+            assert_eq!(write_version(&at, "rs", 0, "next", "").ok(), want, "{case}");
+            for (file, text) in held {
+                let kept = fs::read_to_string(at.join(file)).unwrap();
+                assert_eq!(kept, *text, "{case}: {file} is rewritten");
+            }
+            if let Some(n) = want {
+                let written = fs::read_to_string(at.join(format!("{n}.rs"))).unwrap();
+                assert_eq!(written, "next", "{case}");
+            }
+            assert_eq!(
+                fs::read_dir(&at).unwrap().count(),
+                held.len() + usize::from(want.is_some()),
+                "{case}: no other file"
+            );
+        }
     }
 
     fn mtime_utc(file: &Path) -> i64 {
@@ -1369,18 +1324,6 @@ mod tests {
     }
 
     #[test]
-    fn load_moves_no_flat_playbook() {
-        let dir = tempfile::tempdir().expect("a temp desks dir");
-        let path = create(dir.path(), &desk(Some("Old"))).expect("the desk is created");
-        let flat = path.join(PLAYBOOKS).join("flat.md");
-        fs::create_dir_all(flat.parent().unwrap()).unwrap();
-        fs::write(&flat, "flat text").unwrap();
-        assert_eq!(load(dir.path()).len(), 1);
-        assert_eq!(fs::read_to_string(&flat).unwrap(), "flat text");
-        assert!(!path.join(PLAYBOOKS).join("flat").exists());
-    }
-
-    #[test]
     fn a_stray_file_beside_the_versions_is_no_version() {
         let dir = tempfile::tempdir().expect("a temp desk dir");
         let at = dir.path().join(PLAYBOOKS).join("swing");
@@ -1414,85 +1357,80 @@ mod tests {
     }
 
     #[test]
-    fn a_flat_playbook_moves_to_version_1_at_boot() {
-        let dir = tempfile::tempdir().expect("a temp desks dir");
-        let path = create(dir.path(), &desk(Some("Old"))).expect("the desk is created");
-        let root = path.join(PLAYBOOKS);
-        fs::create_dir_all(&root).unwrap();
-        fs::write(root.join("flat.md"), "flat text").unwrap();
-        let mtime = mtime_utc(&root.join("flat.md"));
+    fn a_flat_playbook_becomes_its_next_version_once_at_boot_and_never_at_a_load() {
+        for (case, id, held, flat, want) in [
+            ("no version", "flat", None, "flat text", &["flat text"][..]),
+            (
+                "a move interrupted after its directory",
+                "cut",
+                Some(&[][..]),
+                "cut text",
+                &["cut text"][..],
+            ),
+            (
+                "a text that is not the head's",
+                "new",
+                Some(&["one", "two"][..]),
+                "restored",
+                &["one", "two", "restored"][..],
+            ),
+            (
+                "the head's text, which stores nothing",
+                "same",
+                Some(&["one", "two"][..]),
+                "two",
+                &["one", "two"][..],
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("a temp desks dir");
+            let path = create(dir.path(), &desk(Some("Old"))).expect("the desk is created");
+            let root = path.join(PLAYBOOKS);
+            let (file, at) = (root.join(format!("{id}.md")), root.join(id));
+            fs::create_dir_all(&root).unwrap();
+            if let Some(held) = held {
+                fs::create_dir_all(&at).unwrap();
+                for text in held {
+                    write_version(&at, "md", 0, text, "").unwrap();
+                }
+            }
+            fs::write(&file, flat).unwrap();
+            // A second flat one in the same desk: one boot moves every one, not the first alone.
+            let other = root.join("other.md");
+            fs::write(&other, "other text").unwrap();
+            let mtime = mtime_utc(&file);
 
-        unflatten(dir.path());
-        assert_eq!(load(dir.path()).len(), 1);
-        assert!(!root.join("flat.md").exists());
-        assert_eq!(
-            fs::read_to_string(root.join("flat/1.md")).unwrap(),
-            "flat text"
-        );
-        assert_eq!(
-            versions(&root.join("flat"), PLAYBOOK_FILES).versions[0].at_utc,
-            mtime
-        );
+            let laid = tree(&root);
+            assert_eq!(load(dir.path()).len(), 1, "{case}");
+            assert_eq!(tree(&root), laid, "{case}: a load moves nothing");
+            assert_eq!(at.exists(), held.is_some(), "{case}: nor makes a directory");
 
-        let moved = tree(&root);
-        unflatten(dir.path());
-        assert_eq!(load(dir.path()).len(), 1);
-        assert_eq!(tree(&root), moved, "a second load changes nothing");
-    }
-
-    #[test]
-    fn a_move_interrupted_after_its_directory_finishes_next_boot() {
-        let dir = tempfile::tempdir().expect("a temp desks dir");
-        let path = create(dir.path(), &desk(Some("Old"))).expect("the desk is created");
-        let root = path.join(PLAYBOOKS);
-        fs::create_dir_all(root.join("cut")).unwrap();
-        fs::write(root.join("cut.md"), "cut text").unwrap();
-
-        unflatten(dir.path());
-        assert_eq!(load(dir.path()).len(), 1);
-        assert!(!root.join("cut.md").exists());
-        assert_eq!(
-            fs::read_to_string(root.join("cut/1.md")).unwrap(),
-            "cut text"
-        );
-    }
-
-    #[test]
-    fn a_flat_playbook_beside_versions_becomes_the_next_version() {
-        let dir = tempfile::tempdir().expect("a temp desks dir");
-        let path = create(dir.path(), &desk(Some("Old"))).expect("the desk is created");
-        let root = path.join(PLAYBOOKS);
-        for (id, versions) in [("new", ["one", "two"]), ("same", ["one", "two"])] {
-            for (n, text) in versions.iter().enumerate() {
-                write_version(&root.join(id), "md", 0, text, "").unwrap();
+            unflatten(dir.path());
+            assert_eq!(load(dir.path()).len(), 1, "{case}");
+            assert!(!file.exists(), "{case}");
+            assert!(!other.exists(), "{case}: the other stays flat");
+            assert_eq!(
+                fs::read_to_string(root.join("other/1.md")).unwrap(),
+                "other text",
+                "{case}"
+            );
+            for (n, text) in (1..).zip(want) {
+                let version = fs::read_to_string(at.join(format!("{n}.md"))).unwrap();
+                assert_eq!(version, *text, "{case}: version {n}");
+            }
+            let read = versions(&at, PLAYBOOK_FILES).versions;
+            assert_eq!(read.len(), want.len(), "{case}");
+            if held.is_none_or(|held| held.is_empty()) {
                 assert_eq!(
-                    fs::read_to_string(root.join(id).join(format!("{}.md", n + 1))).unwrap(),
-                    *text
+                    read[0].at_utc, mtime,
+                    "{case}: a renamed file keeps its time"
                 );
             }
+
+            let moved = tree(&root);
+            unflatten(dir.path());
+            assert_eq!(load(dir.path()).len(), 1, "{case}");
+            assert_eq!(tree(&root), moved, "{case}: a second boot changes nothing");
         }
-        fs::write(root.join("new.md"), "restored").unwrap();
-        fs::write(root.join("same.md"), "two").unwrap();
-
-        unflatten(dir.path());
-        assert_eq!(load(dir.path()).len(), 1);
-        assert!(!root.join("new.md").exists());
-        assert!(!root.join("same.md").exists());
-        assert_eq!(
-            fs::read_to_string(root.join("new/3.md")).unwrap(),
-            "restored"
-        );
-        assert_eq!(kept(&root.join("new"), PLAYBOOK_FILES).len(), 3);
-        assert_eq!(
-            kept(&root.join("same"), PLAYBOOK_FILES).len(),
-            2,
-            "the head's text stores nothing"
-        );
-
-        let moved = tree(&root);
-        unflatten(dir.path());
-        assert_eq!(load(dir.path()).len(), 1);
-        assert_eq!(tree(&root), moved, "a second load changes nothing");
     }
 
     #[test]

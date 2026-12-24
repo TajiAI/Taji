@@ -110,15 +110,12 @@ mod tests {
     }
 
     #[test]
-    fn set_and_overwrite() {
+    fn set_overwrites_a_level_and_a_zero_size_removes_it() {
         let mut b = book();
         b.set(BookSide::Bid, d(100), d(7));
         assert_eq!(b.best_bid(), Some((d(100), d(7))));
         assert_eq!(b.rows("X", 0, 0).len(), 5);
-    }
 
-    #[test]
-    fn zero_size_removes() {
         let mut b = book();
         b.set(BookSide::Bid, d(100), d(0));
         b.set(BookSide::Ask, d(101), d(0));
@@ -135,8 +132,9 @@ mod tests {
     }
 
     #[test]
-    fn rows_best_first_with_levels() {
-        let rows = book().rows("X", 5, 6);
+    fn a_book_reads_best_first() {
+        let b = book();
+        let rows = b.rows("X", 5, 6);
         let got: Vec<_> = rows
             .iter()
             .map(|r| (r.side.clone().unwrap(), r.level, r.price.unwrap()))
@@ -153,13 +151,10 @@ mod tests {
             rows.iter()
                 .all(|r| r.symbol == "X" && r.ts_event == 5 && r.ts_init == 6)
         );
-    }
-
-    #[test]
-    fn top_is_the_best_levels_first() {
-        let b = book();
         assert_eq!(b.top(BookSide::Bid, 2), [(d(100), d(2)), (d(99), d(1))]);
         assert_eq!(b.top(BookSide::Ask, 5), [(d(101), d(5)), (d(102), d(4))]);
+        assert_eq!(b.best_bid(), Some((d(100), d(2))));
+        assert_eq!(b.best_ask(), Some((d(101), d(5))));
     }
 
     #[test]
@@ -168,12 +163,5 @@ mod tests {
         b.trim(1);
         assert_eq!(b.top(BookSide::Bid, 9), [(d(100), d(2))]);
         assert_eq!(b.top(BookSide::Ask, 9), [(d(101), d(5))]);
-    }
-
-    #[test]
-    fn best_bid_and_ask() {
-        let b = book();
-        assert_eq!(b.best_bid(), Some((d(100), d(2))));
-        assert_eq!(b.best_ask(), Some((d(101), d(5))));
     }
 }

@@ -101,10 +101,14 @@ fn line_rect(layout: &PaneLayout, pane: PaneId) -> tree::Rect {
     tree::rects(layout.tree().unwrap()).panes[&pane]
 }
 
+fn r(x: u8, y: u8, w: u8, h: u8) -> tree::Rect {
+    tree::Rect { x, y, w, h }
+}
+
 // ── Placing ─────────────────────────────────────────────────────────
 
 #[test]
-fn the_first_pane_of_an_empty_canvas_is_its_root_and_focused() {
+fn an_added_pane_is_the_root_or_halves_its_anchor_or_joins_its_stack_and_is_focused() {
     let mut layout = PaneLayout::create();
     assert_eq!(layout.active_pane(), None);
     layout
@@ -119,10 +123,7 @@ fn the_first_pane_of_an_empty_canvas_is_its_root_and_focused() {
         .unwrap();
     assert_eq!(layout.tree(), Some(&Tree::single(1)));
     assert_eq!(layout.active_pane(), Some(1));
-}
 
-#[test]
-fn a_side_halves_the_anchor_and_a_tab_joins_its_stack() {
     let mut layout = laid(Preset::TwoCol, &[1, 2], stub);
     layout
         .add_pane(
@@ -134,24 +135,8 @@ fn a_side_halves_the_anchor_and_a_tab_joins_its_stack() {
             stub,
         )
         .unwrap();
-    assert_eq!(
-        line_rect(&layout, 1),
-        tree::Rect {
-            x: 0,
-            y: 0,
-            w: 12,
-            h: 12
-        }
-    );
-    assert_eq!(
-        line_rect(&layout, 3),
-        tree::Rect {
-            x: 0,
-            y: 12,
-            w: 12,
-            h: 12
-        }
-    );
+    assert_eq!(line_rect(&layout, 1), r(0, 0, 12, 12));
+    assert_eq!(line_rect(&layout, 3), r(0, 12, 12, 12));
     assert_eq!(layout.active_pane(), Some(3));
 
     layout
@@ -232,15 +217,7 @@ fn a_preset_keeps_the_panes_in_slot_order_and_builds_the_rest() {
     assert_eq!(layout.pane_ids(), vec![1, 2, 10, 11]);
     assert!(layout.pane(10).is_some() && layout.pane(11).is_some());
     assert_eq!(layout.active_pane(), Some(2), "focus stays");
-    assert_eq!(
-        line_rect(&layout, 11),
-        tree::Rect {
-            x: 12,
-            y: 12,
-            w: 12,
-            h: 12
-        }
-    );
+    assert_eq!(line_rect(&layout, 11), r(12, 12, 12, 12));
 
     let err = layout
         .set_preset(Preset::Single, counter(19), stub)
@@ -270,7 +247,7 @@ fn every_agent_preset_maps_to_its_tree_preset() {
 // ── Moving ──────────────────────────────────────────────────────────
 
 #[test]
-fn a_move_onto_its_own_stack_or_beside_itself_alone_changes_nothing() {
+fn a_moved_pane_lands_beside_its_anchor_and_onto_its_own_place_changes_nothing() {
     let mut layout = laid(Preset::TwoCol, &[1, 2], stub);
     let before = layout.tree().cloned();
     layout
@@ -280,10 +257,8 @@ fn a_move_onto_its_own_stack_or_beside_itself_alone_changes_nothing() {
         .move_pane(1, Some(1), Position::Left, counter(9))
         .unwrap();
     assert_eq!(layout.tree().cloned(), before);
-}
 
-#[test]
-fn a_tab_beside_itself_splits_out_of_its_stack() {
+    // 1 and 2 are tabs of one stack: 2 splits out of it.
     let mut layout = laid(Preset::Single, &[1], stub);
     layout
         .add_pane(
@@ -298,86 +273,17 @@ fn a_tab_beside_itself_splits_out_of_its_stack() {
     layout
         .move_pane(2, Some(2), Position::Right, counter(9))
         .unwrap();
-    assert_eq!(
-        line_rect(&layout, 1),
-        tree::Rect {
-            x: 0,
-            y: 0,
-            w: 12,
-            h: 24
-        }
-    );
-    assert_eq!(
-        line_rect(&layout, 2),
-        tree::Rect {
-            x: 12,
-            y: 0,
-            w: 12,
-            h: 24
-        }
-    );
-}
+    assert_eq!(line_rect(&layout, 1), r(0, 0, 12, 24));
+    assert_eq!(line_rect(&layout, 2), r(12, 0, 12, 24));
 
-#[test]
-fn a_moved_pane_leaves_its_stack_collapsed_and_lands_beside_the_anchor() {
+    // 3's column is gone; 2 takes its line, 1 halves for 3.
     let mut layout = laid(Preset::ThreeCol, &[1, 2, 3], stub);
     layout
         .move_pane(3, Some(1), Position::Below, counter(9))
         .unwrap();
-    // 3's column is gone; 2 takes its line, 1 halves for 3.
-    assert_eq!(
-        line_rect(&layout, 2),
-        tree::Rect {
-            x: 8,
-            y: 0,
-            w: 16,
-            h: 24
-        }
-    );
-    assert_eq!(
-        line_rect(&layout, 1),
-        tree::Rect {
-            x: 0,
-            y: 0,
-            w: 8,
-            h: 12
-        }
-    );
-    assert_eq!(
-        line_rect(&layout, 3),
-        tree::Rect {
-            x: 0,
-            y: 12,
-            w: 8,
-            h: 12
-        }
-    );
-}
-
-#[test]
-fn the_popup_moves_into_the_tree() {
-    let mut layout = laid(Preset::Single, &[1], stub);
-    let popup = layout
-        .popup_pane(&PaneKindRecord::Watchlist, || {
-            (2, kind(PaneKindRecord::Watchlist)(2))
-        })
-        .unwrap();
-    layout
-        .move_pane(popup, None, Position::Right, counter(9))
-        .unwrap();
-    assert_eq!(layout.popup(), None);
-    assert_eq!(layout.pane_ids(), vec![1, 2]);
-}
-
-#[test]
-fn a_resize_moves_its_line_clamped() {
-    let mut layout = laid(Preset::TwoCol, &[1, 2], stub);
-    layout.resize(100, 23).unwrap();
-    assert_eq!(line_rect(&layout, 2).w, tree::MIN);
-    assert!(matches!(
-        layout.resize(7, 10),
-        Err(PaneLayoutError::Tree(TreeError::UnknownSplit(7)))
-    ));
+    assert_eq!(line_rect(&layout, 2), r(8, 0, 16, 24));
+    assert_eq!(line_rect(&layout, 1), r(0, 0, 8, 12));
+    assert_eq!(line_rect(&layout, 3), r(0, 12, 8, 12));
 }
 
 // ── Focus and pixels ────────────────────────────────────────────────
@@ -499,26 +405,21 @@ fn an_add_with_no_room_beside_the_focused_pane_takes_the_largest_stack_with_room
         .unwrap();
     assert_eq!(
         (line_rect(&layout, 1), line_rect(&layout, 3)),
-        (
-            tree::Rect {
-                x: 0,
-                y: 0,
-                w: 12,
-                h: 12
-            },
-            tree::Rect {
-                x: 0,
-                y: 12,
-                w: 12,
-                h: 12
-            }
-        ),
+        (r(0, 0, 12, 12), r(0, 12, 12, 12)),
         "below the chart: a chain spans 9 lines across, the chart 6"
     );
 }
 
 #[test]
-fn a_resize_holds_each_side_to_its_kinds_least_size() {
+fn a_resize_holds_each_side_to_its_kinds_least_size_and_refuses_an_unknown_split() {
+    let mut layout = laid(Preset::TwoCol, &[1, 2], stub);
+    layout.resize(100, 23).unwrap();
+    assert_eq!(line_rect(&layout, 2).w, tree::MIN, "a pane of no kind");
+    assert!(matches!(
+        layout.resize(7, 10),
+        Err(PaneLayoutError::Tree(TreeError::UnknownSplit(7)))
+    ));
+
     let make = |id| {
         if id == 1 {
             aapl(id)
@@ -636,20 +537,7 @@ fn a_move_with_no_room_beside_the_focused_pane_takes_the_largest_stack_with_room
         .unwrap();
     assert_eq!(
         (line_rect(&layout, 2), line_rect(&layout, 1)),
-        (
-            tree::Rect {
-                x: 0,
-                y: 0,
-                w: 9,
-                h: 24
-            },
-            tree::Rect {
-                x: 9,
-                y: 0,
-                w: 9,
-                h: 24
-            }
-        ),
+        (r(0, 0, 9, 24), r(9, 0, 9, 24)),
         "beside 4, 6 lines across, a chart's half would be 3: right of 2 instead"
     );
 }
@@ -657,7 +545,7 @@ fn a_move_with_no_room_beside_the_focused_pane_takes_the_largest_stack_with_room
 // ── The popup ───────────────────────────────────────────────────────
 
 #[test]
-fn the_popup_opens_answers_refuses_another_kind_and_reopens_after_a_close() {
+fn the_popup_opens_answers_refuses_another_kind_reopens_after_a_close_and_moves_into_the_tree() {
     let mut layout = laid(Preset::Single, &[1], stub);
     let mut mint = counter(1);
     let mut open = |layout: &mut PaneLayout, k: PaneKindRecord| {
@@ -679,6 +567,12 @@ fn the_popup_opens_answers_refuses_another_kind_and_reopens_after_a_close() {
     assert!(layout.pane(watchlist).is_none());
     let ladder = open(&mut layout, PaneKindRecord::Ladder).unwrap();
     assert_eq!(layout.popup(), Some(ladder));
+
+    layout
+        .move_pane(ladder, None, Position::Right, counter(9))
+        .unwrap();
+    assert_eq!(layout.popup(), None);
+    assert_eq!(layout.pane_ids(), vec![1, ladder]);
 }
 
 #[test]
@@ -813,51 +707,64 @@ fn a_pane_less_verb_means_the_focused_chart_else_the_primary_else_none() {
 }
 
 #[test]
-fn an_extra_pane_binds_as_the_focused_chart_else_any_chart() {
-    let mut desk = Desk::new(laid(Preset::TwoCol, &[1, 2], |id| {
+fn an_extra_pane_binds_as_the_focused_chart_else_any_chart_else_spy_5m() {
+    let beside_a_chart = |focused| {
+        let mut layout = laid(Preset::TwoCol, &[1, 2], |id| {
+            if id == 1 {
+                chart("MSFT", Timeframe::OneHour)(id)
+            } else {
+                stub(id)
+            }
+        });
+        layout.set_active_pane(focused).unwrap();
+        DeskLayout::Grid(layout)
+    };
+    // One layout for both: the first chart found is the same whichever is focused.
+    let mut two = Desk::new(laid(Preset::TwoCol, &[1, 2], |id| {
         if id == 1 {
             chart("MSFT", Timeframe::OneHour)(id)
         } else {
-            stub(id)
+            aapl(id)
         }
     }));
-    desk.layout
-        .as_grid_mut()
-        .unwrap()
-        .set_active_pane(1)
-        .unwrap();
-    assert_eq!(desk.resolve_extra_pane_binding().symbol, item("MSFT"));
-    desk.layout
-        .as_grid_mut()
-        .unwrap()
-        .set_active_pane(2)
-        .unwrap();
-    let binding = desk.resolve_extra_pane_binding();
-    assert_eq!(
-        (binding.symbol, binding.timeframe),
-        (item("MSFT"), Timeframe::OneHour)
-    );
-}
-
-#[test]
-fn an_extra_pane_on_a_desk_with_no_chart_binds_spy_5m() {
-    let desk = Desk::new(laid(Preset::Single, &[1], stub));
-    let binding = desk.resolve_extra_pane_binding();
-    assert_eq!(
-        (binding.symbol, binding.timeframe),
-        (item("SPY"), Timeframe::FiveMinute)
-    );
-}
-
-#[test]
-fn an_extra_pane_on_an_empty_desk_binds_spy_5m() {
-    let mut desk = Desk::new(PaneLayout::create());
-    desk.layout = DeskLayout::Empty;
-    let binding = desk.resolve_extra_pane_binding();
-    assert_eq!(
-        (binding.symbol, binding.timeframe),
-        (item("SPY"), Timeframe::FiveMinute)
-    );
+    for (focused, symbol, timeframe) in [
+        (1, "MSFT", Timeframe::OneHour),
+        (2, "AAPL", Timeframe::FiveMinute),
+    ] {
+        let grid = two.layout.as_grid_mut().expect("a grid");
+        grid.set_active_pane(focused).unwrap();
+        let binding = two.resolve_extra_pane_binding();
+        assert_eq!(
+            (binding.symbol, binding.timeframe),
+            (item(symbol), timeframe),
+            "chart {focused} focused"
+        );
+    }
+    let no_chart = DeskLayout::Grid(laid(Preset::Single, &[1], stub));
+    for (case, layout, symbol, timeframe) in [
+        (
+            "any chart, the focused pane none",
+            beside_a_chart(2),
+            "MSFT",
+            Timeframe::OneHour,
+        ),
+        ("no chart", no_chart, "SPY", Timeframe::FiveMinute),
+        (
+            "an empty desk",
+            DeskLayout::Empty,
+            "SPY",
+            Timeframe::FiveMinute,
+        ),
+    ] {
+        let mut desk = Desk::new(PaneLayout::create());
+        desk.layout = layout;
+        let binding = desk.resolve_extra_pane_binding();
+        assert_eq!(
+            (binding.symbol, binding.timeframe),
+            (item(symbol), timeframe),
+            "{case}"
+        );
+    }
 }
 
 // ── Desks: one counter for panes and splits ─────────────────────────

@@ -450,57 +450,13 @@ mod tests {
     }
 
     /// A re-seat hands the new root the hub the old one held, so the vendor
-    /// upstreams outlive the boot, when the hub [`carries`] the rows. Without
-    /// one it opens its own.
+    /// upstreams outlive the boot, when the hub [`carries`] the rows, and
+    /// binds every row the old root carried, though the vault is locked.
+    /// Without one it opens its own.
     ///
     /// [`carries`]: taji_trading::hub::Hub::carries
     #[test]
-    fn a_re_seat_carries_the_hub() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let sim = accounts::ensure_sim(dir.path()).expect("the sim row");
-        let rt = runtime();
-        let first = booted(
-            std::slice::from_ref(&sim),
-            &rt,
-            dir.path().to_path_buf(),
-            None,
-            None,
-        )
-        .expect("the sim arm boots");
-        let hub = first.root.hub().clone();
-        assert!(
-            hub.carries(std::slice::from_ref(&sim), dir.path(), None),
-            "the rows that booted the hub want what it holds"
-        );
-        let carry = first.root.carry();
-        drop(first);
-
-        let carried = booted(
-            std::slice::from_ref(&sim),
-            &rt,
-            dir.path().to_path_buf(),
-            None,
-            Some(carry),
-        )
-        .expect("the sim arm boots");
-        assert!(
-            Arc::ptr_eq(carried.root.hub(), &hub),
-            "the carried hub is the one that was running"
-        );
-        drop(carried);
-
-        let fresh =
-            booted(&[sim], &rt, dir.path().to_path_buf(), None, None).expect("the sim arm boots");
-        assert!(
-            !Arc::ptr_eq(fresh.root.hub(), &hub),
-            "a boot that carries nothing opens its own"
-        );
-    }
-
-    /// A re-seat while the vault is locked binds every row the previous root
-    /// carried, on its hub.
-    #[test]
-    fn a_carried_arm_binds_without_the_vault() {
+    fn a_re_seat_carries_the_hub_and_binds_its_arms_without_the_vault() {
         let dir = tempfile::tempdir().expect("a temp state dir");
         let sim = accounts::ensure_sim(dir.path()).expect("the sim row");
         let rt = runtime();
@@ -513,15 +469,37 @@ mod tests {
         )
         .expect("the sim arm boots");
         let accounts = first.accounts.clone();
+        let hub = first.root.hub().clone();
+        assert!(
+            hub.carries(std::slice::from_ref(&sim), dir.path(), None),
+            "the rows that booted the hub want what it holds"
+        );
         let carry = first.root.carry();
-        let hub = carry.hub.clone();
+        assert!(Arc::ptr_eq(&carry.hub, &hub));
         drop(first);
 
-        let second = booted(&[sim], &rt, dir.path().to_path_buf(), None, Some(carry))
-            .expect("the carried arm boots");
-        assert_eq!(second.accounts, accounts);
-        assert!(second.unbound.is_empty(), "{:?}", second.unbound);
-        assert!(Arc::ptr_eq(second.root.hub(), &hub));
+        let carried = booted(
+            std::slice::from_ref(&sim),
+            &rt,
+            dir.path().to_path_buf(),
+            None,
+            Some(carry),
+        )
+        .expect("the carried arm boots");
+        assert_eq!(carried.accounts, accounts);
+        assert!(carried.unbound.is_empty(), "{:?}", carried.unbound);
+        assert!(
+            Arc::ptr_eq(carried.root.hub(), &hub),
+            "the carried hub is the one that was running"
+        );
+        drop(carried);
+
+        let fresh =
+            booted(&[sim], &rt, dir.path().to_path_buf(), None, None).expect("the sim arm boots");
+        assert!(
+            !Arc::ptr_eq(fresh.root.hub(), &hub),
+            "a boot that carries nothing opens its own"
+        );
     }
 
     /// A drag re-composes the order from the fold's row, so the row has to carry

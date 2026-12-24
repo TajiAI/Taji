@@ -524,10 +524,10 @@ test("a pull answers its node, and a path it does not pull is 404", async () => 
   expect((other as { refusal: { error: string } }).refusal.error).toBe("no_node");
 });
 
-test("desk moves are told in order and move the list, the hello's desks and records the plugin's", async () => {
+test("desk moves are told in order and move the list, the hello's desks, records and replay the plugin's", async () => {
   const main = `import { plugin } from "@taji/process";
 const p = plugin();
-p.verb("acme/go", () => ({ records: p.records }));
+p.verb("acme/go", () => ({ records: p.records, replay: p.replay }));
 p.onDesk(async (kind, desk) => {
   if (kind === "made") for (let turn = 0; turn < 20; turn++) await Bun.sleep(0);
   console.error("told", kind, desk, p.desks.join(","));
@@ -535,14 +535,14 @@ p.onDesk(async (kind, desk) => {
 p.run();
 `;
   const moves = [JSON.stringify({ id: 1, desk: { made: "D3" } }), JSON.stringify({ id: 2, desk: { deleted: "D1" } }), JSON.stringify({ id: 3, desk: { moved: "D1" } })];
-  const { out, log } = await boot(main, [...moves, go(4)], { manifest: VERBS, hello: { desks: ["D2", "D1"], records: true } });
+  const { out, log } = await boot(main, [...moves, go(4)], { manifest: VERBS, hello: { desks: ["D2", "D1"], records: true, replay: true } });
   expect(out).toContainEqual({ id: 1, ok: null });
   expect(out).toContainEqual({ id: 2, ok: null });
   expect(out).toContainEqual({ id: 3, refusal: { status: 400, error: "bad_ask", reason: "a `desk` call is {made | restored | deleted: <desk id>}" } });
   // The first move's hook yields twenty turns: the second is told after it all the same.
   expect(log.indexOf("told made D3 D1,D2,D3")).toBeGreaterThanOrEqual(0);
   expect(log.indexOf("told made D3 D1,D2,D3")).toBeLessThan(log.indexOf("told deleted D1 D2,D3"));
-  expect(out).toContainEqual({ id: 4, ok: { records: true } });
+  expect(out).toContainEqual({ id: 4, ok: { records: true, replay: true } });
 });
 
 test("a child's end reaches onEnded and is answered null", async () => {

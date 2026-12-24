@@ -2459,14 +2459,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_process_derives_from_the_core_products_it_reads_that_stream() {
-        let (mut m, row) = levels("host-derive");
-        m.grants.reads = ["chains", "bars", "other.levels"].map(String::from).into();
-        let (facts, _) = facts(&m, &row).unwrap();
-        assert_eq!(facts.derives_from, [DataProduct::Chains]);
-    }
-
-    #[test]
     fn a_plugins_own_product_is_read_at_either_span() {
         let (m, row) = levels("host-own");
         let (facts, _) = facts(&m, &row).unwrap();
@@ -2576,27 +2568,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn another_plugins_product_is_refused() {
-        let (m, row) = levels("host-own");
-        facts(&m, &row).unwrap();
-        for product in ["host-own.levels", "never.seen"] {
-            assert_eq!(
-                facts(&bare(), &decl("host-thief", ["index", product, "history"])).map(|_| ()),
-                Err(format!(
-                    "source host-thief: reads {product}: not this plugin's product"
-                ))
-            );
-        }
-        let (m, mut row) = levels("host-span");
-        row.reads.as_mut().unwrap()[0].span = "now".into();
-        assert_eq!(
-            facts(&m, &row).map(|_| ()),
-            Err("source host-span: reads host-span.levels now: a span is history or live".into())
-        );
-        assert_eq!(ProviderId::from_wire("host-thief"), None);
-    }
-
     /// Plugin `id`'s [`Own`] of `product`, its manifest `m` and source `row`
     /// registered.
     fn own_of(m: &Manifest, row: &SourceDecl, product: &str) -> (Own, ProviderId) {
@@ -2642,25 +2613,34 @@ pub(crate) mod tests {
     }
 
     /// A shapeless product's push is one frame, rows sharing an instant
-    /// (a ladder), each stamped by the kernel.
+    /// (a ladder), each stamped by the kernel, and is told to its health: the
+    /// rows served, or a refused push with each row it held and why.
     #[test]
-    fn a_pushed_row_of_its_own_product_types_as_one_frame() {
+    fn a_push_of_its_own_product_is_one_frame_and_tells_its_rows_served_or_refused() {
         let (m, row) = levels("host-frame");
-        let (own, provider) = own_of(&m, &row, "host-frame.levels");
+        let (_, provider) = facts(&m, &row).unwrap();
+        let teller = Teller::default();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let into = heard.clone();
+        teller.hear(move |told| lock(&into).push(told));
+        let owns = Owns::new(&m).told(&teller);
+        let own = owns
+            .of(DataProduct::of_wire("host-frame.levels").unwrap())
+            .unwrap();
         let pushed = Pushed::new(
-            &own,
+            own,
             "host-frame",
             &Cx::new("host-frame", taji_plugin::Post::new(|_| {})),
             provider,
             &toy_ticks(own.product),
         );
         let push = |rows: Value| pushed.events(&rows, 7_000_000_000);
-        let rows = json!([
+        let ladder = json!([
             { "ts_utc": 1, "price": "20.25", "size": 100.0 },
             { "ts_utc": 1, "price": "20.50", "size": null },
             { "ts_utc": 1, "price": "20.75" },
         ]);
-        let [TickEvent::Batch(batch)] = &push(rows).unwrap()[..] else {
+        let [TickEvent::Batch(batch)] = &push(ladder).unwrap()[..] else {
             panic!("one frame");
         };
         assert_eq!(batch.num_rows(), 3);
@@ -2670,35 +2650,11 @@ pub(crate) mod tests {
             push(json!([{ "ts_utc": 1, "price": "1", "level": 2 }])).map(|_| ()),
             Err("row 0: no column level".into())
         );
-    }
-
-    /// Each push of its own product is told to its health: the rows served,
-    /// or a refused push with each row it held and why.
-    #[test]
-    fn a_push_tells_its_rows_served_or_refused() {
-        let (m, row) = levels("host-told");
-        let (_, provider) = facts(&m, &row).unwrap();
-        let teller = Teller::default();
-        let heard = Arc::new(Mutex::new(Vec::new()));
-        let into = heard.clone();
-        teller.hear(move |told| lock(&into).push(told));
-        let owns = Owns::new(&m).told(&teller);
-        let own = owns
-            .of(DataProduct::of_wire("host-told.levels").unwrap())
-            .unwrap();
-        let pushed = Pushed::new(
-            own,
-            "host-told",
-            &Cx::new("host-told", taji_plugin::Post::new(|_| {})),
-            provider,
-            &toy_ticks(own.product),
-        );
-        let push = |rows: Value| pushed.events(&rows, 7_000_000_000).map(drop);
         push(json!([{ "ts_utc": 1, "price": "1" }, { "ts_utc": 1, "price": "2" }])).unwrap();
         let off = json!([{ "ts_utc": 2, "price": "1" }, { "ts_utc": 2, "price": "1", "level": 2 }]);
         assert!(push(off).is_err());
-        let rows = |served, refused| Told::Rows {
-            product: "host-told.levels".into(),
+        let told = |served, refused| Told::Rows {
+            product: "host-frame.levels".into(),
             served,
             refused,
             read: None,
@@ -2706,8 +2662,11 @@ pub(crate) mod tests {
         assert_eq!(
             *lock(&heard),
             [
-                rows(2, None),
-                rows(0, Some((2, "row 1: no column level".into())))
+                told(3, None),
+                told(0, None),
+                told(0, Some((1, "row 0: no column level".into()))),
+                told(2, None),
+                told(0, Some((2, "row 1: no column level".into())))
             ]
         );
     }
@@ -2740,20 +2699,23 @@ pub(crate) mod tests {
 
     /// A pushed row is knowable at its receipt, computed by its plugin's
     /// version, not recorded; a second row at one instant is dropped and the
-    /// feed goes on.
+    /// feed goes on, but marks are events: two at one instant are both kept.
     #[test]
-    fn a_pushed_row_is_stamped_at_its_receipt_and_final_at_its_instant() {
-        let (own, provider) = shaped(
+    fn a_pushed_row_is_stamped_at_its_receipt_and_final_at_its_instant_but_on_marks() {
+        let pushed = |id: &str, shape: &str, columns: &str| {
+            let (own, provider) = shaped(id, shape, columns);
+            Pushed::new(
+                &own,
+                id,
+                &Cx::new(id, taji_plugin::Post::new(|_| {})),
+                provider,
+                &toy_ticks(own.product),
+            )
+        };
+        let values = pushed(
             "host-final",
             "values",
             "{ name = \"ts_utc\", type = \"int\" }, { name = \"v\", type = \"float\" }",
-        );
-        let pushed = Pushed::new(
-            &own,
-            "host-final",
-            &Cx::new("host-final", taji_plugin::Post::new(|_| {})),
-            provider,
-            &toy_ticks(own.product),
         );
         let rows = |events: Vec<TickEvent>| -> Vec<(i64, f64, i64, bool, String)> {
             let [TickEvent::Batch(batch)] = &events[..] else {
@@ -2783,7 +2745,7 @@ pub(crate) mod tests {
         let at = 1_764_500_000_250_000_000;
         let first = json!([{ "ts_utc": 60, "v": 1.0 }, { "ts_utc": 60, "v": 2.0 }, { "ts_utc": 120, "v": 3.0 }]);
         assert_eq!(
-            rows(pushed.events(&first, at).unwrap()),
+            rows(values.events(&first, at).unwrap()),
             [
                 (60, 1.0, 1_764_500_000, false, "2.1.0".into()),
                 (120, 3.0, 1_764_500_000, false, "2.1.0".into()),
@@ -2791,40 +2753,27 @@ pub(crate) mod tests {
         );
         let again = json!([{ "ts_utc": 120, "v": 4.0 }, { "ts_utc": 180, "v": 5.0 }]);
         assert_eq!(
-            rows(pushed.events(&again, at + 60_000_000_000).unwrap()),
+            rows(values.events(&again, at + 60_000_000_000).unwrap()),
             [(180, 5.0, 1_764_500_060, false, "2.1.0".into())]
         );
         let repeat = json!([{ "ts_utc": 180, "v": 6.0 }]);
-        assert!(pushed.events(&repeat, at).unwrap().is_empty());
-    }
+        assert!(values.events(&repeat, at).unwrap().is_empty());
 
-    /// Marks are events: two at one instant are both kept.
-    #[test]
-    fn a_marks_row_may_share_its_instant() {
-        let (own, provider) = shaped(
+        let marks = pushed(
             "host-marks",
             "marks",
             "{ name = \"ts_utc\", type = \"int\" }, { name = \"price\", type = \"decimal\" }, { name = \"size\", type = \"float\" }",
         );
-        let pushed = Pushed::new(
-            &own,
-            "host-marks",
-            &Cx::new("host-marks", taji_plugin::Post::new(|_| {})),
-            provider,
-            &toy_ticks(own.product),
-        );
-        let marks = json!([
+        let two = json!([
             { "ts_utc": 60, "price": "20.25", "size": 100.0 },
             { "ts_utc": 60, "price": "20.50", "size": 50.0 },
         ]);
-        let [TickEvent::Batch(batch)] = &pushed.events(&marks, 7_000_000_000).unwrap()[..] else {
-            panic!("one frame");
-        };
-        assert_eq!(batch.num_rows(), 2);
-        let [TickEvent::Batch(batch)] = &pushed.events(&marks, 8_000_000_000).unwrap()[..] else {
-            panic!("one frame");
-        };
-        assert_eq!(batch.num_rows(), 2);
+        for at in [7_000_000_000, 8_000_000_000] {
+            let [TickEvent::Batch(batch)] = &marks.events(&two, at).unwrap()[..] else {
+                panic!("one frame of marks at {at}");
+            };
+            assert_eq!(batch.num_rows(), 2, "marks at {at}");
+        }
     }
 
     /// A `figures` product's figure words, which the manifest adds, are the fold's: in no store
@@ -2859,14 +2808,16 @@ pub(crate) mod tests {
     }
 
     /// An ask without a word and one naming its default are recorded under
-    /// one key; another value is another key.
+    /// one key; another value is another key; a live sub's rows are recorded
+    /// under its words, as a read of them is.
     #[test]
-    fn default_filled_words_share_a_key() {
-        let (own, provider) = shaped(
+    fn a_products_rows_are_keyed_by_their_words_defaults_filled() {
+        let (mut own, provider) = shaped(
             "host-words",
             "values",
             "{ name = \"ts_utc\", type = \"int\" }, { name = \"v\", type = \"float\" }",
         );
+        own.store = true;
         let key = |words: &[(&str, &str)]| {
             let words: Words = (words.iter())
                 .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
@@ -2883,31 +2834,22 @@ pub(crate) mod tests {
         assert_eq!(key(&[]), key(&[("lens", "gamma")]));
         assert_eq!(key(&[]), key(&[("lens", "gamma"), ("session", "regular")]));
         assert_ne!(key(&[]), key(&[("lens", "delta")]));
-    }
 
-    /// A live sub's rows are recorded under its words, as a read of them is.
-    #[test]
-    fn a_pushed_row_is_recorded_under_its_subs_words() {
-        let (mut own, provider) = shaped(
-            "host-sub-words",
-            "values",
-            "{ name = \"ts_utc\", type = \"int\" }, { name = \"v\", type = \"float\" }",
-        );
-        own.store = true;
         let ask = TickAsk {
             words: [("lens".to_string(), "delta".to_string())].into(),
             ..toy_ticks(own.product)
         };
         let pushed = Pushed::new(
             &own,
-            "host-sub-words",
-            &Cx::new("host-sub-words", taji_plugin::Post::new(|_| {})),
+            "host-words",
+            &Cx::new("host-words", taji_plugin::Post::new(|_| {})),
             provider,
             &ask,
         );
         assert_eq!(
             pushed.key.and_then(|key| key.asked).as_deref(),
-            Some("lens=delta")
+            Some("lens=delta"),
+            "a live sub's"
         );
     }
 
@@ -3824,38 +3766,90 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_rows_facts_are_its_reads_and_permits() {
-        let served = SERVED[0].0;
-        let (facts, provider) = facts(
-            &bare(),
-            &decl("host-toy", ["index", served.wire(), "history"]),
-        )
-        .unwrap();
-        assert_eq!(provider.wire(), "host-toy");
-        assert_eq!(facts.id, "host-toy");
-        assert_eq!(
-            facts.reads,
-            [(InstrumentClass::Index, served, Span::History)]
-        );
-        assert_eq!(facts.permits, 2);
-        assert_eq!(facts.fills, []);
-    }
+    fn a_rows_facts_are_what_it_and_its_manifest_declare() {
+        let of = |m: &Manifest, row: &SourceDecl| facts(m, row).unwrap().0;
 
-    /// The hub builds a book by order for a class in `Facts::by_order` alone.
-    #[test]
-    fn a_by_order_rows_class_is_in_its_facts_by_order() {
+        let served = SERVED[0].0;
+        let toy = decl("host-toy", ["index", served.wire(), "history"]);
+        let (toy, provider) = facts(&bare(), &toy).unwrap();
+        assert_eq!(provider.wire(), "host-toy");
+        assert_eq!(toy.id, "host-toy");
+        assert_eq!(toy.reads, [(InstrumentClass::Index, served, Span::History)]);
+        assert_eq!(toy.permits, 2, "none declared");
+        assert_eq!(toy.fills, []);
+
+        let (mut m, row) = levels("host-derive");
+        m.grants.reads = ["chains", "bars", "other.levels"].map(String::from).into();
+        assert_eq!(
+            of(&m, &row).derives_from,
+            [DataProduct::Chains],
+            "the core products it reads that stream"
+        );
+
+        // The hub builds a book by order for a class in `Facts::by_order` alone.
         let m = Manifest::parse(
             "id = \"host-orders\"\nname = \"O\"\nversion = \"0.1.0\"\n\n[process]\nrun = [\"o\"]\n\n[[sources]]\nid = \"host-orders\"\nreads = [\n  { class = [\"future\", \"crypto\"], product = \"depth\", span = \"live\", delay_s = 0, by_order = true },\n  { class = \"future\", product = \"depth\", span = \"now\" },\n  { class = \"equity\", product = \"depth\", span = \"live\", delay_s = 0 },\n]\n",
         );
-        let (facts, _) = facts(&m, &m.sources[0]).unwrap();
         assert_eq!(
-            facts.by_order,
+            of(&m, &m.sources[0]).by_order,
             [InstrumentClass::Future, InstrumentClass::Crypto]
+        );
+
+        // Readiness serves a need naming fields off `Facts.fills` alone, so a
+        // process source's must hold what its rows state.
+        let m = Manifest::parse(
+            "id = \"host-fills\"\nname = \"F\"\nversion = \"0.1.0\"\n\n[process]\nrun = [\"f\"]\n\n[[sources]]\nid = \"host-fills\"\nreads = [\n  { class = \"future\", product = \"trades\", span = \"live\", delay_s = 0, fills = [\"aggressor\", \"size\"] },\n  { class = \"future\", product = \"depth\", span = \"now\", fills = [\"count\"] },\n  { class = \"future\", product = \"depth\", span = \"live\", delay_s = 0, fills = [\"count\", \"peak\"] },\n  { class = \"index\", product = \"trades\", span = \"live\", delay_s = 0 },\n]\n",
+        );
+        let fills: Vec<_> = (of(&m, &m.sources[0]).fills.iter())
+            .map(|(c, p, held)| (c.wire(), p.wire(), held.to_vec()))
+            .collect();
+        assert_eq!(
+            fills,
+            [
+                ("future", "trades", vec!["size", "aggressor"]),
+                ("future", "depth", vec!["count", "peak"]),
+            ]
+        );
+
+        let mut row = decl("host-live", ["index", "quotes", "live"]);
+        let mut trades = row.reads.as_ref().unwrap()[0].clone();
+        row.reads.as_mut().unwrap()[0].capacity = Some(50);
+        trades.product = "trades".into();
+        row.reads.as_mut().unwrap().push(trades);
+        let live = of(&bare(), &row);
+        assert_eq!(
+            live.reads,
+            [
+                (InstrumentClass::Index, DataProduct::Quotes, Span::Live),
+                (InstrumentClass::Index, DataProduct::Trades, Span::Live),
+            ]
+        );
+        assert_eq!(live.capacity, [(DataProduct::Quotes, 50)]);
+
+        let mut row = decl("host-delay", ["equity", "trades", "live"]);
+        let mut quotes = row.reads.as_ref().unwrap()[0].clone();
+        row.reads.as_mut().unwrap()[0].delay_s = Some(900);
+        quotes.product = "quotes".into();
+        row.reads.as_mut().unwrap().push(quotes);
+        assert_eq!(
+            of(&bare(), &row).live_access,
+            [
+                (
+                    InstrumentClass::Equity,
+                    DataProduct::Trades,
+                    Access::Delayed { late_s: 900 }
+                ),
+                (
+                    InstrumentClass::Equity,
+                    DataProduct::Quotes,
+                    Access::Realtime
+                ),
+            ]
         );
     }
 
     #[test]
-    fn order_events_are_typed_per_action() {
+    fn order_events_are_typed_per_action_and_a_runs_book_opens_with_clear() {
         let dec = |s: &str| s.parse::<Decimal>().unwrap();
         let event = |action, order_id, bid, price: &str, size: &str, last| OrderEvent {
             ts_event: 7,
@@ -3890,6 +3884,12 @@ pub(crate) mod tests {
             ])
         );
         assert_eq!(orders(&json!([]), false), Ok(Vec::new()));
+        let gap = json!([{ "action": "gap", "ts_event": "1" }]);
+        assert_eq!(
+            orders(&gap, false).unwrap_err(),
+            "event 0: a book opens with clear, not gap"
+        );
+        assert!(orders(&gap, true).is_ok(), "a book already open");
     }
 
     #[test]
@@ -3979,36 +3979,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn a_runs_book_opens_with_clear() {
-        let gap = json!([{ "action": "gap", "ts_event": "1" }]);
-        assert_eq!(
-            orders(&gap, false).unwrap_err(),
-            "event 0: a book opens with clear, not gap"
-        );
-        assert!(orders(&gap, true).is_ok());
-    }
-
-    /// Readiness serves a need naming fields off `Facts.fills` alone, so a
-    /// process source's must hold what its rows state.
-    #[test]
-    fn a_rows_fills_are_its_facts_per_class_and_product() {
-        let m = Manifest::parse(
-            "id = \"host-fills\"\nname = \"F\"\nversion = \"0.1.0\"\n\n[process]\nrun = [\"f\"]\n\n[[sources]]\nid = \"host-fills\"\nreads = [\n  { class = \"future\", product = \"trades\", span = \"live\", delay_s = 0, fills = [\"aggressor\", \"size\"] },\n  { class = \"future\", product = \"depth\", span = \"now\", fills = [\"count\"] },\n  { class = \"future\", product = \"depth\", span = \"live\", delay_s = 0, fills = [\"count\", \"peak\"] },\n  { class = \"index\", product = \"trades\", span = \"live\", delay_s = 0 },\n]\n",
-        );
-        let (facts, _) = facts(&m, &m.sources[0]).unwrap();
-        let fills: Vec<_> = (facts.fills.iter())
-            .map(|(c, p, held)| (c.wire(), p.wire(), held.to_vec()))
-            .collect();
-        assert_eq!(
-            fills,
-            [
-                ("future", "trades", vec!["size", "aggressor"]),
-                ("future", "depth", vec!["count", "peak"]),
-            ]
-        );
-    }
-
     /// The least `permits` leaves the bulk lanes a permit: a bulk read is
     /// admitted, not held forever.
     #[test]
@@ -4054,70 +4024,129 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_row_off_taji_plugin_1_is_refused() {
+    fn a_row_off_taji_plugin_1_is_refused_in_a_sentence_and_interns_nothing() {
         let served = SERVED[0].0.wire();
-        for (row, why) in [
+        // Registered, so its product is refused as another plugin's.
+        let (m, row) = levels("host-own");
+        facts(&m, &row).unwrap();
+        let (now, mut read_now) = levels("host-span");
+        read_now.reads.as_mut().unwrap()[0].span = "now".into();
+        let (intern, mut second_bad) = levels("host-intern");
+        let mut bad = second_bad.reads.as_ref().unwrap()[0].clone();
+        bad.class = "stock".into();
+        second_bad.reads.as_mut().unwrap().push(bad);
+        // The hub holds a capacity per product, so two rows of one product hold one.
+        let capped = |equity| {
+            let read = |class: &str, capacity| SourceRead {
+                class: class.into(),
+                product: "quotes".into(),
+                span: "live".into(),
+                capacity,
+                delay_s: Some(0),
+                fills: Vec::new(),
+                by_order: false,
+            };
+            SourceDecl {
+                id: "host-cap".into(),
+                reads: Some(vec![read("index", Some(50)), read("equity", equity)]),
+                permits: None,
+                bars: None,
+            }
+        };
+        for (m, row, why) in [
             (
+                bare(),
                 decl("host-x", ["index", "trades", "history"]),
                 "source host-x: reads trades history: taji-plugin/1 reads trades at live".into(),
             ),
             (
+                bare(),
                 decl("Host_Bad", ["index", served, "history"]),
-                "Host_Bad".into(),
+                "not a provider id: Host_Bad".into(),
             ),
             (
+                bare(),
                 decl("host-x", ["stock", served, "history"]),
                 "source host-x: reads stock: not a class".into(),
             ),
             (
+                bare(),
                 decl("host-x", ["equity", served, "history"]),
                 format!(
                     "source host-x: reads equity {served}: taji-plugin/1 serves {served} for index"
                 ),
             ),
             (
+                bare(),
                 decl("host-x", ["index", "weekly", "history"]),
                 "source host-x: reads weekly: not a product".into(),
             ),
             (
+                bare(),
                 decl("host-x", ["index", "earnings", "history"]),
-                "taji-plugin/1 serves earnings for equity".into(),
+                "source host-x: reads index earnings: taji-plugin/1 serves earnings for equity"
+                    .into(),
             ),
             (
+                bare(),
                 decl("host-x", ["equity", "news", "history"]),
                 "source host-x: news has no row schema in taji-plugin/1".into(),
             ),
             (
+                bare(),
                 decl("host-x", ["index", served, "live"]),
                 format!(
                     "source host-x: reads {served} live: taji-plugin/1 reads {served} at history"
                 ),
             ),
+            (
+                bare(),
+                decl("host-thief", ["index", "host-own.levels", "history"]),
+                "source host-thief: reads host-own.levels: not this plugin's product".into(),
+            ),
+            (
+                bare(),
+                decl("host-thief", ["index", "never.seen", "history"]),
+                "source host-thief: reads never.seen: not this plugin's product".into(),
+            ),
+            (
+                now,
+                read_now,
+                "source host-span: reads host-span.levels now: a span is history or live".into(),
+            ),
+            (
+                bare(),
+                capped(Some(10)),
+                "source host-cap: reads quotes at capacity 50 for index and 10 for equity: a product has one capacity".into(),
+            ),
+            (
+                bare(),
+                capped(None),
+                "source host-cap: reads quotes at capacity 50 for index and none for equity: a product has one capacity".into(),
+            ),
+            (
+                intern.clone(),
+                second_bad,
+                "source host-intern: reads stock: not a class".into(),
+            ),
         ] {
-            let err = facts(&bare(), &row).map(|_| ()).unwrap_err();
-            assert!(err.contains(&why), "{why}: {err}");
+            assert_eq!(facts(&m, &row).map(|_| ()), Err(why));
         }
-        assert_eq!(
-            ProviderId::from_wire("host-x"),
-            None,
-            "a refused row interns no id"
-        );
+        for id in ["host-x", "host-thief", "host-cap", "host-intern"] {
+            assert_eq!(
+                ProviderId::from_wire(id),
+                None,
+                "a refused row interns no id"
+            );
+        }
+        let product = || DataProduct::of_wire("host-intern.levels");
+        assert_eq!(product(), None, "a refused row interns no product");
+        facts(&intern, &levels("host-intern").1).unwrap();
+        assert!(product().is_some(), "without its bad read it does");
     }
 
     #[test]
-    fn a_refused_row_interns_nothing() {
-        let (m, mut row) = levels("host-intern");
-        let mut bad = row.reads.as_ref().unwrap()[0].clone();
-        bad.class = "stock".into();
-        row.reads.as_mut().unwrap().push(bad);
-        let err = facts(&m, &row).map(|_| ()).unwrap_err();
-        assert_eq!(err, "source host-intern: reads stock: not a class");
-        assert_eq!(DataProduct::of_wire("host-intern.levels"), None);
-        assert_eq!(ProviderId::from_wire("host-intern"), None);
-    }
-
-    #[test]
-    fn a_canonical_answer_types_as_its_products_rows() {
+    fn an_index_daily_answer_types_as_its_rows_and_one_off_them_is_refused() {
         let raw = json!({ "rows": [
             { "symbol": "$TOY", "ts_utc": 1_704_153_600, "open": "10.0", "high": "11.0",
               "low": "9.5", "close": "10.5", "knowable_utc": 1_704_254_400 },
@@ -4159,12 +4188,7 @@ pub(crate) mod tests {
             rows(DataProduct::IndexDaily, &extra, 0),
             Rows::None
         ));
-    }
-
-    /// waveA:44 W4: an `index_daily` row knowable at or before the epoch
-    /// would show in every past read; it is refused as an earnings row is.
-    #[test]
-    fn an_index_daily_row_not_knowable_after_the_epoch_is_refused() {
+        // waveA:44 W4: a row knowable at or before the epoch would show in every past read.
         for knowable in [0, -1] {
             let raw = json!({ "rows": [
                 { "symbol": "$TOY", "ts_utc": 1, "close": "1.0", "knowable_utc": 2 },
@@ -4441,78 +4465,6 @@ pub(crate) mod tests {
             refused(json!([number])),
             "row 0: invalid type: floating point `100.0`, expected a string"
         );
-    }
-
-    #[test]
-    fn a_live_reads_facts_hold_its_capacity() {
-        let mut row = decl("host-live", ["index", "quotes", "live"]);
-        let mut trades = row.reads.as_ref().unwrap()[0].clone();
-        row.reads.as_mut().unwrap()[0].capacity = Some(50);
-        trades.product = "trades".into();
-        row.reads.as_mut().unwrap().push(trades);
-        let (facts, _) = facts(&bare(), &row).unwrap();
-        assert_eq!(
-            facts.reads,
-            [
-                (InstrumentClass::Index, DataProduct::Quotes, Span::Live),
-                (InstrumentClass::Index, DataProduct::Trades, Span::Live),
-            ]
-        );
-        assert_eq!(facts.capacity, [(DataProduct::Quotes, 50)]);
-    }
-
-    #[test]
-    fn a_declared_delay_is_the_sources_access() {
-        let mut row = decl("host-delay", ["equity", "trades", "live"]);
-        let mut quotes = row.reads.as_ref().unwrap()[0].clone();
-        row.reads.as_mut().unwrap()[0].delay_s = Some(900);
-        quotes.product = "quotes".into();
-        row.reads.as_mut().unwrap().push(quotes);
-        let (facts, _) = facts(&bare(), &row).unwrap();
-        assert_eq!(
-            facts.live_access,
-            [
-                (
-                    InstrumentClass::Equity,
-                    DataProduct::Trades,
-                    Access::Delayed { late_s: 900 }
-                ),
-                (
-                    InstrumentClass::Equity,
-                    DataProduct::Quotes,
-                    Access::Realtime
-                ),
-            ]
-        );
-    }
-
-    /// The hub holds a capacity per product, so two rows of one product hold one.
-    #[test]
-    fn a_product_read_at_two_capacities_is_refused() {
-        let read = |class: &str, capacity| SourceRead {
-            class: class.into(),
-            product: "quotes".into(),
-            span: "live".into(),
-            capacity,
-            delay_s: Some(0),
-            fills: Vec::new(),
-            by_order: false,
-        };
-        for (equity, said) in [(Some(10), "10"), (None, "none")] {
-            let row = SourceDecl {
-                id: "host-cap".into(),
-                reads: Some(vec![read("index", Some(50)), read("equity", equity)]),
-                permits: None,
-                bars: None,
-            };
-            assert_eq!(
-                facts(&bare(), &row).map(|_| ()),
-                Err(format!(
-                    "source host-cap: reads quotes at capacity 50 for index and {said} for equity: a product has one capacity"
-                ))
-            );
-        }
-        assert_eq!(ProviderId::from_wire("host-cap"), None);
     }
 
     /// A replay of a recording dates its chain: the snapshot is as of the

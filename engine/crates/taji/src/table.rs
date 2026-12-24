@@ -2268,38 +2268,10 @@ mod tests {
         Some(provider().wire().to_owned())
     }
 
+    /// `last` and a plot read the last bar closed by the instant, a statistic
+    /// its latest row knowable by then.
     #[test]
-    fn last_is_the_close_of_the_last_bar_closed_by_the_instant_and_stored_so() {
-        let plane = Planted::default().bars("equity:SIMA", bars(40, 100.0));
-        let dir = tempfile::tempdir().unwrap();
-        let spec = json!({"universe": {"list": ["equity:SIMA"]}, "columns": ["last"]});
-        let table = on(&plane, spec, at(), &[], dir.path()).expect("computes");
-        // Bar 30 is still forming at the instant.
-        assert_eq!(
-            column(&table, 0),
-            [("equity:SIMA".into(), Some((129.0, alpaca())))]
-        );
-        let cell = table.rows[0].cells[0].as_ref().unwrap();
-        assert!(
-            day(29) < cell.at_utc && cell.at_utc < day(30),
-            "{}",
-            cell.at_utc
-        );
-        assert_eq!(table.computed_utc, at());
-        assert_eq!(table.columns[0].unit.as_deref(), Some("price"));
-        assert!(table.asked_at(&plane));
-    }
-
-    impl Table {
-        /// Whether every read `plane` was asked carried the table's instant.
-        fn asked_at(&self, plane: &Planted) -> bool {
-            let asked = plane.asked();
-            !asked.is_empty() && asked.iter().all(|g| g.at == Some(self.computed_utc))
-        }
-    }
-
-    #[test]
-    fn a_statistic_is_its_latest_row_knowable_by_the_instant() {
+    fn a_columns_cell_is_its_latest_value_closed_or_knowable_by_the_instant() {
         let ns = |utc: i64| utc * 1_000_000_000;
         let row = |utc: i64, rank: f64| statistics::Row {
             symbol: "SIMA".into(),
@@ -2309,26 +2281,70 @@ mod tests {
             price: dec(rank),
             ..Default::default()
         };
-        let rows = [
+        let ranks = [
             row(day(20), 40.0),
             row(day(29), 55.0),
             row(at() + 3_600, 99.0),
         ];
-        let plane = Planted::default().rows(
+        let ranks = Planted::default().rows(
             DataProduct::Statistics,
             "equity:SIMA",
-            statistics::to_batch(&rows).unwrap(),
+            statistics::to_batch(&ranks).unwrap(),
         );
-        let table = computed(
-            &plane,
-            json!({"universe": {"list": ["equity:SIMA"]}, "columns": [{"statistic": "iv_rank"}]}),
-        );
-        assert_eq!(
-            column(&table, 0),
-            [("equity:SIMA".into(), Some((55.0, alpaca())))]
-        );
-        assert_eq!(table.rows[0].cells[0].as_ref().unwrap().at_utc, day(29));
-        assert!(table.asked_at(&plane));
+        let closes = || Planted::default().bars("equity:SIMA", bars(40, 100.0));
+        // Bar 30 is still forming at the instant.
+        let closed = day(29) + 1..day(30);
+        for (plane, asked, value, at_utc, name, unit) in [
+            (
+                closes(),
+                json!("last"),
+                129.0,
+                closed.clone(),
+                "last",
+                Some("price"),
+            ),
+            // The mean of bars 25 to 29's closes.
+            (
+                closes(),
+                json!({"plot": "sma", "params": {"period": 5}}),
+                127.0,
+                closed,
+                "sma",
+                None,
+            ),
+            (
+                ranks,
+                json!({"statistic": "iv_rank"}),
+                55.0,
+                day(29)..day(29) + 1,
+                "iv_rank",
+                None,
+            ),
+        ] {
+            let table = computed(
+                &plane,
+                json!({"universe": {"list": ["equity:SIMA"]}, "columns": [asked]}),
+            );
+            assert_eq!(
+                column(&table, 0),
+                [("equity:SIMA".into(), Some((value, alpaca())))],
+                "{name}"
+            );
+            let cell = table.rows[0].cells[0].as_ref().unwrap();
+            assert!(at_utc.contains(&cell.at_utc), "{name}: {}", cell.at_utc);
+            assert_eq!(table.computed_utc, at(), "{name}");
+            let shown = &table.columns[0];
+            assert_eq!((shown.name.as_str(), shown.unit.as_deref()), (name, unit));
+            assert!(table.asked_at(&plane), "{name}: a read at another instant");
+        }
+    }
+
+    impl Table {
+        /// Whether every read `plane` was asked carried the table's instant.
+        fn asked_at(&self, plane: &Planted) -> bool {
+            let asked = plane.asked();
+            !asked.is_empty() && asked.iter().all(|g| g.at == Some(self.computed_utc))
+        }
     }
 
     fn line(item: &str, knowable: i64, value: f64, by: &str) -> fundamentals::Row {
@@ -2515,22 +2531,6 @@ mod tests {
         let then = on(&plane, spec, knowable, &[], dir.path()).unwrap();
         assert_eq!(column(&then, 0)[0].1, Some((0.4, Some("edgar".into()))));
         assert!(then.gaps.is_empty());
-    }
-
-    #[test]
-    fn a_plot_is_its_output_at_the_last_closed_bar() {
-        let plane = Planted::default().bars("equity:SIMA", bars(40, 100.0));
-        let table = computed(
-            &plane,
-            json!({"universe": {"list": ["equity:SIMA"]},
-                   "columns": [{"plot": "sma", "params": {"period": 5}}]}),
-        );
-        // The mean of bars 25 to 29's closes.
-        assert_eq!(
-            column(&table, 0),
-            [("equity:SIMA".into(), Some((127.0, alpaca())))]
-        );
-        assert_eq!(table.columns[0].name, "sma");
     }
 
     const RSI_RS: &str = include_str!("../../taji-script/examples/rsi.rs");
@@ -3191,76 +3191,55 @@ mod tests {
     }
 
     #[test]
-    fn a_lists_needs_are_its_columns_on_each_class_it_lists() {
-        let found = needs_of(
-            json!({"list": ["equity:SIMA", "future:ESZ25"]}),
-            json!(["last", {"line": "return_on_equity"}]),
-        );
-        assert_eq!(
-            words(&found),
-            [
-                ("bars", Some("equity")),
-                ("fundamentals", Some("equity")),
-                ("bars", Some("future")),
-                ("fundamentals", Some("future")),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_hotlists_needs_are_its_screener_and_its_columns_on_equity() {
-        let found = needs_of(json!({"hotlist": "volume_gainers"}), json!(["last"]));
-        assert_eq!(
-            words(&found),
-            [("screener", Some("equity")), ("bars", Some("equity"))]
-        );
-    }
-
-    #[test]
-    fn constituents_needs_are_the_index_read_and_its_columns_on_equity() {
-        let found = needs_of(
-            json!({"constituents": "index:SIMX"}),
-            json!([{"fold": "count", "product": "earnings", "last": 4}]),
-        );
-        assert_eq!(
-            words(&found),
-            [
-                ("constituents", Some("index")),
-                ("earnings", Some("equity"))
-            ]
-        );
-    }
-
-    #[test]
-    fn a_watchlists_needs_are_its_columns_on_no_class_it_knows() {
-        let found = needs_of(
-            json!({"watchlist": null}),
-            json!(["last", {"plot": "sma"}, {"statistic": "iv_rank"}]),
-        );
-        assert_eq!(words(&found), [("bars", None), ("statistics", None)]);
-    }
-
-    #[test]
-    fn a_reads_needs_are_its_columns_on_the_class_of_each_item_it_names() {
-        let rows =
-            json!([{"item": "equity:SIMB"}, {"item": "future:ESZ25"}, {"item": "equity:SIMA"}]);
-        let found = needs_of(rows, json!(["last"]));
-        assert_eq!(
-            words(&found),
-            [("bars", Some("equity")), ("bars", Some("future"))]
-        );
-    }
-
-    #[test]
-    fn an_implied_move_after_a_report_needs_details_and_the_implied_move_of_statistics() {
-        let found = needs_of(
-            json!({"list": ["equity:SIMA"]}),
-            json!([{"statistic": "implied_move", "after": "next_earnings"}]),
-        );
-        assert_eq!(
-            words(&found),
-            [("details", Some("equity")), ("statistics", Some("equity"))]
-        );
+    fn a_tables_needs_are_its_universes_read_and_its_columns_on_each_class_it_lists() {
+        let (equity, future) = (Some("equity"), Some("future"));
+        let moved = json!([{"statistic": "implied_move", "after": "next_earnings"}]);
+        for (case, universe, columns, want) in [
+            (
+                "a list of two classes",
+                json!({"list": ["equity:SIMA", "future:ESZ25"]}),
+                json!(["last", {"line": "return_on_equity"}]),
+                &[
+                    ("bars", equity),
+                    ("fundamentals", equity),
+                    ("bars", future),
+                    ("fundamentals", future),
+                ][..],
+            ),
+            (
+                "a hotlist: its screener, its columns on equity",
+                json!({"hotlist": "volume_gainers"}),
+                json!(["last"]),
+                &[("screener", equity), ("bars", equity)][..],
+            ),
+            (
+                "constituents: the index read, its columns on equity",
+                json!({"constituents": "index:SIMX"}),
+                json!([{"fold": "count", "product": "earnings", "last": 4}]),
+                &[("constituents", Some("index")), ("earnings", equity)][..],
+            ),
+            (
+                "a watchlist: no class it knows",
+                json!({"watchlist": null}),
+                json!(["last", {"plot": "sma"}, {"statistic": "iv_rank"}]),
+                &[("bars", None), ("statistics", None)][..],
+            ),
+            (
+                "a read's items: each class it names",
+                json!([{"item": "equity:SIMB"}, {"item": "future:ESZ25"}, {"item": "equity:SIMA"}]),
+                json!(["last"]),
+                &[("bars", equity), ("bars", future)][..],
+            ),
+            (
+                "an implied move after a report: details too",
+                json!({"list": ["equity:SIMA"]}),
+                moved.clone(),
+                &[("details", equity), ("statistics", equity)][..],
+            ),
+        ] {
+            assert_eq!(words(&needs_of(universe, columns)), want, "{case}");
+        }
+        let found = needs_of(json!({"list": ["equity:SIMA"]}), moved);
         assert_eq!(found[1].fields, ["implied_move"]);
     }
 
@@ -3303,7 +3282,6 @@ mod tests {
             ..Default::default()
         }])
         .unwrap();
-        let plane = reporting().rows(DataProduct::Details, "equity:SIMA", details);
         let study = json!({"events": {"product": "earnings"}, "horizons": [1]});
         let all = json!({"universe": {"list": ["equity:SIMA"]}, "columns": [
             "last",
@@ -3314,36 +3292,42 @@ mod tests {
             {"fold": "count", "product": "earnings", "last": 4},
             {"study": study, "field": "events"},
         ]});
-        let dir = tempfile::tempdir().unwrap();
-        on(&plane, all.clone(), at(), &[], dir.path()).expect("computes");
-        assert_eq!(read(&plane), needed(&spec(all)));
-
         let trigger =
             json!({"symbol": "equity:SIMA", "when": "above", "price": 100, "session": "regular"});
         let kept = json!({"universe": {"list": ["equity:SIMA"]}, "columns": [],
                           "where": {"trigger": trigger}});
-        let plane = reporting();
-        on(&plane, kept.clone(), at(), &[], dir.path()).expect("computes");
-        assert_eq!(read(&plane), needed(&spec(kept)));
-        assert_eq!(
-            read(&plane),
-            [("bars".to_owned(), Some("equity".to_owned()))]
-        );
-    }
-
-    #[test]
-    fn a_universes_needs_are_the_read_it_makes() {
-        for universe in [
-            json!({"hotlist": "volume_gainers"}),
-            json!({"constituents": "index:SIMX"}),
-            json!({"constituents": "equity:SIMF"}),
+        for (case, plane, table) in [
+            (
+                "a column of each kind",
+                reporting().rows(DataProduct::Details, "equity:SIMA", details),
+                all,
+            ),
+            ("a where's trigger", reporting(), kept.clone()),
+            (
+                "a hotlist",
+                Planted::default(),
+                json!({"universe": {"hotlist": "volume_gainers"}, "columns": []}),
+            ),
+            (
+                "constituents",
+                Planted::default(),
+                json!({"universe": {"constituents": "index:SIMX"}, "columns": []}),
+            ),
+            (
+                "fund constituents",
+                Planted::default(),
+                json!({"universe": {"constituents": "equity:SIMF"}, "columns": []}),
+            ),
         ] {
-            let plane = Planted::default();
-            let table = json!({"universe": universe, "columns": []});
             let dir = tempfile::tempdir().unwrap();
             on(&plane, table.clone(), at(), &[], dir.path()).expect("computes");
-            assert_eq!(read(&plane), needed(&spec(table)), "{universe}");
+            assert_eq!(read(&plane), needed(&spec(table)), "{case}");
         }
+        assert_eq!(
+            needed(&spec(kept)),
+            [("bars".to_owned(), Some("equity".to_owned()))],
+            "a trigger reads its symbol's bars alone"
+        );
     }
 
     /// A plane whose every read its one linked provider refuses.

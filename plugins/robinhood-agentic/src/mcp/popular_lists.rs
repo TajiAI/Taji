@@ -140,8 +140,9 @@ mod tests {
         ]}))
     }
 
+    /// Each declared list is the slug of a stock list's name as read.
     #[test]
-    fn a_slug_is_the_kebab_cased_name() {
+    fn a_slug_is_the_kebab_cased_name_as_every_declared_list_is() {
         for (name, said) in [
             ("Synthetic Movers", "synthetic-movers"),
             ("  Test & Co.: Top-100! ", "test-co-top-100"),
@@ -151,10 +152,6 @@ mod tests {
         ] {
             assert_eq!(slug(name), said, "{name}");
         }
-    }
-
-    #[test]
-    fn every_stock_list_read_is_declared() {
         let names = [
             "Trending stocks",
             "IPO Access",
@@ -181,19 +178,13 @@ mod tests {
     }
 
     #[test]
-    fn popular_lists_resolve_a_slug_to_its_id() {
+    fn popular_lists_resolve_a_slug_to_its_id_and_refuse_an_unknown_one_naming_it() {
         let lists = lists();
         assert_eq!(resolve(&lists, "synthetic-movers").unwrap(), "id-1");
         assert_eq!(resolve(&lists, "test-co-top-100").unwrap(), "id-2");
-    }
-
-    #[test]
-    fn popular_lists_refuse_an_unknown_slug_naming_it() {
-        let said = resolve(&lists(), "synthetic-losers")
-            .unwrap_err()
-            .to_string();
+        let said = resolve(&lists, "synthetic-losers").unwrap_err().to_string();
         assert!(said.contains("synthetic-losers"), "{said}");
-        assert!(resolve(&wrap(json!({})), "x").is_err());
+        assert!(resolve(&wrap(json!({})), "x").is_err(), "no lists");
     }
 
     #[test]

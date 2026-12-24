@@ -117,7 +117,7 @@ There are no orders: this plugin has no venue.
 
 ## Examples
 
-**The sheet as the parser reads it.** From `members_read_from_cells` and the helpers beside it (`plugins/ssga/src/lib.rs`), cells laid out as the file was measured on 2026-12-03 (names, ids and weights are the test's made-up literals):
+**The sheet as the parser reads it.** From `a_row_whose_ticker_is_a_symbol_is_read_as_a_member_and_no_other_is` and the helpers beside it (`plugins/ssga/src/lib.rs`), cells laid out as the file was measured on 2026-12-03 (names, ids and weights are the test's made-up literals):
 
 ```text
 Fund Name:      State Street SPDR S&P 500 ETF Trust
@@ -142,7 +142,7 @@ Portfolio holdings are as of the date indicated.
 }] }
 ```
 
-`1796220000` is 2026-12-02 14:00 UTC: 1,796,083,200 + 136,800. With the name read from the file the row carries `"name": "BERKSHIRE HATHAWAY INC CL B"`, as `a_dotted_class_ticker_is_kept` reads it. The cash row (`US DOLLAR`, ticker `-`) is read by `the_cash_row_and_the_notes_are_not_members` and yields no row, as a future, `CASH_USD` and a listing in pounds yield none in `a_future_cash_and_a_foreign_listing_are_not_members`.
+`1796220000` is 2026-12-02 14:00 UTC: 1,796,083,200 + 136,800. With the name read from the file the row carries `"name": "BERKSHIRE HATHAWAY INC CL B"`, as `a_row_whose_ticker_is_a_symbol_is_read_as_a_member_and_no_other_is` reads it. The same test reads the cash row (`US DOLLAR`, ticker `-`), which yields no row, as a future, `CASH_USD` and a listing in pounds yield none in `a_future_cash_and_a_foreign_listing_are_not_members`.
 
 **The request the pull keeps.** `Ssga::get` records one GET:
 
@@ -154,7 +154,7 @@ Portfolio holdings are as of the date indicated.
 
 **The join.** `a_member_source_is_joined_through_the_hub` (`engine/crates/taji-trading/src/hub/constituents.rs`) drives a toy member source named like this one through the hub. With `AAPL`, `BRK.B` and a member no listing carries, the answer's `symbol` column is `AAPL, BRK.B, ZZZZQ` (largest `weight` first); `AAPL` has the listing's `sector` and the quoter's `last` of `200`; `BRK.B` keeps its row with `last` null; and `sources` for `AAPL` names `weight` from the member source, `last` from the quoter and `sector` from `listings`. An index the source does not state is `not_served`, its skip naming `$NDX`.
 
-**A refusal.** `spx_is_spys_file_and_a_fund_its_own` asserts `file_url` for `index:$NDX` errors with a message containing `$NDX`, and `a_ticker_past_letters_digits_dot_and_dash_reaches_no_path` that no other ticker makes a URL. `the_hub_answers_a_funds_members_and_says_why_it_has_none` (`plugins/ssga/tests/hub.rs`) reads a fund SSGA does not file and a bond fund as `not_served`, in the source's words. A weight `n/a` is held by `a_member_with_no_numeric_weight_is_refused_by_name`, and a missing header, date or currency by `a_sheet_without_the_header_the_date_or_the_currency_is_refused`. No capture of SSGA's real answer, and none of a live refusal.
+**A refusal.** `spx_is_spys_file_and_a_fund_its_own` asserts `file_url` for `index:$NDX` errors with a message containing `$NDX`, and `a_ticker_past_letters_digits_dot_and_dash_reaches_no_path` that no other ticker makes a URL. `the_hub_answers_a_funds_members_and_says_why_it_has_none` (`plugins/ssga/tests/hub.rs`) reads a fund SSGA does not file and a bond fund as `not_served`, in the source's words. A weight `n/a` and a missing header, date or currency are held by `a_sheet_without_the_header_the_date_or_a_numeric_weight_is_refused_by_name`. No capture of SSGA's real answer, and none of a live refusal.
 
 ## Testing
 

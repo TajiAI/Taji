@@ -508,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn gap_sets_suspect_and_clear_unsets_it() {
+    fn a_gap_marks_a_whole_book_suspect_until_a_clear_and_leaves_a_half_told_one_unwhole() {
         use OrderAction::*;
         let mut b = book();
         run(&mut b, &[mark(Clear, false), ev(Add, 1, true, 10, 2, true)]);
@@ -517,11 +517,7 @@ mod tests {
         assert_eq!(framed(&mut b, 2), sus(vec![row("bid", 0, 10, 2, 1, 2)]));
         run(&mut b, &[mark(Clear, false), ev(Add, 1, true, 10, 2, true)]);
         assert_eq!(framed(&mut b, 3), vec![row("bid", 0, 10, 2, 1, 2)]);
-    }
 
-    #[test]
-    fn a_gap_mid_snapshot_leaves_the_book_unwhole() {
-        use OrderAction::*;
         let mut b = book();
         for e in [
             mark(Clear, false),
@@ -531,8 +527,8 @@ mod tests {
         ] {
             b.apply(&e);
         }
-        assert!(!b.whole());
-        assert!(!b.ready());
+        assert!(!b.whole(), "a gap mid-snapshot");
+        assert!(!b.ready(), "a gap mid-snapshot");
     }
 
     #[test]

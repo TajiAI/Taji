@@ -10,7 +10,8 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:f
 import { join } from "node:path";
 import { NotListening, NotTaji, stateDir, tajiBin, wire, wirePort } from "./wire";
 
-const BOOT_WAIT_MS = 60_000;
+/** How long a Taji that already owns the state dir has to answer. One started here has as long as it lives. */
+const OWNER_WAIT_MS = 60_000;
 const POLL_MS = 250;
 
 /** Where the wire is now, for a message: `TAJI_WIRE=0` has no port until the kernel writes one. */
@@ -53,9 +54,10 @@ async function launch(token: () => string): Promise<void> {
     closeSync(fd);
   }
   let ended: string | undefined;
-  // An exit 0 found the state dir owned by a Taji still coming up ("another Taji owns"): wait for that one.
+  let deadline: number | undefined;
   child.on("exit", (code, signal) => {
-    if (code === 0) return;
+    // An exit 0 found the state dir owned by a Taji still coming up ("another Taji owns"): wait for that one.
+    if (code === 0) return void (deadline = Date.now() + OWNER_WAIT_MS);
     const said = readFileSync(log, "utf8").split(/\r?\n/).map((line) => line.trim()).findLast(Boolean);
     ended = `Taji exited (${code ?? signal}) before its wire answered on ${where()}: ${said ?? "it said nothing"} (${log})`;
   });
@@ -66,7 +68,6 @@ async function launch(token: () => string): Promise<void> {
 
   // The token is minted per launch, so each poll reads it again: until it is written, the proof fails.
   const taji = wire(wirePort, token);
-  const deadline = Date.now() + BOOT_WAIT_MS;
   for (;;) {
     try {
       await taji.prove();
@@ -75,8 +76,8 @@ async function launch(token: () => string): Promise<void> {
       if (!(err instanceof NotListening || err instanceof NotTaji)) throw err;
     }
     if (ended) throw new Error(ended);
-    if (Date.now() > deadline) {
-      throw new Error(`Taji did not answer on ${where()} within ${BOOT_WAIT_MS / 1000} s`);
+    if (deadline !== undefined && Date.now() > deadline) {
+      throw new Error(`Taji did not answer on ${where()} within ${OWNER_WAIT_MS / 1000} s`);
     }
     await new Promise((wake) => setTimeout(wake, POLL_MS));
   }

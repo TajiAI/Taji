@@ -471,20 +471,21 @@ pub(crate) fn relaunched(kind: &OrderKind, resting: Option<Decimal>) -> Option<C
 mod tests {
     use super::*;
 
+    /// A step goes toward the cap and never past it. On the penny ladder a
+    /// 0.02 walk up crosses 3 onto the nickel and a walk down off it, never
+    /// off the grid.
     #[test]
-    fn a_walk_steps_toward_its_cap_and_stops_there() {
+    fn a_walk_steps_toward_its_cap_on_its_ladder_and_stops_there() {
         let d = |c: i64| Decimal::new(c, 2);
-        assert_eq!(toward(d(120), d(145), d(10), None), d(130));
-        assert_eq!(toward(d(140), d(145), d(10), None), d(145));
-        assert_eq!(toward(d(120), d(95), d(10), None), d(110));
-        assert_eq!(toward(d(100), d(95), d(10), None), d(95));
-    }
+        for (case, at, cap, next) in [
+            ("up", 120, 145, 130),
+            ("up, short of a step", 140, 145, 145),
+            ("down", 120, 95, 110),
+            ("down, short of a step", 100, 95, 95),
+        ] {
+            assert_eq!(toward(d(at), d(cap), d(10), None), d(next), "{case}");
+        }
 
-    /// On the penny ladder a 0.02 walk up crosses 3 onto the nickel and a
-    /// walk down off it, never off the grid and never past the cap.
-    #[test]
-    fn a_walk_keeps_to_its_ladder_across_a_rung() {
-        let d = |c: i64| Decimal::new(c, 2);
         let penny = Ticks::penny();
         let walk = |mut at, cap| {
             let mut seen = vec![];

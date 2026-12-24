@@ -669,39 +669,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unlink_sends_logout_and_removes_the_state_dir() {
-        let h = harness(|_| vec![say(UP)]);
-        h.arm.link(to(), &Report::new(|_| {})).await.unwrap();
-        assert!(h.state().is_dir());
-        h.arm.unlink().await.unwrap();
-        assert!(h.log().contains(&"command logout".into()));
-        assert_eq!(h.starts(), 1, "the linked sidecar logs out");
-        assert!(!h.state().exists());
-
-        // Off after five exits: an unlink still signs out.
-        let unheld = harness(|_| vec![]);
-        unheld.held.lock().unwrap().off = Some(OFF.into());
-        unheld.arm.unlink().await.unwrap();
-        assert!(unheld.log().contains(&"command logout".into()));
-        assert_eq!(unheld.args(1)[3], "127.0.0.1:0", "forwards nowhere");
-        assert!(!unheld.state().exists());
-    }
-
-    #[tokio::test]
-    async fn unlink_waits_for_logout_with_stdin_open() {
-        let h = harness(|_| vec![]);
-        h.arm.unlink().await.unwrap();
-        let log = h.log();
-        let at = |line: &str| log.iter().position(|l| l == line);
-        assert!(
-            at("stdin open").is_some(),
-            "stdin closed while logging out: {log:?}"
-        );
-        assert_eq!(
-            log.last().map(String::as_str),
-            Some("exit 0 asked within 90 s"),
-            "logout's end is asked, not counted, and bounded: {log:?}"
-        );
+    async fn unlink_waits_for_logout_with_stdin_open_and_then_removes_the_state_dir() {
+        for (case, linked, off, serves) in [
+            ("linked", true, None, "127.0.0.1:4321"),
+            // Started only to sign out, it forwards nowhere.
+            ("never started", false, None, "127.0.0.1:0"),
+            (
+                "off after five exits",
+                false,
+                Some(OFF.into()),
+                "127.0.0.1:0",
+            ),
+        ] {
+            let h = harness(move |_| if linked { vec![say(UP)] } else { vec![] });
+            if linked {
+                h.arm.link(to(), &Report::new(|_| {})).await.unwrap();
+                assert!(h.state().is_dir());
+            }
+            h.held.lock().unwrap().off = off;
+            h.arm.unlink().await.expect(case);
+            let log = h.log();
+            assert!(log.contains(&"command logout".into()), "{case}: {log:?}");
+            assert!(
+                log.contains(&"stdin open".into()),
+                "{case}: stdin closed while logging out: {log:?}"
+            );
+            assert_eq!(
+                log.last().map(String::as_str),
+                Some("exit 0 asked within 90 s"),
+                "{case}: logout's end is asked, not counted, and bounded: {log:?}"
+            );
+            assert_eq!(h.starts(), 1, "{case}");
+            assert_eq!(h.args(1)[3], serves, "{case}");
+            assert!(!h.state().exists(), "{case}");
+        }
 
         let failing = harness(|_| vec![Step::Exit(1)]);
         let failed = failing.arm.unlink().await.unwrap_err();
@@ -731,129 +732,108 @@ mod tests {
     /// How long the fake sidecar's node takes to close after `lost` or `broken`, its stdout open.
     const CLOSE: Duration = Duration::from_secs(2);
 
+    /// The arm waits for the failed sidecar's own exit, asking for no end, so the supervisor counts it and owes the
+    /// next start its delay.
     #[tokio::test(start_paused = true)]
-    async fn a_lost_node_counts_an_exit_and_waits_the_core_delay() {
-        // The sidecar closes its node and exits 1 after `lost`; the arm waits for that exit, asking for no end, so the
-        // supervisor counts it and owes the next start its delay.
-        let h = harness(|n| match n {
-            1 => vec![say(UP), say(LOST), Step::Wait(CLOSE), Step::Exit(1)],
-            _ => vec![say(RESOLVING)],
-        });
-        h.arm.link(to(), &Report::new(|_| {})).await.unwrap();
-        let start = tokio::time::Instant::now();
-        let (mut task, address) = h.running();
-        heard(&mut task, &address).await;
-        assert_eq!(
-            h.log(),
-            ["anew", "start 1", "exit 1 counted", "owed", "start 2"],
-            "the lost node's exit was asked"
-        );
-        assert_eq!(
-            start.elapsed(),
-            CLOSE + OWED,
-            "the arm waited for the close, then beside the supervisor's delay"
-        );
-        task.abort();
-        let _ = task.await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn run_respawns_when_the_sidecar_exits_and_keeps_serving() {
-        let h = harness(|n| match n {
-            1 => vec![say(UP), Step::Exit(0)],
-            _ => vec![say(RESOLVING)],
-        });
-        h.arm.link(to(), &Report::new(|_| {})).await.unwrap();
-        let (mut task, address) = h.running();
-        heard(&mut task, &address).await;
-        assert!(!task.is_finished());
-        assert_eq!(h.starts(), 2);
-        task.abort();
-        let _ = task.await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn run_keeps_serving_while_the_public_name_does_not_answer() {
-        // A respawn probes the name again; a network that blocks the probe must not end a working door.
-        let h = harness(|n| match n {
-            1 => vec![
-                say(r#"{"failed":{"word":"unanswered","say":"no answer"}}"#),
-                Step::Exit(0),
-            ],
-            _ => vec![say(RESOLVING)],
-        });
-        let (mut task, address) = h.running();
-        heard(&mut task, &address).await;
-        assert_eq!(h.starts(), 2);
-        task.abort();
-        let _ = task.await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn run_respawns_on_broken() {
-        let h = harness(|n| match n {
-            1 => vec![
-                say(r#"{"failed":{"word":"broken","say":"status poll failed"}}"#),
-                Step::Wait(CLOSE),
-                Step::Exit(1),
-            ],
-            _ => vec![say(RESOLVING)],
-        });
-        let (mut task, address) = h.running();
-        heard(&mut task, &address).await;
-        assert_eq!(
-            h.log(),
-            ["start 1", "exit 1 counted", "owed", "start 2"],
-            "the broken node's exit was asked"
-        );
-        task.abort();
-        let _ = task.await;
+    async fn a_failed_sidecars_exit_is_counted_and_run_starts_the_next_after_the_core_delay() {
+        for (case, linked, first, log, took) in [
+            (
+                "lost",
+                true,
+                vec![say(UP), say(LOST), Step::Wait(CLOSE), Step::Exit(1)],
+                vec!["anew", "start 1", "exit 1 counted", "owed", "start 2"],
+                CLOSE + OWED,
+            ),
+            (
+                "broken",
+                false,
+                vec![
+                    say(r#"{"failed":{"word":"broken","say":"status poll failed"}}"#),
+                    Step::Wait(CLOSE),
+                    Step::Exit(1),
+                ],
+                vec!["start 1", "exit 1 counted", "owed", "start 2"],
+                CLOSE + OWED,
+            ),
+            (
+                "an exit with no word",
+                true,
+                vec![say(UP), Step::Exit(0)],
+                vec!["anew", "start 1", "exit 0 counted", "owed", "start 2"],
+                OWED,
+            ),
+            // A network that blocks the probe of the public name must not end a working door.
+            (
+                "unanswered, then an exit",
+                false,
+                vec![
+                    say(r#"{"failed":{"word":"unanswered","say":"no answer"}}"#),
+                    Step::Exit(0),
+                ],
+                vec!["start 1", "exit 0 counted", "owed", "start 2"],
+                OWED,
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let h = harness(move |n| match n {
+                1 => first.clone(),
+                _ => vec![say(RESOLVING)],
+            });
+            if linked {
+                h.arm.link(to(), &Report::new(|_| {})).await.unwrap();
+            }
+            let start = tokio::time::Instant::now();
+            let (mut task, address) = h.running();
+            heard(&mut task, &address).await;
+            assert!(!task.is_finished(), "{case}");
+            assert_eq!(h.starts(), 2, "{case}");
+            assert_eq!(h.log(), log, "{case}: the failed sidecar's exit was asked");
+            assert_eq!(
+                start.elapsed(),
+                took,
+                "{case}: the arm waited for the close, then beside the supervisor's delay"
+            );
+            task.abort();
+            let _ = task.await;
+        }
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_lost_name_says_reconnecting_until_the_next_sidecar_is_up() {
-        let h = harness(|n| match n {
-            1 => vec![say(LOST), Step::Note("lost one ends"), Step::Exit(1)],
-            _ => vec![Step::Note("next one starts"), say(UP)],
-        });
-        let (task, mut said) = h.watched();
-        assert_eq!(
-            said.recv().await,
-            Some(Said::Reconnecting(
-                "Tailscale: taji.tail-test.ts.net stopped answering from the internet".into()
-            ))
-        );
-        assert_eq!(said.recv().await, Some(Said::Serving));
-        assert_eq!(h.starts(), 2);
-        let log = h.log();
-        let at = |line: &str| log.iter().position(|l| l == line).unwrap();
-        assert!(
-            at("lost one ends") < at("next one starts"),
-            "the lost sidecar ends before the next starts: {log:?}"
-        );
-        task.abort();
-        let _ = task.await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_name_still_unanswered_after_a_respawn_stays_reconnecting() {
-        let h = harness(|n| match n {
-            1 => vec![say(LOST), Step::Exit(1)],
-            _ => vec![say(
+        for (case, second, says) in [
+            ("up", UP, Said::Serving),
+            (
+                "unproven is not serving",
                 r#"{"failed":{"word":"unanswered","say":"taji.tail-test.ts.net did not answer from the internet"}}"#,
-            )],
-        });
-        let (task, mut said) = h.watched();
-        assert!(matches!(said.recv().await, Some(Said::Reconnecting(_))));
-        assert_eq!(
-            said.recv().await,
-            Some(Said::Reconnecting(
-                "Tailscale: taji.tail-test.ts.net did not answer from the internet".into()
-            )),
-            "unproven is not serving"
-        );
-        task.abort();
-        let _ = task.await;
+                Said::Reconnecting(
+                    "Tailscale: taji.tail-test.ts.net did not answer from the internet".into(),
+                ),
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let h = harness(move |n| match n {
+                1 => vec![say(LOST), Step::Note("lost one ends"), Step::Exit(1)],
+                _ => vec![Step::Note("next one starts"), say(second)],
+            });
+            let (task, mut said) = h.watched();
+            assert_eq!(
+                said.recv().await,
+                Some(Said::Reconnecting(
+                    "Tailscale: taji.tail-test.ts.net stopped answering from the internet".into()
+                )),
+                "{case}"
+            );
+            assert_eq!(said.recv().await, Some(says), "{case}");
+            assert_eq!(h.starts(), 2, "{case}");
+            let log = h.log();
+            let at = |line: &str| log.iter().position(|l| l == line).unwrap();
+            assert!(
+                at("lost one ends") < at("next one starts"),
+                "{case}: the lost sidecar ends before the next starts: {log:?}"
+            );
+            task.abort();
+            let _ = task.await;
+        }
     }
 
     #[tokio::test]

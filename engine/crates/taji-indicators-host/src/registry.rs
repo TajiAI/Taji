@@ -596,25 +596,17 @@ mod tests {
     }
 
     #[test]
-    fn a_name_binds_the_current_version() {
+    fn a_built_in_binds_at_its_version_and_an_unknown_name_or_a_bad_param_is_refused() {
         let obj = built("ema", json!({ "period": 9 })).expect("binds");
         let snap = obj.snapshot();
         let taji_chart_objects::ChartObjectSnapshotPayload::Indicator(i) = snap.kind_payload else {
             panic!("an indicator snapshot");
         };
         assert_eq!(i.definition, "ema@1");
-    }
-
-    #[test]
-    fn an_unknown_definition_is_missing() {
         assert!(matches!(
             built("nope", json!({})),
             Err(RegistryError::HandleMissing { .. })
         ));
-    }
-
-    #[test]
-    fn bad_params_are_refused_naming_the_field() {
         let Err(RegistryError::InvalidParams { message }) = built("ema", json!({ "period": "x" }))
         else {
             panic!("a refusal");
@@ -624,16 +616,27 @@ mod tests {
 
     #[test]
     fn a_bad_update_leaves_the_params_and_a_good_one_sets_them() {
-        let mut obj = built("ema", json!({ "period": 9 })).expect("binds");
         let host = IndicatorHost::of(taji_indicators::defs::DEFS);
-        let err = host
-            .apply_update_params(obj.as_mut(), json!({ "period": "x" }))
-            .expect_err("refused");
-        assert!(matches!(err, RegistryError::InvalidParams { .. }));
-        host.apply_update_params(obj.as_mut(), json!({ "period": 20 }))
-            .expect("applies");
-        let binding = obj.as_any().downcast_ref::<IndicatorBinding>().unwrap();
-        assert_eq!(binding.params, json!({ "period": 20 }));
+        for (held, bad, named) in [
+            (json!({ "period": 9 }), json!({ "period": "x" }), "period"),
+            (
+                json!({ "period": 9, "source": "hl2" }),
+                json!({ "period": 9, "calc": "7x" }),
+                "calc",
+            ),
+        ] {
+            let mut obj = built("ema", held.clone()).expect("binds");
+            let Err(RegistryError::InvalidParams { message }) =
+                host.apply_update_params(obj.as_mut(), bad)
+            else {
+                panic!("a bad {named} is refused");
+            };
+            assert!(message.contains(named), "{message}");
+            assert_eq!(params_of(obj.as_ref()), held, "a bad {named}");
+            host.apply_update_params(obj.as_mut(), json!({ "period": 20 }))
+                .expect("applies");
+            assert_eq!(params_of(obj.as_ref()), json!({ "period": 20 }));
+        }
     }
 
     fn version(n: u32, input: &str) -> Version {
@@ -673,36 +676,45 @@ mod tests {
             .clone()
     }
 
-    #[test]
-    fn a_custom_binds_bare_and_pinned_keeping_the_definition() {
-        let desk = DeskId::new();
-        let host = with_foo(desk);
-        let bare = bound(&host, desk, "foo", json!({ "window": 9 })).expect("binds");
-        assert_eq!(definition_of(bare.as_ref()), "foo");
-        let pinned = bound(&host, desk, "foo@1", json!({ "length": 9 })).expect("binds");
-        assert_eq!(definition_of(pinned.as_ref()), "foo@1");
-        let binding = pinned.as_any().downcast_ref::<IndicatorBinding>().unwrap();
-        assert_eq!(binding.params, json!({ "length": 9 }));
+    fn params_of(obj: &dyn ChartObject) -> Value {
+        obj.as_any()
+            .downcast_ref::<IndicatorBinding>()
+            .unwrap()
+            .params
+            .clone()
     }
 
     #[test]
-    fn a_custom_refuses_an_unknown_input_and_an_unknown_name() {
+    fn a_custom_binds_bare_and_pinned_as_given_and_refuses_an_unknown_input_or_name() {
         let desk = DeskId::new();
         let host = with_foo(desk);
+        for (definition, params) in [
+            ("foo", json!({ "window": 9 })),
+            ("foo@1", json!({ "length": 9 })),
+            ("foo", json!({ "window": 9, "calc": "1h" })),
+        ] {
+            let obj = bound(&host, desk, definition, params.clone()).expect("binds");
+            assert_eq!(definition_of(obj.as_ref()), definition, "{params}");
+            assert_eq!(params_of(obj.as_ref()), params, "{definition}");
+        }
         let Err(RegistryError::InvalidParams { message }) =
             bound(&host, desk, "foo@2", json!({ "length": 9 }))
         else {
             panic!("a refusal");
         };
         assert!(message.contains("length"), "{message}");
-        assert!(matches!(
-            bound(&host, desk, "bar", json!({})),
-            Err(RegistryError::HandleMissing { .. })
-        ));
-        assert!(matches!(
-            bound(&host, DeskId::new(), "foo", json!({})),
-            Err(RegistryError::HandleMissing { .. })
-        ));
+        for (case, desk, definition) in [
+            ("a name no desk holds", desk, "bar"),
+            ("another desk's name", DeskId::new(), "foo"),
+        ] {
+            assert!(
+                matches!(
+                    bound(&host, desk, definition, json!({})),
+                    Err(RegistryError::HandleMissing { .. })
+                ),
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -723,8 +735,7 @@ mod tests {
             host.apply_update_params(pinned.as_mut(), json!({ "length": 1 })),
             Err(RegistryError::InvalidParams { .. })
         ));
-        let binding = pinned.as_any().downcast_ref::<IndicatorBinding>().unwrap();
-        assert_eq!(binding.params, json!({ "length": 7 }));
+        assert_eq!(params_of(pinned.as_ref()), json!({ "length": 7 }));
     }
 
     /// A Desk that held `ema` before a built-in of that name existed keeps its
@@ -860,27 +871,6 @@ mod tests {
             reached(&host, DeskId::new(), "foo@2.0.0"),
             Err("foo has no version 2.0.0: it has 3.0.0".into())
         );
-    }
-
-    #[test]
-    fn settings_ride_params_on_add_and_update() {
-        let mut obj = built("ema", json!({ "period": 9, "source": "hl2" })).expect("binds");
-        let host = IndicatorHost::of(taji_indicators::defs::DEFS);
-        let Err(RegistryError::InvalidParams { message }) =
-            host.apply_update_params(obj.as_mut(), json!({ "period": 9, "calc": "7x" }))
-        else {
-            panic!("a refusal");
-        };
-        assert!(message.contains("calc"), "{message}");
-        let binding = obj.as_any().downcast_ref::<IndicatorBinding>().unwrap();
-        assert_eq!(binding.params, json!({ "period": 9, "source": "hl2" }));
-    }
-
-    #[test]
-    fn a_custom_takes_calc() {
-        let desk = DeskId::new();
-        let host = with_foo(desk);
-        bound(&host, desk, "foo", json!({ "window": 9, "calc": "1h" })).expect("binds");
     }
 
     #[test]

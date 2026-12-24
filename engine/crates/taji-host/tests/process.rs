@@ -47,7 +47,7 @@ fn main() {
     if args.get(1).is_some_and(|a| a == "child") {
         child(args.get(2).map_or("", String::as_str));
     }
-    let tests: [(&str, fn()); 130] = [
+    let tests: [(&str, fn()); 131] = [
         (
             "two_writers_never_split_a_row",
             two_writers_never_split_a_row,
@@ -67,6 +67,10 @@ fn main() {
         (
             "a_bad_hello_turns_it_off_with_its_sentence",
             a_bad_hello_turns_it_off_with_its_sentence,
+        ),
+        (
+            "a_silent_start_is_an_exit_and_is_tried_again",
+            a_silent_start_is_an_exit_and_is_tried_again,
         ),
         (
             "two_first_calls_make_one_process",
@@ -605,7 +609,8 @@ impl Release {
 
 /// The child: `echo` answers each call with its pid and args; `hang` leaves
 /// its first call unanswered; `crash` exits on its first call; `badhello`
-/// opens with another protocol's hello; `chatty` says a line that is not
+/// opens with another protocol's hello; `silent` says nothing on its first
+/// start, which it marks in `$HOME/started`, and is the generic child after; `chatty` says a line that is not
 /// JSON and sets its node, unasked and after each answer; `quick` exits
 /// right after its hello, counting its starts in `$HOME/starts`; `huge`
 /// answers a call with a line one byte over the maximum; `asker` sends each
@@ -664,6 +669,15 @@ fn child(mode: &str) -> ! {
         "taji-plugin/1"
     };
     let hello = json!({ "hello": protocol, "id": id, "version": "0.1.0" });
+    if mode == "silent" {
+        let started = PathBuf::from(std::env::var("HOME").unwrap()).join("started");
+        if !started.exists() {
+            std::fs::write(started, "").unwrap();
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+        }
+    }
     if mode == "slowhello" {
         held(&std::env::var("TAJI_RELEASE").unwrap());
     }
@@ -1411,6 +1425,34 @@ fn a_bad_hello_turns_it_off_with_its_sentence() {
             "{why}"
         );
         assert!(!state.path().join("plugins/badhello/pid").exists());
+    });
+}
+
+/// A first start off a cold disk can be slow to its hello: 30 s of silence is
+/// an exit, so what holds its restart starts it again, with no call.
+fn a_silent_start_is_an_exit_and_is_tried_again() {
+    let state = tempfile::tempdir().unwrap();
+    let started = state.path().join("plugins/silent/data/started");
+    block_on(async {
+        let p = process(state.path(), "silent");
+        p.restart_while(|| true);
+        let start = tokio::spawn({
+            let p = p.clone();
+            async move { p.start().await }
+        });
+        until_async("its first start", || started.exists()).await;
+        advance(Duration::from_secs(31)).await;
+        let why = start.await.unwrap().unwrap_err();
+        assert!(
+            why.starts_with(
+                "silent exited (its first line must be {\"hello\": \"taji-plugin/1\", \"id\": \"silent\", …}; got nothing in 30 s; see "
+            ),
+            "{why}"
+        );
+        advance(Duration::from_secs(2)).await;
+        until_async("its second start", || p.up()).await;
+        p.call("verb", verb(json!({}))).await.unwrap();
+        p.stop().await;
     });
 }
 

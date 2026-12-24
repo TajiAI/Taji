@@ -295,7 +295,7 @@ mod tests {
     }
 
     #[test]
-    fn time_gap_and_trend_read_off_planted_5m_sessions() {
+    fn time_gap_trend_and_a_trigger_read_off_planted_bars() {
         // Session d, bar k: closes at 100 + 10d + k, opening half below.
         let ours: Vec<OHLCV> = (opens(3).into_iter().enumerate())
             .flat_map(|(d, open)| {
@@ -322,20 +322,14 @@ mod tests {
         for (i, &t) in trend.iter().enumerate().skip(2) {
             assert_eq!(t, close(i) / close(i - 2) - 1.0, "bar {i}");
         }
-    }
 
-    /// A trigger is a series as any feature is: 1 at each bar at whose close
-    /// it holds, else 0.
-    #[test]
-    fn a_trigger_reads_1_where_it_holds_at_each_bar() {
-        let days = opens(4);
-        let closes = [99.0, 101.0, 98.0, 102.0];
-        let ours: Vec<OHLCV> = (days.iter().zip(closes))
-            .map(|(&open, close)| bar(open, 100.0, close))
+        // A trigger: 1 at each bar at whose close it holds, else 0.
+        let daily: Vec<OHLCV> = (opens(4).into_iter().zip([99.0, 101.0, 98.0, 102.0]))
+            .map(|(open, close)| bar(open, 100.0, close))
             .collect();
         let of: FeatureOf = serde_json::from_value(json!({"trigger": {"symbol": "equity:AAPL", "when": "above", "price": 100, "session": "regular"}})).expect("a feature");
-        let (held, _) = read(of, "D", &ours, &[]);
-        assert_eq!(held, [0.0, 1.0, 0.0, 1.0]);
+        let (held, _) = read(of, "D", &daily, &[]);
+        assert_eq!(held, [0.0, 1.0, 0.0, 1.0], "a trigger");
     }
 
     #[test]

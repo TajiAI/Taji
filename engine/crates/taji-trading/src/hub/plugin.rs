@@ -695,15 +695,26 @@ fn own(id: &str, key: &ProductKey) -> Option<ProductKey> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-    use taji_plugin::vendor::VendorError;
+    use std::collections::{BTreeSet, HashMap, HashSet};
+    use std::future::Future;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Weak};
+    use std::time::Duration;
 
+    use serde_json::Value;
     use taji_brokerage::ProviderId;
+    use taji_brokerage::chain::ChainRow;
     use taji_brokerage::data_request::CostClass;
+    use taji_brokerage::egress::Login;
+    use taji_plugin::vendor::{Buyer, Gate, VendorError, Warm, WorkerAsk};
+    use taji_python::Worker;
 
     use taji_plugin::vendor::{Candidate, LinkFacts, LinkMethod, LinkVerdict, VenueFacts};
 
-    use super::{Facts, Source, admit};
+    use super::{
+        Access, DataProduct, Env, Facts, InstrumentClass, Plan, ProductKey, Source, Span,
+        TickEvent, TickTx, Unit, admit, vendor_holdings,
+    };
     use crate::hub::Vendors;
 
     /// The window asks a live chain its shown strikes, and the hub skips a
@@ -790,84 +801,194 @@ mod tests {
         assert!(!contract.contains("pub fn host"), "Cx::host is public");
     }
 
-    /// Records each provider id it is asked on.
+    /// Records each door it is asked at, and on which provider id.
     #[derive(Default)]
-    struct Asked(std::sync::Mutex<Vec<String>>);
+    struct Asked(std::sync::Mutex<Vec<(&'static str, String)>>);
 
     impl Asked {
-        fn on(&self, id: &str) {
-            self.0.lock().expect("the ids").push(id.to_string());
+        fn on(&self, door: &'static str, id: &str) {
+            (self.0.lock().expect("the asks")).push((door, id.to_string()));
         }
     }
 
+    /// Each of a [`super::Host`]'s doors, recording its id and answering what
+    /// follows the `=`.
+    macro_rules! doors {
+        ($($door:ident($($arg:ty),*) $(-> $out:ty)? = $answer:expr;)*) => {
+            $(fn $door(&self, id: &str, $(_: $arg),*) $(-> $out)? {
+                self.on(stringify!($door), id);
+                $answer
+            })*
+        };
+    }
+
+    type Answer<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+    type Held = Result<Vec<(i64, String)>, String>;
+    type Named = Result<HashMap<String, String>, String>;
+
     impl super::Host for Asked {
-        fn gate(&self, id: &str) -> Result<std::sync::Arc<super::Gate>, VendorError> {
-            self.on(id);
-            Err(VendorError::NoSource(id.to_string()))
+        doors! {
+            gate() -> Result<Arc<Gate>, VendorError> = Err(VendorError::NoSource("gate".into()));
+            access(InstrumentClass, Option<DataProduct>) -> Option<Access> = None;
+            seat_grants(Plan) = ();
+            forget_grants() = ();
+            why_not(InstrumentClass, DataProduct, Span) -> Option<String> = None;
+            lapse(&str) = ();
+            moved() = ();
+            keep_warm(Duration, Warm) = ();
+            login(Option<Env>) -> Option<Login> = None;
+            stored() -> Result<(), VendorError> = Ok(());
+            wall() -> i64 = 0;
+            worker(WorkerAsk) -> Option<Worker> = None;
+            home() -> Option<PathBuf> = None;
+            range(&ProductKey) -> Option<(i64, i64)> = None;
+            load(&ProductKey, i64, i64) -> Held = Ok(Vec::new());
+            write(&ProductKey, &[(i64, String)], (i64, i64), i64) -> Result<(), String> = Ok(());
+            extend(&ProductKey, &[(i64, String)], (i64, i64), i64) -> Result<(), String> = Ok(());
+            newest(&Unit, i64) -> Option<(i64, Value)> = None;
+            newest_each(&Unit) -> Vec<Value> = Vec::new();
+            reusable(DataProduct, i64, i64) -> bool = false;
+            rows_holding(DataProduct, &[String]) -> Result<Vec<String>, String> = Ok(Vec::new());
+            listed_symbols(HashSet<String>) -> Named = Ok(HashMap::new());
+            listed_sectors(HashSet<String>) -> Named = Ok(HashMap::new());
+            listed_cusip(&str) -> Result<Option<String>, String> = Ok(None);
+            chain_frame(ChainRow, i64) -> Option<TickEvent> = None;
+            sets(Option<&Buyer>) -> Result<Box<dyn vendor_holdings::Sets>, VendorError>
+                = Err(VendorError::NoSource("sets".into()));
+            tier() -> Option<String> = None;
+            roster_read_at() -> Result<Option<i64>, VendorError> = Ok(None);
+            roster_row(Option<&[Value]>, &str) -> Result<Option<Value>, VendorError> = Ok(None);
+            roster_found(Option<&[Value]>, &str, usize) -> Result<Vec<Value>, VendorError>
+                = Ok(Vec::new());
+            roster_tradable(Option<&[Value]>) -> Result<Vec<Value>, VendorError> = Ok(Vec::new());
         }
 
-        fn access(
-            &self,
-            id: &str,
-            _: super::InstrumentClass,
-            _: Option<super::DataProduct>,
-        ) -> Option<super::Access> {
-            self.on(id);
-            None
+        fn serve<'a>(&'a self, id: &'a str, _: &'a Unit) -> Answer<'a, Result<Value, VendorError>> {
+            self.on("serve", id);
+            Box::pin(async { Ok(Value::Null) })
         }
 
-        fn seat_grants(&self, id: &str, _: super::Plan) {
-            self.on(id);
+        fn composed<'a>(
+            &'a self,
+            id: &'a str,
+            _: Vec<taji_brokerage::intent::Leg>,
+            _: TickTx,
+        ) -> Answer<'a, ()> {
+            self.on("composed", id);
+            Box::pin(async {})
         }
 
-        fn forget_grants(&self, id: &str) {
-            self.on(id);
-        }
-
-        fn why_not(
-            &self,
-            id: &str,
-            _: super::InstrumentClass,
-            _: super::DataProduct,
-            _: super::Span,
-        ) -> Option<String> {
-            self.on(id);
-            None
-        }
-
-        fn lapse(&self, id: &str, _: &str) {
-            self.on(id);
-        }
-
-        fn keep_warm(&self, id: &str, _: std::time::Duration, _: super::Warm) {
-            self.on(id);
-        }
-
-        fn login(&self, id: &str, _: Option<super::Env>) -> Option<super::Login> {
-            self.on(id);
-            None
+        fn instrument_facts<'a>(
+            &'a self,
+            id: &'a str,
+            _: &'a taji_brokerage::Instrument,
+        ) -> Answer<'a, taji_brokerage::facts::Facts> {
+            self.on("instrument_facts", id);
+            Box::pin(async { Default::default() })
         }
     }
 
     /// Every door a `Cx` opens asks its host on its own provider's id alone.
     #[tokio::test]
     async fn a_cx_asks_on_its_own_id_alone() {
-        use taji_brokerage::{DataProduct, InstrumentClass};
-        let host = std::sync::Arc::new(Asked::default());
-        let weak: std::sync::Weak<dyn super::Host> = std::sync::Arc::downgrade(&host) as _;
+        let host = Arc::new(Asked::default());
+        let weak: Weak<dyn super::Host> = Arc::downgrade(&host) as _;
         let cx = super::Cx::hub(weak, tokio::runtime::Handle::current(), "alpaca");
+        let spy: taji_brokerage::Subject = "equity:SPY".parse().expect("a symbol");
+        // Another provider's series: the door still asks on its own id.
+        let key =
+            ProductKey::tape(ProviderId::SYNTHETIC, DataProduct::Trades, &spy).expect("a key");
+        let ask = Unit {
+            product: DataProduct::News,
+            class: InstrumentClass::Equity,
+            asked: Some(spy),
+            from: None,
+            to: None,
+            limit: None,
+            words: Default::default(),
+            refresh: false,
+        };
+        let option = "AAPL261016C00190000";
+        let row = ChainRow::listing("AAPL", option).expect("a contract");
+        let contract = taji_brokerage::Instrument::of_symbol(option).expect("a contract");
         let _ = cx.call(async { Ok(()) }).await;
         let _ = cx.access(InstrumentClass::Equity, None);
-        cx.seat_grants(super::Plan::new());
+        cx.seat_grants(Plan::new());
         cx.forget_grants();
-        let _ = cx.why_not(InstrumentClass::Equity, DataProduct::Bars, super::Span::Now);
+        let _ = cx.why_not(InstrumentClass::Equity, DataProduct::Bars, Span::Now);
         cx.lapse("why");
-        cx.keep_warm(&host, std::time::Duration::from_secs(60), |_| async {});
+        cx.moved();
+        cx.keep_warm(&host, Duration::from_secs(60), |_| async {});
         let _ = cx.login(None);
-        let _ = cx.login(Some(super::Env::Paper));
-        let asked = host.0.lock().expect("the ids").clone();
-        assert_eq!(asked.len(), 9, "{asked:?}");
-        assert!(asked.iter().all(|id| id == "alpaca"), "{asked:?}");
+        let _ = cx.login(Some(Env::Paper));
+        cx.stored().expect("stored");
+        let _ = cx.wall();
+        let _ = cx.worker(WorkerAsk {
+            hosts: &[],
+            env: Vec::new(),
+        });
+        let _ = cx.home();
+        let _ = cx.range(&key);
+        cx.load(&key, 0, 1).expect("loaded");
+        cx.write(&key, &[], (0, 1), 1).expect("written");
+        cx.extend(&key, &[], (0, 1), 1).expect("extended");
+        let _ = cx.newest(&ask, 1);
+        let _ = cx.newest_each(&ask);
+        let _ = cx.reusable(DataProduct::News, 0, 1);
+        cx.rows_holding(DataProduct::News, &[]).expect("rows");
+        cx.listed_symbols(HashSet::new()).expect("symbols");
+        cx.listed_sectors(HashSet::new()).expect("sectors");
+        cx.listed_cusip("SPY").expect("a CUSIP");
+        let _ = cx.chain_frame(row, 1);
+        let _ = cx.sets();
+        let _ = cx.tier();
+        cx.roster_read_at().expect("read");
+        cx.roster_row(None, "SPY").expect("a row");
+        cx.roster_found(None, "SPY", 1).expect("rows");
+        cx.roster_tradable(None).expect("rows");
+        cx.serve(&ask).await.expect("served");
+        cx.composed(Vec::new(), super::super::tick_channel(1).0)
+            .await;
+        let _ = cx.instrument_facts(&contract).await;
+        let asked = host.0.lock().expect("the asks").clone();
+        let doors = [
+            "gate",
+            "access",
+            "seat_grants",
+            "forget_grants",
+            "why_not",
+            "lapse",
+            "moved",
+            "keep_warm",
+            "login",
+            "login",
+            "stored",
+            "wall",
+            "worker",
+            "home",
+            "range",
+            "load",
+            "write",
+            "extend",
+            "newest",
+            "newest_each",
+            "reusable",
+            "rows_holding",
+            "listed_symbols",
+            "listed_sectors",
+            "listed_cusip",
+            "chain_frame",
+            "sets",
+            "tier",
+            "roster_read_at",
+            "roster_row",
+            "roster_found",
+            "roster_tradable",
+            "serve",
+            "composed",
+            "instrument_facts",
+        ];
+        assert_eq!(asked, doors.map(|door| (door, "alpaca".to_string())));
     }
 
     /// A source of no provider, as an outside plugin might declare.
@@ -999,42 +1120,17 @@ mod tests {
 
     static KEY_LINK: LinkFacts = LinkFacts::of(LinkMethod::Key);
 
-    /// A venue whose facts declare no link has no use for an auth, and an
-    /// id that is no venue's has none to declare one.
+    /// A venue that declares a link registers one auth for it, and one that
+    /// declares none registers none: any other count is refused with the arm,
+    /// as is an auth whose id is no venue's.
     #[test]
-    fn an_auth_whose_venue_declares_no_link_is_refused() {
+    fn a_venue_registers_one_auth_where_it_declares_a_link_and_none_where_not() {
         static PLAIN: VenueFacts = VenueFacts {
             name: "No Link",
             handle: "nolink",
             records: &[(crate::Env::Paper, "nolink")],
             ..VenueFacts::NONE
         };
-        let mut vendors = Vendors::default();
-        let arm = || vec![std::sync::Arc::new(Linking("nolink", &PLAIN)) as _];
-        let auth = || vec![std::sync::Arc::new(Refusing("nolink")) as _];
-        assert_eq!(
-            vendors.add(Vec::new(), arm(), auth()),
-            Err("auth nolink: its venue declares no link".to_string())
-        );
-        assert_eq!(
-            vendors.add(
-                Vec::new(),
-                Vec::new(),
-                vec![std::sync::Arc::new(Refusing("nowhere-venue"))]
-            ),
-            Err("auth nowhere-venue: its venue declares no link".to_string())
-        );
-        assert!(
-            vendors.seat().1.is_empty(),
-            "the refused arm is not registered"
-        );
-        assert_eq!(vendors.add(Vec::new(), arm(), Vec::new()), Ok(()));
-    }
-
-    /// A plugin venue that declares a link and registers no auth could never
-    /// link: it is refused whole.
-    #[test]
-    fn a_declared_link_with_no_auth_is_refused() {
         static TOY: VenueFacts = VenueFacts {
             name: "Toy",
             handle: "toy",
@@ -1042,27 +1138,6 @@ mod tests {
             link: Some(&KEY_LINK),
             ..VenueFacts::NONE
         };
-        let mut vendors = Vendors::default();
-        let arm = || vec![std::sync::Arc::new(Linking("toy", &TOY)) as _];
-        assert_eq!(
-            vendors.add(Vec::new(), arm(), Vec::new()),
-            Err("venue toy: declares a link and registers no auth".to_string())
-        );
-        assert!(vendors.seat().1.is_empty());
-        assert_eq!(
-            vendors.add(
-                Vec::new(),
-                arm(),
-                vec![std::sync::Arc::new(Refusing("toy"))]
-            ),
-            Ok(())
-        );
-        assert!(vendors.auth("toy").is_some());
-    }
-
-    /// The link verbs take the first auth of an id: a second is refused.
-    #[test]
-    fn a_second_auth_of_one_id_is_refused() {
         static SECOND: VenueFacts = VenueFacts {
             name: "Second",
             handle: "second",
@@ -1070,17 +1145,46 @@ mod tests {
             link: Some(&KEY_LINK),
             ..VenueFacts::NONE
         };
-        let mut vendors = Vendors::default();
-        let auth = || std::sync::Arc::new(Refusing("second")) as _;
-        assert_eq!(
+        let add = |vendors: &mut Vendors, facts: &'static VenueFacts, auths: usize| {
+            let id = facts.handle;
+            let auth = |_| std::sync::Arc::new(Refusing(id)) as std::sync::Arc<dyn super::Auth>;
             vendors.add(
                 Vec::new(),
-                vec![std::sync::Arc::new(Linking("second", &SECOND))],
-                vec![auth(), auth()]
+                vec![std::sync::Arc::new(Linking(id, facts))],
+                (0..auths).map(auth).collect(),
+            )
+        };
+        for (facts, refused, why, taken) in [
+            (&PLAIN, 1, "auth nolink: its venue declares no link", 0),
+            (
+                &TOY,
+                0,
+                "venue toy: declares a link and registers no auth",
+                1,
             ),
-            Err("auth second: registered twice".to_string())
+            (&SECOND, 2, "auth second: registered twice", 1),
+        ] {
+            let (id, mut vendors) = (facts.handle, Vendors::default());
+            assert_eq!(
+                add(&mut vendors, facts, refused),
+                Err(why.to_string()),
+                "{id}"
+            );
+            assert!(
+                vendors.seat().1.is_empty() && vendors.auth(id).is_none(),
+                "{id}: a refused arm or auth is registered"
+            );
+            assert_eq!(add(&mut vendors, facts, taken), Ok(()), "{id}");
+            assert_eq!(vendors.auth(id).is_some(), taken == 1, "{id}");
+        }
+        assert_eq!(
+            Vendors::default().add(
+                Vec::new(),
+                Vec::new(),
+                vec![std::sync::Arc::new(Refusing("nowhere-venue"))]
+            ),
+            Err("auth nowhere-venue: its venue declares no link".to_string())
         );
-        assert!(vendors.auth("second").is_none());
     }
 
     #[test]
@@ -1510,9 +1614,10 @@ mod tests {
     }
 
     /// A plugin's own rows written through its door are what its next load
-    /// reads: a pushed row streamed is a row read, never behind the queue.
+    /// reads: a pushed row streamed is a row read, never behind the queue. A
+    /// row written again restates the held one; one extended adds to it.
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_own_products_load_reads_the_rows_written_before_it() {
+    async fn an_own_products_load_reads_the_rows_written_restated_or_extended_before_it() {
         use taji_plugin::vendor::{Host, ProductKey};
 
         let (hub, toy, product) = toy_own_hub(&Opens::default(), &Worded::default());
@@ -1525,41 +1630,25 @@ mod tests {
             session: taji_brokerage::EquitySession::Regular,
             asked: None,
         };
-        for ts in 1..=20_i64 {
+        let row = |ts: i64| {
             let row = serde_json::json!({ "ts_utc": ts, "price": "1", "knowable_utc": ts });
-            door.write("toy-own", &key, &[(ts, row.to_string())], (1, ts + 1), ts)
-                .expect("queued");
-            let loaded = door.load("toy-own", &key, 0, ts + 1).expect("loaded");
-            assert_eq!(loaded.len(), usize::try_from(ts).unwrap(), "after row {ts}");
-        }
-    }
-
-    /// A plugin's door restates a row it writes again and adds one it extends.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_own_products_extend_adds_the_row_a_write_restates() {
-        use taji_plugin::vendor::{Host, ProductKey};
-
-        let (hub, toy, product) = toy_own_hub(&Opens::default(), &Worded::default());
-        let door = super::Door(std::sync::Arc::downgrade(&hub));
-        let key = ProductKey {
-            provider: toy,
-            product,
-            class: super::InstrumentClass::Index,
-            symbol: Some("$TOY".into()),
-            session: taji_brokerage::EquitySession::Regular,
-            asked: None,
+            [(ts, row.to_string())]
         };
-        let row = serde_json::json!({ "ts_utc": 5, "price": "1", "knowable_utc": 5 });
-        let rows = [(5, row.to_string())];
-        let held = || door.load("toy-own", &key, 0, 10).expect("loaded").len();
-        door.write("toy-own", &key, &rows, (5, 6), 5)
+        let held = |to: i64| door.load("toy-own", &key, 0, to).expect("loaded").len();
+        for ts in 1..=20_i64 {
+            door.write("toy-own", &key, &row(ts), (1, ts + 1), ts)
+                .expect("queued");
+            assert_eq!(held(ts + 1), usize::try_from(ts).unwrap(), "after row {ts}");
+        }
+
+        for _ in 0..2 {
+            door.write("toy-own", &key, &row(21), (21, 22), 21)
+                .expect("queued");
+        }
+        assert_eq!(held(22), 21, "written twice, held once");
+        door.extend("toy-own", &key, &row(21), (21, 22), 21)
             .expect("queued");
-        door.write("toy-own", &key, &rows, (5, 6), 5)
-            .expect("queued");
-        assert_eq!(held(), 1);
-        door.extend("toy-own", &key, &rows, (5, 6), 5)
-            .expect("queued");
-        assert_eq!(held(), 2);
+        assert_eq!(held(22), 22, "extended, held beside it");
     }
 
     /// A plugin product's stream takes the words its manifest declares, each
@@ -1898,54 +1987,50 @@ mod tests {
         );
     }
 
-    /// A hub over two sources: a gate for each and for the composed series,
-    /// and `NoSource` for any other, through the hub and through a source's
-    /// own door.
+    /// A hub over no source has no gate for a provider, through the hub or
+    /// through a source's own door; one over two has a gate for each and for
+    /// the composed series.
     #[tokio::test]
-    async fn a_hub_over_a_source_list_has_a_gate_for_each() {
+    async fn a_hub_has_a_gate_for_each_of_its_sources_and_no_other() {
+        let hub = |sources: Vec<std::sync::Arc<dyn Source>>| {
+            super::Hub::sourced(
+                Vec::new(),
+                sources,
+                tokio::runtime::Handle::current(),
+                crate::hub::store::Store::temp(),
+            )
+        };
+        let none = hub(Vec::new());
+        let refused = |e: VendorError| matches!(&e, VendorError::NoSource(why) if why == "massive is not registered");
+        assert!(
+            (none
+                .gate(taji_massive::provider())
+                .map_err(VendorError::from))
+            .is_err_and(refused)
+        );
+        let called = none
+            .cx(taji_massive::provider())
+            .call(async { Ok(()) })
+            .await;
+        assert!(called.is_err_and(refused));
+
         let sources: Vec<std::sync::Arc<dyn Source>> = vec![
             std::sync::Arc::new(taji_fred::source::Fred::default()),
             std::sync::Arc::new(taji_massive::source::Massive::default()),
         ];
-        let hub = super::Hub::sourced(
-            Vec::new(),
-            sources,
-            tokio::runtime::Handle::current(),
-            crate::hub::store::Store::temp(),
-        );
+        let two = hub(sources);
         for p in [
             taji_fred::provider(),
             taji_massive::provider(),
             ProviderId::SYNTHETIC,
         ] {
-            assert!(hub.gate(p).is_ok(), "{p:?}");
+            assert!(two.gate(p).is_ok(), "{p:?}");
         }
         assert!(
-            hub.cx(taji_fred::provider())
+            two.cx(taji_fred::provider())
                 .call(async { Ok(()) })
                 .await
                 .is_ok()
         );
-    }
-
-    #[tokio::test]
-    async fn the_gate_of_an_unregistered_provider_is_no_source() {
-        let hub = super::Hub::sourced(
-            Vec::new(),
-            Vec::new(),
-            tokio::runtime::Handle::current(),
-            crate::hub::store::Store::temp(),
-        );
-        let refused = |e: VendorError| matches!(&e, VendorError::NoSource(why) if why == "massive is not registered");
-        assert!(
-            (hub.gate(taji_massive::provider())
-                .map_err(VendorError::from))
-            .is_err_and(refused)
-        );
-        let called = hub
-            .cx(taji_massive::provider())
-            .call(async { Ok(()) })
-            .await;
-        assert!(called.is_err_and(refused));
     }
 }

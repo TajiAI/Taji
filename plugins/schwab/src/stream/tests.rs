@@ -143,6 +143,9 @@ fn data(service: &str, content: &Value) -> Value {
     json!({"data": [{"service": service, "timestamp": 1_715_908_546_054_i64, "command": "SUBS", "content": [content]}]})
 }
 
+/// Schwab's chart `VOLUME` is a float that can miss its whole count
+/// (24 of ~90 TSLA minutes on 2026-10-20): that bar too goes out closed, its
+/// volume the nearest whole share.
 #[tokio::test]
 async fn login_presents_the_token_and_a_chart_frame_is_a_closed_bar() {
     let (server, mut conns) = streamer().await;
@@ -176,6 +179,15 @@ async fn login_presents_the_token_and_a_chart_frame_is_a_closed_bar() {
     assert_eq!(snapshot.symbol, "AAPL");
     assert_eq!(snapshot.bar.time, 1_715_903_940);
     assert_eq!(snapshot.bar.close.to_string(), "100.75");
+    conn.send(&data(
+        "CHART_EQUITY",
+        &json!({"seq": 0, "key": "AAPL", "1": 780, "2": 250.1, "3": 250.4, "4": 250.0,
+                "5": 250.2, "6": 1234.0000001, "7": T0 * 1000, "8": 19859}),
+    ));
+    let missed = self::snapshot(&mut bars).await;
+    assert!(missed.is_closed);
+    assert_eq!(missed.bar.time, T0);
+    assert_eq!(missed.bar.volume, rust_decimal::Decimal::from(1234));
     assert!(
         stream
             .subscribe_bars(&it("equity:AAPL"), Timeframe::FiveMinute, None)
@@ -291,28 +303,11 @@ async fn a_lost_socket_reconnects_and_resubscribes() {
 }
 
 /// A notice that ends the session (another login took it, code 12) is a
-/// reconnect, never silence.
+/// reconnect, logged in and subscribed afresh, never silence; one at each
+/// connect is redialled further apart each time, never every second: two
+/// clients would evict each other forever.
 #[tokio::test]
-async fn a_session_ended_by_another_login_reconnects() {
-    let (server, mut conns) = streamer().await;
-    let stream = SchwabStream::of(client(&server));
-    let _quotes = stream
-        .subscribe(Service::LevelOneEquities, &it("equity:AAPL"))
-        .expect("subscribed");
-    let mut first = next(&mut conns).await;
-    first.logged_in().await;
-    first.request("LEVELONE_EQUITIES", "SUBS").await;
-    first.send(&json!({"notify": [{"service": "ADMIN", "timestamp": 0,
-        "content": {"code": 12, "msg": "Connection closed: another login"}}]}));
-    let mut second = next(&mut conns).await;
-    second.logged_in().await;
-    second.request("LEVELONE_EQUITIES", "SUBS").await;
-}
-
-/// A session another login ends at each connect is redialled further apart
-/// each time, never every second: two clients would evict each other forever.
-#[tokio::test]
-async fn a_session_ended_at_each_connect_backs_off() {
+async fn a_session_another_login_ends_at_each_connect_reconnects_and_backs_off() {
     let (server, mut conns) = streamer().await;
     let stream = SchwabStream::of(client(&server));
     let _quotes = stream
@@ -527,7 +522,7 @@ async fn a_screener_subscribes_on_its_key_and_its_rows_are_named() {
 }
 
 /// A chart row reads its price as the vendor's number's shortest text; a
-/// fractional volume drops the bar.
+/// fractional volume is rounded to whole shares.
 #[test]
 fn a_chart_row_reads_exactly_and_a_share_is_whole() {
     let read = |volume: f64| {
@@ -544,31 +539,6 @@ fn a_chart_row_reads_exactly_and_a_share_is_whole() {
     for class in [InstrumentClass::Equity, InstrumentClass::Future] {
         crate::source::tests::holds(class, DataProduct::Bars, std::slice::from_ref(&bar));
     }
-}
-
-/// Schwab's chart `VOLUME` is a float that can miss its whole count
-/// (24 of ~90 TSLA minutes on 2026-10-20): the bar goes out closed, its
-/// volume the nearest whole share.
-#[tokio::test]
-async fn a_fractional_chart_volume_is_rounded_to_its_whole_share() {
-    let (server, mut conns) = streamer().await;
-    let stream = SchwabStream::of(client(&server));
-    let mut bars = stream
-        .subscribe_bars(&it("equity:TSLA"), Timeframe::OneMinute, None)
-        .await
-        .expect("subscribed");
-    let mut conn = next(&mut conns).await;
-    conn.logged_in().await;
-    conn.request("CHART_EQUITY", "SUBS").await;
-    conn.send(&data(
-        "CHART_EQUITY",
-        &json!({"seq": 0, "key": "TSLA", "1": 780, "2": 250.1, "3": 250.4, "4": 250.0,
-                "5": 250.2, "6": 1234.0000001, "7": T0 * 1000, "8": 19859}),
-    ));
-    let bar = snapshot(&mut bars).await;
-    assert!(bar.is_closed);
-    assert_eq!(bar.bar.time, T0);
-    assert_eq!(bar.bar.volume, rust_decimal::Decimal::from(1234));
 }
 
 /// A minute's open, in UTC seconds.
@@ -641,25 +611,16 @@ fn at_t0() -> i64 {
 
 type Charted = (
     MockServer,
-    mpsc::UnboundedReceiver<Conn>,
     SchwabStream,
     Conn,
     broadcast::Receiver<BarEvent>,
 );
 
-async fn charted(
-    key: &str,
-) -> (
-    MockServer,
-    SchwabStream,
-    Conn,
-    broadcast::Receiver<BarEvent>,
-) {
-    let (server, _, stream, conn, bars) = charted_within(key, CHART_GRACE).await;
-    (server, stream, conn, bars)
+async fn charted(key: &str) -> Charted {
+    charted_within(key, CHART_GRACE).await
 }
 
-/// [`charted`] with its connections, a chart row warned of past `grace`.
+/// [`charted`], a chart row warned of past `grace`.
 async fn charted_within(key: &str, grace: Duration) -> Charted {
     let (server, mut conns) = streamer().await;
     let stream = SchwabStream::clocked(client(&server), READ_DEADLINE, grace, at_t0);
@@ -688,7 +649,7 @@ async fn charted_within(key: &str, grace: Duration) -> Charted {
             ],
         ),
     ));
-    (server, conns, stream, conn, bars)
+    (server, stream, conn, bars)
 }
 
 /// Level-one trades form the minute (open, high, low, close; volume off
@@ -734,11 +695,12 @@ async fn level_one_trades_form_the_minute_and_its_chart_row_seals_it() {
     );
 }
 
-/// The first `TOTAL_VOLUME` after subscribing is the day's so far: it sets
-/// the baseline and forms no bar, so the first trade's minute counts only
-/// what traded since.
+/// The first row after subscribing or a connect is the day so far: it sets
+/// the volume baseline and forms no bar, so the first trade's minute counts
+/// only what traded since. A minute forming when the socket dropped starts
+/// over, what the gap traded in no bar.
 #[tokio::test]
-async fn the_first_total_volume_only_sets_the_baseline() {
+async fn a_connects_first_row_only_sets_the_baseline_and_the_minute_starts_over() {
     let (server, mut conns) = streamer().await;
     let stream = SchwabStream::clocked(client(&server), READ_DEADLINE, CHART_GRACE, at_t0);
     let mut bars = stream
@@ -756,38 +718,73 @@ async fn the_first_total_volume_only_sets_the_baseline() {
         ohlcv(&first),
         ["100.25", "100.25", "100.25", "100.25", "100"]
     );
+    conn.push.send(None).expect("closed");
+    let mut second = next(&mut conns).await;
+    second.logged_in().await;
+    second.request("LEVELONE_EQUITIES", "SUBS").await;
+    second.send(&trade("AAPL", 101.0, 20, 5_005_000));
+    second.send(&trade("AAPL", 101.5, 25, 5_005_100));
+    let reformed = snapshot(&mut bars).await;
+    assert!(!reformed.is_closed);
+    assert_eq!(
+        ohlcv(&reformed),
+        ["101.5", "101.5", "101.5", "101.5", "100"]
+    );
 }
 
 /// The next minute forms on its first trade, never held for the last
-/// minute's chart row (2026-10-21: a held bar reads as lag): that row lands
-/// after it, closed, and the minute forming goes on from where it was.
+/// minute's chart row (2026-10-21: a held bar reads as lag). That row, within
+/// the grace or past it and warned of, lands after it, closed, sends no frame
+/// but its own, and the minute forming goes on from where it was.
 #[tokio::test]
-async fn the_next_minute_forms_before_the_last_ones_chart_row() {
-    let (_server, _stream, conn, mut bars) = charted("AAPL").await;
-    conn.send(&trade("AAPL", 100.0, 30, 1000));
-    assert_eq!(snapshot(&mut bars).await.bar.time, T0);
-    conn.send(&trade("AAPL", 100.5, 61, 1010));
-    let first = snapshot(&mut bars).await;
-    assert!(!first.is_closed, "T0+60 forms before T0's close");
-    assert_eq!(first.bar.time, T0 + 60);
-    assert_eq!(ohlcv(&first), ["100.5", "100.5", "100.5", "100.5", "10"]);
-    conn.send(&trade("AAPL", 100.75, 62, 1020));
-    assert_eq!(
-        ohlcv(&snapshot(&mut bars).await),
-        ["100.5", "100.75", "100.5", "100.75", "20"]
-    );
-    conn.send(&chart_row("AAPL", T0, [100.0, 100.0, 100.0, 100.0, 100.0]));
-    let closed = snapshot(&mut bars).await;
-    assert!(closed.is_closed);
-    assert_eq!(closed.bar.time, T0, "the late close, after T0+60's frames");
-    conn.send(&trade("AAPL", 100.25, 63, 1030));
-    let on = snapshot(&mut bars).await;
-    assert!(!on.is_closed);
-    assert_eq!(
-        ohlcv(&on),
-        ["100.5", "100.75", "100.25", "100.25", "30"],
-        "the seal kept the minute forming"
-    );
+async fn the_next_minute_forms_before_the_last_ones_chart_row_however_late_that_lands() {
+    for (case, grace, wait) in [
+        ("within the grace", CHART_GRACE, Duration::ZERO),
+        (
+            "past the grace",
+            Duration::from_millis(50),
+            Duration::from_millis(200),
+        ),
+    ] {
+        eprintln!("case: {case}");
+        let (_server, _stream, conn, mut bars) = charted_within("AAPL", grace).await;
+        conn.send(&trade("AAPL", 100.0, 30, 1000));
+        assert_eq!(snapshot(&mut bars).await.bar.time, T0, "{case}");
+        conn.send(&trade("AAPL", 100.5, 61, 1010));
+        let first = snapshot(&mut bars).await;
+        assert!(!first.is_closed, "{case}: T0+60 forms before T0's close");
+        assert_eq!(first.bar.time, T0 + 60, "{case}");
+        assert_eq!(
+            ohlcv(&first),
+            ["100.5", "100.5", "100.5", "100.5", "10"],
+            "{case}"
+        );
+        tokio::time::sleep(wait).await;
+        conn.send(&trade("AAPL", 100.75, 62, 1020));
+        let second = snapshot(&mut bars).await;
+        assert!(!second.is_closed, "{case}: still sent");
+        assert_eq!(
+            ohlcv(&second),
+            ["100.5", "100.75", "100.5", "100.75", "20"],
+            "{case}"
+        );
+        conn.send(&chart_row("AAPL", T0, [100.0, 100.0, 100.0, 100.0, 100.0]));
+        let closed = snapshot(&mut bars).await;
+        assert!(closed.is_closed, "{case}");
+        assert_eq!(
+            closed.bar.time, T0,
+            "{case}: the late close, after T0+60's frames"
+        );
+        quiet(&mut bars, Duration::from_millis(300)).await;
+        conn.send(&trade("AAPL", 100.25, 63, 1030));
+        let on = snapshot(&mut bars).await;
+        assert!(!on.is_closed, "{case}");
+        assert_eq!(
+            ohlcv(&on),
+            ["100.5", "100.75", "100.25", "100.25", "30"],
+            "{case}: the seal kept the minute forming"
+        );
+    }
 }
 
 /// Bars and quotes share the one session; unsubscribing a chart drops its
@@ -892,50 +889,6 @@ async fn a_missing_chart_row_never_closes_a_minute_off_trades() {
     let next = snapshot(&mut bars).await;
     assert!(!next.is_closed);
     assert_eq!(next.bar.time, T0 + 120);
-}
-
-/// A chart row past the grace is warned of and still the minute's close;
-/// its lateness delays nothing: the next minute's trades go out as they
-/// come, and the row sends no frame but its own.
-#[tokio::test]
-async fn a_late_chart_row_is_kept_and_delays_nothing() {
-    let (_server, _conns, _stream, conn, mut bars) =
-        charted_within("AAPL", Duration::from_millis(50)).await;
-    conn.send(&trade("AAPL", 100.0, 5, 1000));
-    assert_eq!(snapshot(&mut bars).await.bar.time, T0);
-    conn.send(&trade("AAPL", 100.5, 61, 1010));
-    assert_eq!(snapshot(&mut bars).await.bar.time, T0 + 60);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    conn.send(&trade("AAPL", 100.25, 63, 1030));
-    let past = snapshot(&mut bars).await;
-    assert!(!past.is_closed, "past the grace, still sent");
-    assert_eq!(ohlcv(&past), ["100.5", "100.5", "100.25", "100.25", "30"]);
-    conn.send(&chart_row("AAPL", T0, [100.0, 100.0, 100.0, 100.0, 100.0]));
-    let closed = snapshot(&mut bars).await;
-    assert!(closed.is_closed);
-    assert_eq!(closed.bar.time, T0);
-    quiet(&mut bars, Duration::from_millis(300)).await;
-}
-
-/// A connect starts each forming minute over: its first row only sets the
-/// baseline, the minute after reforms from the next trade.
-#[tokio::test]
-async fn a_reconnect_starts_the_forming_minute_over() {
-    let (_server, mut conns, _stream, conn, mut bars) = charted_within("AAPL", CHART_GRACE).await;
-    conn.send(&trade("AAPL", 100.0, 5, 1000));
-    assert_eq!(ohlcv(&snapshot(&mut bars).await)[4], "100");
-    conn.push.send(None).expect("closed");
-    let mut second = next(&mut conns).await;
-    second.logged_in().await;
-    second.request("LEVELONE_EQUITIES", "SUBS").await;
-    second.send(&trade("AAPL", 101.0, 20, 5000));
-    second.send(&trade("AAPL", 101.5, 25, 5100));
-    let reformed = snapshot(&mut bars).await;
-    assert!(!reformed.is_closed);
-    assert_eq!(
-        ohlcv(&reformed),
-        ["101.5", "101.5", "101.5", "101.5", "100"]
-    );
 }
 
 /// Only an advancing trade time is a trade: overnight, yesterday's last
@@ -1083,7 +1036,12 @@ async fn the_prune_keeps_a_held_charts_level_one() {
     conn.logged_in().await;
     conn.request("CHART_EQUITY", "SUBS").await;
     drop(quotes);
-    tokio::time::sleep(PRUNE + Duration::from_secs(1)).await;
+    let pruned = async || {
+        tokio::time::pause();
+        tokio::time::advance(PRUNE).await;
+        tokio::time::resume();
+    };
+    pruned().await;
     conn.send(&trade("AAPL", 100.0, 1, 900));
     conn.send(&trade("AAPL", 100.0, 5, 1000));
     let forming = snapshot(&mut bars).await;
@@ -1100,6 +1058,7 @@ async fn the_prune_keeps_a_held_charts_level_one() {
         "the held chart keeps its level one"
     );
     drop(bars);
+    pruned().await;
     conn.request("CHART_EQUITY", "UNSUBS").await;
     assert_eq!(
         conn.request("LEVELONE_EQUITIES", "UNSUBS").await["parameters"]["keys"],

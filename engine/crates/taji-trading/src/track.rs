@@ -98,43 +98,141 @@ mod tests {
     }
 
     #[test]
-    fn a_penny_wide_mid_is_the_passive_side() {
-        let (aapl, q) = (it("equity:AAPL"), quote("200.32", "200.33"));
-        assert_eq!(priced(Track::Mid, &aapl, Side::Buy, &q), d("200.32"));
-        assert_eq!(priced(Track::Mid, &aapl, Side::Sell, &q), d("200.33"));
-    }
-
-    #[test]
-    fn an_option_mid_rounds_to_its_rung_passively() {
-        let (opt, q) = (it("option:AAPL261218C00200000"), quote("3.00", "3.15"));
-        assert_eq!(priced(Track::Mid, &opt, Side::Buy, &q), d("3.05"));
-        assert_eq!(priced(Track::Mid, &opt, Side::Sell, &q), d("3.10"));
-    }
-
-    #[test]
-    fn an_index_option_rounds_on_the_rung_the_value_sits_on() {
-        let spx = it("option:SPXW261120C06000000");
-        let at = |side, bid, ask| priced(Track::Mid, &spx, side, &quote(bid, ask));
-        assert_eq!(at(Side::Buy, "3.03", "3.05"), d("3.00"));
-        assert_eq!(at(Side::Sell, "2.95", "2.99"), d("3.00"));
-        assert_eq!(at(Side::Buy, "2.95", "2.99"), d("2.95"));
-        assert_eq!(at(Side::Sell, "3.00", "3.02"), d("3.10"));
-    }
-
-    #[test]
-    fn a_mid_on_the_grid_and_bid_and_ask_pass_through() {
-        let (aapl, q) = (it("equity:AAPL"), quote("200.30", "200.34"));
-        assert_eq!(priced(Track::Mid, &aapl, Side::Buy, &q), d("200.32"));
-        assert_eq!(priced(Track::Mid, &aapl, Side::Sell, &q), d("200.32"));
-        assert_eq!(priced(Track::Bid, &aapl, Side::Buy, &q), d("200.30"));
-        assert_eq!(priced(Track::Ask, &aapl, Side::Sell, &q), d("200.34"));
-    }
-
-    #[test]
-    fn a_pair_with_no_known_tick_takes_the_quotes_decimals() {
-        let (coin, q) = (it("crypto:BTC/USD"), quote("100.05", "100.2"));
-        assert_eq!(priced(Track::Mid, &coin, Side::Buy, &q), d("100.12"));
-        assert_eq!(priced(Track::Mid, &coin, Side::Sell, &q), d("100.13"));
+    fn price_rounds_passively_on_the_instruments_tick_ladder() {
+        for (case, track, item, side, bid, ask, want) in [
+            (
+                "penny-wide equity mid buy",
+                Track::Mid,
+                "equity:AAPL",
+                Side::Buy,
+                "200.32",
+                "200.33",
+                "200.32",
+            ),
+            (
+                "penny-wide equity mid sell",
+                Track::Mid,
+                "equity:AAPL",
+                Side::Sell,
+                "200.32",
+                "200.33",
+                "200.33",
+            ),
+            (
+                "option mid buy on rung",
+                Track::Mid,
+                "option:AAPL261218C00200000",
+                Side::Buy,
+                "3.00",
+                "3.15",
+                "3.05",
+            ),
+            (
+                "option mid sell on rung",
+                Track::Mid,
+                "option:AAPL261218C00200000",
+                Side::Sell,
+                "3.00",
+                "3.15",
+                "3.10",
+            ),
+            (
+                "index option mid buy above $3",
+                Track::Mid,
+                "option:SPXW261120C06000000",
+                Side::Buy,
+                "3.03",
+                "3.05",
+                "3.00",
+            ),
+            (
+                "index option mid sell below $3",
+                Track::Mid,
+                "option:SPXW261120C06000000",
+                Side::Sell,
+                "2.95",
+                "2.99",
+                "3.00",
+            ),
+            (
+                "index option mid buy below $3",
+                Track::Mid,
+                "option:SPXW261120C06000000",
+                Side::Buy,
+                "2.95",
+                "2.99",
+                "2.95",
+            ),
+            (
+                "index option mid sell above $3",
+                Track::Mid,
+                "option:SPXW261120C06000000",
+                Side::Sell,
+                "3.00",
+                "3.02",
+                "3.10",
+            ),
+            (
+                "mid on grid buy",
+                Track::Mid,
+                "equity:AAPL",
+                Side::Buy,
+                "200.30",
+                "200.34",
+                "200.32",
+            ),
+            (
+                "mid on grid sell",
+                Track::Mid,
+                "equity:AAPL",
+                Side::Sell,
+                "200.30",
+                "200.34",
+                "200.32",
+            ),
+            (
+                "bid pass-through",
+                Track::Bid,
+                "equity:AAPL",
+                Side::Buy,
+                "200.30",
+                "200.34",
+                "200.30",
+            ),
+            (
+                "ask pass-through",
+                Track::Ask,
+                "equity:AAPL",
+                Side::Sell,
+                "200.30",
+                "200.34",
+                "200.34",
+            ),
+            (
+                "unknown-tick crypto mid buy",
+                Track::Mid,
+                "crypto:BTC/USD",
+                Side::Buy,
+                "100.05",
+                "100.2",
+                "100.12",
+            ),
+            (
+                "unknown-tick crypto mid sell",
+                Track::Mid,
+                "crypto:BTC/USD",
+                Side::Sell,
+                "100.05",
+                "100.2",
+                "100.13",
+            ),
+        ] {
+            assert_eq!(
+                priced(track, &it(item), side, &quote(bid, ask)),
+                d(want),
+                "{case}"
+            );
+        }
     }
 
     #[test]

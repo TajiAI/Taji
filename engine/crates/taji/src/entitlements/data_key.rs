@@ -242,156 +242,153 @@ mod tests {
             .expect("the test vault opens")
     }
 
+    /// A deleted key takes with it its provider's word in every `link.prefer`
+    /// list and its login in the process's table, with no hub to reseat, and
+    /// nothing of another key's.
     #[test]
-    fn a_data_key_round_trips_through_the_vault() {
+    fn a_data_key_round_trips_through_the_vault_and_its_delete_forgets_it_everywhere() {
         let _vendors = crate::wire::fixture::composed();
         let dir = tempfile::tempdir().unwrap();
-        let databento = taji_databento::provider();
+        let (databento, fred) = (taji_databento::provider(), taji_fred::provider());
         assert!(!present_at(dir.path(), databento));
 
-        store_at(&open(dir.path()), databento, KEY).expect("store");
+        for provider in [databento, fred] {
+            store_at(&open(dir.path()), provider, KEY).expect("store");
+        }
         assert!(present_at(dir.path(), databento));
         assert_eq!(read_at(&open(dir.path()), databento).as_deref(), Some(KEY));
         // No marker: the record is the presence.
         assert!(!dir.path().join("sources").exists());
 
-        let prefer = super::super::prefer::write_at;
-        let future = serde_json::json!(["massive"]);
-        let equity = serde_json::json!(["databento", future[0]]);
-        prefer(dir.path(), "data", Some(InstrumentClass::Equity), &equity).expect("pin");
-        prefer(dir.path(), "data", Some(InstrumentClass::Future), &future).expect("pin");
-        delete_at(dir.path(), databento, &open(dir.path())).expect("delete");
-        assert!(!present_at(dir.path(), databento));
-        assert_eq!(read_at(&open(dir.path()), databento), None);
-        let data = super::super::prefer::read_at(dir.path()).data;
-        assert_eq!(data["equity"], ["massive"], "the unlink drops its word");
-        assert_eq!(data["future"], ["massive"], "another provider's list stays");
-    }
-
-    /// A deleted key's login leaves the process's table at the delete, with
-    /// no hub to reseat.
-    #[test]
-    fn an_unlinked_data_key_is_forgotten_at_the_delete() {
-        let _vendors = crate::wire::fixture::composed();
-        let dir = tempfile::tempdir().unwrap();
-        let provider = taji_fred::provider();
-        store_at(&open(dir.path()), provider, KEY).expect("store");
         let egress = vault::egress();
         let admitted = egress.admit(taji_brokerage::egress::Grant {
-            plugin: provider.wire(),
-            record: provider.wire(),
+            plugin: fred.wire(),
+            record: fred.wire(),
             identity: &["key"],
             fields: vec![("key", zeroize::Zeroizing::new(KEY.to_string()))],
             hosts: &["127.0.0.1"],
             reveal: &[],
         });
         drop(admitted);
-        assert!(egress.login(provider.wire(), provider.wire()).is_some());
-        delete_at(dir.path(), provider, &open(dir.path())).expect("delete");
-        assert!(egress.login(provider.wire(), provider.wire()).is_none());
+        let prefer = super::super::prefer::write_at;
+        let future = serde_json::json!(["massive"]);
+        let equity = serde_json::json!(["databento", future[0]]);
+        prefer(dir.path(), "data", Some(InstrumentClass::Equity), &equity).expect("pin");
+        prefer(dir.path(), "data", Some(InstrumentClass::Future), &future).expect("pin");
+
+        delete_at(dir.path(), databento, &open(dir.path())).expect("delete");
+        assert!(!present_at(dir.path(), databento));
+        assert_eq!(read_at(&open(dir.path()), databento), None);
+        let data = super::super::prefer::read_at(dir.path()).data;
+        assert_eq!(data["equity"], ["massive"], "the unlink drops its word");
+        assert_eq!(data["future"], ["massive"], "another provider's list stays");
+        assert!(present_at(dir.path(), fred), "another provider's key stays");
+        assert!(egress.login(fred.wire(), fred.wire()).is_some());
+
+        delete_at(dir.path(), fred, &open(dir.path())).expect("delete");
+        assert!(egress.login(fred.wire(), fred.wire()).is_none());
     }
 
     #[test]
-    fn a_stored_sign_in_no_source_seats_on_is_removed_once() {
+    fn an_unlock_removes_once_each_sign_in_no_source_reads_and_no_other_record() {
+        type Unlock = fn(&Path, &UnlockedVault, &[(ProviderId, Seat)]) -> Vec<ProviderId>;
+        let signs_in: Unlock =
+            |dir, vault, seats| remove_unseated_over(dir, vault, seats, |_| true);
+        let no_sign_in: Unlock =
+            |dir, vault, seats| remove_unseated_over(dir, vault, seats, |_| false);
         let _vendors = crate::wire::fixture::composed();
-        let dir = tempfile::tempdir().unwrap();
         let (keyless, keyed) = (taji_yahoo::provider(), taji_fred::provider());
-        let vault = open(dir.path());
-        let record = |p: ProviderId| taji_secrets::ProviderId::new(p.wire()).unwrap();
-        for p in [keyless, keyed] {
-            vault
-                .store(&record(p), &SecretBytes::from_slice(KEY.as_bytes()))
-                .expect("seal");
-        }
-        let seats = [(keyless, Seat::Keyless), (keyed, Seat::Key { anew: false })];
-        let present = |p: ProviderId| VaultHandle::open(dir.path()).unwrap().present(&record(p));
-
-        assert_eq!(remove_unseated(dir.path(), &vault, &seats), vec![keyless]);
-        assert!(!present(keyless), "the keyless source's record went");
-        assert!(present(keyed), "a keyed source's key stays");
-        assert!(remove_unseated(dir.path(), &vault, &seats).is_empty());
-    }
-
-    #[test]
-    fn a_retired_robinhood_web_sign_in_is_deleted_at_unlock() {
-        let _vendors = crate::wire::fixture::composed();
-        let dir = tempfile::tempdir().unwrap();
-        let vault = open(dir.path());
-        let record = taji_secrets::ProviderId::new("robinhood-web").unwrap();
-        vault
-            .store(&record, &SecretBytes::from_slice(KEY.as_bytes()))
-            .expect("seal");
-        let present = || VaultHandle::open(dir.path()).unwrap().present(&record);
-        assert!(present());
-
-        remove_unseated(dir.path(), &vault, &[]);
-        assert!(!present(), "the retired provider's record went");
-    }
-
-    #[test]
-    fn a_signing_in_plugins_record_stays() {
-        let _vendors = crate::wire::fixture::composed();
-        let dir = tempfile::tempdir().unwrap();
         let signer = cboe_daily::provider();
-        let vault = open(dir.path());
-        let record = taji_secrets::ProviderId::new(signer.wire()).unwrap();
-        vault
-            .store(&record, &SecretBytes::from_slice(KEY.as_bytes()))
-            .expect("seal");
-        let removed = remove_unseated_over(dir.path(), &vault, &[(signer, Seat::Asked)], |_| true);
-        assert!(removed.is_empty());
-        assert!(VaultHandle::open(dir.path()).unwrap().present(&record));
+        for (case, sealed, seats, unlock, removed, kept) in [
+            (
+                "a keyless source's goes, a keyed source's key stays",
+                &[keyless.wire(), keyed.wire()][..],
+                &[(keyless, Seat::Keyless), (keyed, Seat::Key { anew: false })][..],
+                remove_unseated as Unlock,
+                &[keyless][..],
+                &[keyed.wire()][..],
+            ),
+            (
+                "the retired provider's, which no source seats",
+                &["robinhood-web"][..],
+                &[][..],
+                remove_unseated as Unlock,
+                &[][..],
+                &[][..],
+            ),
+            (
+                "a plugin's that signs in stays",
+                &[signer.wire()][..],
+                &[(signer, Seat::Asked)][..],
+                signs_in,
+                &[][..],
+                &[signer.wire()][..],
+            ),
+            (
+                "the same record, its plugin signing in nowhere",
+                &[signer.wire()][..],
+                &[(signer, Seat::Asked)][..],
+                no_sign_in,
+                &[signer][..],
+                &[][..],
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let vault = open(dir.path());
+            let record = |id: &str| taji_secrets::ProviderId::new(id).unwrap();
+            for id in sealed {
+                vault
+                    .store(&record(id), &SecretBytes::from_slice(KEY.as_bytes()))
+                    .expect("seal");
+            }
+            let held = || -> Vec<&str> {
+                let handle = VaultHandle::open(dir.path()).unwrap();
+                (sealed.iter().copied())
+                    .filter(|id| handle.present(&record(id)))
+                    .collect()
+            };
+            assert_eq!(held(), sealed, "{case}");
+
+            assert_eq!(unlock(dir.path(), &vault, seats), removed, "{case}");
+            assert_eq!(held(), kept, "{case}");
+            assert!(unlock(dir.path(), &vault, seats).is_empty(), "{case}");
+        }
     }
 
     #[test]
     fn a_refused_key_is_never_sealed() {
         let _vendors = crate::wire::fixture::composed();
-        let dir = tempfile::tempdir().unwrap();
-        let databento = taji_databento::provider();
-
-        for unsealed in [
-            KeyVerdict::Refused("Authentication failed.".into()),
-            KeyVerdict::Unreachable,
+        for (provider, key, words) in [
+            (taji_databento::provider(), KEY, "Authentication failed."),
+            (
+                taji_fred::provider(),
+                "0123456789abcdef0123456789abcdef",
+                "not registered",
+            ),
         ] {
+            let (dir, id) = (tempfile::tempdir().unwrap(), provider.wire());
+            for unsealed in [KeyVerdict::Refused(words.into()), KeyVerdict::Unreachable] {
+                assert_eq!(
+                    link_at(&open(dir.path()), provider, key, |_| unsealed.clone()),
+                    Ok(unsealed),
+                    "{id}"
+                );
+                assert!(!present_at(dir.path(), provider), "{id}");
+            }
+
             assert_eq!(
-                link_at(&open(dir.path()), databento, KEY, |_| unsealed.clone()),
-                Ok(unsealed)
+                link_at(&open(dir.path()), provider, key, |_| {
+                    KeyVerdict::Accepted
+                }),
+                Ok(KeyVerdict::Accepted),
+                "{id}"
             );
-            assert!(!present_at(dir.path(), databento));
+            assert_eq!(
+                read_at(&open(dir.path()), provider).as_deref(),
+                Some(key),
+                "{id}"
+            );
         }
-
-        assert_eq!(
-            link_at(&open(dir.path()), databento, KEY, |_| {
-                KeyVerdict::Accepted
-            }),
-            Ok(KeyVerdict::Accepted)
-        );
-        assert_eq!(read_at(&open(dir.path()), databento).as_deref(), Some(KEY));
-    }
-
-    #[test]
-    fn fred_is_sealed_only_on_accepted() {
-        let _vendors = crate::wire::fixture::composed();
-        let dir = tempfile::tempdir().unwrap();
-        let fred = taji_fred::provider();
-        let key = "0123456789abcdef0123456789abcdef";
-
-        let refused = KeyVerdict::Refused("not registered".into());
-        assert_eq!(
-            link_at(&open(dir.path()), fred, key, |_| refused.clone()),
-            Ok(refused)
-        );
-        assert_eq!(
-            link_at(&open(dir.path()), fred, key, |_| KeyVerdict::Unreachable),
-            Ok(KeyVerdict::Unreachable)
-        );
-        assert!(!present_at(dir.path(), fred));
-
-        assert_eq!(
-            link_at(&open(dir.path()), fred, key, |_| KeyVerdict::Accepted),
-            Ok(KeyVerdict::Accepted)
-        );
-        assert_eq!(read_at(&open(dir.path()), fred).as_deref(), Some(key));
     }
 
     #[test]

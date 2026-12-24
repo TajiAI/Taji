@@ -1,8 +1,8 @@
 //! The reference products over `fake` (`instrument`, `details`, `search`,
 //! `screener`, `status`, `statistics`, `imbalance`), `get/series` of a
 //! registered table, the calendar and seasonals reads, and the `data` node
-//! (coverage, freshness, panels, hub, liveness, datasets, cache) with its
-//! verbs `register`, `dump` and `cache/set`, each answer following from
+//! (coverage, freshness, panels, hub, liveness, datasets) with its verbs
+//! `register` and `dump`, each answer following from
 //! `examples/headless/reference.rs` or the kernel's own state, and `get/calc`,
 //! its sums over the fake's quote. `get/index_daily`
 //! reads an index Cboe publishes, which the fake does not list.
@@ -17,15 +17,30 @@ use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
 use super::*;
 
 pub const COVERS: &[(&str, fn())] = &[
-    ("/get/instrument", reads),
-    ("/get/details", reads),
-    ("/get/search", reads),
-    ("/get/screener", reads),
-    ("/get/status", ticks),
-    ("/get/statistics", ticks),
-    ("/get/imbalance", ticks),
-    ("/read/calendar/equity", calendar_seasonals),
-    ("/read/seasonals", calendar_seasonals),
+    (
+        "/get/instrument",
+        every_reference_read_answers_the_fakes_rows,
+    ),
+    ("/get/details", every_reference_read_answers_the_fakes_rows),
+    ("/get/search", every_reference_read_answers_the_fakes_rows),
+    ("/get/screener", every_reference_read_answers_the_fakes_rows),
+    ("/get/status", every_reference_read_answers_the_fakes_rows),
+    (
+        "/get/statistics",
+        every_reference_read_answers_the_fakes_rows,
+    ),
+    (
+        "/get/imbalance",
+        every_reference_read_answers_the_fakes_rows,
+    ),
+    (
+        "/read/calendar/equity",
+        every_reference_read_answers_the_fakes_rows,
+    ),
+    (
+        "/read/seasonals",
+        every_reference_read_answers_the_fakes_rows,
+    ),
     ("/read/data", data_reads),
     ("/read/data/coverage", data_reads),
     ("/read/data/coverage/equity", data_reads),
@@ -38,7 +53,6 @@ pub const COVERS: &[(&str, fn())] = &[
     ("/read/data/datasets", registered),
     ("/get/series", registered),
     ("data/dump", registered),
-    ("data/cache/set", cache),
     ("/get/calc", sums),
 ];
 
@@ -82,9 +96,13 @@ fn read(kernel: &Kernel, path: &str) -> Value {
 
 /// `instrument`, `details`, `search` and `screener` of `FAKE`, pinned to the
 /// fake: its tick size and listing date, its details row, the one hit a text
-/// finds (and none for another), and its rank-one row.
+/// finds (and none for another), and its rank-one row. Its tick reads from the
+/// open: two status rows (a halt, then the resume a minute on) and `to`
+/// exclusive, two statistics, one imbalance. The calendar names the fake's own
+/// session (the 13th opens at `OPEN`), and the seasonals of its daily bars,
+/// whose every close is 100.01, never move.
 #[test]
-fn reads() {
+fn every_reference_read_answers_the_fakes_rows() {
     let kernel = boot();
 
     let instrument = table(&kernel, "/get/instrument?symbols=equity:FAKE&provider=fake");
@@ -114,6 +132,50 @@ fn reads() {
     assert_eq!(top.cell("item", 0), "equity:FAKE");
     assert_eq!(top.dec("last", 0), "101.15");
     assert_eq!(top.dec("volume", 0), "390000");
+
+    let from = format!("symbols=equity:FAKE&from={OPEN}&provider=fake");
+
+    let status = table(&kernel, &format!("/get/status?{from}"));
+    assert_eq!(status.len(), 2);
+    assert_eq!(status.cell("action", 0), "halt");
+    assert_eq!(status.cell("is_trading", 0), "false");
+    assert_eq!(status.cell("reason", 1), "news released");
+    assert_eq!(status.cell("is_trading", 1), "true");
+    let halted = table(&kernel, &format!("/get/status?{from}&to={}", OPEN + 60));
+    assert_eq!(halted.len(), 1);
+    assert_eq!(halted.cell("reason", 0), "news pending");
+
+    let stats = table(&kernel, &format!("/get/statistics?{from}"));
+    assert_eq!(stats.len(), 2);
+    let high = (0..2)
+        .find(|&i| stats.cell("stat", i) == "high_52w")
+        .expect("a 52-week high");
+    assert_eq!(stats.dec("price", high), "150");
+
+    let imbalance = table(&kernel, &format!("/get/imbalance?{from}"));
+    assert_eq!(imbalance.len(), 1);
+    assert_eq!(imbalance.cell("side", 0), "buy");
+    assert_eq!(imbalance.dec("imbalance_qty", 0), "1200");
+    assert_eq!(imbalance.dec("paired_qty", 0), "5000");
+
+    let calendar = read(
+        &kernel,
+        "/read/calendar/equity?from=2026-11-09&to=2026-11-13",
+    );
+    assert_eq!(calendar["calendar"], "us-equities");
+    let sessions = calendar["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 5, "{calendar}");
+    assert_eq!(sessions[4]["date"], "2026-11-13");
+    assert_eq!(sessions[4]["open_utc"], OPEN);
+
+    let seasonals = read(&kernel, "/read/seasonals?symbols=equity:FAKE&years=1");
+    assert_eq!(seasonals["symbol"], "equity:FAKE");
+    let years = seasonals["years"].as_array().unwrap();
+    assert_eq!(years.len(), 1, "{seasonals}");
+    assert_eq!(years[0]["current"], true);
+    let points = years[0]["points"].as_array().unwrap();
+    assert!(!points.is_empty());
+    assert!(points.iter().all(|p| p[1] == "0.000000"), "{points:?}");
 }
 
 /// `get/calc` is one row of its sums, over a product read under them or none;
@@ -149,63 +211,6 @@ fn sums() {
         said["reason"].to_string().contains("lst is no column"),
         "{said}"
     );
-}
-
-/// The tick reads from the open: two status rows (a halt, then the resume a
-/// minute on) and `to` exclusive, two statistics, one imbalance.
-#[test]
-fn ticks() {
-    let kernel = boot();
-    let from = format!("symbols=equity:FAKE&from={OPEN}&provider=fake");
-
-    let status = table(&kernel, &format!("/get/status?{from}"));
-    assert_eq!(status.len(), 2);
-    assert_eq!(status.cell("action", 0), "halt");
-    assert_eq!(status.cell("is_trading", 0), "false");
-    assert_eq!(status.cell("reason", 1), "news released");
-    assert_eq!(status.cell("is_trading", 1), "true");
-    let halted = table(&kernel, &format!("/get/status?{from}&to={}", OPEN + 60));
-    assert_eq!(halted.len(), 1);
-    assert_eq!(halted.cell("reason", 0), "news pending");
-
-    let stats = table(&kernel, &format!("/get/statistics?{from}"));
-    assert_eq!(stats.len(), 2);
-    let high = (0..2)
-        .find(|&i| stats.cell("stat", i) == "high_52w")
-        .expect("a 52-week high");
-    assert_eq!(stats.dec("price", high), "150");
-
-    let imbalance = table(&kernel, &format!("/get/imbalance?{from}"));
-    assert_eq!(imbalance.len(), 1);
-    assert_eq!(imbalance.cell("side", 0), "buy");
-    assert_eq!(imbalance.dec("imbalance_qty", 0), "1200");
-    assert_eq!(imbalance.dec("paired_qty", 0), "5000");
-}
-
-/// The calendar names the fake's own session (the 13th opens at `OPEN`), and
-/// the seasonals of its daily bars, whose every close is 100.01, never move.
-#[test]
-fn calendar_seasonals() {
-    let kernel = boot();
-
-    let calendar = read(
-        &kernel,
-        "/read/calendar/equity?from=2026-11-09&to=2026-11-13",
-    );
-    assert_eq!(calendar["calendar"], "us-equities");
-    let sessions = calendar["sessions"].as_array().unwrap();
-    assert_eq!(sessions.len(), 5, "{calendar}");
-    assert_eq!(sessions[4]["date"], "2026-11-13");
-    assert_eq!(sessions[4]["open_utc"], OPEN);
-
-    let seasonals = read(&kernel, "/read/seasonals?symbols=equity:FAKE&years=1");
-    assert_eq!(seasonals["symbol"], "equity:FAKE");
-    let years = seasonals["years"].as_array().unwrap();
-    assert_eq!(years.len(), 1, "{seasonals}");
-    assert_eq!(years[0]["current"], true);
-    let points = years[0]["points"].as_array().unwrap();
-    assert!(!points.is_empty());
-    assert!(points.iter().all(|p| p[1] == "0.000000"), "{points:?}");
 }
 
 /// A bars socket for `FAKE` 1m, open once its history has come.
@@ -384,44 +389,4 @@ fn registered() {
     );
     let (code, said) = kernel.json("GET", "/get/series?symbols=series:pair", "");
     assert_eq!(code, 400, "{said}");
-}
-
-/// A day of 1m bars held, then `cache/set`: the dry run counts the three
-/// weekdays back to the 10th (390 one-minute rows each, 39 bytes a row, one
-/// minute at the fake's 60 requests a minute), writing nothing; the real one
-/// moves the row's `target_from`.
-#[test]
-fn cache() {
-    let kernel = boot();
-    let day = "symbols=equity:FAKE&timeframe=1m&from=2026-11-13&to=2026-11-14&provider=fake";
-    table(&kernel, &format!("/get/bars?{day}"));
-
-    let deadline = Instant::now() + kernel::HANG;
-    let row = loop {
-        let held = read(&kernel, "/read/data/cache");
-        if let Some(row) = held["rows"].get(0).filter(|row| row["rows"] == 390) {
-            break row.clone();
-        }
-        assert!(Instant::now() < deadline, "nothing held: {held}");
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    assert_eq!(row["id"], "equity/bars/1m", "{row}");
-    assert_eq!(row["target_from"], "2026-11-13");
-
-    let post = |body: Value| kernel.json("POST", "/verb/data/cache/set", &body.to_string());
-    let id = "equity/bars/1m";
-    let (code, dry) = post(json!({"id": id, "target_from": "2026-11-10", "dry_run": true}));
-    assert_eq!(code, 200, "{dry}");
-    assert_eq!(
-        (&dry["sessions"], &dry["bytes"], &dry["minutes"]),
-        (&json!(3), &json!(3 * 390 * 39), &json!(1)),
-        "{dry}"
-    );
-    let held = read(&kernel, "/read/data/cache");
-    assert_eq!(held["rows"][0]["target_from"], "2026-11-13");
-
-    let (code, set) = post(json!({"id": id, "target_from": "2026-11-10"}));
-    assert_eq!(code, 200, "{set}");
-    let held = read(&kernel, "/read/data/cache");
-    assert_eq!(held["rows"][0]["target_from"], "2026-11-10");
 }

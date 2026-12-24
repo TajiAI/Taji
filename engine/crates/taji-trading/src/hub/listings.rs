@@ -873,52 +873,66 @@ mod tests {
     }
 
     #[test]
-    fn build_lists_the_us_venues_in_tajis_spelling() {
+    fn the_built_us_listings_are_found_in_tajis_spelling_and_rank_order() {
         let (_tmp, store) = listed();
+        for (class, search, limit, expected, why) in [
+            (
+                InstrumentClass::Equity,
+                "",
+                100,
+                &["AAPL", "BRK.B", "AAPLX", "APPLE", "QQQ", "AAPLD"][..],
+                "by cap tier, null, delisted; OTC, preferreds, units, spaced symbols out",
+            ),
+            (
+                InstrumentClass::Equity,
+                "aapl",
+                10,
+                &["AAPL", "AAPLX", "AAPLD"][..],
+                "the exact symbol, then its prefix, then delisted",
+            ),
+            (
+                InstrumentClass::Equity,
+                "apple",
+                10,
+                &["APPLE", "AAPL", "AAPLX", "AAPLD"][..],
+                "a name holding the search after the symbol it is",
+            ),
+            (
+                InstrumentClass::Equity,
+                "appl",
+                10,
+                &["APPLE", "AAPL", "AAPLX", "AAPLD"][..],
+                "a symbol starting with the search above a name holding it",
+            ),
+            (
+                InstrumentClass::Crypto,
+                "btc",
+                5,
+                &["BTC/USD", "BTC/EUR", "BTC2/USD"][..],
+                "the search's own coin first, its /USD quote first",
+            ),
+            (
+                InstrumentClass::Option,
+                "spx",
+                5,
+                &["SPX", "SPXW"][..],
+                "an option root",
+            ),
+        ] {
+            let rows = found(&store, class, search, limit);
+            assert_eq!(symbols(&rows), expected, "{search:?}: {why}");
+        }
         let equities = found(&store, InstrumentClass::Equity, "", 100);
-        assert_eq!(
-            symbols(&equities),
-            ["AAPL", "BRK.B", "AAPLX", "APPLE", "QQQ", "AAPLD"],
-            "OTC, preferreds, units and spaced symbols out; by cap tier, then null, then delisted"
-        );
-        let qqq = found(&store, InstrumentClass::Equity, "qqq", 5);
-        assert_eq!(qqq[0]["kind"], "etf");
         assert_eq!(equities[0]["kind"], Value::Null);
         assert_eq!(equities[0]["exchange"], "NASDAQ");
-        assert_eq!(
-            symbols(&found(&store, InstrumentClass::Crypto, "btc", 5)),
-            ["BTC/USD", "BTC/EUR", "BTC2/USD"],
-            "the search's own coin first, its /USD quote first"
-        );
+        let qqq = found(&store, InstrumentClass::Equity, "qqq", 5);
+        assert_eq!(qqq[0]["kind"], "etf");
         let spx = found(&store, InstrumentClass::Index, "spx", 5);
         assert_eq!(spx[0]["symbol"], "$SPX");
         assert_eq!(spx[0]["name"], "S&P 500");
         let es = found(&store, InstrumentClass::Future, "es", 5);
         assert_eq!(es[0]["symbol"], "ES");
         assert_eq!(es[0]["months"], "HMUZ");
-        assert_eq!(
-            symbols(&found(&store, InstrumentClass::Option, "spx", 5)),
-            ["SPX", "SPXW"]
-        );
-    }
-
-    #[test]
-    fn a_search_ranks_exact_then_prefix_then_name_and_delisted_last() {
-        let (_tmp, store) = listed();
-        assert_eq!(
-            symbols(&found(&store, InstrumentClass::Equity, "aapl", 10)),
-            ["AAPL", "AAPLX", "AAPLD"]
-        );
-        assert_eq!(
-            symbols(&found(&store, InstrumentClass::Equity, "apple", 10)),
-            ["APPLE", "AAPL", "AAPLX", "AAPLD"],
-            "a name holding the search after the symbol it is"
-        );
-        assert_eq!(
-            symbols(&found(&store, InstrumentClass::Equity, "appl", 10)),
-            ["APPLE", "AAPL", "AAPLX", "AAPLD"],
-            "a symbol starting with the search above a name holding it"
-        );
     }
 
     /// A file whose columns differ fails the build, and the table stands.
@@ -936,15 +950,6 @@ mod tests {
             found(&store, InstrumentClass::Equity, "aapl", 1)[0]["symbol"],
             "AAPL"
         );
-    }
-
-    /// The embedded bake loads into an empty store, and not again over it.
-    #[test]
-    fn the_bake_loads_once() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = Store::new(tmp.path().to_path_buf());
-        assert_eq!(embed(&store), Ok(true));
-        assert_eq!(embed(&store), Ok(false));
     }
 
     /// The kernel's listings are the embedded bake alone: nothing outside the
@@ -997,14 +1002,16 @@ mod tests {
             .collect()
     }
 
-    /// With nothing linked, the bake answers: the exact symbol first, an ETF
-    /// its kind, a crypto pair and a share class in Taji's spelling, and a
-    /// delisted symbol below the listed ones of its tier.
+    /// The embedded bake loads into an empty store, and not again over it.
+    /// With nothing linked, it answers: the exact symbol first, an ETF its
+    /// kind, a crypto pair and a share class in Taji's spelling, and a delisted
+    /// symbol below the listed ones of its tier.
     #[tokio::test]
-    async fn the_bake_answers_with_nothing_linked() {
+    async fn the_bake_loads_once_and_answers_with_nothing_linked() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::new(tmp.path().to_path_buf());
-        embed(&store).unwrap();
+        assert_eq!(embed(&store), Ok(true));
+        assert_eq!(embed(&store), Ok(false), "loaded once");
         let hub = Hub::stored(Vec::new(), tokio::runtime::Handle::current(), store);
         let aapl = searched(&hub, InstrumentClass::Equity, "aapl").await;
         assert_eq!(column(&aapl, "symbol")[0], "AAPL");
@@ -1171,8 +1178,9 @@ mod tests {
         let rows = rt.block_on(searched_at(&hub, InstrumentClass::Equity, "aapld", now));
         assert!(seen.try_iter().count() > 0, "the vendor was asked");
         assert_eq!(
-            column(&rows, "symbol").first().map(String::as_str),
-            Some("AAPLD")
+            column(&rows, "symbol"),
+            ["AAPLD", "AAPL"],
+            "the listing's row, then the vendor's"
         );
     }
 

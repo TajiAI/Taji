@@ -156,6 +156,7 @@ fn main() {
         });
         p.product::<BookStrength>().live(|cx, sub| {
             let joint = Arc::new((Mutex::new(Strength::new(sub.words())), Condvar::new()));
+            let grace = (!cx.replay()).then_some(Duration::from_millis(GRACE_MS as u64));
             let trades = tape(cx, sub.item())?;
             let tape = joint.clone();
             // Not scoped: a book feed the kernel ends must not wait on the tape, which ends with the sub once this returns.
@@ -170,16 +171,7 @@ fn main() {
             });
             let q = taji_orderflow::books(sub.item(), Some(sub.words().band), SECOND).ticks(1);
             follow(cx, sub, q, |b| {
-                let (strength, heard) = &*joint;
-                // The two feeds race: a frame waits for the tape to pass its instant, so its second's prints are the same
-                // however they interleave; a quiet tape holds it the grace at most.
-                let strength = strength.lock().unwrap();
-                let (mut strength, _) = heard
-                    .wait_timeout_while(strength, Duration::from_millis(GRACE_MS as u64), |s| {
-                        !s.ready(b)
-                    })
-                    .unwrap();
-                strength.take(b)
+                book_studies::caught_up(&joint, b, grace).take(b)
             })
         });
     });
@@ -356,7 +348,7 @@ impl Held<Large> for Bursts {
     }
 }
 
-/// Feeds the trades to `held` and pushes each row it closes: by a later print, or by the stream's clock when the tape goes quiet.
+/// Feeds the trades to `held` and pushes each row it closes: by a later print, or, on a live tape, by the stream's clock when it goes quiet.
 fn held<R: Row>(cx: &Cx, sub: &Sub<R>, held: impl Held<R>) -> Result<(), Refusal> {
     let feed = tape(cx, sub.item())?;
     let held = Mutex::new(held);
@@ -366,8 +358,9 @@ fn held<R: Row>(cx: &Cx, sub: &Sub<R>, held: impl Held<R>) -> Result<(), Refusal
     let (stop, stopped) = channel::<()>();
     thread::scope(|s| {
         let stop = stop;
+        let live = !cx.replay();
         s.spawn(move || {
-            while stopped.recv_timeout(TICK) == Err(RecvTimeoutError::Timeout) {
+            while live && stopped.recv_timeout(TICK) == Err(RecvTimeoutError::Timeout) {
                 let Some((at, seen)) = *clock.lock().unwrap() else {
                     continue;
                 };

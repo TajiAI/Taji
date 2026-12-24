@@ -158,7 +158,7 @@ fn start_as(arm: Gemini, setup: Setup) -> (mpsc::Sender<Input>, mpsc::Receiver<O
 }
 
 #[test]
-fn metadata_and_default_urls() {
+fn the_default_arm_is_gemini_at_google_with_its_voices_kore_first() {
     let arm = Gemini::default();
     assert_eq!(arm.id(), "gemini");
     assert_eq!(arm.name(), "Gemini");
@@ -178,11 +178,8 @@ fn metadata_and_default_urls() {
         arm.models,
         "https://generativelanguage.googleapis.com/v1beta/models"
     );
-}
 
-#[test]
-fn the_voices_list_kore_first_each_with_google_s_descriptor() {
-    let voices = Gemini::default().voices();
+    let voices = arm.voices();
     let listed: Vec<(&str, Option<&str>)> = voices.iter().map(|v| (v.id, v.tone)).collect();
     assert_eq!(
         listed,
@@ -196,7 +193,8 @@ fn the_voices_list_kore_first_each_with_google_s_descriptor() {
             ("Vindemiatrix", Some("Gentle")),
             ("Achird", Some("Friendly")),
             ("Puck", Some("Upbeat")),
-        ]
+        ],
+        "each with Google's descriptor"
     );
     assert!(voices.iter().all(|v| v.id == v.name));
 }
@@ -407,93 +405,85 @@ async fn a_tool_call_is_answered_in_one_tool_response_and_its_turn_complete_is_h
     server.await.unwrap();
 }
 
+/// The server discards a cut turn's waiting calls itself: the arm answers none.
 #[tokio::test]
-async fn speech_over_an_answer_interrupts_it_and_drops_the_cut_turns_output() {
-    let (listener, arm) = listen().await;
-    let server = tokio::spawn(async move {
-        let mut ws = accept(&listener).await;
-        handshake(&mut ws).await;
-        hear_audio(&mut ws).await;
-        say(&mut ws, audio(&[1, 2])).await;
-        // The user speaks over it.
-        hear_audio(&mut ws).await;
-        say(&mut ws, json!({ "serverContent": { "interrupted": true } })).await;
-        // The cut turn's late output, then its end.
-        say(&mut ws, audio(&[9, 9])).await;
-        say(
-            &mut ws,
-            json!({ "serverContent": { "outputTranscription": { "text": "dropped" } } }),
-        )
-        .await;
-        say(&mut ws, turn_complete()).await;
-        // The answer to the speech.
-        say(&mut ws, audio(&[42, 43])).await;
-        say(&mut ws, turn_complete()).await;
-        hear_close(&mut ws).await;
-    });
+async fn speech_cuts_the_running_turn_dropping_its_late_output_and_late_result() {
+    for (case, running, told, late, answer) in [
+        (
+            "over an answer",
+            audio(&[1, 2]),
+            vec![Output::Audio(vec![1, 2])],
+            vec![
+                audio(&[9, 9]),
+                json!({ "serverContent": { "outputTranscription": { "text": "dropped" } } }),
+            ],
+            vec![42, 43],
+        ),
+        (
+            "while calls wait",
+            two_calls(),
+            vec![
+                Output::Call {
+                    id: "fc_1".into(),
+                    tool: Tool::OpenDesk,
+                    arguments: json!({ "name": "Main" }),
+                },
+                Output::Call {
+                    id: "fc_2".into(),
+                    tool: Tool::Send,
+                    arguments: json!({ "text": "check AAPL" }),
+                },
+            ],
+            vec![json!({ "toolCallCancellation": { "ids": ["fc_1", "fc_2"] } })],
+            vec![42],
+        ),
+    ] {
+        eprintln!("case: {case}");
+        let (listener, arm) = listen().await;
+        let answered = audio(&answer);
+        let server = tokio::spawn(async move {
+            let mut ws = accept(&listener).await;
+            handshake(&mut ws).await;
+            hear_audio(&mut ws).await;
+            say(&mut ws, running).await;
+            // The user speaks over it.
+            hear_audio(&mut ws).await;
+            say(&mut ws, json!({ "serverContent": { "interrupted": true } })).await;
+            for frame in late {
+                say(&mut ws, frame).await;
+            }
+            say(&mut ws, turn_complete()).await;
+            // The answer to the speech.
+            say(&mut ws, answered).await;
+            say(&mut ws, turn_complete()).await;
+            hear_close(&mut ws).await;
+        });
 
-    let (tx, mut rx, run) = start(arm);
-    speak(&tx).await;
-    assert_eq!(recv_output(&mut rx).await, SPOKEN);
-    assert_eq!(recv_output(&mut rx).await, Output::Audio(vec![1, 2]));
-    speak(&tx).await;
-    assert_eq!(recv_output(&mut rx).await, Output::Interrupted);
-    assert_eq!(recv_output(&mut rx).await, Output::Done);
-    assert_eq!(recv_output(&mut rx).await, SPOKEN);
-    assert_eq!(recv_output(&mut rx).await, Output::Audio(vec![42, 43]));
-    assert_eq!(recv_output(&mut rx).await, Output::Done);
+        let (tx, mut rx, run) = start(arm);
+        speak(&tx).await;
+        assert_eq!(recv_output(&mut rx).await, SPOKEN, "{case}");
+        for out in told {
+            assert_eq!(recv_output(&mut rx).await, out, "{case}");
+        }
+        speak(&tx).await;
+        assert_eq!(recv_output(&mut rx).await, Output::Interrupted, "{case}");
+        assert_eq!(recv_output(&mut rx).await, Output::Done, "{case}");
+        assert_eq!(recv_output(&mut rx).await, SPOKEN, "{case}");
+        assert_eq!(recv_output(&mut rx).await, Output::Audio(answer), "{case}");
+        assert_eq!(recv_output(&mut rx).await, Output::Done, "{case}");
+        // The session ran fc_1 before the cut; its Result lands and sends nothing.
+        tx.send(Input::Result {
+            call: "fc_1".into(),
+            output: "Opened Main.".into(),
+        })
+        .await
+        .unwrap();
 
-    drop(tx);
-    run.await.unwrap().expect("run returns Ok(())");
-    assert!(rx.recv().await.is_none());
-    server.await.unwrap();
-}
-
-#[tokio::test]
-async fn speech_while_calls_wait_cuts_the_turn_and_a_late_result_sends_nothing() {
-    let (listener, arm) = listen().await;
-    let server = tokio::spawn(async move {
-        let mut ws = accept(&listener).await;
-        handshake(&mut ws).await;
-        hear_audio(&mut ws).await;
-        say(&mut ws, two_calls()).await;
-        hear_audio(&mut ws).await;
-        // The server discards the waiting calls itself: the arm answers none.
-        say(&mut ws, json!({ "serverContent": { "interrupted": true } })).await;
-        say(
-            &mut ws,
-            json!({ "toolCallCancellation": { "ids": ["fc_1", "fc_2"] } }),
-        )
-        .await;
-        say(&mut ws, turn_complete()).await;
-        say(&mut ws, audio(&[42])).await;
-        say(&mut ws, turn_complete()).await;
-        hear_close(&mut ws).await;
-    });
-
-    let (tx, mut rx, run) = start(arm);
-    speak(&tx).await;
-    assert_eq!(recv_output(&mut rx).await, SPOKEN);
-    assert!(matches!(recv_output(&mut rx).await, Output::Call { .. }));
-    assert!(matches!(recv_output(&mut rx).await, Output::Call { .. }));
-    speak(&tx).await;
-    assert_eq!(recv_output(&mut rx).await, Output::Interrupted);
-    assert_eq!(recv_output(&mut rx).await, Output::Done);
-    assert_eq!(recv_output(&mut rx).await, SPOKEN);
-    assert_eq!(recv_output(&mut rx).await, Output::Audio(vec![42]));
-    assert_eq!(recv_output(&mut rx).await, Output::Done);
-    // The session ran fc_1 before the cut; its Result lands and sends nothing.
-    tx.send(Input::Result {
-        call: "fc_1".into(),
-        output: "Opened Main.".into(),
-    })
-    .await
-    .unwrap();
-
-    drop(tx);
-    run.await.unwrap().expect("run returns Ok(())");
-    assert!(rx.recv().await.is_none());
-    server.await.unwrap();
+        drop(tx);
+        run.await.unwrap().expect("run returns Ok(())");
+        assert!(rx.recv().await.is_none(), "{case}");
+        finish(server).await;
+    }
 }
 
 #[tokio::test]
@@ -890,32 +880,6 @@ async fn a_go_away_mid_turn_emits_reconnecting_done_reconnected_and_drops_its_ca
     server.await.unwrap();
 }
 
-#[tokio::test]
-async fn a_go_away_with_no_turn_running_emits_neither_output() {
-    let (listener, arm) = listen().await;
-    let server = tokio::spawn(async move {
-        let mut first = accept(&listener).await;
-        handshake(&mut first).await;
-        say(&mut first, json!({ "goAway": { "timeLeft": "10s" } })).await;
-        let mut second = accept(&listener).await;
-        handshake(&mut second).await;
-        say(&mut second, input_heard("after")).await;
-        hear_close(&mut second).await;
-    });
-
-    let (tx, mut rx, run) = start(arm);
-    assert_eq!(
-        recv_output(&mut rx).await,
-        Output::Heard("after".into()),
-        "an unseen swap says nothing"
-    );
-
-    drop(tx);
-    run.await.unwrap().expect("run returns Ok(())");
-    assert!(rx.recv().await.is_none());
-    server.await.unwrap();
-}
-
 fn input_heard(text: &str) -> Value {
     json!({ "serverContent": { "inputTranscription": { "text": text } } })
 }
@@ -966,75 +930,72 @@ async fn a_go_away_during_input_transcription_keeps_the_old_socket_serving() {
     finish(server).await;
 }
 
-/// With input transcription heard, the swap comes `quiet` after the last of it, never sooner.
+/// With no turn running a swap is unseen, and comes no sooner than its row's wait.
 #[tokio::test]
-async fn a_go_away_during_input_transcription_swaps_once_quiet() {
-    let (listener, mut arm) = listen().await;
-    arm.quiet = Duration::from_millis(200);
-    let server = tokio::spawn(async move {
-        let mut first = accept(&listener).await;
-        handshake(&mut first).await;
-        say(&mut first, input_heard("buy")).await;
-        let last_input = Instant::now();
-        say(&mut first, json!({ "goAway": { "timeLeft": "3600s" } })).await;
-
-        let mut second = accept(&listener).await;
-        assert!(
-            last_input.elapsed() >= Duration::from_millis(200),
-            "swapped before a quiet second"
-        );
-        handshake(&mut second).await;
-        hear_close(&mut first).await;
-        say(&mut second, input_heard("after")).await;
-        hear_close(&mut second).await;
-    });
-
-    let (tx, mut rx, run) = start(arm);
-    assert_eq!(recv_output(&mut rx).await, Output::Heard("buy".into()));
-    assert_eq!(
-        recv_output(&mut rx).await,
-        Output::Heard("after".into()),
-        "an unseen swap says nothing"
-    );
-
-    drop(tx);
-    run.await.unwrap().expect("run returns Ok(())");
-    finish(server).await;
-}
-
-#[tokio::test]
-async fn a_go_away_with_its_time_nearly_spent_swaps_mid_speech() {
-    let (listener, mut arm) = listen().await;
-    arm.quiet = Duration::from_secs(60);
-    let server = tokio::spawn(async move {
-        let mut first = accept(&listener).await;
-        handshake(&mut first).await;
-        say(&mut first, input_heard("buy")).await;
-        let sent = Instant::now();
+async fn a_go_away_swaps_unseen_with_nothing_heard_or_once_quiet_or_its_time_nearly_spent() {
+    for (case, heard, quiet, time_left, wait) in [
+        (
+            "nothing heard",
+            None,
+            Gemini::default().quiet,
+            "10s",
+            Duration::ZERO,
+        ),
+        (
+            "`quiet` after the last input",
+            Some("buy"),
+            Duration::from_millis(200),
+            "3600s",
+            Duration::from_millis(200),
+        ),
         // 5 s of `timeLeft` remain after half a second.
-        say(&mut first, json!({ "goAway": { "timeLeft": "5.5s" } })).await;
-        let mut second = accept(&listener).await;
-        assert!(
-            sent.elapsed() >= Duration::from_millis(500),
-            "swapped before the time ran down"
+        (
+            "mid-speech with its time nearly spent",
+            Some("buy"),
+            Duration::from_secs(60),
+            "5.5s",
+            Duration::from_millis(500),
+        ),
+    ] {
+        eprintln!("case: {case}");
+        let (listener, mut arm) = listen().await;
+        arm.quiet = quiet;
+        let server = tokio::spawn(async move {
+            let mut first = accept(&listener).await;
+            handshake(&mut first).await;
+            if let Some(text) = heard {
+                say(&mut first, input_heard(text)).await;
+            }
+            let sent = Instant::now();
+            say(&mut first, json!({ "goAway": { "timeLeft": time_left } })).await;
+
+            let mut second = accept(&listener).await;
+            assert!(sent.elapsed() >= wait, "{case}: swapped too soon");
+            handshake(&mut second).await;
+            hear_close(&mut first).await;
+            say(&mut second, input_heard("after")).await;
+            hear_close(&mut second).await;
+        });
+
+        let (tx, mut rx, run) = start(arm);
+        if let Some(text) = heard {
+            assert_eq!(
+                recv_output(&mut rx).await,
+                Output::Heard(text.into()),
+                "{case}"
+            );
+        }
+        assert_eq!(
+            recv_output(&mut rx).await,
+            Output::Heard("after".into()),
+            "{case}: an unseen swap says nothing"
         );
-        handshake(&mut second).await;
-        hear_close(&mut first).await;
-        say(&mut second, input_heard("after")).await;
-        hear_close(&mut second).await;
-    });
 
-    let (tx, mut rx, run) = start(arm);
-    assert_eq!(recv_output(&mut rx).await, Output::Heard("buy".into()));
-    assert_eq!(
-        recv_output(&mut rx).await,
-        Output::Heard("after".into()),
-        "an unseen swap says nothing"
-    );
-
-    drop(tx);
-    run.await.unwrap().expect("run returns Ok(())");
-    finish(server).await;
+        drop(tx);
+        run.await.unwrap().expect("run returns Ok(())");
+        assert!(rx.recv().await.is_none(), "{case}");
+        finish(server).await;
+    }
 }
 
 #[tokio::test]

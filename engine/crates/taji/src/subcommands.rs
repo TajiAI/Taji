@@ -56,9 +56,12 @@ const POLL: Duration = Duration::from_millis(250);
 /// How long `taji quit` waits, once `ui/quit` answered, for the kernel's
 /// listener to close: the quit flush runs before the process exits.
 pub(crate) const QUIT_WAIT: Duration = Duration::from_secs(15);
-/// How long `taji ui` waits for a kernel it started to answer, and for the
-/// window's page to load.
+/// How long `taji ui` waits for a kernel to answer, and for the window's page
+/// to load.
 pub(crate) const UI_WAIT: Duration = Duration::from_secs(60);
+/// The same for a kernel it started, while that lives: a Mac reads a newly
+/// downloaded app slowly, and a first start took two minutes there.
+const START_WAIT: Duration = Duration::from_secs(300);
 
 const USAGE: &str = "usage: taji [<command>]; alone, taji ui
 
@@ -445,11 +448,12 @@ fn ui(args: &[String], _: UiArgs) -> Result<(), String> {
 
 /// The port of the kernel on this state dir. When nothing listens there, this
 /// binary started headless and detached, so the kernel outlives `taji ui`;
-/// then up to [`UI_WAIT`] for it to answer, the port and the token read again
-/// each poll as a `TAJI_WIRE=0` kernel writes both at its start.
+/// then [`answered`], the port and the token read again each poll as a
+/// `TAJI_WIRE=0` kernel writes both at its start.
 fn up(state: &Path) -> Result<u16, String> {
     let wire = std::env::var("TAJI_WIRE").ok();
     let listens = wire_port(wire.as_deref(), state).is_ok_and(|port| connect(port, POLL).is_ok());
+    let mut started = None;
     if !listens {
         let mut kernel = std::process::Command::new(taji_bun::exe());
         kernel
@@ -460,21 +464,42 @@ fn up(state: &Path) -> Result<u16, String> {
             .stderr(boot_stderr(state));
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut kernel, 0);
-        crate::home::no_window(&mut kernel)
-            .spawn()
-            .map_err(|e| format!("cannot start Taji: {e}"))?;
+        let child = crate::home::no_window(&mut kernel).spawn();
+        started = Some(child.map_err(|e| format!("cannot start Taji: {e}"))?);
     }
-    let deadline = Instant::now() + UI_WAIT;
+    let ask = |wait| {
+        let port = wire_port(wire.as_deref(), state).ok()?;
+        let (status, _) = call(port, state, "GET /read/ui/clients", "", wait).ok()?;
+        (status == 200).then_some(port)
+    };
+    answered(|| limit(started.as_mut(), state), ask).ok_or_else(|| unanswered(state))
+}
+
+/// How long `taji ui` waits in all, `started` the kernel it started: with no
+/// end where that one left the state to another still starting (exit 0), for as
+/// long as the state is held.
+fn limit(started: Option<&mut std::process::Child>, state: &Path) -> Duration {
+    match started.map(std::process::Child::try_wait) {
+        Some(Ok(None)) => START_WAIT,
+        Some(Ok(Some(left))) if left.success() && crate::instance::held(state) => Duration::MAX,
+        _ => UI_WAIT,
+    }
+}
+
+/// What `ask` finds, polled until `limit`, read again at each poll, has
+/// passed. `ask` is given how long it may take.
+fn answered(
+    mut limit: impl FnMut() -> Duration,
+    mut ask: impl FnMut(Duration) -> Option<u16>,
+) -> Option<u16> {
+    let since = Instant::now();
     loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if let Ok(port) = wire_port(wire.as_deref(), state)
-            && call(port, state, "GET /read/ui/clients", "", left)
-                .is_ok_and(|(status, _)| status == 200)
-        {
-            return Ok(port);
+        let left = limit().saturating_sub(since.elapsed());
+        if let Some(port) = ask(left.min(UI_WAIT)) {
+            return Some(port);
         }
-        if Instant::now() > deadline {
-            return Err(unanswered(state));
+        if left.is_zero() {
+            return None;
         }
         std::thread::sleep(POLL);
     }
@@ -494,14 +519,13 @@ fn boot_stderr(state: &Path) -> std::process::Stdio {
     std::fs::File::create(boot_err(state)).map_or_else(|_| std::process::Stdio::null(), Into::into)
 }
 
-/// `taji ui`'s failure when no kernel answered in [`UI_WAIT`]: the last line
-/// the kernel wrote to [`boot_err`], where it wrote one.
+/// `taji ui`'s failure when no kernel answered in time: the last line the
+/// kernel wrote to [`boot_err`], where it wrote one.
 fn unanswered(state: &Path) -> String {
     let why = std::fs::read_to_string(boot_err(state)).unwrap_or_default();
-    let said = format!("Taji did not answer within {UI_WAIT:?}");
     match why.lines().rev().find(|line| !line.trim().is_empty()) {
-        Some(line) => format!("{said}: {}", line.trim()),
-        None => said,
+        Some(line) => format!("Taji did not answer: {}", line.trim()),
+        None => "Taji did not answer".into(),
     }
 }
 
@@ -1153,35 +1177,35 @@ mod tests {
         assert_eq!(electron::window_of(Path::new("bin/taji"), "Taji"), None);
     }
 
+    /// Unset or empty, it is the port the state dir wrote, else 7780; `0` is
+    /// the written one alone.
     #[test]
-    fn the_port_is_taji_wire_or_7780() {
-        let state = Path::new("/nonexistent");
-        assert_eq!(wire_port(None, state), Ok(7780));
-        assert_eq!(wire_port(Some(""), state), Ok(7780));
-        assert_eq!(wire_port(Some("7792"), state), Ok(7792));
-        for bad in ["x", "70000", "-1", " 7792"] {
-            assert!(wire_port(Some(bad), state).is_err(), "{bad}");
+    fn the_port_is_taji_wires_else_the_one_the_kernel_wrote_else_7780() {
+        let dir = tempfile::tempdir().unwrap();
+        let (absent, state) = (Path::new("/nonexistent"), dir.path());
+        for (state, wire, port) in [
+            (absent, None, 7780),
+            (absent, Some(""), 7780),
+            (absent, Some("7792"), 7792),
+            (state, None, 7780),
+        ] {
+            assert_eq!(wire_port(wire, state), Ok(port), "{wire:?} in {state:?}");
         }
-    }
-
-    #[test]
-    fn an_unset_wire_is_the_port_the_state_dir_wrote_else_7780() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(wire_port(None, dir.path()), Ok(7780));
-        std::fs::write(dir.path().join("wire-port"), "54321\n").unwrap();
-        assert_eq!(wire_port(None, dir.path()), Ok(54321));
-        assert_eq!(wire_port(Some(""), dir.path()), Ok(54321));
-        assert_eq!(wire_port(Some("7792"), dir.path()), Ok(7792));
-    }
-
-    #[test]
-    fn wire_zero_is_the_port_the_kernel_wrote() {
-        let dir = tempfile::tempdir().unwrap();
-        let refused = wire_port(Some("0"), dir.path()).unwrap_err();
+        for bad in ["x", "70000", "-1", " 7792"] {
+            assert!(wire_port(Some(bad), absent).is_err(), "{bad}");
+        }
+        let refused = wire_port(Some("0"), state).unwrap_err();
         assert!(refused.contains("start the kernel first"), "{refused}");
-        std::fs::write(dir.path().join("wire-port"), "54321\n").unwrap();
-        assert_eq!(wire_port(Some("0"), dir.path()), Ok(54321));
-        assert_eq!(wire_port(Some("7792"), dir.path()), Ok(7792));
+
+        std::fs::write(state.join("wire-port"), "54321\n").unwrap();
+        for (wire, port) in [
+            (None, 54321),
+            (Some(""), 54321),
+            (Some("7792"), 7792),
+            (Some("0"), 54321),
+        ] {
+            assert_eq!(wire_port(wire, state), Ok(port), "{wire:?}, 54321 written");
+        }
     }
 
     /// `quit` takes `--yes` alone; refused before it reaches any port.
@@ -1217,30 +1241,66 @@ mod tests {
         (listener.local_addr().unwrap().port(), listener)
     }
 
-    /// `taji quit` against a kernel that never answers fails after its wait,
-    /// naming it, rather than blocking in the read.
+    /// `taji quit` and `taji ui`'s ask for a window, against a kernel that
+    /// never answers, each fail after their wait, naming it, rather than
+    /// blocking in the read.
     #[test]
-    fn quit_gives_up_on_a_kernel_that_never_answers() {
-        let dir = tempfile::tempdir().unwrap();
-        let token = token_in(dir.path());
-        let (port, _kernel) = silent();
-        let said = returns_soon(move || stop(port, &token, Duration::from_millis(300), false))
-            .expect("stop waited for ever");
-        let refused = said.unwrap_err();
-        assert!(refused.contains("no answer within"), "{refused}");
+    fn quit_and_ui_give_up_on_a_kernel_that_never_answers() {
+        const WAIT: Duration = Duration::from_millis(300);
+        type Ask = fn(u16, &Path) -> Result<(), String>;
+        let quit: Ask = |port, state| stop(port, &state.join("wire-token"), WAIT, false).map(drop);
+        let ui: Ask = |port, state| open(port, state, &[], WAIT);
+        for (case, ask) in [("quit", quit), ("ui", ui)] {
+            let dir = tempfile::tempdir().unwrap();
+            token_in(dir.path());
+            let state = dir.path().to_path_buf();
+            let (port, _kernel) = silent();
+            let said = returns_soon(move || ask(port, &state))
+                .unwrap_or_else(|| panic!("{case} waited for ever"));
+            let refused = said.unwrap_err();
+            assert!(refused.contains("no answer within"), "{case}: {refused}");
+        }
     }
 
-    /// So does `taji ui`'s ask for a window.
+    /// A kernel is asked until it answers, or until the limit as it is by then.
     #[test]
-    fn ui_gives_up_on_a_kernel_that_never_answers() {
+    fn a_kernel_is_waited_for_until_it_answers_or_the_limit() {
+        let mut asked = 0;
+        let ask = |_| {
+            asked += 1;
+            (asked == 3).then_some(7780)
+        };
+        assert_eq!(answered(|| Duration::MAX, ask), Some(7780));
+        let mut limits = [Duration::MAX, Duration::ZERO].into_iter();
+        let left = || limits.next().expect("the wait ended");
+        assert_eq!(answered(left, |_| None), None);
+    }
+
+    /// The window said "Taji did not open" over a kernel that answered a
+    /// minute later, one `taji ui` had started, or one whose state that one
+    /// left to it (exit 0). One that failed, or left a state no kernel holds,
+    /// is waited for no longer.
+    #[test]
+    fn a_kernel_still_starting_is_waited_for_past_the_wait() {
         let dir = tempfile::tempdir().unwrap();
-        token_in(dir.path());
-        let state = dir.path().to_path_buf();
-        let (port, _kernel) = silent();
-        let said = returns_soon(move || open(port, &state, &[], Duration::from_millis(300)))
-            .expect("open waited for ever");
-        let refused = said.unwrap_err();
-        assert!(refused.contains("no answer within"), "{refused}");
+        // This test program, which leaves with 0 on `--help` and not on an unknown flag.
+        let start = |flag: &str| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .arg(flag)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let (mut left, mut failed) = (start("--help"), start("--no-such-flag"));
+        assert!(left.wait().unwrap().success());
+        assert!(!failed.wait().unwrap().success());
+        let another = crate::instance::acquire(dir.path()).unwrap();
+        assert!(another.is_some());
+        assert_eq!(limit(Some(&mut left), dir.path()), Duration::MAX);
+        assert_eq!(limit(Some(&mut failed), dir.path()), UI_WAIT);
+        drop(another);
+        assert_eq!(limit(Some(&mut left), dir.path()), UI_WAIT);
     }
 
     /// The wait's failure says why the kernel it started left, in the last
@@ -1377,28 +1437,36 @@ mod tests {
         assert!(said.is_ok(), "{said:?}");
     }
 
+    /// `--yes` asks the kernel to stop the exits it holds; without it, nothing is.
     #[test]
     fn quit_posts_ui_quit_under_the_token_and_waits_for_the_listener_to_close() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (port, hold, polled, served) = kernel("200 OK");
-        // The kernel's listener closes once `stop` has found it open after the
-        // answer, as the quit flush runs before the process exits.
-        let closer = std::thread::spawn(move || {
-            polled.recv_timeout(HANG).expect("stop polled the listener");
-            drop(hold);
-        });
-        let said = stop(port, &token_in(tmp.path()), HANG, false);
-        closer.join().unwrap();
-        let request = served.join().unwrap();
-        assert!(said.is_ok(), "{said:?}");
-        assert!(
-            request.starts_with("POST /verb/ui/quit HTTP/1.1\r\n"),
-            "{request}"
-        );
-        assert!(
-            request.contains("x-taji-token: test-token\r\n"),
-            "{request}"
-        );
+        for (yes, body) in [(false, "{}"), (true, r#"{"stop_exits":true}"#)] {
+            eprintln!("case: yes {yes}");
+            let tmp = tempfile::tempdir().unwrap();
+            let (port, hold, polled, served) = kernel("200 OK");
+            // The kernel's listener closes once `stop` has found it open after the
+            // answer, as the quit flush runs before the process exits.
+            let closer = std::thread::spawn(move || {
+                polled.recv_timeout(HANG).expect("stop polled the listener");
+                drop(hold);
+            });
+            let said = stop(port, &token_in(tmp.path()), HANG, yes);
+            closer.join().unwrap();
+            let request = served.join().unwrap();
+            assert!(said.is_ok(), "yes {yes}: {said:?}");
+            assert!(
+                request.starts_with("POST /verb/ui/quit HTTP/1.1\r\n"),
+                "yes {yes}: {request}"
+            );
+            assert!(
+                request.contains("x-taji-token: test-token\r\n"),
+                "yes {yes}: {request}"
+            );
+            assert!(
+                request.ends_with(&format!("\r\n\r\n{body}")),
+                "yes {yes}: {request}"
+            );
+        }
     }
 
     /// A kernel that answers each request by `answer(<request line>)` with a
@@ -1531,9 +1599,10 @@ mod tests {
     }
 
     /// A kernel holding exits refuses a quit that does not stop them: `taji
-    /// quit` says what it holds and how to stop them anyway; `--yes` asks it to.
+    /// quit` says what it holds and how to stop them anyway. Any other refusal,
+    /// or a listener that stays, fails it too.
     #[test]
-    fn quit_refuses_held_exits_unless_yes() {
+    fn quit_fails_on_held_exits_a_refusal_or_a_listener_that_stays() {
         let tmp = tempfile::tempdir().unwrap();
         let reason = "Taji holds 1 exit: AMD stop 95 on taji_sim. It is not sent while Taji is closed; positions stay open";
         let (port, hold, served) = scripted(move |_| {
@@ -1550,42 +1619,20 @@ mod tests {
             ))
         );
 
-        let (port, hold, polled, served) = kernel("200 OK");
-        let closer = std::thread::spawn(move || {
-            polled.recv_timeout(HANG).expect("stop polled the listener");
+        for (status, wait, why) in [
+            ("401 Unauthorized", HANG, "401"),
+            ("200 OK", Duration::from_millis(600), "still listens"),
+        ] {
+            eprintln!("case: {status}");
+            let (port, hold, _, served) = kernel(status);
+            let said = stop(port, &token_in(tmp.path()), wait, false);
             drop(hold);
-        });
-        let said = stop(port, &token_in(tmp.path()), HANG, true);
-        closer.join().unwrap();
-        assert!(said.is_ok(), "{said:?}");
-        assert!(
-            served.join().unwrap().ends_with(r#"{"stop_exits":true}"#),
-            "the quit stops the exits"
-        );
-    }
-
-    #[test]
-    fn quit_fails_on_a_refusal_or_a_listener_that_stays() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (port, hold, _, served) = kernel("401 Unauthorized");
-        let said = stop(port, &token_in(tmp.path()), HANG, false);
-        drop(hold);
-        served.join().unwrap();
-        assert!(said.as_ref().is_err_and(|e| e.contains("401")), "{said:?}");
-
-        let (port, hold, _, served) = kernel("200 OK");
-        let said = stop(
-            port,
-            &token_in(tmp.path()),
-            Duration::from_millis(600),
-            false,
-        );
-        drop(hold);
-        served.join().unwrap();
-        assert!(
-            said.as_ref().is_err_and(|e| e.contains("still listens")),
-            "{said:?}"
-        );
+            served.join().unwrap();
+            assert!(
+                said.as_ref().is_err_and(|e| e.contains(why)),
+                "{status}: {said:?}"
+            );
+        }
     }
 
     #[cfg(unix)]

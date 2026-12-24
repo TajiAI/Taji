@@ -104,17 +104,31 @@ async fn a_window_stream_wakes_the_window_and_fans_live_rows() {
     );
 }
 
+/// A lapse ends the bars and trades holds, names why, and serves no quote, but keeps the quote holds: they are the
+/// poll's again. A new subscription wakes the window.
 #[tokio::test]
-async fn a_window_lapse_closes_bars_names_why_and_takes_a_new_subscription() {
+async fn a_window_lapse_ends_bars_and_trades_holds_names_why_and_takes_a_new_subscription() {
     let (stream, mut orders, down) = window();
     let aapl = subject("equity:AAPL");
     let mut status = stream.stream_status_rx(&aapl).unwrap();
     let mut rx = window_bars(&stream, "equity:AAPL").await;
     woken(&mut orders);
+    let mut tape = (stream.hold_ticks(&aapl, DataProduct::Trades)).unwrap();
+    let mut quotes = (stream.hold_ticks(&aapl, DataProduct::Quotes)).unwrap();
+    woken(&mut orders);
+    stream.serve(["AAPL".to_string()].into());
+    assert!(stream.serves(&aapl));
     assert_eq!(stream.ended(&aapl), None);
 
     *down.lock().unwrap() = Some("the Robinhood window closed".into());
     stream.lapse();
+    assert!(!stream.serves(&aapl));
+    assert_eq!(tape.try_recv(), Err(broadcast::error::TryRecvError::Closed));
+    assert_eq!(
+        quotes.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    );
+    assert_eq!(stream.held(DataProduct::Quotes).len(), 1);
     assert!(matches!(
         rx.recv().await,
         Err(broadcast::error::RecvError::Closed)
@@ -174,13 +188,13 @@ fn bars(stream: &WindowStream) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_window_stream_holds_every_bars_symbol_asked_each_new_one_woken() {
+async fn each_new_bars_symbol_wakes_the_window_and_is_held_as_the_page_spells_it_until_let_go() {
     let (stream, mut orders, _) = window();
     let _aapl = window_bars(&stream, "equity:AAPL").await;
     woken(&mut orders);
     let _again = window_bars(&stream, "equity:AAPL").await;
     assert!(orders.try_recv().is_err(), "a held symbol wakes nothing");
-    let _msft = window_bars(&stream, "equity:MSFT").await;
+    let msft = window_bars(&stream, "equity:MSFT").await;
     woken(&mut orders);
     assert_eq!(bars(&stream), ["AAPL", "MSFT"]);
 
@@ -188,18 +202,23 @@ async fn a_window_stream_holds_every_bars_symbol_asked_each_new_one_woken() {
         .await
         .unwrap();
     assert_eq!(bars(&stream), ["MSFT"]);
-}
-
-#[tokio::test]
-async fn a_symbol_no_consumer_holds_is_not_the_charts_and_a_sweep_lets_it_go() {
-    let (stream, _orders, _) = window();
-    let aapl = window_bars(&stream, "equity:AAPL").await;
     stream.sweep();
-    assert_eq!(bars(&stream), ["AAPL"]);
-    drop(aapl);
+    assert_eq!(bars(&stream), ["MSFT"], "a sweep leaves a held symbol");
+    drop(msft);
     assert!(bars(&stream).is_empty(), "before the sweep");
     stream.sweep();
-    assert!(locked(&stream.0.subs).is_empty());
+    assert!(locked(&stream.0.subs).is_empty(), "swept");
+
+    let btc = window_bars(&stream, "crypto:BTC/USD").await;
+    woken(&mut orders);
+    assert_eq!(bars(&stream), ["BTC/USD:CXBITS"]);
+    drop(btc);
+    (stream.unsubscribe(&subject("crypto:BTC/USD"), Timeframe::OneMinute))
+        .await
+        .unwrap();
+    let _mes = window_bars(&stream, "continuous:@MES").await;
+    woken(&mut orders);
+    assert_eq!(bars(&stream), ["/MES"], "a front future by its root");
 }
 
 #[tokio::test]
@@ -245,22 +264,6 @@ async fn a_window_stream_refuses_other_intervals_and_classes() {
         );
     }
     assert!(orders.try_recv().is_err(), "nothing woken");
-}
-
-#[tokio::test]
-async fn a_window_stream_serves_crypto_and_a_front_future_keyed_by_root() {
-    let (stream, mut orders, _) = window();
-    let btc = window_bars(&stream, "crypto:BTC/USD").await;
-    woken(&mut orders);
-    assert_eq!(bars(&stream), ["BTC/USD:CXBITS"]);
-    drop(btc);
-    (stream.unsubscribe(&subject("crypto:BTC/USD"), Timeframe::OneMinute))
-        .await
-        .unwrap();
-
-    let _mes = window_bars(&stream, "continuous:@MES").await;
-    woken(&mut orders);
-    assert_eq!(bars(&stream), ["/MES"]);
 }
 
 /// The supervisor faked: a start never answers; each start and `anew` is counted.
@@ -494,24 +497,6 @@ async fn held_names_each_symbol_by_product_class_and_row_spelling() {
     assert!(matches!(refused, Err(BrokerageError::Unsupported(_))));
 }
 
-/// A lapse ends each trades hold and serves no quote, but keeps the quote holds: they are the poll's again.
-#[tokio::test]
-async fn a_lapse_ends_the_trades_holds_and_serves_no_quote() {
-    let (stream, _orders, _) = window();
-    let aapl = subject("equity:AAPL");
-    let mut tape = (stream.hold_ticks(&aapl, DataProduct::Trades)).unwrap();
-    let mut quotes = (stream.hold_ticks(&aapl, DataProduct::Quotes)).unwrap();
-    stream.serve(["AAPL".to_string()].into());
-    stream.lapse();
-    assert!(!stream.serves(&aapl));
-    assert_eq!(tape.try_recv(), Err(broadcast::error::TryRecvError::Closed));
-    assert_eq!(
-        quotes.try_recv(),
-        Err(broadcast::error::TryRecvError::Empty)
-    );
-    assert_eq!(stream.held(DataProduct::Quotes).len(), 1);
-}
-
 /// A future's quote and trades holds take its dated contract's rows, which the tap keys without the exchange; its
 /// quotes go out unserved, as no poll quotes it, it is no watchlist's row, and a lapse ends both holds.
 #[tokio::test]
@@ -628,15 +613,28 @@ async fn each_depth_hold_takes_its_symbols_book_from_its_classs_source() {
     assert_eq!(mes.try_recv(), Err(broadcast::error::TryRecvError::Closed));
 }
 
-/// A book is folded before its hold, as a quiet book sends no snapshot again: a later hold takes its next change.
+/// A book is folded before its hold, and before the window is ready, as a quiet book sends no snapshot again: a later
+/// hold takes the whole book at its next change.
 #[tokio::test]
-async fn a_depth_hold_after_the_snapshot_takes_the_next_change() {
-    let (stream, _orders, _) = window();
-    stream.deliver_book(&snapshot("AAPL", "NTV"));
-    let mut aapl = stream.hold_depth(&subject("equity:AAPL")).unwrap();
-    assert!(frames(&mut aapl).is_empty());
-    stream.deliver_book(&[order("AAPL", "NTV", 3, 0, "BUY", 99.5)]);
-    assert_eq!(frames(&mut aapl).len(), 1);
+async fn a_depth_hold_after_the_snapshot_takes_the_whole_book_at_the_next_change() {
+    for (case, ready) in [("ready", true), ("before ready", false)] {
+        let (stream, _orders, _) = window();
+        if !ready {
+            stream.lapse();
+        }
+        stream.feed_book(&snapshot("AAPL", "NTV"), ready);
+        if !ready {
+            stream.up();
+        }
+        let mut aapl = stream.hold_depth(&subject("equity:AAPL")).unwrap();
+        assert!(frames(&mut aapl).is_empty(), "{case}");
+        stream.feed_book(&[order("AAPL", "NTV", 3, 0, "BUY", 99.5)], true);
+        let frames = frames(&mut aapl);
+        assert!(
+            matches!(&frames[..], [(3, _)]),
+            "{case}: the snapshot's bid and ask and the new bid: {frames:?}"
+        );
+    }
 }
 
 #[test]
@@ -970,27 +968,6 @@ fn an_underlyings_live_statistics_are_its_measured_words_alone() {
     );
 }
 
-/// A statistics hold takes its underlying's rows alone, each frame a batch; an index is refused, and a lapse ends it.
-#[tokio::test]
-async fn a_statistics_hold_takes_its_underlyings_rows_alone_until_a_lapse() {
-    let (stream, _, _) = window();
-    assert!(stream.hold_statistics(&subject("index:$SPX")).is_err());
-    let (mut spy, first) = stream.hold_statistics(&subject("equity:SPY")).unwrap();
-    assert!(first.is_none(), "nothing stated yet");
-    stream.deliver_ticks(statistics_rows("QQQ"));
-    assert!(drained(&mut spy).is_empty(), "another underlying's");
-    stream.deliver_ticks(statistics_rows("SPY"));
-    let rows: usize = (drained(&mut spy).iter())
-        .map(|event| match event {
-            TickEvent::Batch(batch) => batch.num_rows(),
-            other => panic!("{other:?}"),
-        })
-        .sum();
-    assert_eq!(rows, 27);
-    stream.lapse();
-    assert_eq!(spy.try_recv(), Err(broadcast::error::TryRecvError::Closed));
-}
-
 /// A contract's `Summary` row, synthetic: an open future's or an option's (every figure stated), or a closed
 /// future's (day figures NaN).
 fn contract_summary(symbol: &str, open: bool) -> Value {
@@ -1040,24 +1017,40 @@ fn a_contracts_summary_is_its_day_range_and_open_interest() {
     crate::source::tests::holds(InstrumentClass::Future, DataProduct::Statistics, &future);
 }
 
-/// A summary hold takes a dated future's rows, a continuous its front contract's, an option its contract's, each
-/// frame a batch; a lapse ends them.
+/// A statistics hold takes its own symbol's rows alone, an underlying's, a dated future's, a continuous its front
+/// contract's or an option's, each frame a batch; an index is refused, and a lapse ends them.
 #[tokio::test]
-async fn a_summary_hold_takes_its_contracts_rows_alone() {
+async fn a_statistics_hold_takes_its_own_symbols_rows_alone_until_a_lapse() {
     let (stream, _, _) = window();
+    assert!(stream.hold_statistics(&subject("index:$SPX")).is_err());
+    let (mut spy, first) = stream.hold_statistics(&subject("equity:SPY")).unwrap();
+    assert!(first.is_none(), "nothing stated yet");
     let (mut dated, _) = stream.hold_statistics(&subject("future:MESH27")).unwrap();
     let (mut front, _) = stream.hold_statistics(&subject("continuous:@MES")).unwrap();
     let (mut call, _) = (stream.hold_statistics(&subject("option:SPY261224C00500000"))).unwrap();
-    let empty = |rx: &mut broadcast::Receiver<TickEvent>| frames(rx).is_empty();
-    stream.deliver_ticks(vec![
+    let mut others = statistics_rows("QQQ");
+    others.extend([
         contract_summary("/MNQH27", true),
         contract_summary(".SPY261224P500", true),
     ]);
-    assert!(empty(&mut dated) && empty(&mut front) && empty(&mut call));
-    stream.deliver_ticks(vec![
+    stream.deliver_ticks(others);
+    for (rx, item) in [
+        (&mut spy, "SPY"),
+        (&mut dated, "MESH27"),
+        (&mut front, "@MES"),
+        (&mut call, "SPY261224C00500000"),
+    ] {
+        assert!(frames(rx).is_empty(), "{item}: another symbol's");
+    }
+
+    let mut own = statistics_rows("SPY");
+    own.extend([
         contract_summary("/MESH27", true),
         contract_summary(".SPY261224C500", true),
     ]);
+    stream.deliver_ticks(own);
+    let rows: usize = frames(&mut spy).iter().map(|(rows, _)| rows).sum();
+    assert_eq!(rows, 27);
     for (rx, key) in [
         (&mut dated, "\"MESH27\""),
         (&mut front, "\"@MES\""),
@@ -1074,7 +1067,7 @@ async fn a_summary_hold_takes_its_contracts_rows_alone() {
         );
     }
     stream.lapse();
-    for rx in [&mut dated, &mut front, &mut call] {
+    for rx in [&mut spy, &mut dated, &mut front, &mut call] {
         assert_eq!(rx.try_recv(), Err(broadcast::error::TryRecvError::Closed));
     }
 }
@@ -1255,21 +1248,6 @@ fn an_optstat_row_is_its_twenty_words_and_no_more() {
 
     let deltas = row(json!({"perDeltaCall": [1.0], "perDeltaPut": [2.0]}));
     assert!(live_statistics(&deltas, "SPY", NOW).is_empty());
-}
-
-/// A snapshot the page sends before the window is ready is folded, so the first change after ready goes out whole.
-#[tokio::test]
-async fn a_book_snapshot_before_ready_is_folded_and_the_first_change_after_goes_out_whole() {
-    let (stream, _orders, _) = window();
-    stream.lapse();
-    stream.feed_book(&snapshot("AAPL", "NTV"), false);
-    stream.up();
-    let mut aapl = stream.hold_depth(&subject("equity:AAPL")).unwrap();
-    stream.feed_book(&[order("AAPL", "NTV", 3, 0, "BUY", 99.5)], true);
-    assert!(
-        matches!(&frames(&mut aapl)[..], [(3, _)]),
-        "the snapshot's bid and ask and the new bid"
-    );
 }
 
 /// A book the page no longer subscribes is forgotten.

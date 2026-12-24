@@ -758,9 +758,15 @@ mod tests {
 
     use super::*;
 
-    /// A trigger it does not read is refused with that trigger's fault.
+    fn spec(body: serde_json::Value) -> Spec {
+        serde_json::from_value(body).expect("a spec")
+    }
+
+    /// A trigger it does not read is refused with that trigger's fault. A
+    /// feature naming no symbol reads the study's own: an `on` beside it is
+    /// refused, not read as the study's and labelled as asked.
     #[test]
-    fn events_on_a_bad_trigger_answer_its_own_error() {
+    fn a_member_the_spec_cannot_read_is_refused_with_its_own_fault() {
         let said = serde_json::from_value::<Events>(json!({
             "trigger": {"symbol": "equity:SPY", "when": "crosses_up",
                         "of": {"indicator": {"name": "rsi", "plot": "rsi"}},
@@ -770,16 +776,31 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(said.contains("missing field `params`"), "{said}");
+
+        let listed = json!({"list": [{"symbol": "equity:AAPL", "at_utc": 0}]});
+        let gap = json!({"of": "gap", "on": "index:$VIX"});
+        let trend = json!({"of": {"trend": 3, "on": "index:$VIX"}, "above": 0});
+        let own = "unknown field `on`";
+        for (member, feature, fault) in [
+            ("splits", &gap, own),
+            ("only", &gap, own),
+            ("near", &gap, own),
+            ("splits", &trend, "unknown field `on`, expected `trend`"),
+        ] {
+            let mut body = json!({"events": listed});
+            body[member] = json!([feature]);
+            if member != "near" {
+                body[member][0]["above"] = json!(0);
+            }
+            let said = serde_json::from_value::<Spec>(body)
+                .unwrap_err()
+                .to_string();
+            assert!(said.contains(fault), "{member}: {said}");
+        }
     }
 
     #[test]
-    fn a_specs_needs_are_its_bars_and_event_rows_on_each_class_it_reads() {
-        let spec: Spec = serde_json::from_value(json!({
-            "events": {"product": "earnings", "symbols": ["equity:AAPL", "equity:MSFT"]},
-            "benchmark": "index:SPX",
-            "from_utc": 1_685_577_600,
-        }))
-        .expect("a spec");
+    fn a_specs_needs_are_its_bars_and_rows_on_each_class_it_reads() {
         let need = |product: &str, class: &str| Need {
             product: product.into(),
             span: "history".into(),
@@ -790,160 +811,142 @@ mod tests {
             optional: false,
         };
         assert_eq!(
-            needs(&spec),
+            needs(&spec(json!({
+                "events": {"product": "earnings", "symbols": ["equity:AAPL", "equity:MSFT"]},
+                "benchmark": "index:SPX",
+                "from_utc": 1_685_577_600,
+            }))),
             [
                 need("bars", "equity"),
                 need("earnings", "equity"),
                 need("bars", "index")
             ]
         );
-    }
 
-    #[test]
-    fn a_features_close_symbol_adds_its_bars_once() {
-        let spec: Spec = serde_json::from_value(json!({
-            "events": {"list": [{"symbol": "equity:AAPL", "at_utc": 0}]},
+        let listed = json!({"list": [{"symbol": "equity:AAPL", "at_utc": 0}]});
+        let closes = json!({
+            "events": listed,
             "splits": [{"of": {"close": {"symbol": "index:VIX"}}, "above": 20}, {"of": "time", "above": 4}],
             "near": [{"of": {"close": {"symbol": "index:VIX"}}}, {"of": {"close": {"symbol": "crypto:BTC/USD"}}}],
-        }))
-        .expect("a spec");
-        let classes: Vec<(String, Option<String>)> = (needs(&spec).into_iter())
-            .map(|n| (n.product, n.class))
-            .collect();
-        let bars = |class: &str| ("bars".to_owned(), Some(class.to_owned()));
-        assert_eq!(classes, [bars("equity"), bars("index"), bars("crypto")]);
-        assert_eq!(spec.symbols(), [crate::it("equity:AAPL")]);
-    }
-
-    #[test]
-    fn a_spec_without_the_new_members_round_trips_without_their_keys() {
-        let old = json!({
-            "events": {"list": [{"symbol": "equity:AAPL", "at_utc": 0}]},
-            "hit": {"touches": {"level": 101.5}},
-            "horizons": [1],
         });
-        let spec: Spec = serde_json::from_value(old).expect("a spec");
-        let back = serde_json::to_value(&spec).expect("serializes");
-        for key in ["splits", "near", "bins"] {
-            assert!(back.get(key).is_none(), "{key}: {back}");
+        assert_eq!(
+            spec(closes.clone()).symbols(),
+            [crate::it("equity:AAPL")],
+            "a feature's symbol is no event's"
+        );
+        for (case, body, want) in [
+            (
+                "a close's symbol, once",
+                closes,
+                vec![("bars", "equity"), ("bars", "index"), ("bars", "crypto")],
+            ),
+            (
+                "a column on its `on`'s class, else the study's",
+                products(),
+                vec![
+                    ("bars", "equity"),
+                    ("cboe-daily.index_daily", "index"),
+                    ("fake.levels", "equity"),
+                ],
+            ),
+            (
+                "a column naming no symbol, on each symbol's class",
+                json!({
+                    "events": {"list": [{"symbol": "equity:AAPL", "at_utc": 0}, {"symbol": "index:SPX", "at_utc": 0}]},
+                    "splits": [{"of": {"product": {"name": "fake.levels", "column": "net"}}, "above": 0}],
+                }),
+                vec![
+                    ("bars", "equity"),
+                    ("bars", "index"),
+                    ("fake.levels", "equity"),
+                    ("fake.levels", "index"),
+                ],
+            ),
+            (
+                "an only, as a split",
+                narrowed(),
+                vec![
+                    ("bars", "equity"),
+                    ("fake.levels", "index"),
+                    ("bars", "index"),
+                ],
+            ),
+        ] {
+            let read = needs(&spec(body));
+            let read: Vec<(&str, Option<&str>)> = (read.iter())
+                .map(|n| (n.product.as_str(), n.class.as_deref()))
+                .collect();
+            let want: Vec<_> = want
+                .into_iter()
+                .map(|(p, class)| (p, Some(class)))
+                .collect();
+            assert_eq!(read, want, "{case}");
         }
-        assert_eq!(back["hit"], json!({"touches": {"level": 101.5}}));
-        let new: Spec = serde_json::from_value(json!({
-            "events": {"list": [{"symbol": "equity:AAPL", "at_utc": 0}]},
-            "hit": {"touches": {"level": {"column": "call_wall"}, "closes": "below"}},
-            "splits": [{"of": {"product": {"name": "fake.levels", "column": "net"}}, "above": 0, "as": ["Positive", "Negative"]}],
-            "near": [{"as": "trend", "of": {"trend": 12}}, {"of": {"distance": {"name": "fake.levels", "column": "call_wall"}}}, {"of": "gap"}],
-            "bins": 0.25,
-        }))
-        .expect("a spec with every new member");
-        let again: Spec =
-            serde_json::from_value(serde_json::to_value(&new).expect("serializes")).expect("reads");
-        assert_eq!(again, new);
     }
 
-    #[test]
-    fn a_product_feature_needs_its_column_on_the_on_class_or_the_studys() {
-        let spec: Spec = serde_json::from_value(json!({
+    /// A spec reading one product column on a named symbol, one on its own.
+    fn products() -> serde_json::Value {
+        json!({
             "events": {"list": [{"symbol": "equity:AAPL", "at_utc": 0}]},
             "splits": [{"of": {"product": {"name": "cboe-daily.index_daily", "column": "close"}, "on": "index:$VIX"}, "above": 20}],
             "near": [{"of": {"distance": {"name": "fake.levels", "column": "call_wall"}}}],
-        }))
-        .expect("a spec");
-        let classes: Vec<(String, Option<String>)> = (needs(&spec).into_iter())
-            .map(|n| (n.product, n.class))
-            .collect();
-        let want = |p: &str, class: &str| (p.to_owned(), Some(class.to_owned()));
-        assert_eq!(
-            classes,
-            [
-                want("bars", "equity"),
-                want("cboe-daily.index_daily", "index"),
-                want("fake.levels", "equity"),
-            ]
-        );
-        let back = serde_json::to_value(&spec).expect("serializes");
-        assert_eq!(back["splits"][0]["of"]["on"], "index:$VIX");
-        assert!(back["near"][0]["of"].get("on").is_none());
-        assert_eq!(
-            serde_json::from_value::<Spec>(back).expect("reads back"),
-            spec
-        );
+        })
     }
 
-    /// A feature naming no symbol reads the study's own: an `on` beside it is
-    /// refused, not read as the study's and labelled as asked.
-    #[test]
-    fn an_on_beside_a_feature_of_the_studys_own_symbol_is_refused() {
-        let listed = json!({"list": [{"symbol": "equity:AAPL", "at_utc": 0}]});
-        let gap = json!({"of": "gap", "on": "index:$VIX"});
-        for member in ["splits", "only", "near"] {
-            let mut body = json!({"events": listed});
-            body[member] = json!([gap]);
-            if member != "near" {
-                body[member][0]["above"] = json!(0);
-            }
-            let said = serde_json::from_value::<Spec>(body)
-                .unwrap_err()
-                .to_string();
-            assert!(said.contains("unknown field `on`"), "{member}: {said}");
-        }
-        let trend = json!({"events": listed, "splits": [{"of": {"trend": 3, "on": "index:$VIX"}, "above": 0}]});
-        let said = serde_json::from_value::<Spec>(trend)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            said.contains("unknown field `on`, expected `trend`"),
-            "{said}"
-        );
-    }
-
-    /// A product feature naming no symbol is read on each event's, so it is
-    /// needed on every class the study's symbols are of.
-    #[test]
-    fn a_product_feature_naming_no_symbol_needs_its_column_on_each_symbols_class() {
-        let spec: Spec = serde_json::from_value(json!({
-            "events": {"list": [{"symbol": "equity:AAPL", "at_utc": 0}, {"symbol": "index:SPX", "at_utc": 0}]},
-            "splits": [{"of": {"product": {"name": "fake.levels", "column": "net"}}, "above": 0}],
-        }))
-        .expect("a spec");
-        let classes: Vec<(String, Option<String>)> = (needs(&spec).into_iter())
-            .map(|n| (n.product, n.class))
-            .collect();
-        let want = |p: &str, class: &str| (p.to_owned(), Some(class.to_owned()));
-        assert_eq!(
-            classes,
-            [
-                want("bars", "equity"),
-                want("bars", "index"),
-                want("fake.levels", "equity"),
-                want("fake.levels", "index"),
-            ]
-        );
-    }
-
-    #[test]
-    fn an_only_reads_its_feature_as_a_split_does() {
-        let spec: Spec = serde_json::from_value(json!({
+    /// A spec keeping the events one feature holds at and another does not.
+    fn narrowed() -> serde_json::Value {
+        json!({
             "events": {"list": [{"symbol": "equity:AAPL", "at_utc": 0}]},
             "only": [
                 {"of": {"product": {"name": "fake.levels", "column": "net"}, "on": "index:$SPX"}, "above": 0},
                 {"of": {"close": {"symbol": "index:VIX"}}, "above": 20, "holds": false},
             ],
-        }))
-        .expect("a spec");
-        let classes: Vec<(String, Option<String>)> = (needs(&spec).into_iter())
-            .map(|n| (n.product, n.class))
-            .collect();
-        let want = |p: &str, class: &str| (p.to_owned(), Some(class.to_owned()));
-        assert_eq!(
-            classes,
-            [
-                want("bars", "equity"),
-                want("fake.levels", "index"),
-                want("bars", "index"),
-            ]
-        );
-        let back = serde_json::to_value(&spec).expect("serializes");
+        })
+    }
+
+    #[test]
+    fn a_spec_round_trips_and_writes_no_key_for_a_member_unset() {
+        // The spec read again off its own JSON, and that JSON.
+        let round = |body: serde_json::Value| {
+            let first = spec(body);
+            let back = serde_json::to_value(&first).expect("serializes");
+            assert_eq!(spec(back.clone()), first, "{back}");
+            (first, back)
+        };
+        let (_, touches) = round(json!({
+            "events": {"list": [{"symbol": "equity:AAPL", "at_utc": 0}]},
+            "hit": {"touches": {"level": 101.5}},
+            "horizons": [1],
+        }));
+        assert_eq!(touches["hit"], json!({"touches": {"level": 101.5}}));
+        let spike = spec(json!({
+            "events": {"trigger": {"symbol": "equity:AAPL", "when": "moving_up_pct", "value": 3, "bars": 1, "session": "regular"}},
+            "horizons": [1, 5],
+        }));
+        let spike = serde_json::to_value(spike).expect("serializes");
+        for back in [touches, spike] {
+            for key in ["splits", "near", "bins", "as", "carried"] {
+                assert!(back.get(key).is_none(), "{key}: {back}");
+            }
+        }
+
+        round(json!({
+            "events": {"list": [{"symbol": "equity:AAPL", "at_utc": 0}]},
+            "hit": {"touches": {"level": {"column": "call_wall"}, "closes": "below"}},
+            "splits": [{"of": {"product": {"name": "fake.levels", "column": "net"}}, "above": 0, "as": ["Positive", "Negative"]}],
+            "near": [{"as": "trend", "of": {"trend": 12}}, {"of": {"distance": {"name": "fake.levels", "column": "call_wall"}}}, {"of": "gap"}],
+            "bins": 0.25,
+        }));
+        let (named, back) = round(json!({
+            "events": {"list": [{"symbol": "equity:AAPL", "at_utc": 1}]},
+            "as": "gap-fade",
+        }));
+        assert_eq!(named.name.as_deref(), Some("gap-fade"));
+        assert_eq!(back["as"], "gap-fade");
+        let (_, back) = round(products());
+        assert_eq!(back["splits"][0]["of"]["on"], "index:$VIX");
+        assert!(back["near"][0]["of"].get("on").is_none(), "{back}");
+        let (_, back) = round(narrowed());
         assert!(back["only"][0].get("holds").is_none(), "{back}");
         assert_eq!(back["only"][1]["holds"], false);
     }

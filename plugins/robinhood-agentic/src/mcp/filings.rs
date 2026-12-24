@@ -283,12 +283,16 @@ mod tests {
     }
 
     #[test]
-    fn filings_map_each_field_to_its_column() {
+    fn an_index_frame_is_its_filings_in_the_tools_order_or_a_shape_error() {
         check_index(&index()).unwrap();
         let rows = index_rows(&index(), 99);
-        assert_eq!(rows.len(), 2, "a filing with no accession is dropped");
+        let accessions: Vec<_> = rows.iter().map(|r| r.accession.as_str()).collect();
+        assert_eq!(
+            accessions,
+            ["0009000001-26-000001", "0009000001-25-000002"],
+            "most recent first, a filing with no accession dropped"
+        );
         let a = &rows[0];
-        assert_eq!(a.accession, "0009000001-26-000001");
         assert_eq!((a.cik.as_str(), a.form.as_str()), ("9000001", "10-K"));
         assert_eq!(a.symbols, ["SYNA"]);
         assert_eq!(a.title.as_deref(), Some("Annual report"));
@@ -299,86 +303,88 @@ mod tests {
             (None, None, None)
         );
         assert_eq!(rows[1].filed, NaiveDate::from_ymd_opt(2025, 5, 1));
+
+        let without = frame(&json!({}));
+        assert!(check_index(&without).is_err(), "no filings");
+        assert!(index_rows(&without, 1).is_empty(), "no filings");
     }
 
+    /// A mis-decoded id is matched, and markdown kept, as given.
     #[test]
-    fn an_index_frame_without_filings_is_a_shape_error() {
-        assert!(check_index(&frame(&json!({}))).is_err());
-        assert!(index_rows(&frame(&json!({})), 1).is_empty());
-    }
-
-    #[test]
-    fn sections_carry_the_asked_sections_text_alone() {
+    fn sections_carry_the_asked_sections_text_alone_as_given() {
         let acc = "0009000001-26-000001";
-        let both = sections_frame(&[index(), toc(), section()], acc).unwrap();
-        let rows = sections_rows(&both, 99);
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].accession, acc);
-        assert_eq!(
-            (rows[0].id.as_str(), rows[0].title.as_str(), rows[0].level),
-            ("item-1", "Business", Some(1))
-        );
-        assert_eq!(rows[0].text, None);
-        assert_eq!(rows[1].text.as_deref(), Some("We depend on one supplier."));
-        let filed = NaiveDate::from_ymd_opt(2026, 2, 10);
-        assert_eq!(rows[1].knowable_utc, reference::knowable(None, filed, 99));
-        let toc_only = sections_frame(&[index(), toc()], acc).unwrap();
-        assert!(
-            sections_rows(&toc_only, 99)
-                .iter()
-                .all(|r| r.text.is_none())
-        );
-    }
-
-    #[test]
-    fn mis_decoded_ids_and_markdown_pass_through_as_given() {
-        let acc = "0009000001-26-000001";
-        let toc = frame(
+        let garbled = frame(
             &json!({"table_of_contents": {"filing_id": "f-1", "form_type": "10-K",
             "sections": [{"id": "item-7-â-md&a", "title": "Item 7 â MD&A", "level": 1},
                          {"id": "item-8", "title": "Statements", "level": 3}]}}),
         );
-        let one = frame(&json!({"section": {"filing_id": "f-1", "form_type": "10-K",
+        let markdown = frame(&json!({"section": {"filing_id": "f-1", "form_type": "10-K",
             "section_id": "item-7-â-md&a", "section_title": "Item 7 â MD&A",
             "content": "## Results\n\n| a | b |\n|---|---|\n"}}));
-        let rows = sections_rows(&sections_frame(&[index(), toc, one], acc).unwrap(), 9);
-        assert_eq!(
-            rows.len(),
-            2,
-            "the asked section is its table-of-contents row"
-        );
-        assert_eq!(rows[0].id, "item-7-â-md&a");
-        assert_eq!(rows[0].title, "Item 7 â MD&A");
-        assert_eq!(
-            rows[0].text.as_deref(),
-            Some("## Results\n\n| a | b |\n|---|---|\n")
-        );
-        assert_eq!(rows[1].level, Some(3));
+        for (case, frames, want) in [
+            (
+                "a section asked",
+                vec![index(), toc(), section()],
+                [
+                    ("item-1", "Business", Some(1), None),
+                    (
+                        "item-1a",
+                        "Risk Factors",
+                        Some(2),
+                        Some("We depend on one supplier."),
+                    ),
+                ],
+            ),
+            (
+                "none asked",
+                vec![index(), toc()],
+                [
+                    ("item-1", "Business", Some(1), None),
+                    ("item-1a", "Risk Factors", Some(2), None),
+                ],
+            ),
+            (
+                "a mis-decoded id and markdown",
+                vec![index(), garbled, markdown],
+                [
+                    (
+                        "item-7-â-md&a",
+                        "Item 7 â MD&A",
+                        Some(1),
+                        Some("## Results\n\n| a | b |\n|---|---|\n"),
+                    ),
+                    ("item-8", "Statements", Some(3), None),
+                ],
+            ),
+        ] {
+            let rows = sections_rows(&sections_frame(&frames, acc).expect(case), 99);
+            let got: Vec<_> = rows
+                .iter()
+                .map(|r| (r.id.as_str(), r.title.as_str(), r.level, r.text.as_deref()))
+                .collect();
+            assert_eq!(got, want, "{case}");
+            let filed = NaiveDate::from_ymd_opt(2026, 2, 10);
+            for row in &rows {
+                assert_eq!(row.accession, acc, "{case}");
+                assert_eq!(
+                    row.knowable_utc,
+                    reference::knowable(None, filed, 99),
+                    "{case}"
+                );
+            }
+        }
     }
 
     #[test]
-    fn the_index_keeps_the_tools_order_most_recent_first() {
-        let accessions: Vec<_> = index_rows(&index(), 9)
-            .into_iter()
-            .map(|r| r.accession)
-            .collect();
-        assert_eq!(accessions, ["0009000001-26-000001", "0009000001-25-000002"]);
-    }
-
-    #[test]
-    fn a_filing_without_content_is_refused_naming_it() {
-        let e = sections_frame(&[index(), toc()], "0009000001-25-000002").unwrap_err();
-        let said = e.to_string();
-        assert!(
-            said.contains("0009000001-25-000002") && said.contains("no content"),
-            "{said}"
-        );
-    }
-
-    #[test]
-    fn a_filing_off_the_first_page_is_refused_naming_it() {
-        let e = sections_frame(&[index(), toc()], "0009000001-20-000009").unwrap_err();
-        assert!(e.to_string().contains("0009000001-20-000009"));
+    fn a_filing_without_content_or_off_the_first_page_is_refused_naming_it() {
+        for (accession, why) in [
+            ("0009000001-25-000002", "no content"),
+            ("0009000001-20-000009", "no longer on the first page"),
+        ] {
+            let e = sections_frame(&[index(), toc()], accession).unwrap_err();
+            let said = e.to_string();
+            assert!(said.contains(accession) && said.contains(why), "{said}");
+        }
     }
 
     #[test]

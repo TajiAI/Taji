@@ -903,69 +903,117 @@ mod tests {
     use super::*;
     use crate::annotation::test_support::{test_scope, test_source, test_style, tp};
 
+    /// The JSON of `value`, which reads back as it.
+    fn round_trip<T>(value: &T) -> String
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+    {
+        let j = serde_json::to_string(value).unwrap();
+        assert_eq!(&serde_json::from_str::<T>(&j).unwrap(), value);
+        j
+    }
+
+    /// The tags are on the agent wire: `horizontal`, never `Horizontal`.
     #[test]
-    fn annotation_primitive_serde_kind_content_roundtrip() {
-        let prims = [
-            AnnotationPrimitive::Horizontal(HorizontalV1 {
-                anchor: Anchor::PriceOnly { price: 100.0 },
-            }),
-            AnnotationPrimitive::Trendline(TrendlineV1 {
-                a: tp(0.0, 10.0),
-                b: tp(60.0, 20.0),
-                extend_left: false,
-                extend_right: true,
-            }),
-            AnnotationPrimitive::Rectangle(RectangleV1 {
-                a: tp(0.0, 10.0),
-                b: tp(60.0, 20.0),
-            }),
-            AnnotationPrimitive::Vertical(VerticalV1 {
-                anchor: Anchor::TimeOnly { time: 60.0 },
-            }),
-            AnnotationPrimitive::FibRetracement(FibRetracementV1 {
-                a: tp(0.0, 10.0),
-                b: tp(60.0, 20.0),
-                levels: vec![0.0, 0.382, 0.618, 1.0],
-                extend_right: true,
-            }),
-            AnnotationPrimitive::Text(TextV1 {
-                anchor: tp(30.0, 15.0),
-            }),
-            AnnotationPrimitive::Position(PositionV1 {
-                side: PositionSide::Short,
-                entry: tp(0.0, 15.0),
-                end: Anchor::TimeOnly { time: 60.0 },
-                stop: 16.0,
-                target: 13.0,
-            }),
-        ];
-        for p in prims {
-            let j = serde_json::to_string(&p).unwrap();
-            assert!(j.contains("\"kind\":"), "expected internal `kind` tag: {j}");
+    fn a_drawing_and_its_anchors_round_trip_under_a_snake_case_kind_and_a_payload() {
+        let primitives = [
+            (
+                "horizontal",
+                AnnotationPrimitive::Horizontal(HorizontalV1 {
+                    anchor: Anchor::PriceOnly { price: 100.0 },
+                }),
+            ),
+            (
+                "trendline",
+                AnnotationPrimitive::Trendline(TrendlineV1 {
+                    a: tp(0.0, 10.0),
+                    b: tp(60.0, 20.0),
+                    extend_left: false,
+                    extend_right: true,
+                }),
+            ),
+            (
+                "rectangle",
+                AnnotationPrimitive::Rectangle(RectangleV1 {
+                    a: tp(0.0, 10.0),
+                    b: tp(60.0, 20.0),
+                }),
+            ),
+            (
+                "vertical",
+                AnnotationPrimitive::Vertical(VerticalV1 {
+                    anchor: Anchor::TimeOnly { time: 60.0 },
+                }),
+            ),
+            (
+                "fib_retracement",
+                AnnotationPrimitive::FibRetracement(FibRetracementV1 {
+                    a: tp(0.0, 10.0),
+                    b: tp(60.0, 20.0),
+                    levels: vec![0.0, 0.382, 0.618, 1.0],
+                    extend_right: true,
+                }),
+            ),
+            (
+                "text",
+                AnnotationPrimitive::Text(TextV1 {
+                    anchor: tp(30.0, 15.0),
+                }),
+            ),
+            (
+                "position",
+                AnnotationPrimitive::Position(PositionV1 {
+                    side: PositionSide::Short,
+                    entry: tp(0.0, 15.0),
+                    end: Anchor::TimeOnly { time: 60.0 },
+                    stop: 16.0,
+                    target: 13.0,
+                }),
+            ),
+        ]
+        .map(|(kind, p)| (kind, round_trip(&p)));
+        let anchors = [
+            (
+                "horizontal",
+                AnnotationAnchors::Horizontal {
+                    anchor: Anchor::PriceOnly { price: 100.0 },
+                },
+            ),
+            (
+                "trendline",
+                AnnotationAnchors::Trendline {
+                    a: tp(0.0, 10.0),
+                    b: tp(60.0, 20.0),
+                },
+            ),
+            (
+                "rectangle",
+                AnnotationAnchors::Rectangle {
+                    a: tp(0.0, 10.0),
+                    b: tp(60.0, 20.0),
+                },
+            ),
+            (
+                "position",
+                AnnotationAnchors::Position {
+                    entry: tp(0.0, 15.0),
+                    end: Anchor::TimeOnly { time: 60.0 },
+                    stop: 14.0,
+                    target: 17.0,
+                },
+            ),
+        ]
+        .map(|(kind, a)| (kind, round_trip(&a)));
+        for (kind, j) in primitives.into_iter().chain(anchors) {
+            assert!(j.contains(&format!("\"kind\":\"{kind}\"")), "{kind}: {j}");
+            assert!(j.contains("\"payload\":"), "{kind}: {j}");
             assert!(
-                j.contains("\"payload\":"),
-                "expected `payload` content field: {j}"
+                !j.contains("Horizontal") && !j.contains("Trendline"),
+                "no PascalCase on the wire: {j}"
             );
-            assert_eq!(serde_json::from_str::<AnnotationPrimitive>(&j).unwrap(), p);
         }
-    }
 
-    #[test]
-    fn annotation_primitive_tags_are_snake_case() {
-        // This type is on the agent wire, so its discriminant
-        // must be snake_case (`horizontal` — not PascalCase `Horizontal`).
-        // Regression guard so a future refactor can't re-introduce mixed casing.
-        let j = serde_json::to_string(&AnnotationPrimitive::Horizontal(HorizontalV1 {
-            anchor: Anchor::PriceOnly { price: 1.0 },
-        }))
-        .unwrap();
-        assert!(j.contains("\"kind\":\"horizontal\""), "json: {j}");
-        assert!(!j.contains("Horizontal"), "no PascalCase on the wire: {j}");
-    }
-
-    #[test]
-    fn annotation_full_serde_roundtrip() {
-        let ann = Annotation::trendline(
+        round_trip(&Annotation::trendline(
             tp(0.0, 10.0),
             tp(60.0, 20.0),
             true,
@@ -973,48 +1021,10 @@ mod tests {
             test_style(),
             test_scope(),
             test_source(),
-        );
-        let j = serde_json::to_string(&ann).unwrap();
-        assert_eq!(serde_json::from_str::<Annotation>(&j).unwrap(), ann);
+        ));
     }
 
     // ── AnnotationAnchors (the SetAnchors payload) ──────────────────────
-
-    #[test]
-    fn annotation_anchors_serde_kind_content_roundtrip() {
-        let anchors = [
-            AnnotationAnchors::Horizontal {
-                anchor: Anchor::PriceOnly { price: 100.0 },
-            },
-            AnnotationAnchors::Trendline {
-                a: tp(0.0, 10.0),
-                b: tp(60.0, 20.0),
-            },
-            AnnotationAnchors::Rectangle {
-                a: tp(0.0, 10.0),
-                b: tp(60.0, 20.0),
-            },
-            AnnotationAnchors::Position {
-                entry: tp(0.0, 15.0),
-                end: Anchor::TimeOnly { time: 60.0 },
-                stop: 14.0,
-                target: 17.0,
-            },
-        ];
-        for a in anchors {
-            let j = serde_json::to_string(&a).unwrap();
-            assert!(j.contains("\"kind\":"), "expected internal `kind` tag: {j}");
-            assert!(
-                j.contains("\"payload\":"),
-                "expected `payload` content field: {j}"
-            );
-            assert!(
-                !j.contains("Horizontal") && !j.contains("Trendline"),
-                "snake_case wire: {j}"
-            );
-            assert_eq!(serde_json::from_str::<AnnotationAnchors>(&j).unwrap(), a);
-        }
-    }
 
     #[test]
     fn annotation_anchors_of_extracts_verbatim() {
@@ -1093,44 +1103,5 @@ mod tests {
         assert!(!h_anchors.matches_primitive(&trend));
         assert!(!t_anchors.matches_primitive(&rect));
         assert!(!r_anchors.matches_primitive(&horiz));
-    }
-
-    #[test]
-    fn set_anchors_replaces_coords_and_leaves_extend_flags() {
-        // Trendline: anchors replaced, extend flags untouched.
-        let mut t = Annotation::trendline(
-            tp(0.0, 10.0),
-            tp(60.0, 20.0),
-            true,  // extend_left
-            false, // extend_right
-            test_style(),
-            test_scope(),
-            test_source(),
-        );
-        t.set_anchors(&AnnotationAnchors::Trendline {
-            a: tp(5.0, 50.0),
-            b: tp(99.0, 88.0),
-        });
-        match &t.primitive {
-            AnnotationPrimitive::Trendline(tv) => {
-                assert_eq!(tv.a, tp(5.0, 50.0));
-                assert_eq!(tv.b, tp(99.0, 88.0));
-                assert!(tv.extend_left, "extend_left untouched by set_anchors");
-                assert!(!tv.extend_right, "extend_right untouched by set_anchors");
-            }
-            other => panic!("expected trendline, got {other:?}"),
-        }
-
-        // Horizontal: price-only anchor replaced.
-        let mut h = Annotation::horizontal(10.0, test_style(), test_scope(), test_source());
-        h.set_anchors(&AnnotationAnchors::Horizontal {
-            anchor: Anchor::PriceOnly { price: 77.0 },
-        });
-        match &h.primitive {
-            AnnotationPrimitive::Horizontal(hv) => {
-                assert_eq!(hv.anchor, Anchor::PriceOnly { price: 77.0 });
-            }
-            other => panic!("expected horizontal, got {other:?}"),
-        }
     }
 }

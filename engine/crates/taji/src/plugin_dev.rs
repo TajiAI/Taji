@@ -700,14 +700,40 @@ mod tests {
         assert!(!owns(Some(&ready), None), "a previous run's, still running");
     }
 
+    /// Refused before a previous run's `target/dev` is emptied.
     #[test]
-    fn plugin_dev_a_dir_without_a_manifest_keeps_its_target_dev() {
-        let dir = tempfile::tempdir().unwrap();
-        let keep = dir.path().join("target/dev/keep");
-        std::fs::create_dir_all(keep.parent().unwrap()).unwrap();
-        std::fs::write(&keep, "").unwrap();
-        assert!(dev(dir.path(), true).is_err());
-        assert!(keep.exists());
+    fn plugin_dev_refuses_a_dir_it_cannot_play_and_keeps_its_target_dev() {
+        let refused = |files: &[(&str, &str)]| {
+            let dir = tempfile::tempdir().unwrap();
+            let keep = dir.path().join("target/dev/keep");
+            std::fs::create_dir_all(keep.parent().unwrap()).unwrap();
+            std::fs::write(&keep, "").unwrap();
+            for (file, text) in files {
+                let path = dir.path().join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            }
+            let why = dev(dir.path(), true).unwrap_err();
+            assert!(keep.exists(), "{why}");
+            why
+        };
+        let why = refused(&[]);
+        assert!(why.starts_with("FAIL manifest: "), "{why}");
+        let bun = "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n\n[process]\nrun = [\"main.ts\"]\n\n[process.bun]\n";
+        assert_eq!(
+            refused(&[("taji-plugin.toml", bun), ("main.ts", "")]),
+            "a [process] bun plugin is not run yet"
+        );
+        let sectors = Path::new(env!("TAJI_CHECKOUT")).join("plugins/taji-sectors");
+        let [manifest, members] = ["taji-plugin.toml", "fixtures/constituents.jsonl"]
+            .map(|file| std::fs::read_to_string(sectors.join(file)).unwrap());
+        assert_eq!(
+            refused(&[
+                ("taji-plugin.toml", &manifest),
+                ("fixtures/constituents.jsonl", &members)
+            ]),
+            "taji-sectors has no [process]: plugin dev plays fixtures to a backend; check draws a pane from fixtures/"
+        );
     }
 
     #[test]
@@ -732,32 +758,5 @@ mod tests {
         ] {
             assert_eq!(settings[format!("data.{provider}")], false, "{settings}");
         }
-    }
-
-    #[test]
-    fn plugin_dev_refuses_a_bun_plugin_by_its_runtime() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("taji-plugin.toml"),
-            "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n\n[process]\nrun = [\"main.ts\"]\n\n[process.bun]\n",
-        )
-        .unwrap();
-        std::fs::write(dir.path().join("main.ts"), "").unwrap();
-        assert_eq!(
-            dev(dir.path(), true).unwrap_err(),
-            "a [process] bun plugin is not run yet"
-        );
-    }
-
-    #[test]
-    fn plugin_dev_on_a_pane_with_fixtures_points_to_check() {
-        let sectors = Path::new(env!("TAJI_CHECKOUT")).join("plugins/taji-sectors");
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("fixtures")).unwrap();
-        for file in ["taji-plugin.toml", "fixtures/constituents.jsonl"] {
-            std::fs::copy(sectors.join(file), dir.path().join(file)).unwrap();
-        }
-        let why = dev(dir.path(), true).unwrap_err();
-        assert!(why.ends_with("check draws a pane from fixtures/"), "{why}");
     }
 }

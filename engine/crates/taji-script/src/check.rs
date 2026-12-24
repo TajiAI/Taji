@@ -690,21 +690,28 @@ mod heavy_tests {
     }
 
     #[test]
-    fn rsi_passes_every_invariant() {
-        let r = checked(RSI);
-        assert_eq!(r.fault, None);
-        assert_eq!(r.bars, fixture().len());
-        assert_eq!(r.invariants.len(), 4);
-        assert!(r.invariants.iter().all(|i| i.ok), "{:?}", r.invariants);
+    fn rsi_passes_every_invariant_by_check_and_by_check_over() {
+        let lane = Lane::shared();
+        let def = lane.compile(RSI).unwrap().def;
+        let r = lane.check(def, &Value::Null, &Value::Null);
+        assert_all_ok(&r);
+        let bars = fixture();
+        assert_eq!(r.bars, bars.len());
         assert_eq!(r.plots.len(), 1);
         let rsi = &r.plots[0];
         assert_eq!((rsi.name.as_str(), rsi.na), ("rsi", 14));
-        assert_eq!(rsi.first, Some(fixture()[14].time));
+        assert_eq!(rsi.first, Some(bars[14].time));
         assert!(
             rsi.min.unwrap() >= 0.0 && rsi.max.unwrap() <= 100.0,
             "{rsi:?}"
         );
+        assert!(rsi.last.is_some());
         assert!(r.ms > 0.0);
+        let rows = vec![Vec::new(); bars.len()];
+        let (over, batch) = lane.check_over(def, &Value::Null, &Value::Null, bars, &rows);
+        assert_all_ok(&over);
+        assert_eq!(over.plots[0].last, rsi.last);
+        assert_eq!(batch.unwrap().values[0].len(), bars.len());
     }
 
     #[test]
@@ -924,7 +931,7 @@ mod heavy_tests {
     }
 
     #[test]
-    fn zigzag_and_dashboard_pass_every_invariant_and_count_their_drawings() {
+    fn the_drawn_examples_pass_every_invariant_and_a_report_counts_its_drawings_by_kind() {
         let r = checked(ZIGZAG);
         assert_all_ok(&r);
         assert!(r.plots.is_empty());
@@ -940,10 +947,15 @@ mod heavy_tests {
             }
         );
         assert_eq!(checked(RSI).drawings, Drawn::default());
-    }
-
-    #[test]
-    fn a_card_and_a_bars_panel_count_in_the_report() {
+        let r = checked(DRAWINGS_PROBE);
+        assert_all_ok(&r);
+        let d = r.drawings;
+        assert_eq!(
+            (d.lines, d.labels, d.boxes, d.tables),
+            (2, 12, 1, 0),
+            "{d:?}"
+        );
+        assert!(d.polylines >= 1, "{d:?}");
         let r = checked(&script(
             "",
             "S {}",
@@ -967,20 +979,7 @@ mod heavy_tests {
     }
 
     #[test]
-    fn the_drawings_probe_passes_every_invariant_and_counts_each_kind() {
-        let r = checked(DRAWINGS_PROBE);
-        assert_all_ok(&r);
-        let d = r.drawings;
-        assert_eq!(
-            (d.lines, d.labels, d.boxes, d.tables),
-            (2, 12, 1, 0),
-            "{d:?}"
-        );
-        assert!(d.polylines >= 1, "{d:?}");
-    }
-
-    #[test]
-    fn rsi_htf_is_the_builtin_on_the_hourly_groups() {
+    fn rsi_htf_is_the_builtin_on_the_hourly_groups_and_vwap_anchor_the_builtin_vwap() {
         let bars = fixture();
         // Hour groups by their own derivation: the bars sharing floor(time / 3600).
         let mut hours: Vec<(usize, Bar)> = Vec::new();
@@ -995,7 +994,7 @@ mod heavy_tests {
         }
         let closes: Vec<Bar> = hours.iter().map(|(_, h)| *h).collect();
         let rsi = built_in("rsi", &closes, |h| h.close);
-        let want: Vec<f64> = (0..bars.len())
+        let hourly: Vec<f64> = (0..bars.len())
             .map(
                 |i| match hours.iter().filter(|(last, _)| *last <= i).count() {
                     0 => f64::NAN,
@@ -1003,18 +1002,15 @@ mod heavy_tests {
                 },
             )
             .collect();
-        assert!(want.iter().any(|x| !x.is_nan()));
-        let (got, _) = history_of(RSI_HTF);
-        assert_close(&got[0], &want, "rsi_htf");
-    }
-
-    #[test]
-    fn vwap_anchor_is_the_builtin_vwap() {
-        let bars = fixture();
-        let want = built_in("vwap", bars, |b| Source::Hlc3.of(b));
-        assert!(want.iter().any(|x| !x.is_nan()));
-        let (got, _) = history_of(VWAP_ANCHOR);
-        assert_close(&got[0], &want, "vwap_anchor");
+        let vwap = built_in("vwap", bars, |b| Source::Hlc3.of(b));
+        for (name, source, want) in [
+            ("rsi_htf", RSI_HTF, hourly),
+            ("vwap_anchor", VWAP_ANCHOR, vwap),
+        ] {
+            assert!(want.iter().any(|x| !x.is_nan()), "{name}");
+            let (got, _) = history_of(source);
+            assert_close(&got[0], &want, name);
+        }
     }
 
     /// Anchor `time`: NaN before the first bar opening at or after `start`
@@ -1101,55 +1097,55 @@ mod heavy_tests {
         assert!(tail[3][end].is_nan() && tail[9][end] == 0.0);
     }
 
-    /// The fixture holds no events: a `data.events` entry's fields
-    /// are NaN, it never `changed`, and every invariant holds.
+    /// The fixture holds no events and no product rows: every invariant holds, and each plot is na at every bar
+    /// (`None`) or one value at every bar.
     #[test]
-    fn data_events_read_none_on_the_fixture() {
-        let r = checked(&script(
-            "e: Events,\n    eps: EventNumber,\n    a: Plot,\n    date: Plot,\n    c: Plot,",
-            "let e = d.events(\"e\", Event::Earnings);\n        let eps = d.event_number(e, \"eps_actual\");\n        S { e, eps, a: d.plot(\"a\", Kind::Line), date: d.plot(\"d\", Kind::Line), c: d.plot(\"c\", Kind::Line) }",
-            "out.set(self.a, ctx.event(self.eps));\n        out.set(self.date, ctx.event_date(self.e));\n        out.set(self.c, if ctx.event_changed(self.e) { 1.0 } else { 0.0 });",
-        ));
-        assert_all_ok(&r);
-        let n = fixture().len();
-        assert_eq!((r.plots[0].na, r.plots[1].na), (n, n));
-        assert_eq!((r.plots[2].min, r.plots[2].max), (Some(0.0), Some(0.0)));
-    }
-
-    /// The fixture holds no product rows: a placed column reads NaN, the product never changes, it holds
-    /// no rows, and every invariant holds.
-    #[test]
-    fn data_product_reads_none_on_the_fixture() {
+    fn a_data_events_or_product_entry_reads_none_on_the_fixture() {
         let lane = Lane::shared();
-        let src = script(
-            "p: Product,\n    value: NumberColumn,\n    a: Plot,\n    c: Plot,\n    n: Plot,",
-            "let p = d.product(\"p\", \"toy.levels\").word(\"dte\", 30).done();\n        let value = d.number(p, \"value\");\n        S { p, value, a: d.plot(\"a\", Kind::Line), c: d.plot(\"c\", Kind::Line), n: d.plot(\"n\", Kind::Line) }",
-            "out.set(self.a, ctx.number(self.value));\n        out.set(self.c, if ctx.product_changed(self.p) { 1.0 } else { 0.0 });\n        out.set(self.n, ctx.rows(self.p) as f64);",
-        );
-        let def = lane.compile(&src).unwrap().def;
-        let r = lane.check(def, &Value::Null, &json!({ "p": [["value", "number"]] }));
-        assert_all_ok(&r);
-        assert_eq!(r.plots[0].na, fixture().len());
-        for p in &r.plots[1..] {
-            assert_eq!((p.min, p.max), (Some(0.0), Some(0.0)));
+        for (case, source, columns, want) in [
+            (
+                "an event's field and date are NaN, and it never changed",
+                script(
+                    "e: Events,\n    eps: EventNumber,\n    a: Plot,\n    date: Plot,\n    c: Plot,",
+                    "let e = d.events(\"e\", Event::Earnings);\n        let eps = d.event_number(e, \"eps_actual\");\n        S { e, eps, a: d.plot(\"a\", Kind::Line), date: d.plot(\"d\", Kind::Line), c: d.plot(\"c\", Kind::Line) }",
+                    "out.set(self.a, ctx.event(self.eps));\n        out.set(self.date, ctx.event_date(self.e));\n        out.set(self.c, if ctx.event_changed(self.e) { 1.0 } else { 0.0 });",
+                ),
+                Value::Null,
+                vec![None, None, Some(0.0)],
+            ),
+            (
+                "a product's placed column is NaN, it never changed and holds no rows",
+                script(
+                    "p: Product,\n    value: NumberColumn,\n    a: Plot,\n    c: Plot,\n    n: Plot,",
+                    "let p = d.product(\"p\", \"toy.levels\").word(\"dte\", 30).done();\n        let value = d.number(p, \"value\");\n        S { p, value, a: d.plot(\"a\", Kind::Line), c: d.plot(\"c\", Kind::Line), n: d.plot(\"n\", Kind::Line) }",
+                    "out.set(self.a, ctx.number(self.value));\n        out.set(self.c, if ctx.product_changed(self.p) { 1.0 } else { 0.0 });\n        out.set(self.n, ctx.rows(self.p) as f64);",
+                ),
+                json!({ "p": [["value", "number"]] }),
+                vec![None, Some(0.0), Some(0.0)],
+            ),
+            (
+                "a product's columns before a row: NaN for a number, none for any other",
+                script(
+                    "x: NumberColumn,\n    b: BoolColumn,\n    xs: Plot,\n    bs: Plot,",
+                    "let p = d.product(\"p\", \"toy.levels\").done();\n        let (x, b) = (d.number(p, \"x\"), d.boolean(p, \"b\"));\n        S { x, b, xs: d.plot(\"x\", Kind::Line), bs: d.plot(\"b\", Kind::Line) }",
+                    "out.set(self.xs, if ctx.number(self.x).is_nan() { 1.0 } else { 0.0 });\n        out.set(self.bs, if ctx.none(self.b) { 1.0 } else { 0.0 });",
+                ),
+                json!({ "p": [["x", "number"], ["b", "bool"]] }),
+                vec![Some(1.0), Some(1.0)],
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let def = lane.compile(&source).unwrap().def;
+            let r = lane.check(def, &Value::Null, &columns);
+            assert_all_ok(&r);
+            assert_eq!(r.plots.len(), want.len());
+            for (p, want) in r.plots.iter().zip(want) {
+                match want {
+                    None => assert_eq!(p.na, fixture().len(), "{p:?}"),
+                    Some(_) => assert_eq!((p.min, p.max), (want, want), "{p:?}"),
+                }
+            }
         }
-    }
-
-    /// Given the columns, each holds before a row: NaN for a number, none for any other.
-    #[test]
-    fn the_write_check_holds_a_products_columns_before_a_row() {
-        let src = script(
-            "x: NumberColumn,\n    b: BoolColumn,\n    xs: Plot,\n    bs: Plot,",
-            "let p = d.product(\"p\", \"toy.levels\").done();\n        let (x, b) = (d.number(p, \"x\"), d.boolean(p, \"b\"));\n        S { x, b, xs: d.plot(\"x\", Kind::Line), bs: d.plot(\"b\", Kind::Line) }",
-            "out.set(self.xs, if ctx.number(self.x).is_nan() { 1.0 } else { 0.0 });\n        out.set(self.bs, if ctx.none(self.b) { 1.0 } else { 0.0 });",
-        );
-        let columns = json!({ "p": [["x", "number"], ["b", "bool"]] });
-        let lane = Lane::shared();
-        let def = lane.compile(&src).unwrap().def;
-        let r = lane.check(def, &Value::Null, &columns);
-        assert_all_ok(&r);
-        assert_eq!((r.plots[0].min, r.plots[0].max), (Some(1.0), Some(1.0)));
-        assert_eq!((r.plots[1].min, r.plots[1].max), (Some(1.0), Some(1.0)));
     }
 
     /// A hand pool over 100 bars: every third bar holds rows `2i` and `2i + 1` of column `v`.
@@ -1327,22 +1323,6 @@ mod heavy_tests {
         assert!(r.logs.iter().all(|l| l.len() == 1000));
     }
 
-    #[test]
-    fn a_wasm_script_is_checked_with_declared_by_check_and_check_over() {
-        let lane = Lane::shared();
-        let def = lane.compile(RSI).unwrap().def;
-        let r = lane.check(def, &Value::Null, &Value::Null);
-        assert_all_ok(&r);
-        assert_eq!(r.plots[0].name, "rsi");
-        assert!(r.plots[0].last.is_some());
-        let bars = fixture();
-        let rows = vec![Vec::new(); bars.len()];
-        let (over, batch) = lane.check_over(def, &Value::Null, &Value::Null, bars, &rows);
-        assert_all_ok(&over);
-        assert_eq!(over.plots[0].last, r.plots[0].last);
-        assert_eq!(batch.unwrap().values[0].len(), bars.len());
-    }
-
     /// Every input of a Rust script is read where it is declared (decision 15): `declared` names the
     /// unwritten plots alone.
     #[test]
@@ -1418,7 +1398,8 @@ mod heavy_tests {
         )
     }
 
-    /// A history at run has a step's fuel and its bars'; the write check's, its bars' alone.
+    /// A history at run has a step's fuel and its bars'; the write check's, the whole fixture's bars' alone, from
+    /// its first bar however the history is chunked.
     #[test]
     fn the_write_check_gives_a_wasm_history_its_bars_fuel_alone() {
         let lane = Lane::shared();
@@ -1435,20 +1416,15 @@ mod heavy_tests {
                 && fault.ends_with("Z. Heavier per-bar work is a Python plugin with a layer"),
             "{fault}"
         );
-        let light = lane.compile(&looping(100)).unwrap().def;
-        assert_all_ok(&lane.check(light, &Value::Null, &Value::Null));
-    }
-
-    /// The check's fuel is the whole fixture's from its first bar, however the history is chunked.
-    #[test]
-    fn the_write_check_passes_work_front_loaded_under_its_fixtures_fuel() {
-        let lane = Lane::shared();
-        let source = script(
+        let front_loaded = script(
             "out: Plot,",
             "S { out: d.plot(\"out\", Kind::Line) }",
             "let mut x = bar.close;\n        if ctx.first {\n            for _ in 0..1_600_000u32 {\n                x = x * 0.999_999 + 1.0;\n            }\n        }\n        out.set(self.out, x);",
         );
-        let def = lane.compile(&source).unwrap().def;
-        assert_all_ok(&lane.check(def, &Value::Null, &Value::Null));
+        for (case, source) in [("light", looping(100)), ("front-loaded", front_loaded)] {
+            eprintln!("case: {case}");
+            let def = lane.compile(&source).unwrap().def;
+            assert_all_ok(&lane.check(def, &Value::Null, &Value::Null));
+        }
     }
 }

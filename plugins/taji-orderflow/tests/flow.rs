@@ -109,6 +109,11 @@ fn a_book_frame_is_a_column_a_best_bid_and_ask_and_a_signed_profile() {
     let top = bbo(frame).unwrap();
     assert_eq!(top.ts_utc, frame.knowable_utc, "a value is at the close");
     assert!(top.bid.unwrap() < top.ask.unwrap());
+    assert_eq!(
+        (column.bid, column.ask),
+        (top.bid, top.ask),
+        "the column carries the book's best"
+    );
 
     let profile = book(frame).unwrap();
     assert_eq!(profile.ts_utc, frame.knowable_utc);
@@ -130,7 +135,7 @@ fn a_book_frame_is_a_column_a_best_bid_and_ask_and_a_signed_profile() {
 }
 
 #[test]
-fn a_price_pulled_on_one_side_and_live_on_the_other_is_one_cell_at_the_larger_peak() {
+fn a_heat_cell_is_the_larger_side_at_a_price_and_a_level_kept_from_before_its_batch_is_one() {
     let row = |side, price, size, peak| {
         serde_json::json!({
             "symbol": "ESZ26", "ts_event": 1_796_137_200_999_000_000_i64,
@@ -138,28 +143,34 @@ fn a_price_pulled_on_one_side_and_live_on_the_other_is_one_cell_at_the_larger_pe
             "level": 0, "price": price, "size": size, "peak": peak, "step": "0.25",
         })
     };
-    let mut frame = fixture::<Depth>("depth").remove(0);
-    frame.rows = serde_json::from_value(serde_json::json!([
-        row("bid", "5000.75", "40", "90"),
-        row("bid", "5000.50", "10", "10"),
-        row("ask", "5000.75", "0", "250"),
-    ]))
-    .unwrap();
-
-    let column = heat(&frame, 1000).unwrap();
-    assert_eq!(
-        column.price,
-        [Decimal::new(500050, 2), Decimal::new(500075, 2)]
-    );
-    assert_eq!(column.value, [10.0, 250.0]);
-}
-
-#[test]
-fn a_heat_row_carries_the_books_best_bid_and_ask() {
-    let frame = fixture::<Depth>("depth").remove(0);
-    let (column, top) = (heat(&frame, 1000).unwrap(), bbo(&frame).unwrap());
-    assert_eq!((column.bid, column.ask), (top.bid, top.ask));
-    assert!(column.bid.unwrap() < column.ask.unwrap());
+    for (case, rows, price, value) in [
+        (
+            "pulled on one side, live on the other",
+            serde_json::json!([
+                row("bid", "5000.75", "40", "90"),
+                row("bid", "5000.50", "10", "10"),
+                row("ask", "5000.75", "0", "250"),
+            ]),
+            vec![Decimal::new(500050, 2), Decimal::new(500075, 2)],
+            vec![10.0, 250.0],
+        ),
+        (
+            "kept from before its batch, no peak stated",
+            serde_json::json!([{
+                "symbol": "ESZ26", "ts_event": 1_796_137_200_000_000_000_i64,
+                "ts_init": 1_796_137_200_000_000_000_i64, "side": "bid", "level": 0,
+                "price": "5000.25", "size": "7", "step": "0.25",
+                "confirmed": 1_796_137_190_000_000_000_i64,
+            }]),
+            vec![Decimal::new(500025, 2)],
+            vec![7.0],
+        ),
+    ] {
+        let mut frame = fixture::<Depth>("depth").remove(0);
+        frame.rows = serde_json::from_value(rows).unwrap();
+        let column = heat(&frame, 1000).unwrap();
+        assert_eq!((column.price, column.value), (price, value), "{case}");
+    }
 }
 
 #[test]
@@ -206,38 +217,47 @@ fn tape(prints: &[(i64, Option<i64>)], knowable_ms: i64, gap: Option<Gap>) -> Ba
     }
 }
 
-#[test]
-fn a_later_batch_closes_the_open_second_though_it_prints_nothing() {
-    let mut tally = Tally::<Delta>::default();
-    assert!(seconds(&mut tally, &tape(&[(10_500, Some(3))], 10_500, None)).is_empty());
-    assert!(seconds(&mut tally, &tape(&[], 10_999, None)).is_empty());
-    let closed = seconds(&mut tally, &tape(&[], 12_000, None));
-    assert_eq!(closed.len(), 1);
-    assert_eq!((closed[0].ts_utc, closed[0].unknown), (10, 3.0));
-    assert!(tally.flush().is_none());
-}
+/// A batch pushed: its prints, its clock, and the seconds it closes, each with its size.
+type Push<'a> = (&'a [(i64, Option<i64>)], i64, &'a [(i64, f64)]);
 
 #[test]
-fn a_print_100_ms_late_lands_in_its_second() {
-    let mut tally = Tally::<Delta>::default();
-    assert!(seconds(&mut tally, &tape(&[(10_500, Some(3))], 10_500, None)).is_empty());
-    assert!(seconds(&mut tally, &tape(&[], 11_050, None)).is_empty());
-    assert!(seconds(&mut tally, &tape(&[(10_950, Some(4))], 11_100, None)).is_empty());
-    let mut rows = seconds(&mut tally, &tape(&[], 12_000, None));
-    rows.extend(tally.flush());
-    let rows: Vec<_> = rows.iter().map(|r| (r.ts_utc, r.unknown)).collect();
-    assert_eq!(rows, [(10, 7.0)]);
-}
-
-#[test]
-fn a_print_past_the_grace_is_not_folded_into_a_closed_second() {
-    let mut tally = Tally::<Delta>::default();
-    seconds(&mut tally, &tape(&[(10_500, Some(3))], 10_500, None));
-    let closed = seconds(&mut tally, &tape(&[], 11_250, None));
-    assert_eq!(closed.len(), 1);
-    let mut rows = seconds(&mut tally, &tape(&[(10_950, Some(4))], 11_400, None));
-    rows.extend(tally.flush());
-    assert!(rows.is_empty(), "second 10 is pushed once");
+fn a_second_closes_once_when_the_clock_is_a_grace_past_it_and_takes_late_prints_until_then() {
+    let walks: [(&str, &[Push<'_>]); 3] = [
+        (
+            "closed by a batch that prints nothing",
+            &[
+                (&[(10_500, Some(3))], 10_500, &[]),
+                (&[], 10_999, &[]),
+                (&[], 12_000, &[(10, 3.0)]),
+            ],
+        ),
+        (
+            "a print 100 ms late",
+            &[
+                (&[(10_500, Some(3))], 10_500, &[]),
+                (&[], 11_050, &[]),
+                (&[(10_950, Some(4))], 11_100, &[]),
+                (&[], 12_000, &[(10, 7.0)]),
+            ],
+        ),
+        (
+            "a print past the grace",
+            &[
+                (&[(10_500, Some(3))], 10_500, &[]),
+                (&[], 11_250, &[(10, 3.0)]),
+                (&[(10_950, Some(4))], 11_400, &[]),
+            ],
+        ),
+    ];
+    for (case, pushes) in walks {
+        let mut tally = Tally::<Delta>::default();
+        for &(prints, at, closed) in pushes {
+            let rows = seconds(&mut tally, &tape(prints, at, None));
+            let rows: Vec<_> = rows.iter().map(|r| (r.ts_utc, r.unknown)).collect();
+            assert_eq!(rows, closed, "{case}, at {at}");
+        }
+        assert!(tally.flush().is_none(), "{case}: nothing held");
+    }
 }
 
 #[test]
@@ -462,23 +482,6 @@ fn a_batchs_feed_reaches_the_row() {
     assert_eq!(
         largest(&frame).and_then(|r| r.feed).as_deref(),
         Some("stale")
-    );
-}
-
-#[test]
-fn a_kept_level_older_than_its_batch_is_a_cell() {
-    let mut frame = fixture::<Depth>("depth").remove(0);
-    frame.rows = serde_json::from_value(serde_json::json!([{
-        "symbol": "ESZ26", "ts_event": 1_796_137_200_000_000_000_i64,
-        "ts_init": 1_796_137_200_000_000_000_i64, "side": "bid", "level": 0,
-        "price": "5000.25", "size": "7", "step": "0.25",
-        "confirmed": 1_796_137_190_000_000_000_i64,
-    }]))
-    .unwrap();
-    let column = heat(&frame, 1000).unwrap();
-    assert_eq!(
-        (column.price, column.value),
-        (vec![Decimal::new(500025, 2)], vec![7.0])
     );
 }
 

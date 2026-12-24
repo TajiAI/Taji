@@ -138,10 +138,11 @@ fn stamped_at(body: &Value) -> i64 {
         .as_microsecond()
 }
 
-/// Each pull: `format`, a body as long as `body_len`, one `request` entry for the
-/// one call, no sign-in anywhere.
+/// Each pull, for both shapes: `format`, a body as long as `body_len`, one `request`
+/// entry for the one call, no sign-in anywhere; and its one body replays as the live
+/// answer.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_chain_pull_keeps_its_call_and_no_token() {
+async fn a_chain_pull_keeps_its_call_and_no_token_and_replays_as_the_live_answer() {
     let now = taji_types::clock::now().as_second();
     let server = vendor(now, std::time::Duration::ZERO).await;
     let (_tmp, store) = a_store();
@@ -151,10 +152,14 @@ async fn a_chain_pull_keeps_its_call_and_no_token() {
         tokio::runtime::Handle::current(),
         store.clone(),
     );
-    for ask in [chain_unit(&[]), listing_unit()] {
-        hub.serve_product(taji_schwab::provider(), &ask, &store)
-            .await
-            .expect("a chain");
+    let asks = [chain_unit(&[]), listing_unit()];
+    let mut lives = Vec::new();
+    for ask in &asks {
+        lives.push(
+            hub.serve_product(taji_schwab::provider(), ask, &store)
+                .await
+                .expect("a chain"),
+        );
     }
     let pulls = the_pulls(&store);
     assert_eq!(pulls.len(), 2, "{pulls:?}");
@@ -182,34 +187,12 @@ async fn a_chain_pull_keeps_its_call_and_no_token() {
         assert!(bodies[1]["chain_read"]["answered_us"].is_i64());
     }
     assert_eq!(pulls[0].request[0]["params"]["symbol"], "AAPL");
-}
 
-/// The replay of a pull's one body is the live answer, for both shapes.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_replay_is_the_live_answer() {
-    let now = taji_types::clock::now().as_second();
-    let server = vendor(now, std::time::Duration::ZERO).await;
-    let (_tmp, store) = a_store();
-    let hub = Hub::sourced(
-        Vec::new(),
-        over(&server.uri()),
-        tokio::runtime::Handle::current(),
-        store.clone(),
-    );
-    let asks = [chain_unit(&[]), listing_unit()];
-    let mut lives = Vec::new();
-    for ask in &asks {
-        lives.push(
-            hub.serve_product(taji_schwab::provider(), ask, &store)
-                .await
-                .expect("a chain"),
-        );
-    }
     assert_eq!(lives[0]["rows"].as_array().map(Vec::len), Some(2));
     assert_eq!(lives[0]["spot"].to_string().trim_matches('"'), "270.5");
     assert_eq!(lives[1]["rows"], json!([]));
     assert_eq!(lives[1]["expiries"].as_array().map(Vec::len), Some(1));
-    for ((ask, live), pull) in asks.iter().zip(&lives).zip(the_pulls(&store)) {
+    for ((ask, live), pull) in asks.iter().zip(&lives).zip(pulls) {
         let mut replay = raw::parse(
             taji_schwab::provider(),
             CHAINS_FORMAT,
@@ -220,7 +203,7 @@ async fn a_replay_is_the_live_answer() {
         .expect("the parse");
         replay["source"] = live["source"].clone();
         replay["fetched_at_utc"] = live["fetched_at_utc"].clone();
-        assert_eq!(&replay, live);
+        assert_eq!(&replay, live, "the replay of {ask:?}");
     }
 }
 

@@ -836,28 +836,22 @@ pub(crate) mod tests {
         (proposal, json)
     }
 
-    /// `seated`'s orders and reads are `propose`'s words: a program hands
-    /// back what it was told.
+    /// `seated`'s orders, reads and position limits are `propose`'s words, the
+    /// limits keyed by underlying and read back as the gate's own: a program
+    /// hands back what it was told.
     #[test]
-    fn seated_orders_and_reads_are_proposes_words() {
-        let (proposal, json) = proposed_from_seated();
-        let orders = json!({"classes": ["equity"], "kinds": ["limit"], "reprice": true});
-        assert_eq!(json["orders"], orders, "{json}");
-        assert_eq!(json["reads"], json!(["bars"]), "{json}");
-        let declared = proposal.declared().expect("its classes are words");
-        assert_eq!(declared.classes, [InstrumentClass::Equity].into());
-    }
-
-    /// `seated`'s position limits are keyed by underlying, as `propose`'s
-    /// are, and read back as the gate's own.
-    #[test]
-    fn seated_position_limits_are_keyed_as_propose_keys_them() {
+    fn seated_orders_reads_and_limits_are_proposes_words() {
         let (proposal, json) = proposed_from_seated();
         let limits = json!({"SPY": Decimal::TEN});
         assert_eq!(json["caps"]["position_limits"], limits, "{json}");
         let gate = proposal.gate().expect("its gate");
         let keyed = format!("{}/SPY", proposal.account);
         assert_eq!(gate.position_limits, [(keyed, Decimal::TEN)].into());
+        let orders = json!({"classes": ["equity"], "kinds": ["limit"], "reprice": true});
+        assert_eq!(json["orders"], orders, "{json}");
+        assert_eq!(json["reads"], json!(["bars"]), "{json}");
+        let declared = proposal.declared().expect("its classes are words");
+        assert_eq!(declared.classes, [InstrumentClass::Equity].into());
     }
 
     /// The kernel's quit parks every lane with a row before its plugins stop.

@@ -3844,13 +3844,15 @@ mod tests {
         );
     }
 
-    /// A day bar is closed with its session, hours before the next UTC
-    /// midnight: answered a minute after the close, `through_utc` the read's
-    /// instant; before the close it is cut.
+    /// A bars part holds the bars closed by the read's instant, each knowable
+    /// at its close, and its `through_utc` is the last one's end, no later than
+    /// that instant: a day bar closes with its session, hours before the next
+    /// UTC midnight, and a vendor's running bar is cut.
     #[test]
-    fn a_day_bar_is_answered_once_its_session_closes() {
+    fn a_bars_part_holds_the_closed_bars_each_knowable_at_its_close() {
         // 2024-01-03, a Wednesday, at UTC midnight; the bell is 21:00 UTC.
         const JAN3: i64 = 1_704_240_000;
+        const JAN2: i64 = JAN3 - 86_400;
         let bar = |time| OHLCV {
             time,
             open: d(1.0),
@@ -3861,15 +3863,59 @@ mod tests {
             vwap: None,
             ..OHLCV::default()
         };
-        let read = |now: i64| {
+        let (day, minute) = (Timeframe::Daily, Timeframe::OneMinute);
+        let (closed, running) = (JAN3 + 75_600 + 60, JAN3 + 72_000);
+        let first = JAN3 + 52_200;
+        for (case, item, timeframe, (from, to, now), vendor, (opens, through, knowable)) in [
+            (
+                "a day bar a minute after its session's close",
+                "equity:AAPL",
+                day,
+                (JAN2, closed, closed),
+                vec![JAN2, JAN3],
+                (vec![JAN2, JAN3], closed, vec![JAN2 + 75_600, JAN3 + 75_600]),
+            ),
+            (
+                "a day bar before its session's close",
+                "equity:AAPL",
+                day,
+                (JAN2, running, running),
+                vec![JAN2, JAN3],
+                (vec![JAN2], JAN3, vec![JAN2 + 75_600]),
+            ),
+            (
+                "a day bar long past",
+                "equity:AAPL",
+                day,
+                (JAN3, JAN3 + 86_400, NOW),
+                vec![JAN3],
+                (vec![JAN3], JAN3 + 86_400, vec![JAN3 + 75_600]),
+            ),
+            (
+                "a minute long past",
+                "equity:AAPL",
+                minute,
+                (JAN3, JAN3 + 86_400, NOW),
+                vec![first],
+                (vec![first], first + 60, vec![first + 60]),
+            ),
+            (
+                "a running minute",
+                "crypto:BTC/USD",
+                minute,
+                (NOW - 120, NOW - 30, NOW - 30),
+                vec![NOW - 120, NOW - 60],
+                (vec![NOW - 120], NOW - 60, vec![NOW - 60]),
+            ),
+        ] {
             let tmp = tempfile::tempdir().expect("a temp store");
             let store = Store::new(tmp.path().join("store"));
             let ask = Get {
                 product: DataProduct::Bars,
-                timeframe: Some(Timeframe::Daily),
-                from: Some(JAN3 - 86_400),
-                to: now,
-                ..quotes(&["equity:AAPL"])
+                timeframe: Some(timeframe),
+                from: Some(from),
+                to,
+                ..quotes(&[item])
             };
             let pinned = Policy {
                 provider: Some(taji_alpaca::provider()),
@@ -3883,70 +3929,18 @@ mod tests {
                 now,
                 (None, Decimal::ZERO),
                 &|_| {},
-                &|_, _, _| Ok(vec![bar(JAN3 - 86_400), bar(JAN3)]),
+                &|_, _, _| Ok(vendor.iter().copied().map(bar).collect()),
             )
-            .expect("an answer");
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"));
             let part = &answer.parts[0];
+            let Rows::Batch(batch) = &part.rows else {
+                panic!("{case}: {:?}", part.rows)
+            };
             let times: Vec<i64> = bars_of(part).iter().map(|b| b.time).collect();
-            (times, part.through_utc)
-        };
-        let closed = JAN3 + 75_600 + 60;
-        assert_eq!(read(closed), (vec![JAN3 - 86_400, JAN3], Some(closed)));
-        assert_eq!(read(JAN3 + 72_000), (vec![JAN3 - 86_400], Some(JAN3)));
-    }
-
-    /// A bars part states each bar's knowable: a daily bar at its session's
-    /// close, a minute at its end.
-    #[test]
-    fn a_bars_part_states_each_bars_knowable() {
-        // 2024-01-03, a Wednesday, at UTC midnight; the bell is 21:00 UTC.
-        const JAN3: i64 = 1_704_240_000;
-        let bar = |time| OHLCV {
-            time,
-            open: d(1.0),
-            high: d(1.0),
-            low: d(1.0),
-            close: d(1.0),
-            volume: d(1.0),
-            vwap: None,
-            ..OHLCV::default()
-        };
-        let known = |timeframe, rows: Vec<OHLCV>| {
-            let tmp = tempfile::tempdir().expect("a temp store");
-            let store = Store::new(tmp.path().join("store"));
-            let ask = Get {
-                product: DataProduct::Bars,
-                timeframe: Some(timeframe),
-                from: Some(JAN3),
-                to: JAN3 + 86_400,
-                ..quotes(&["equity:AAPL"])
-            };
-            let pinned = Policy {
-                provider: Some(taji_alpaca::provider()),
-                ..Policy::default()
-            };
-            let answer = read_over(
-                &ask,
-                &pinned,
-                &Paid::default(),
-                &store,
-                NOW,
-                (None, Decimal::ZERO),
-                &|_| {},
-                &|_, _, _| Ok(rows.clone()),
-            )
-            .expect("an answer");
-            match &answer.parts[0].rows {
-                Rows::Batch(batch) => taji_brokerage::read::knowable(batch),
-                rows => panic!("{rows:?}"),
-            }
-        };
-        assert_eq!(known(Timeframe::Daily, vec![bar(JAN3)]), [JAN3 + 75_600]);
-        let minute = JAN3 + 52_200;
-        assert_eq!(
-            known(Timeframe::OneMinute, vec![bar(minute)]),
-            [minute + 60]
-        );
+            assert_eq!(times, opens, "{case}");
+            assert_eq!(part.through_utc, Some(through), "{case}");
+            assert_eq!(taji_brokerage::read::knowable(batch), knowable, "{case}");
+        }
     }
 
     /// A trades part's `ts_init` column.
@@ -4063,10 +4057,11 @@ mod tests {
         assert_eq!(part.through_utc, Some(NOW + 2));
     }
 
-    /// A clamped trades span's part states its `through_utc`, the second
-    /// after its last print's; the page from it joins with no gap or repeat.
+    /// A clamped trades page ends on a whole second, over the limit where its
+    /// first second is wider, and its part's `through_utc` is the second after
+    /// its last print's: the page from there joins with no gap or repeat.
     #[test]
-    fn a_tick_part_states_its_through() {
+    fn a_clamped_tick_page_states_the_through_its_next_page_joins_at() {
         let from = NOW - 3_600;
         let ask = |from, limit| Unit {
             product: DataProduct::Trades,
@@ -4078,105 +4073,67 @@ mod tests {
             words: BTreeMap::new(),
             refresh: false,
         };
-        // Three prints a second over six seconds.
-        let ticks: Vec<Value> = (0..18)
-            .map(|i| {
-                let (_, trade) = row("AAPL", Equity, taji_alpaca::provider(), from);
-                let mut tick = serde_json::to_value(trade).expect("a tick");
-                tick["ts_init"] = ((from * 1_000_000_000 + i * 333_000_000).to_string()).into();
-                tick
-            })
-            .collect();
-        let tmp = tempfile::tempdir().expect("a temp store");
-        let store = Store::new(tmp.path().join("store"));
-        let read = |asked: &Unit| {
-            let after = asked.from.unwrap_or_default() * 1_000_000_000;
-            let inside: Vec<&Value> = ticks
+        // Prints by the millisecond, the limit of the first page and the next's.
+        for (case, stamps, limit, next) in [
+            (
+                "three prints a second over six seconds",
+                (0..18).map(|i| i * 333).collect::<Vec<i64>>(),
+                5,
+                5_000,
+            ),
+            (
+                "a second wider than the limit",
+                vec![0, 100, 200, 300, 1_000, 1_100],
+                3,
+                3,
+            ),
+        ] {
+            let ticks: Vec<Value> = stamps
                 .iter()
-                .filter(|tick| {
-                    tick["ts_init"]
-                        .as_str()
-                        .and_then(|t| t.parse::<i64>().ok())
-                        .unwrap_or_default()
-                        >= after
+                .map(|ms| {
+                    let (_, trade) = row("AAPL", Equity, taji_alpaca::provider(), from);
+                    let mut tick = serde_json::to_value(trade).expect("a tick");
+                    tick["ts_init"] = ((from * 1_000_000_000 + ms * 1_000_000).to_string()).into();
+                    tick
                 })
                 .collect();
-            Ok(json!({ "rows": inside }))
-        };
-        let page = |asked: &Unit| {
-            let body =
-                serve_read(asked, taji_alpaca::provider(), &store, NOW, &read).expect("a page");
-            native_part(asked, body)
-        };
-        let prints = |part: &Part| inits(&part.rows);
-        let first = page(&ask(from, 5));
-        assert!(first.clamped, "{first:?}");
-        let through = first.through_utc.expect("a through");
-        let second = page(&ask(through, 5_000));
-        let joined: Vec<i64> = prints(&first).into_iter().chain(prints(&second)).collect();
-        assert_eq!(joined, prints(&page(&ask(from, 5_000))));
-        assert_eq!(joined.len(), 18);
-    }
-
-    /// A second holding more prints than `limit` is one page, over the limit:
-    /// paging on from `through_utc` loses and repeats nothing.
-    #[test]
-    fn a_second_wider_than_the_limit_is_one_page() {
-        let from = NOW - 3_600;
-        let ask = |from| Unit {
-            product: DataProduct::Trades,
-            class: Equity,
-            asked: Some("equity:AAPL".parse().unwrap()),
-            from: Some(from),
-            to: Some(NOW - 3_540),
-            limit: Some(3),
-            words: BTreeMap::new(),
-            refresh: false,
-        };
-        // Four prints in the first second, two in the next.
-        let ticks: Vec<Value> = [0, 100, 200, 300, 1_000, 1_100]
-            .into_iter()
-            .map(|ms: i64| {
-                let (_, trade) = row("AAPL", Equity, taji_alpaca::provider(), from);
-                let mut tick = serde_json::to_value(trade).expect("a tick");
-                tick["ts_init"] = ((from * 1_000_000_000 + ms * 1_000_000).to_string()).into();
-                tick
-            })
-            .collect();
-        let tmp = tempfile::tempdir().expect("a temp store");
-        let store = Store::new(tmp.path().join("store"));
-        let read = |asked: &Unit| {
-            let after = asked.from.unwrap_or_default() * 1_000_000_000;
-            let inside: Vec<&Value> = ticks
+            let tmp = tempfile::tempdir().expect("a temp store");
+            let store = Store::new(tmp.path().join("store"));
+            let read = |asked: &Unit| {
+                let after = asked.from.unwrap_or_default() * 1_000_000_000;
+                let inside: Vec<&Value> = ticks
+                    .iter()
+                    .filter(|tick| {
+                        tick["ts_init"]
+                            .as_str()
+                            .and_then(|t| t.parse::<i64>().ok())
+                            .unwrap_or_default()
+                            >= after
+                    })
+                    .collect();
+                Ok(json!({ "rows": inside }))
+            };
+            let page = |asked: &Unit| {
+                let body =
+                    serve_read(asked, taji_alpaca::provider(), &store, NOW, &read).expect("a page");
+                native_part(asked, body)
+            };
+            let prints = |part: &Part| inits(&part.rows);
+            let first = page(&ask(from, limit));
+            assert!(first.clamped, "{case}: {first:?}");
+            assert_eq!(first.through_utc, Some(from + 1), "{case}");
+            assert_eq!(prints(&first).len(), 4, "{case}");
+            let through = first.through_utc.expect("a through");
+            let second = page(&ask(through, next));
+            assert!(!second.clamped, "{case}: {second:?}");
+            let joined: Vec<i64> = prints(&first).into_iter().chain(prints(&second)).collect();
+            let all: Vec<i64> = stamps
                 .iter()
-                .filter(|tick| {
-                    tick["ts_init"]
-                        .as_str()
-                        .and_then(|t| t.parse::<i64>().ok())
-                        .unwrap_or_default()
-                        >= after
-                })
+                .map(|ms| from * 1_000_000_000 + ms * 1_000_000)
                 .collect();
-            Ok(json!({ "rows": inside }))
-        };
-        let page = |asked: &Unit| {
-            let body =
-                serve_read(asked, taji_alpaca::provider(), &store, NOW, &read).expect("a page");
-            native_part(asked, body)
-        };
-        let prints = |part: &Part| inits(&part.rows);
-        let first = page(&ask(from));
-        assert!(first.clamped, "{first:?}");
-        assert_eq!(first.through_utc, Some(from + 1));
-        assert_eq!(prints(&first).len(), 4);
-        let second = page(&ask(from + 1));
-        assert!(!second.clamped, "{second:?}");
-        let joined: Vec<i64> = prints(&first).into_iter().chain(prints(&second)).collect();
-        let all: Vec<i64> = ticks
-            .iter()
-            .filter_map(|t| t["ts_init"].as_str()?.parse::<i64>().ok())
-            .collect();
-        assert_eq!(joined, all);
+            assert_eq!(joined, all, "{case}");
+            assert_eq!(prints(&page(&ask(from, 5_000))), all, "{case}: one page");
+        }
     }
 
     /// A spread's bar is the sum of each leg's signed ratio times its close at
@@ -4236,52 +4193,6 @@ mod tests {
         let apart =
             net_bars(spread, &legs, vec![leg(&[60], &[3.2]), leg(&[120], &[1.7])]).expect("a net");
         assert_eq!((apart.count, apart.source), (0, Source::Store));
-    }
-
-    /// A vendor's running minute never reaches a span answer, which stops at
-    /// the last closed bar.
-    #[test]
-    fn a_span_answer_omits_a_running_bar() {
-        let tmp = tempfile::tempdir().expect("a temp store");
-        let store = Store::new(tmp.path().join("store"));
-        let bar = |time| OHLCV {
-            time,
-            open: d(1.0),
-            high: d(1.0),
-            low: d(1.0),
-            close: d(1.0),
-            volume: d(1.0),
-            vwap: None,
-            ..OHLCV::default()
-        };
-        let ask = Get {
-            product: DataProduct::Bars,
-            timeframe: Some(Timeframe::OneMinute),
-            from: Some(NOW - 120),
-            to: NOW - 30,
-            ..quotes(&["crypto:BTC/USD"])
-        };
-        let pinned = Policy {
-            provider: Some(taji_alpaca::provider()),
-            ..Policy::default()
-        };
-        let answer = read_over(
-            &ask,
-            &pinned,
-            &Paid::default(),
-            &store,
-            NOW - 30,
-            (None, Decimal::ZERO),
-            &|_| {},
-            &|_, _, _| Ok(vec![bar(NOW - 120), bar(NOW - 60)]),
-        )
-        .expect("an answer");
-        let part = &answer.parts[0];
-        assert_eq!(
-            bars_of(part).iter().map(|b| b.time).collect::<Vec<_>>(),
-            [NOW - 120]
-        );
-        assert_eq!(part.through_utc, Some(NOW - 60));
     }
 
     #[test]
@@ -4507,34 +4418,25 @@ mod tests {
     }
 
     /// A quote tail reaches the source with its `limit` and no `from`, and
-    /// answers the newest `limit` quotes at or before `to`, oldest first.
+    /// answers the newest `limit` quotes at or before `to`, oldest first; a
+    /// span reaches it with no `limit`: the hub pages it, a page ending on a
+    /// whole second.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_quote_tail_carries_its_limit_to_the_source() {
-        let g = Get {
-            limit: Some(2),
-            ..crate::hub::fake::reference_get(DataProduct::Quotes, Equity, &["AAPL"], &[], None)
-        };
-        let g = Get { to: TO, ..g };
-        let (seconds, seen) = tailed(g).await;
-        assert_eq!(seconds, [TO - 1, TO]);
-        let asked: Vec<_> = seen.iter().map(|u| (u.from, u.to, u.limit)).collect();
-        assert_eq!(asked, [(None, Some(TO), Some(2))]);
-    }
-
-    /// A quote span reaches the source with no `limit`: the hub pages it,
-    /// a page ending on a whole second.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_quote_span_reaches_the_source_unlimited() {
-        let g = Get {
-            from: Some(TO - 10),
-            to: TO,
-            limit: Some(2),
-            ..crate::hub::fake::reference_get(DataProduct::Quotes, Equity, &["AAPL"], &[], None)
-        };
-        let (seconds, seen) = tailed(g).await;
-        assert_eq!(seconds, [TO - 3]);
-        let asked: Vec<_> = seen.iter().map(|u| (u.from, u.to, u.limit)).collect();
-        assert_eq!(asked, [(Some(TO - 10), Some(TO), None)]);
+    async fn a_quote_tail_carries_its_limit_to_the_source_and_a_span_does_not() {
+        for (case, from, seconds, limit) in [
+            ("a tail", None, vec![TO - 1, TO], Some(2)),
+            ("a span", Some(TO - 10), vec![TO - 3], None),
+        ] {
+            eprintln!("case: {case}");
+            let (answered, seen) = tailed(Get {
+                from,
+                ..tail_get(2)
+            })
+            .await;
+            assert_eq!(answered, seconds, "{case}");
+            let asked: Vec<_> = seen.iter().map(|u| (u.from, u.to, u.limit)).collect();
+            assert_eq!(asked, [(from, Some(TO), limit)], "{case}");
+        }
     }
 
     /// AAPL's quote tail at [`TO`], `limit` deep.
@@ -4589,58 +4491,70 @@ mod tests {
         ProviderId::register(TAILED.id).expect("an id")
     }
 
-    /// A tail whose `to` the tape holds is the store's: the source is not
-    /// asked and the pull log gains no row.
+    /// A tail whose `to` the tape holds is the store's, a quote standing across
+    /// seconds answered once: the source is not asked and the pull log gains no
+    /// row. One whose `to` it lacks, or pinned to a provider whose tape holds
+    /// nothing though another's holds `to`, asks the vendor.
     #[tokio::test(flavor = "multi_thread")]
-    async fn tape_tail_at_a_recorded_to_reads_the_store() {
-        let store = Store::temp();
-        taped(&store, tailed_provider(), TO - 5..TO + 1, |s| s);
-        let pulls = store.pull_rows().expect("the log").len();
-        let (part, seen) = tailed_on(store.clone(), tail_get(3), None).await;
-        assert!(seen.is_empty(), "{seen:?}");
-        assert_eq!(
-            (part.source, part.provider),
-            (Source::Store, Some(tailed_provider()))
-        );
-        assert_eq!(tick_seconds(&part), [TO - 2, TO - 1, TO]);
-        assert_eq!(store.pull_rows().expect("the log").len(), pulls);
-    }
-
-    /// A tail whose `to` the tape lacks asks the vendor as before.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn tape_tail_at_an_unrecorded_to_asks_the_vendor() {
-        let store = Store::temp();
-        taped(&store, tailed_provider(), TO - 5..TO, |s| s);
-        let (part, seen) = tailed_on(store, tail_get(2), None).await;
-        assert_eq!(seen.len(), 1);
-        assert_eq!(part.source, Source::Vendor);
-        assert_eq!(tick_seconds(&part), [TO - 1, TO]);
-    }
-
-    /// A pin whose tape holds nothing asks the vendor, though another
-    /// provider's tape holds `to`.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn tape_tail_pinned_to_a_holder_of_nothing_asks_the_vendor() {
-        let store = Store::temp();
-        taped(&store, taji_alpaca::provider(), TO - 5..TO + 1, |s| s);
-        let (part, seen) = tailed_on(store, tail_get(2), Some(tailed_provider())).await;
-        assert_eq!(seen.len(), 1);
-        assert_eq!(
-            (part.source, part.provider),
-            (Source::Vendor, Some(tailed_provider()))
-        );
-    }
-
-    /// A quote standing across seconds repeats in the tape and is answered
-    /// once.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn tape_tail_repeats_collapse() {
-        let store = Store::temp();
-        taped(&store, tailed_provider(), TO - 4..TO + 1, |s| {
-            if s < TO - 1 { TO - 5 } else { TO - 2 }
-        });
-        let (part, seen) = tailed_on(store, tail_get(5), None).await;
-        assert!(seen.is_empty(), "{seen:?}");
-        assert_eq!(tick_seconds(&part), [TO - 5, TO - 2]);
+    async fn a_quote_tail_is_the_tapes_where_it_holds_to_else_the_vendors() {
+        type Received = fn(i64) -> i64;
+        let provider = tailed_provider();
+        for (case, holder, (seconds, received), limit, pin, source, answered) in [
+            (
+                "a recorded `to`",
+                provider,
+                (TO - 5..TO + 1, (|s: i64| s) as Received),
+                3,
+                None,
+                Source::Store,
+                vec![TO - 2, TO - 1, TO],
+            ),
+            (
+                "a quote standing across seconds",
+                provider,
+                (
+                    TO - 4..TO + 1,
+                    (|s: i64| if s < TO - 1 { TO - 5 } else { TO - 2 }) as Received,
+                ),
+                5,
+                None,
+                Source::Store,
+                vec![TO - 5, TO - 2],
+            ),
+            (
+                "an unrecorded `to`",
+                provider,
+                (TO - 5..TO, (|s: i64| s) as Received),
+                2,
+                None,
+                Source::Vendor,
+                vec![TO - 1, TO],
+            ),
+            (
+                "a pin whose tape holds nothing",
+                taji_alpaca::provider(),
+                (TO - 5..TO + 1, (|s: i64| s) as Received),
+                2,
+                Some(provider),
+                Source::Vendor,
+                vec![TO - 1, TO],
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let store = Store::temp();
+            taped(&store, holder, seconds, received);
+            let pulls = store.pull_rows().expect("the log").len();
+            let (part, seen) = tailed_on(store.clone(), tail_get(limit), pin).await;
+            let asks = usize::from(source == Source::Vendor);
+            assert_eq!(seen.len(), asks, "{case}: {seen:?}");
+            assert_eq!(
+                (part.source, part.provider),
+                (source, Some(provider)),
+                "{case}"
+            );
+            assert_eq!(tick_seconds(&part), answered, "{case}");
+            let logged = store.pull_rows().expect("the log").len();
+            assert_eq!(logged > pulls, asks > 0, "{case}: the pull log");
+        }
     }
 }

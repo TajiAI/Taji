@@ -1128,30 +1128,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn more_than_six_added_columns_is_400_too_many() {
-        let added: Vec<Value> = (0..7)
-            .map(|i| json!({"tool": {"table": format!("{i}"), "column": "rank"}}))
-            .collect();
-        let body = json!({ "columns": added }).to_string();
-        let reply = editing("set", body.as_bytes()).expect_err("a refusal");
-        let body: Value = serde_json::from_slice(&reply.body).unwrap();
-        assert_eq!(
-            (reply.status, body["error"].as_str()),
-            (400, Some("too_many"))
-        );
-    }
-
-    #[test]
-    fn a_product_column_reads_as_the_kernels_words_and_a_sent_label_is_replaced() {
-        let got = labelled_as(
-            &json!(["last", {"product": {"name": "quotes", "column": "bid", "label": "mine"}}]),
-            None,
-        )
-        .unwrap();
-        let WatchColumn::Product { product } = &got[1] else {
-            panic!("{got:?}");
-        };
-        assert_eq!(product.label.as_deref(), Some("Bid"));
+    fn past_six_added_columns_is_400_too_many() {
+        let tool = |i: usize| json!({"tool": {"table": format!("{i}"), "column": "rank"}});
+        let sent = json!({ "columns": (0..7).map(tool).collect::<Vec<_>>() }).to_string();
+        let held: Vec<WatchColumn> =
+            serde_json::from_value(Value::Array((0..6).map(tool).collect())).unwrap();
+        for (case, reply) in [
+            (
+                "seven sent",
+                editing("set", sent.as_bytes()).expect_err("a refusal"),
+            ),
+            (
+                "one added to six",
+                added_to(&held, &json!([tool(6)])).expect_err("a refusal"),
+            ),
+        ] {
+            let body: Value = serde_json::from_slice(&reply.body).unwrap();
+            assert_eq!(
+                (reply.status, body["error"].as_str()),
+                (400, Some("too_many")),
+                "{case}"
+            );
+        }
     }
 
     /// `toy-k6.levels`, registered once: a float word `rate_pct`, default 4, 0 to 20.
@@ -1184,29 +1182,54 @@ pub(crate) mod tests {
         });
     }
 
-    /// Two products' columns of one word are told apart by product.
+    /// A label sent is replaced, two products' columns of one word are told
+    /// apart by product, and a word equal to its default is the column without it.
     #[test]
-    fn columns_of_one_word_on_two_products_name_their_product() {
+    fn a_product_columns_label_and_words_are_the_kernels() {
         register_toy();
         crate::indicators::tests::toy_walls();
-        let got = labelled_as(
-            &json!([
-                {"product": {"name": "toy-k6.levels", "column": "call_wall"}},
-                {"product": {"name": "toy-k2.walls", "column": "call_wall"}},
-            ]),
+        for (case, columns, want) in [
+            (
+                "a sent label",
+                json!(["last", {"product": {"name": "quotes", "column": "bid", "label": "mine"}}]),
+                &["", "Bid"][..],
+            ),
+            (
+                "one word on two products",
+                json!([
+                    {"product": {"name": "toy-k6.levels", "column": "call_wall"}},
+                    {"product": {"name": "toy-k2.walls", "column": "call_wall"}},
+                ]),
+                &["toy-k6.levels · Call wall", "toy-k2.walls · Call wall"][..],
+            ),
+            (
+                "a float word",
+                json!([{"product": {"name": "toy-k6.levels", "column": "call_wall", "words": {"rate_pct": 5.5}}}]),
+                &["Call wall (rate_pct 5.5)"][..],
+            ),
+        ] {
+            let got = labelled_as(&columns, None).unwrap();
+            let labels: Vec<_> = (got.iter())
+                .map(|column| match column {
+                    WatchColumn::Product { product } => product.label.clone().unwrap_or_default(),
+                    _ => String::new(),
+                })
+                .collect();
+            assert_eq!(labels, want, "{case}");
+        }
+        let said = refused(
+            &json!([{"product": {"name": "toy-k6.levels", "column": "call_wall", "words": {"rate_pct": 30}}}]),
             None,
-        )
-        .unwrap();
-        let labels: Vec<_> = (got.iter())
-            .map(|column| match column {
-                WatchColumn::Product { product } => product.label.clone().unwrap_or_default(),
-                _ => String::new(),
-            })
-            .collect();
-        assert_eq!(
-            labels,
-            ["toy-k6.levels · Call wall", "toy-k2.walls · Call wall"]
         );
+        assert!(said.contains("above its max"), "{said}");
+
+        let toy = |words: Value| json!({"product": {"name": "toy-k6.levels", "column": "call_wall", "words": words}});
+        let got = labelled_as(&json!([toy(json!({"rate_pct": 4})), toy(json!({}))]), None).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        let WatchColumn::Product { product } = &got[0] else {
+            panic!("{got:?}");
+        };
+        assert_eq!(product.words["rate_pct"], json!(4), "stored canonical");
     }
 
     #[test]
@@ -1232,42 +1255,18 @@ pub(crate) mod tests {
             ["toy-k6.levels · Call wall", "toy-k2.walls · Call wall"],
             "the held column is relabelled beside its namesake"
         );
-    }
 
-    #[test]
-    fn add_of_a_held_column_changes_nothing() {
         let current = labelled_as(
             &json!(["last", {"product": {"name": "quotes", "column": "bid"}}]),
             None,
         )
         .unwrap();
         let again = json!([{"product": {"name": "quotes", "column": "bid"}}, "last"]);
-        assert_eq!(added_to(&current, &again).unwrap(), current);
-    }
-
-    #[test]
-    fn add_past_six_added_columns_is_400_too_many() {
-        let tool = |i: usize| json!({"tool": {"table": format!("{i}"), "column": "rank"}});
-        let held: Vec<WatchColumn> =
-            serde_json::from_value(Value::Array((0..6).map(tool).collect())).unwrap();
-        let reply = added_to(&held, &json!([tool(6)])).expect_err("a refusal");
-        let body: Value = serde_json::from_slice(&reply.body).unwrap();
         assert_eq!(
-            (reply.status, body["error"].as_str()),
-            (400, Some("too_many"))
+            added_to(&current, &again).unwrap(),
+            current,
+            "a held column added changes nothing"
         );
-    }
-
-    #[test]
-    fn a_word_equal_to_its_default_and_none_are_one_column() {
-        let toy = |words: Value| json!({"product": {"name": "toy-k6.levels", "column": "call_wall", "words": words}});
-        register_toy();
-        let got = labelled_as(&json!([toy(json!({"rate_pct": 4})), toy(json!({}))]), None).unwrap();
-        assert_eq!(got.len(), 1, "{got:?}");
-        let WatchColumn::Product { product } = &got[0] else {
-            panic!("{got:?}");
-        };
-        assert_eq!(product.words["rate_pct"], json!(4), "stored canonical");
     }
 
     #[test]
@@ -1296,25 +1295,6 @@ pub(crate) mod tests {
             let said = refused(&one(product.clone()), None);
             assert!(said.contains(why), "{product}: {said}");
         }
-    }
-
-    #[test]
-    fn a_registered_products_float_word_passes() {
-        register_toy();
-        let got = labelled_as(
-            &json!([{"product": {"name": "toy-k6.levels", "column": "call_wall", "words": {"rate_pct": 5.5}}}]),
-            None,
-        )
-        .unwrap();
-        let WatchColumn::Product { product } = &got[0] else {
-            panic!("{got:?}");
-        };
-        assert_eq!(product.label.as_deref(), Some("Call wall (rate_pct 5.5)"));
-        let said = refused(
-            &json!([{"product": {"name": "toy-k6.levels", "column": "call_wall", "words": {"rate_pct": 30}}}]),
-            None,
-        );
-        assert!(said.contains("above its max"), "{said}");
     }
 
     #[test]
@@ -1409,7 +1389,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_flag_is_the_desk_s_across_every_list() {
+    fn a_flag_is_the_desk_s_across_every_list_and_goes_with_its_last_row() {
         let (mut rows, mut lists) = (rows(&["equity:AAPL"]), Watchlists::default());
         let mut apply =
             |verb: &str, body: &str| apply(&mut rows, &mut lists, editing(verb, body.as_bytes())?);
@@ -1444,6 +1424,26 @@ pub(crate) mod tests {
         );
         super::apply(&mut rows, &mut lists, Edit::UnflagAll).unwrap();
         assert!(lists.flags.is_empty());
+
+        let (mut rows, mut lists) = (super::tests::rows(&["equity:AAPL"]), Watchlists::default());
+        let mut apply = |verb: &str, body: &str| {
+            super::apply(&mut rows, &mut lists, editing(verb, body.as_bytes())?)
+        };
+        apply("flag", r#"{"symbol":"equity:AAPL","flag":"red"}"#).unwrap();
+        apply("clear", "{}").unwrap();
+        apply("add", r#"{"symbol":"equity:NFLX"}"#).unwrap();
+        apply("create", r#"{"name":"Ready"}"#).unwrap();
+        apply("add", r#"{"symbol":"equity:NFLX"}"#).unwrap();
+        apply("flag", r#"{"symbol":"equity:NFLX","flag":"green"}"#).unwrap();
+        apply("clear", "{}").unwrap();
+        assert_eq!(
+            node(&lists, &rows, Vec::new())["flags"],
+            json!({"equity:NFLX": "green"}),
+            "AAPL's went with its last row; NFLX is still listed in Watchlist"
+        );
+        let edit = editing("delete", br#"{"name":"Watchlist"}"#).unwrap();
+        super::apply(&mut rows, &mut lists, edit).unwrap();
+        assert!(lists.flags.is_empty(), "NFLX's went with Watchlist");
     }
 
     #[test]
@@ -1527,28 +1527,6 @@ pub(crate) mod tests {
             lists.shelved[1].rows,
             super::tests::rows(&["equity:AAPL", "equity:NFLX"])
         );
-    }
-
-    #[test]
-    fn a_flag_goes_when_clear_or_delete_drops_its_last_row() {
-        let (mut rows, mut lists) = (rows(&["equity:AAPL"]), Watchlists::default());
-        let mut apply =
-            |verb: &str, body: &str| apply(&mut rows, &mut lists, editing(verb, body.as_bytes())?);
-        apply("flag", r#"{"symbol":"equity:AAPL","flag":"red"}"#).unwrap();
-        apply("clear", "{}").unwrap();
-        apply("add", r#"{"symbol":"equity:NFLX"}"#).unwrap();
-        apply("create", r#"{"name":"Ready"}"#).unwrap();
-        apply("add", r#"{"symbol":"equity:NFLX"}"#).unwrap();
-        apply("flag", r#"{"symbol":"equity:NFLX","flag":"green"}"#).unwrap();
-        apply("clear", "{}").unwrap();
-        assert_eq!(
-            node(&lists, &rows, Vec::new())["flags"],
-            json!({"equity:NFLX": "green"}),
-            "AAPL's went with its last row; NFLX is still listed in Watchlist"
-        );
-        let edit = editing("delete", br#"{"name":"Watchlist"}"#).unwrap();
-        super::apply(&mut rows, &mut lists, edit).unwrap();
-        assert!(lists.flags.is_empty(), "NFLX's went with Watchlist");
     }
 
     /// Once the session closed, the change is its close's and the
@@ -1748,57 +1726,67 @@ pub(crate) mod tests {
         }))
     }
 
-    /// ES (2026-10-19 a Monday): its change is against the quote day's
-    /// previous close, Friday's until the 18:00 ET Globex open, Monday's from
-    /// it; a future has no extended-hours change.
+    /// 2026-10-19 is a Monday.
     #[test]
-    fn a_futures_change_is_off_its_quote_days_prev_close_rolling_at_18_00() {
-        let plane = Dailies(vec![("2026-10-16", 6700.0), ("2026-10-19", 6750.0)]);
-        let halt = row_at(&plane, "future:ESZ26", "2026-10-19T21:30:00Z", 6760.0);
-        assert_eq!(
-            (&halt["prev_close"], &halt["change"]),
-            (&json!("6700"), &json!("60"))
-        );
-        let evening = row_at(&plane, "future:ESZ26", "2026-10-19T22:30:00Z", 6760.0);
-        assert_eq!(
-            (&evening["prev_close"], &evening["change"]),
-            (&json!("6750"), &json!("10"))
-        );
-        assert_eq!(evening["ext_change"], Value::Null);
-    }
-
-    /// SPX after Monday's 16:10 close: the change is the session's, and an
-    /// index has no extended-hours change, having one session.
-    #[test]
-    fn an_index_has_no_extended_hours_change() {
-        let plane = Dailies(vec![("2026-10-16", 6600.0), ("2026-10-19", 6650.0)]);
-        let evening = row_at(&plane, "index:SPX", "2026-10-19T21:30:00Z", 6651.0);
-        assert_eq!(
+    fn a_rows_change_is_off_its_own_sessions_previous_close() {
+        let friday_and_monday =
+            |friday, monday| vec![("2026-10-16", friday), ("2026-10-19", monday)];
+        for (case, item, closes, now, last, want) in [
             (
-                &evening["change"],
-                &evening["ext_change"],
-                &evening["ext_change_pct"]
+                "a future before the 18:00 ET Globex open: against Friday's close",
+                "future:ESZ26",
+                friday_and_monday(6700.0, 6750.0),
+                "2026-10-19T21:30:00Z",
+                6760.0,
+                json!({"prev_close": "6700", "change": "60"}),
             ),
-            (&json!("50"), &Value::Null, &Value::Null)
-        );
-    }
+            (
+                "a future after it: against Monday's, and no extended-hours change",
+                "future:ESZ26",
+                friday_and_monday(6700.0, 6750.0),
+                "2026-10-19T22:30:00Z",
+                6760.0,
+                json!({"prev_close": "6750", "change": "10", "ext_change": null}),
+            ),
+            (
+                "an index after its 16:10 close: its one session's",
+                "index:SPX",
+                friday_and_monday(6600.0, 6650.0),
+                "2026-10-19T21:30:00Z",
+                6651.0,
+                json!({"change": "50", "ext_change": null, "ext_change_pct": null}),
+            ),
+            (
+                "an equity past midnight: Monday's session's, and the move since its close",
+                "equity:AAPL",
+                friday_and_monday(99.0, 102.0),
+                "2026-10-20T06:00:00Z",
+                103.0,
+                json!({"prev_close": "99", "change": "3", "ext_change": "1"}),
+            ),
+            (
+                "an equity from the open: against Monday's close",
+                "equity:AAPL",
+                friday_and_monday(99.0, 102.0),
+                "2026-10-20T14:00:00Z",
+                103.0,
+                json!({"prev_close": "102", "change": "1", "ext_change": null}),
+            ),
+        ] {
+            let row = row_at(&Dailies(closes), item, now, last);
+            for (figure, value) in want.as_object().expect("figures") {
+                assert_eq!(&row[figure], value, "{case}: {figure}");
+            }
+        }
 
-    /// AAPL after midnight before Tuesday's open: the change is Monday's
-    /// session's (its close against Friday's), the extended-hours change the
-    /// move since Monday's close; from the open, against Monday's close.
-    #[test]
-    fn an_equitys_change_before_the_open_is_its_last_sessions() {
-        let plane = Dailies(vec![("2026-10-16", 99.0), ("2026-10-19", 102.0)]);
-        let night = row_at(&plane, "equity:AAPL", "2026-10-20T06:00:00Z", 103.0);
-        assert_eq!(
-            (&night["prev_close"], &night["change"], &night["ext_change"]),
-            (&json!("99"), &json!("3"), &json!("1"))
+        // A pair's day is read like any row's.
+        let daily = DailyReader::default().read(
+            &crate::it("forex:EUR/USD"),
+            None,
+            &Vendor::new(),
+            "2026-10-20T15:00:00Z".parse().unwrap(),
         );
-        let open = row_at(&plane, "equity:AAPL", "2026-10-20T14:00:00Z", 103.0);
-        assert_eq!(
-            (&open["prev_close"], &open["change"], &open["ext_change"]),
-            (&json!("102"), &json!("1"), &Value::Null)
-        );
+        assert_eq!(daily.and_then(|daily| daily.prev_close), Some(d(102.0)));
     }
 
     /// A plane serving daily closes and a bar a minute, each read logged by
@@ -1855,26 +1843,32 @@ pub(crate) mod tests {
         }
     }
 
-    /// A pair's day is read like any row's: Tuesday 2026-10-20's previous close
-    /// is Monday's.
-    #[test]
-    fn a_forex_row_has_its_previous_close() {
-        let (plane, mut reader) = (Vendor::new(), DailyReader::default());
-        let now = "2026-10-20T15:00:00Z".parse().unwrap();
-        let daily = reader.read(&crate::it("forex:EUR/USD"), None, &plane, now);
-        assert_eq!(daily.and_then(|daily| daily.prev_close), Some(d(102.0)));
-    }
-
     /// Tuesday 2026-10-20 11:00 EDT, the regular session open: each row's day
     /// is one daily read and its volume, no daily bar of the day served, one more
-    /// and one minutes read a minute, however often the host polls.
+    /// and one minutes read a minute, however often the host polls. From 17:00
+    /// EDT, the session closed, a row's close and volume are read at the first
+    /// poll and not again.
     #[test]
-    fn an_open_sessions_rows_read_their_day_once_and_their_volume_a_minute() {
+    fn a_rows_day_is_read_once_and_its_volume_a_minute_while_its_session_is_open() {
         let (plane, mut reader) = (Vendor::new(), DailyReader::default());
         // Seven polls 20 s apart: at 0, 60 and 120 s the volume is due.
         polled(&mut reader, &plane, "2026-10-20T15:00:00Z", (20, 7));
         assert_eq!(plane.reads(taji_types::Timeframe::Daily), 3 + 3 * 3);
         assert_eq!(plane.reads(taji_types::Timeframe::OneMinute), 3 * 3);
+
+        let (plane, mut reader) = (Vendor::new(), DailyReader::default());
+        polled(&mut reader, &plane, "2026-10-20T21:00:00Z", (60, 1));
+        let first = (
+            plane.reads(taji_types::Timeframe::Daily),
+            plane.reads(taji_types::Timeframe::OneMinute),
+        );
+        assert_eq!(first.0, 3 + 3);
+        polled(&mut reader, &plane, "2026-10-20T21:01:00Z", (60, 10));
+        let then = (
+            plane.reads(taji_types::Timeframe::Daily),
+            plane.reads(taji_types::Timeframe::OneMinute),
+        );
+        assert_eq!(then, first, "ten minutes shut read nothing");
     }
 
     /// [`Vendor`], the running day's daily bar refused and each ask of it counted.
@@ -1923,24 +1917,5 @@ pub(crate) mod tests {
             let asked = plane.0.load(std::sync::atomic::Ordering::Relaxed);
             assert_eq!(asked, 4, "{at}");
         }
-    }
-
-    /// The same Tuesday from 17:00 EDT, the session closed: a row's close and
-    /// volume are read at the first poll and not again.
-    #[test]
-    fn a_closed_sessions_rows_stop_reading() {
-        let (plane, mut reader) = (Vendor::new(), DailyReader::default());
-        polled(&mut reader, &plane, "2026-10-20T21:00:00Z", (60, 1));
-        let first = (
-            plane.reads(taji_types::Timeframe::Daily),
-            plane.reads(taji_types::Timeframe::OneMinute),
-        );
-        assert_eq!(first.0, 3 + 3);
-        polled(&mut reader, &plane, "2026-10-20T21:01:00Z", (60, 10));
-        let then = (
-            plane.reads(taji_types::Timeframe::Daily),
-            plane.reads(taji_types::Timeframe::OneMinute),
-        );
-        assert_eq!(then, first, "ten minutes shut read nothing");
     }
 }

@@ -33,7 +33,12 @@ taji-live = { path = "../../substrate/taji-live" }
 taji-python = { path = "../../substrate/taji-python", features = ["direct"] }
 taji-trading = { path = "../../engine/crates/taji-trading", features = ["test-support"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "test-util"] }
+
+# Its tests need the vendor, so a build of every test leaves it out; `--test <name>` runs it.
+[[test]]
+name = "live"
+test = false
 
 [lints]
 workspace = true

@@ -364,31 +364,22 @@ mod tests {
 
     /// The continuous sentinel decodes to `None`, not to a year-1 date. A date
     /// would sort as the nearest expiry and be picked as the front contract.
-    #[test]
-    fn continuous_expiry_sentinel_is_none_not_year_one() {
-        let body = serde_json::json!({
-            "Symbols": [{
-                "Symbol": "@NQ", "Root": "NQ", "AssetType": "FUTURE",
-                "ExpirationDate": "0001-01-01T00:00:00Z"
-            }],
-            "Errors": []
-        });
-        let b = decode_symbols_response(&body).unwrap();
-        assert_eq!(b.resolved[0].expiration, None);
-        assert!(!b.resolved[0].is_live(NaiveDate::from_ymd_opt(2026, 7, 30).unwrap()));
-    }
-
+    ///
     /// `Underlying` names the dated contract a continuous series currently maps
     /// to. It is the only signal that a roll has happened, and a roll restates
     /// every historical bar in a back-adjusted series -- so a decoder that
     /// dropped this field leaves a stored
     /// copy silently stale from the roll onward.
     ///
-    /// Shapes taken from a live batch measured 2026-08-03.
+    /// The `ES` shapes are taken from a live batch measured 2026-08-03.
     #[test]
-    fn underlying_decodes_on_continuous_and_is_absent_on_a_dated_outright() {
+    fn a_continuous_symbol_has_no_expiry_and_names_the_contract_it_maps_to() {
         let body = serde_json::json!({
             "Symbols": [
+                {
+                    "Symbol": "@NQ", "Root": "NQ", "AssetType": "FUTURE",
+                    "ExpirationDate": "0001-01-01T00:00:00Z"
+                },
                 {
                     "Symbol": "@ES", "Root": "ES", "AssetType": "FUTURE",
                     "ExpirationDate": "0001-01-01T00:00:00Z",
@@ -403,27 +394,24 @@ mod tests {
             "Errors": []
         });
         let b = decode_symbols_response(&body).unwrap();
+        let [nq, es, dated] = &b.resolved[..] else {
+            panic!("{:?}", b.resolved)
+        };
+        assert_eq!(nq.expiration, None);
+        assert!(!nq.is_live(NaiveDate::from_ymd_opt(2026, 7, 30).unwrap()));
 
-        // The continuous series names its current front contract.
-        assert_eq!(b.resolved[0].underlying.as_deref(), Some("ESU26"));
-        assert_eq!(b.resolved[0].expiration, None);
+        assert_eq!(es.underlying.as_deref(), Some("ESU26"));
+        assert_eq!(es.expiration, None);
 
         // A dated outright has no underlying of its own. Absent, not empty --
         // an empty string would compare unequal to itself across a roll check.
-        assert_eq!(b.resolved[1].underlying, None);
-    }
-
-    /// A body we do not recognise must not decode to an empty chain -- that
-    /// reads to a caller as "this product has no contracts", which is a wrong
-    /// answer wearing the shape of a right one.
-    #[test]
-    fn unrecognised_body_refuses_rather_than_returning_an_empty_chain() {
-        let err = decode_symbols_response(&serde_json::json!({"Message": "nope"})).unwrap_err();
-        assert!(format!("{err}").contains("neither a Symbols nor an Errors"));
+        assert_eq!(dated.underlying, None);
     }
 
     /// Vendor ADDITIONS are tolerated (the crate-wide envelope split); a missing
-    /// REQUIRED field still fails loudly.
+    /// REQUIRED field still fails loudly, and so does a body with neither array:
+    /// an empty chain reads to a caller as "this product has no contracts", a
+    /// wrong answer wearing the shape of a right one.
     #[test]
     fn additive_vendor_field_is_tolerated_but_an_omission_is_not() {
         let ok = serde_json::json!({
@@ -439,33 +427,47 @@ mod tests {
             "Symbols": [{ "Symbol": "NQU26", "AssetType": "FUTURE" }], "Errors": []
         });
         assert!(decode_symbols_response(&missing_root).is_err());
+
+        let err = decode_symbols_response(&serde_json::json!({"Message": "nope"})).unwrap_err();
+        assert!(
+            format!("{err}").contains("neither a Symbols nor an Errors"),
+            "{err}"
+        );
     }
 
+    /// A comma inside a symbol would shift the batch.
     #[test]
-    fn a_comma_in_a_symbol_refuses_rather_than_shifting_the_batch() {
-        let err = symbols_url(&["NQU26,MNQU26".to_string()]).unwrap_err();
-        assert!(format!("{err}").contains("comma"));
-        assert!(symbols_url(&[]).is_err());
-    }
-
-    #[test]
-    fn batch_url_is_a_v3_url_with_a_comma_separated_list() {
+    fn symbols_url_comma_joins_a_batch_and_refuses_an_empty_one_or_a_comma_in_a_symbol() {
         let u = symbols_url(&["NQU26".to_string(), "MNQU26".to_string()]).unwrap();
         assert_eq!(
             u,
             "https://api.tradestation.com/v3/marketdata/symbols/NQU26,MNQU26"
         );
+        let err = symbols_url(&["NQU26,MNQU26".to_string()]).unwrap_err();
+        assert!(format!("{err}").contains("comma"), "{err}");
+        assert!(symbols_url(&[]).is_err());
     }
 
     fn n_symbols(n: usize) -> Vec<String> {
         (0..n).map(|i| format!("SYM{i}")).collect()
     }
 
-    /// The cap boundary. 50 must build -- `futures_discover`'s `BATCH_SIZE` is
-    /// exactly 50 and ships today, so an exclusive bound here would break a
-    /// working caller. 51 refuses, naming the count and the cap.
+    /// The 100-vs-50 distinction, pinned from the side that gets conflated
+    /// UPWARD: this endpoint's cap is not the quote endpoints' cap, and a batch
+    /// sized for a quote request is refused here.
+    ///
+    /// 50 must build -- `futures_discover`'s `BATCH_SIZE` is exactly 50 and ships
+    /// today, so an exclusive bound here would break a working caller. 51
+    /// refuses, naming the count and the cap.
     #[test]
-    fn fifty_symbols_build_and_fifty_one_refuse() {
+    fn the_symbol_detail_cap_is_half_the_quote_cap_and_is_enforced_separately() {
+        assert_eq!(MAX_SYMBOL_DETAIL_SYMBOLS, 50, "symbol detail cap");
+        assert_eq!(
+            crate::quotes::MAX_QUOTE_SNAPSHOT_SYMBOLS,
+            100,
+            "quote snapshot cap"
+        );
+
         assert!(
             symbols_url(&n_symbols(MAX_SYMBOL_DETAIL_SYMBOLS)).is_ok(),
             "the shipping caller chunks to exactly 50"
@@ -477,24 +479,6 @@ mod tests {
         assert!(
             msg.contains("/v3/marketdata/symbols/{symbols}"),
             "the refusal names WHICH endpoint's cap: {msg}"
-        );
-    }
-
-    /// The 100-vs-50 distinction, pinned from the side that gets conflated
-    /// UPWARD: this endpoint's cap is not the quote endpoints' cap, and a batch
-    /// sized for a quote request is refused here.
-    #[test]
-    fn the_symbol_detail_cap_is_half_the_quote_cap_and_is_enforced_separately() {
-        assert_eq!(MAX_SYMBOL_DETAIL_SYMBOLS, 50, "symbol detail cap");
-        assert_eq!(
-            crate::quotes::MAX_QUOTE_SNAPSHOT_SYMBOLS,
-            100,
-            "quote snapshot cap"
-        );
-        assert_ne!(
-            MAX_SYMBOL_DETAIL_SYMBOLS,
-            crate::quotes::MAX_QUOTE_SNAPSHOT_SYMBOLS,
-            "one path segment apart, and NOT the same cap"
         );
 
         let quote_sized = n_symbols(crate::quotes::MAX_QUOTE_SNAPSHOT_SYMBOLS);

@@ -1645,78 +1645,68 @@ mod tests {
         assert!(!bench.in_force("buyer"), "a row put back arms nothing");
     }
 
-    /// A desk deleted under a locked vault: its row is out of force at once,
-    /// and the unlock takes its key out of the vault's index.
+    /// A desk deleted under a locked vault: its row is out of force at once
+    /// and stays out, its files put back before the unlock or not, and the
+    /// unlock takes its key out of the vault's index, so nothing arms.
     #[test]
     fn a_desk_deleted_under_a_locked_vault_leaves_the_index_at_the_unlock() {
-        let mut bench = Bench::new(as_is);
-        armed_process(&mut bench, "buyer");
-        let locked = opened(&bench.desk);
-        locked.lock();
-        let applied = (bench.state).desk_gone(Some(&locked), "desk", bench.desk.tokio());
-        settled(&bench, applied);
-        assert!(!bench.in_force("buyer"));
-        let index = Index::read(&bench.desk.vault).expect("the index");
-        assert!(index.rows.contains_key(&key("buyer").source()), "not yet");
+        for put_back in [false, true] {
+            eprintln!("case: put back: {put_back}");
+            let mut bench = Bench::new(as_is);
+            armed_process(&mut bench, "buyer");
+            let dir = key("buyer").dir(bench.desk.path());
+            let row = std::fs::read(dir.join("row.json")).expect("its row");
+            let snapshot: Vec<_> = (std::fs::read_dir(dir.join(super::registry::SNAPSHOT))
+                .expect("its snapshot"))
+            .map(|e| e.expect("a file").path())
+            .map(|path| {
+                (
+                    path.file_name().expect("named").to_owned(),
+                    std::fs::read(&path).expect("read"),
+                )
+            })
+            .collect();
+            assert!(!snapshot.is_empty());
+            let locked = opened(&bench.desk);
+            locked.lock();
+            let applied = (bench.state).desk_gone(Some(&locked), "desk", bench.desk.tokio());
+            settled(&bench, applied);
+            assert!(!bench.in_force("buyer"), "put back: {put_back}");
+            let index = Index::read(&bench.desk.vault).expect("the index");
+            assert!(index.rows.contains_key(&key("buyer").source()), "not yet");
 
-        let path = bench.desk.path().to_path_buf();
-        let applied = (bench.state).opened(&path, opened(&bench.desk), bench.desk.tokio());
-        settled(&bench, applied);
-        let index = Index::read(&bench.desk.vault).expect("the index");
-        assert!(index.rows.is_empty(), "{index:?}");
-    }
+            if put_back {
+                std::fs::create_dir_all(dir.join(super::registry::SNAPSHOT)).expect("put back");
+                for (name, bytes) in snapshot {
+                    std::fs::write(dir.join(super::registry::SNAPSHOT).join(name), bytes)
+                        .expect("put back");
+                }
+                std::fs::write(dir.join("row.json"), row).expect("put back");
+                let applied = (bench.state).moved(Some(&locked), bench.desk.tokio());
+                settled(&bench, applied);
+                assert!(!bench.in_force("buyer"), "put back under the lock");
+            }
 
-    /// A desk deleted under a locked vault, its row's files put back before
-    /// the unlock: the row stays out of force, and the unlock takes its key
-    /// out of the index, file or none, so nothing arms.
-    #[test]
-    fn a_desk_deleted_while_locked_arms_nothing_put_back_before_the_unlock() {
-        let mut bench = Bench::new(as_is);
-        armed_process(&mut bench, "buyer");
-        let dir = key("buyer").dir(bench.desk.path());
-        let row = std::fs::read(dir.join("row.json")).expect("its row");
-        let snapshot: Vec<_> = (std::fs::read_dir(dir.join(super::registry::SNAPSHOT))
-            .expect("its snapshot"))
-        .map(|e| e.expect("a file").path())
-        .map(|path| {
-            (
-                path.file_name().expect("named").to_owned(),
-                std::fs::read(&path).expect("read"),
-            )
-        })
-        .collect();
-        assert!(!snapshot.is_empty());
-        let locked = opened(&bench.desk);
-        locked.lock();
-        let applied = (bench.state).desk_gone(Some(&locked), "desk", bench.desk.tokio());
-        settled(&bench, applied);
-        std::fs::create_dir_all(dir.join(super::registry::SNAPSHOT)).expect("put back");
-        for (name, bytes) in snapshot {
-            std::fs::write(dir.join(super::registry::SNAPSHOT).join(name), bytes)
-                .expect("put back");
+            let path = bench.desk.path().to_path_buf();
+            let applied = (bench.state).opened(&path, opened(&bench.desk), bench.desk.tokio());
+            settled(&bench, applied);
+            let index = Index::read(&bench.desk.vault).expect("the index");
+            assert!(index.rows.is_empty(), "put back: {put_back}: {index:?}");
+            assert!(!bench.in_force("buyer"), "put back: {put_back}");
+            bench.loaded();
+            assert!(!bench.in_force("buyer"), "put back: {put_back}, loaded");
         }
-        std::fs::write(dir.join("row.json"), row).expect("put back");
-        let applied = (bench.state).moved(Some(&locked), bench.desk.tokio());
-        settled(&bench, applied);
-        assert!(!bench.in_force("buyer"));
-
-        let path = bench.desk.path().to_path_buf();
-        let applied = (bench.state).opened(&path, opened(&bench.desk), bench.desk.tokio());
-        settled(&bench, applied);
-        let index = Index::read(&bench.desk.vault).expect("the index");
-        assert!(index.rows.is_empty(), "{index:?}");
-        assert!(!bench.in_force("buyer"));
-        bench.loaded();
-        assert!(!bench.in_force("buyer"));
     }
 
     /// Decision 12, owner call 18: a wake past a row's expiry, before 2b's
     /// own timer (asleep on the wall clock) reads it, is swept: the row is
     /// held `expired` and out of force, its entry resting is cancelled, the
     /// stop over its position works on, its place is refused, the hold is
-    /// told once, and no resume lifts it.
+    /// told once, and no resume lifts it. The row reads `expired` from the
+    /// instant the wall clock passes its expiry, as the gate refuses it, and
+    /// once swept and resumed still.
     #[test]
-    fn an_expired_rows_entry_is_cancelled_within_a_minute_of_a_wake() {
+    fn an_expired_row_reads_so_at_once_and_a_wakes_sweep_cancels_its_entry() {
         let clock = Arc::new(Mutex::new(taji_types::clock::now()));
         let read = clock.clone();
         let mut bench = Bench::with(as_is, move |strategies| {
@@ -1724,7 +1714,9 @@ mod tests {
         });
         trading(&mut bench, "buyer");
         let (stop, resting) = bought(&bench, "buyer");
+        let armed = listed_row(&bench, "buyer", false);
         *clock.lock().expect("the clock") += jiff::SignedDuration::from_hours(25);
+        let unswept = listed_row(&bench, "buyer", false);
         let applied = (bench.state).swept(Some(&bench.desk.vault), bench.desk.tokio());
         settled(&bench, applied);
 
@@ -1733,12 +1725,21 @@ mod tests {
         assert_eq!(bench.conditions("buyer"), Some(expired));
         stopped(&bench, stop, resting, (409, "held"));
         assert_eq!(told_once(&bench, stop), expired);
+        assert!(armed["expires"].is_string(), "{armed}");
+        assert_eq!(
+            (&unswept["state"], &unswept["conditions"]),
+            (&json!("expired"), &json!(["expired"])),
+            "before its sweep"
+        );
+        assert_eq!(listed_row(&bench, "buyer", false)["state"], "expired");
+        agrees_with_the_lane(&bench);
         let (status, resumed) = bench.asked(TOKEN, "buyer", "resume");
         assert_eq!(status, 200, "{resumed}");
         assert_eq!(
             (&resumed["conditions"], &resumed["state"]),
             (&json!(["expired"]), &json!("held"))
         );
+        assert_eq!(listed_row(&bench, "buyer", false)["state"], "expired");
     }
 
     /// Decision 11: a plugin whose own process turned off holds its
@@ -1953,33 +1954,6 @@ mod tests {
         let off = json!({"brokery": {"version": "", "publisher": "Taji", "sha256": "", "lines": [], "enabled": false, "written": null, "bundled": true}});
         std::fs::write(bench.desk.path().join("plugins.json"), off.to_string()).expect("recorded");
         assert!(conditions(&bench), "its brokerage left out");
-    }
-
-    /// A row past its expiry reads `expired` from the instant the wall clock
-    /// passes it, as the gate refuses it, and once swept still: a resume
-    /// leaves it so.
-    #[test]
-    fn an_expired_row_reads_expired() {
-        let clock = Arc::new(Mutex::new(taji_types::clock::now()));
-        let read = clock.clone();
-        let mut bench = Bench::with(as_is, move |strategies| {
-            strategies.clocked(Arc::new(move || *read.lock().expect("the clock")));
-        });
-        armed_process(&mut bench, "buyer");
-        let expires = listed_row(&bench, "buyer", false)["expires"].clone();
-        assert!(expires.is_string(), "{expires}");
-        *clock.lock().expect("the clock") += jiff::SignedDuration::from_hours(25);
-        let row = listed_row(&bench, "buyer", false);
-        assert_eq!(
-            (&row["state"], &row["conditions"]),
-            (&json!("expired"), &json!(["expired"]))
-        );
-        let applied = (bench.state).swept(Some(&bench.desk.vault), bench.desk.tokio());
-        settled(&bench, applied);
-        assert_eq!(listed_row(&bench, "buyer", false)["state"], "expired");
-        agrees_with_the_lane(&bench);
-        assert_eq!(bench.asked(TOKEN, "buyer", "resume").0, 200);
-        assert_eq!(listed_row(&bench, "buyer", false)["state"], "expired");
     }
 
     /// A proposal awaiting its arm is listed `proposed`, beside its key's

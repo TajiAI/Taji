@@ -48,28 +48,33 @@ mod tests {
     }
 
     #[test]
-    fn session_midnight_inside_session_returns_session_start() {
-        let f = TimeFormatter::new(TimeZone::get("America/New_York").unwrap());
-        // 14:30 UTC = 10:30 EDT on 2026-04-13 → session midnight = 04:00 UTC same day
-        let ts = ts_from_utc(2026, 4, 13, 14, 30);
-        let expected = ts_from_utc(2026, 4, 13, 4, 0);
-        assert_eq!(f.session_midnight(ts), expected);
-    }
-
-    #[test]
-    fn session_midnight_winter_uses_5h_offset() {
-        let f = TimeFormatter::new(TimeZone::get("America/New_York").unwrap());
-        // 14:30 UTC = 09:30 EST on 2026-01-15 → session midnight = 05:00 UTC
-        let ts = ts_from_utc(2026, 1, 15, 14, 30);
-        let expected = ts_from_utc(2026, 1, 15, 5, 0);
-        assert_eq!(f.session_midnight(ts), expected);
-    }
-
-    #[test]
-    fn session_midnight_for_utc_exchange() {
-        let f = TimeFormatter::new(TimeZone::UTC);
-        let ts = ts_from_utc(2026, 4, 13, 14, 30);
-        let expected = ts_from_utc(2026, 4, 13, 0, 0);
-        assert_eq!(f.session_midnight(ts), expected);
+    fn session_midnight_is_the_exchange_days_own_midnight() {
+        let new_york = TimeZone::get("America/New_York").unwrap();
+        for (case, tz, ts, expected) in [
+            (
+                "New York in summer, 4h behind",
+                new_york.clone(),
+                ts_from_utc(2026, 4, 13, 14, 30),
+                ts_from_utc(2026, 4, 13, 4, 0),
+            ),
+            (
+                "New York in winter, 5h behind",
+                new_york,
+                ts_from_utc(2026, 1, 15, 14, 30),
+                ts_from_utc(2026, 1, 15, 5, 0),
+            ),
+            (
+                "a UTC exchange",
+                TimeZone::UTC,
+                ts_from_utc(2026, 4, 13, 14, 30),
+                ts_from_utc(2026, 4, 13, 0, 0),
+            ),
+        ] {
+            assert_eq!(
+                TimeFormatter::new(tz).session_midnight(ts),
+                expected,
+                "{case}"
+            );
+        }
     }
 }

@@ -728,75 +728,246 @@ mod tests {
         assert!(AddLegendIndicator::new("chart-1", " ").is_err());
     }
 
-    /// The three item kinds are one field, so a change can never name two of them
-    /// — the tool's "mutually exclusive" rule, as a type.
+    /// The three item kinds are one field, so a change can never name two of them:
+    /// the tool's "mutually exclusive" rule, as a type. A blank name or id names
+    /// nothing, and an option id is trimmed like the rest.
     #[test]
-    fn a_watchlist_change_names_exactly_one_kind_of_item() {
+    fn a_watchlist_call_names_its_list_and_what_changes() {
         let change =
-            WatchlistChange::new("list-1", WatchlistItems::Symbols(vec!["AAPL".to_string()]))
-                .expect("one symbol");
-        assert_eq!(
-            change.arguments(),
-            json!({"list_id": "list-1", "symbols": ["AAPL"]})
-        );
-        assert!(WatchlistChange::new("", WatchlistItems::IndexIds(vec!["x".into()])).is_err());
-        assert!(WatchlistChange::new("list-1", WatchlistItems::Symbols(Vec::new())).is_err());
+            |list: &str, items| WatchlistChange::new(list, items).map(|call| call.arguments());
+        let update = |list: &str, name: Option<&str>, emoji: Option<&str>| {
+            WatchlistUpdate::new(list, name, emoji, None).map(|call| call.arguments())
+        };
+        let options = |ids: &[&str]| {
+            let ids: Vec<String> = ids.iter().map(|id| (*id).to_string()).collect();
+            OptionWatchlistChange::new(&ids).map(|call| call.arguments())
+        };
+        for (case, got, sent) in [
+            (
+                "one symbol",
+                change("list-1", WatchlistItems::Symbols(vec!["AAPL".to_string()])),
+                Some(json!({"list_id": "list-1", "symbols": ["AAPL"]})),
+            ),
+            (
+                "an item on no list",
+                change("", WatchlistItems::IndexIds(vec!["x".into()])),
+                None,
+            ),
+            (
+                "a list and no item",
+                change("list-1", WatchlistItems::Symbols(Vec::new())),
+                None,
+            ),
+            ("an update of no field", update("list-1", None, None), None),
+            (
+                "an update of a blank list",
+                update(" ", Some("Movers"), None),
+                None,
+            ),
+            (
+                "an update of one field",
+                update("list-1", None, Some("rocket")),
+                Some(json!({"list_id": "list-1", "icon_emoji": "rocket"})),
+            ),
+            (
+                "a new list of a blank name",
+                WatchlistCreate::new("  ").map(|call| call.arguments()),
+                None,
+            ),
+            ("a blank contract", options(&["opt-1", " "]), None),
+            (
+                "a contract to trim",
+                options(&[" opt-1 "]),
+                Some(json!({"option_ids": ["opt-1"]})),
+            ),
+        ] {
+            assert_eq!(got.clone().ok(), sent, "{case}: {got:?}");
+        }
     }
 
-    /// Exactly one of the two ways to mark alerts read, and the server's 100 cap.
+    /// Exactly one of the two ways to mark alerts read: events by id, at most the
+    /// server's 100 and none of them blank, or one instant, "never a future
+    /// timestamp".
     #[test]
-    fn marking_alerts_read_is_named_events_or_one_instant() {
+    fn marking_alerts_read_is_named_events_or_one_past_instant() {
         let ids: Vec<String> = (0..101).map(|i| format!("evt-{i}")).collect();
-        assert!(AlertsRead::events(&ids).is_err());
-        assert!(AlertsRead::events(&ids[..100]).is_ok());
-        assert!(AlertsRead::events(&[]).is_err());
-        assert_eq!(
-            AlertsRead::through("2026-09-21T13:00:00Z")
-                .expect("an instant")
-                .arguments(),
-            json!({"all_through": "2026-09-21T13:00:00Z"})
+        assert!(AlertsRead::events(&ids).is_err(), "101 events");
+        assert!(AlertsRead::events(&ids[..100]).is_ok(), "100 events");
+        assert!(AlertsRead::events(&[]).is_err(), "no event");
+        assert!(
+            AlertsRead::events(&["evt-1".to_string(), "  ".to_string()]).is_err(),
+            "a blank id"
         );
-        assert!(AlertsRead::through("  ").is_err());
-    }
-
-    /// "Never a future timestamp", and an id that is only spaces names no event.
-    #[test]
-    fn marking_alerts_read_refuses_a_future_instant_and_blank_ids() {
-        assert!(AlertsRead::through("2999-01-01T00:00:00Z").is_err());
-        assert!(AlertsRead::through("yesterday").is_err());
-        assert!(AlertsRead::events(&["evt-1".to_string(), "  ".to_string()]).is_err());
         assert_eq!(
             AlertsRead::events(&[" evt-1 ".to_string()])
                 .expect("trimmed")
                 .arguments(),
             json!({"alert_log_ids": ["evt-1"]})
         );
-    }
-
-    /// `update_watchlist` needs a list and at least one field.
-    #[test]
-    fn a_watchlist_update_names_the_list_and_a_field() {
-        assert!(WatchlistUpdate::new("list-1", None, None, None).is_err());
-        assert!(WatchlistUpdate::new(" ", Some("Movers"), None, None).is_err());
-        let update = WatchlistUpdate::new("list-1", None, Some("rocket"), None).expect("one field");
+        for instant in ["  ", "yesterday", "2999-01-01T00:00:00Z"] {
+            assert!(AlertsRead::through(instant).is_err(), "{instant:?}");
+        }
         assert_eq!(
-            update.arguments(),
-            json!({"list_id": "list-1", "icon_emoji": "rocket"})
+            AlertsRead::through("2026-09-21T13:00:00Z")
+                .expect("an instant")
+                .arguments(),
+            json!({"all_through": "2026-09-21T13:00:00Z"})
         );
     }
 
-    /// "update_scan_filters rejects expressions": they go through `create_scan`.
+    /// A no-op or unnamed update is a refusal at construction rather than a
+    /// `-32602` later. An empty `columns` means sorting-only, so it is no change
+    /// without a sort; "update_scan_filters rejects expressions": they go through
+    /// `create_scan`.
     #[test]
-    fn update_scan_filters_refuses_an_expression_filter() {
-        let err = ScanFilters::new("scan-1", vec![json!({"expression": "dayVolume"})])
-            .expect_err("an expression");
-        assert!(err.contains("create_scan"), "{err}");
-        assert!(ScanFilters::new("scan-1", Vec::new()).is_ok());
+    fn an_alert_or_scan_update_names_its_target_and_a_change() {
+        let alert = |id: &str, enabled| {
+            AlertUpdate::new(id, enabled, None, None, None).map(|call| call.arguments())
+        };
+        let config = |id: &str, sort: Option<(&str, &str)>, columns| {
+            ScanConfig::new(id, sort, columns).map(|call| call.arguments())
+        };
+        let filters =
+            |id: &str, filters| ScanFilters::new(id, filters).map(|call| call.arguments());
+        let preview = |filters| ScanPreview::new(filters).map(|call| call.arguments());
+        let expression = || vec![json!({"expression": "dayVolume"})];
+        for (case, got, words) in [
+            (
+                "an alert unchanged",
+                alert("alert-1", None),
+                "changes at least one of",
+            ),
+            ("no alert", alert("", Some(false)), "names the alert"),
+            (
+                "a scan's config unchanged",
+                config("scan-1", None, None),
+                "changes the sort",
+            ),
+            (
+                "a scan's columns emptied and no sort",
+                config("scan-1", None, Some(Vec::new())),
+                "changes the sort",
+            ),
+            (
+                "the config of no scan",
+                config("", Some(("Volume", "desc")), None),
+                "names the scan",
+            ),
+            (
+                "the filters of a blank scan",
+                filters(" ", Vec::new()),
+                "names the scan",
+            ),
+            (
+                "an expression filter",
+                filters("scan-1", expression()),
+                "create_scan",
+            ),
+            (
+                "a preview of no filter",
+                preview(Vec::new()),
+                "a non-empty filter set",
+            ),
+        ] {
+            let refused = got.expect_err(case);
+            assert!(refused.contains(words), "{case}: {refused}");
+        }
+        let off = alert("alert-1", Some(false)).expect("one field");
+        assert_eq!(off["enabled"], false);
+        let sorted = config("scan-1", Some(("Volume", "desc")), None).expect("a sort");
+        assert_eq!(sorted["sorting_direction"], "desc");
+        assert!(
+            config("scan-1", Some(("Volume", "asc")), Some(Vec::new())).is_ok(),
+            "a sort alone"
+        );
+        assert!(
+            filters("scan-1", Vec::new()).is_ok(),
+            "every filter cleared"
+        );
+        assert!(preview(expression()).is_ok(), "an expression previewed");
     }
 
+    /// "A non-INITIAL preset cannot be combined with" a scan_id, expression
+    /// filters or columns, and INITIAL "is only valid if filters are provided".
     /// `filters` is required with `scan_id`, an empty set included.
     #[test]
-    fn a_scan_version_always_sends_filters() {
+    fn a_scan_preset_takes_the_tools_path_and_a_version_always_sends_filters() {
+        let expression = || vec![json!({"expression": "dayVolume", "predicate": ">"})];
+        let enum_filter = || vec![json!({"filter_type": "FILTER_TYPE_RSI", "predicate": ">"})];
+        let gainers = Some("DAILY_GAINERS");
+        for (case, filters, columns, scan_id, preset, taken) in [
+            ("a preset alone", Vec::new(), None, None, gainers, true),
+            (
+                "a preset and an enum filter",
+                enum_filter(),
+                None,
+                None,
+                gainers,
+                true,
+            ),
+            (
+                "a preset and an expression",
+                expression(),
+                None,
+                None,
+                gainers,
+                false,
+            ),
+            (
+                "a preset and columns",
+                Vec::new(),
+                Some(Vec::new()),
+                None,
+                gainers,
+                false,
+            ),
+            (
+                "a preset and a scan",
+                Vec::new(),
+                None,
+                Some("scan-1"),
+                gainers,
+                false,
+            ),
+            (
+                "INITIAL and no filter",
+                Vec::new(),
+                None,
+                None,
+                Some("INITIAL"),
+                false,
+            ),
+            (
+                "INITIAL, a scan and an expression",
+                expression(),
+                None,
+                Some("scan-1"),
+                Some("INITIAL"),
+                true,
+            ),
+            ("an expression alone", expression(), None, None, None, true),
+            ("a blank scan", Vec::new(), None, Some(" "), None, false),
+            (
+                "a preset the tool does not list",
+                Vec::new(),
+                None,
+                None,
+                Some("top_movers"),
+                false,
+            ),
+            (
+                "a preset in lower case",
+                Vec::new(),
+                None,
+                None,
+                Some("daily_losers"),
+                true,
+            ),
+        ] {
+            let got = ScanCreate::new(filters, columns, scan_id, preset, None);
+            assert_eq!(got.is_ok(), taken, "{case}: {got:?}");
+        }
+
         let scan = ScanCreate::new(Vec::new(), None, None, None, None).expect("a bare scan");
         assert!(scan.arguments().get("filters").is_none());
         let scan =
@@ -805,67 +976,5 @@ mod tests {
             scan.arguments(),
             json!({"scan_id": "scan-1", "filters": []})
         );
-    }
-
-    /// "A non-INITIAL preset cannot be combined with" a scan_id, expression
-    /// filters or columns, and INITIAL "is only valid if filters are provided".
-    #[test]
-    fn a_scan_preset_takes_the_tools_path_or_none() {
-        let expression = || vec![json!({"expression": "dayVolume", "predicate": ">"})];
-        let enum_filter = || vec![json!({"filter_type": "FILTER_TYPE_RSI", "predicate": ">"})];
-        let create = |filters, columns, scan_id, preset| {
-            ScanCreate::new(filters, columns, scan_id, preset, None)
-        };
-        let gainers = Some("DAILY_GAINERS");
-        assert!(create(Vec::new(), None, None, gainers).is_ok());
-        assert!(create(enum_filter(), None, None, gainers).is_ok());
-        assert!(create(expression(), None, None, gainers).is_err());
-        assert!(create(Vec::new(), Some(Vec::new()), None, gainers).is_err());
-        assert!(create(Vec::new(), None, Some("scan-1"), gainers).is_err());
-
-        assert!(create(Vec::new(), None, None, Some("INITIAL")).is_err());
-        assert!(create(expression(), None, Some("scan-1"), Some("INITIAL")).is_ok());
-        assert!(create(expression(), None, None, None).is_ok());
-        assert!(create(Vec::new(), None, Some(" "), None).is_err());
-        assert!(create(Vec::new(), None, None, Some("top_movers")).is_err());
-        assert!(create(Vec::new(), None, None, Some("daily_losers")).is_ok());
-    }
-
-    /// A blank name or id names nothing, and an option id is trimmed like the rest.
-    #[test]
-    fn blank_names_and_ids_are_refused() {
-        assert!(WatchlistCreate::new("  ").is_err());
-        assert!(ScanFilters::new(" ", Vec::new()).is_err());
-        assert!(OptionWatchlistChange::new(&["opt-1".to_string(), " ".to_string()]).is_err());
-        assert_eq!(
-            OptionWatchlistChange::new(&[" opt-1 ".to_string()])
-                .expect("trimmed")
-                .arguments(),
-            json!({"option_ids": ["opt-1"]})
-        );
-    }
-
-    /// An empty `columns` means sorting-only, so it is no change without a sort.
-    #[test]
-    fn an_empty_column_set_without_a_sort_is_refused() {
-        assert!(ScanConfig::new("scan-1", None, Some(Vec::new())).is_err());
-        assert!(ScanConfig::new("scan-1", Some(("Volume", "asc")), Some(Vec::new())).is_ok());
-    }
-
-    /// A no-op update is a refusal at construction rather than a `-32602` later.
-    #[test]
-    fn an_empty_update_is_refused() {
-        assert!(AlertUpdate::new("alert-1", None, None, None, None).is_err());
-        assert!(AlertUpdate::new("", Some(false), None, None, None).is_err());
-        let alert = AlertUpdate::new("alert-1", Some(false), None, None, None).expect("one field");
-        assert_eq!(alert.arguments()["enabled"], false);
-
-        assert!(ScanConfig::new("scan-1", None, None).is_err());
-        assert!(ScanConfig::new("", Some(("Volume", "desc")), None).is_err());
-        let scan = ScanConfig::new("scan-1", Some(("Volume", "desc")), None).expect("a sort");
-        assert_eq!(scan.arguments()["sorting_direction"], "desc");
-
-        assert!(ScanPreview::new(Vec::new()).is_err());
-        assert!(ScanPreview::new(vec![json!({"expression": "dayVolume"})]).is_ok());
     }
 }

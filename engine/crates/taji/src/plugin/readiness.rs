@@ -917,8 +917,10 @@ mod tests {
 
     const DEPTH_LIVE: &str = "{ product = \"depth\", span = \"live\" }";
 
+    /// A gap's `would` names the unlinked providers that serve the need even
+    /// where a linked one serves it too and failed.
     #[test]
-    fn a_need_a_linked_on_provider_serves_is_ready() {
+    fn a_need_is_ready_on_a_linked_on_provider_and_else_names_who_would_serve_it() {
         let (m, layer) = layered(DEPTH_LIVE);
         let ready = world(vec![server("a", true), server("b", false)]).layer(&m, &layer);
         assert_eq!(
@@ -938,21 +940,36 @@ mod tests {
                 },
             ]
         );
-    }
-
-    #[test]
-    fn a_need_only_unlinked_or_off_providers_serve_names_them() {
-        let (m, layer) = layered(DEPTH_LIVE);
         let ready = world(vec![server("b", false), server("a", false)]).layer(&m, &layer);
-        assert_eq!(ready[0].missing, [missing("depth", "live", &["a", "b"])]);
-    }
+        assert_eq!(
+            ready[0].missing,
+            [missing("depth", "live", &["a", "b"])],
+            "only unlinked or off ones serve it"
+        );
 
-    #[test]
-    fn a_need_no_provider_serves_names_none_and_a_class_unread_is_absent() {
         let (m, layer) = layered("{ product = \"depth\", span = \"history\" }");
         let ready = world(vec![server("a", true)]).layer(&m, &layer);
-        assert_eq!(ready[0].missing, [missing("depth", "history", &[])]);
-        assert!(ready.iter().all(|r| r.class != "option"), "{ready:?}");
+        assert_eq!(
+            ready[0].missing,
+            [missing("depth", "history", &[])],
+            "none serves that span"
+        );
+        assert!(
+            ready.iter().all(|r| r.class != "option"),
+            "a class unread is absent: {ready:?}"
+        );
+
+        let need = Need {
+            product: "depth".into(),
+            span: "live".into(),
+            class: Some("equity".into()),
+            fields: Vec::new(),
+            back: None,
+            fresh: None,
+            optional: false,
+        };
+        let w = world(vec![server("failed", true), server("unlinked", false)]);
+        assert_eq!(w.plan(&need, None).would, ["unlinked"]);
     }
 
     /// Order flow's heatmap reads its history off the kernel's book tape, never a provider's: a provider streaming a
@@ -1026,6 +1043,10 @@ mod tests {
             ]),
             [missing("chains", "history", &["c"])]
         );
+        // The read ranks today's `iv` over the provider's daily `iv` where it states no 52-week IV range.
+        for stat in ["iv_rank", "iv_percentile"] {
+            assert!(reached(DataProduct::Statistics, stat, &["iv"]), "{stat}");
+        }
     }
 
     /// `implied_move` is one provider's chain: a provider quoting option bids
@@ -1074,14 +1095,6 @@ mod tests {
             server("b", &STATS, stated),
         ]);
         assert_eq!(w.plan(&implied, Some(Equity)).asks, ["a"]);
-    }
-
-    /// The read ranks today's `iv` over the provider's daily `iv` where it states no 52-week IV range.
-    #[test]
-    fn iv_rank_and_percentile_are_served_by_a_stated_iv_alone() {
-        for stat in ["iv_rank", "iv_percentile"] {
-            assert!(reached(DataProduct::Statistics, stat, &["iv"]), "{stat}");
-        }
     }
 
     #[test]
@@ -1218,23 +1231,6 @@ mod tests {
         assert_eq!(said.len(), all.len());
     }
 
-    /// A read gap's `would` names the unlinked providers that serve the need
-    /// even where a linked one serves it too and failed.
-    #[test]
-    fn a_gap_names_who_would_serve_beside_a_linked_provider_that_failed() {
-        let need = Need {
-            product: "depth".into(),
-            span: "live".into(),
-            class: Some("equity".into()),
-            fields: Vec::new(),
-            back: None,
-            fresh: None,
-            optional: false,
-        };
-        let w = world(vec![server("failed", true), server("unlinked", false)]);
-        assert_eq!(w.plan(&need, None).would, ["unlinked"]);
-    }
-
     #[test]
     fn a_metered_provider_never_serves_a_product_fetch_does_not_buy() {
         static FLOW: [(InstrumentClass, DataProduct, Span); 1] =
@@ -1259,25 +1255,6 @@ mod tests {
             world(vec![metered(false)]).layer(&m, &layer)[0].missing,
             [missing("option_flow", "history", &["m"])]
         );
-    }
-
-    /// A plugin's product is read at the span its sources read it at, not `history`.
-    #[test]
-    fn a_pane_reading_a_plugin_product_is_judged_at_its_span() {
-        let (flow, _) = layered(DEPTH_LIVE);
-        let pane = UiPane {
-            kind: "flow.map".into(),
-            label: "Map".into(),
-            description: None,
-            reads: vec!["/get/flow.p".into()],
-            icon: None,
-            page: false,
-        };
-        let mut w = world(vec![server("a", false)]);
-        w.plugins.push(flow.clone());
-        let ready = w.pane(&flow, &pane);
-        assert_eq!(ready[0].class, "equity", "{ready:?}");
-        assert_eq!(ready[0].missing, [missing("depth", "live", &["a"])]);
     }
 
     /// GEX levels read a future's chain as future options and an equity's or
@@ -1539,5 +1516,17 @@ mod tests {
             }]
         );
         assert_eq!(world(vec![members(true)]).pane(&m, &pane)[0].missing, []);
+
+        // A plugin's product, at the span its sources read it at, not `history`.
+        let (flow, _) = layered(DEPTH_LIVE);
+        let pane = UiPane {
+            reads: vec!["/get/flow.p".into()],
+            ..pane
+        };
+        let mut w = world(vec![server("a", false)]);
+        w.plugins.push(flow.clone());
+        let ready = w.pane(&flow, &pane);
+        assert_eq!(ready[0].class, "equity", "{ready:?}");
+        assert_eq!(ready[0].missing, [missing("depth", "live", &["a"])]);
     }
 }

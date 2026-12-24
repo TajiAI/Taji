@@ -238,16 +238,16 @@
 //! | `POST /verb/link/vault/{unlock_device,enroll_device}` | `Nothing` / `PasswordProof` — the device slot: the kernel asks the device itself (Touch ID through `taji-unlock` beside its binary; Windows Hello in the kernel, its prompt owned by the foreground window; one prompt each, two at a Windows Hello enrolment, `cancelled` once unanswered for 60 s), and the device's secret never crosses the wire. `unlock_device` opens the vault through the slot as `unlock` does with the password, and starts the TTL as it does, while unlocked too; `enroll_device` on an open vault proves `password`, the backup password, against the password slot (blank: 400; wrong or missing: 409 `wrong_password`, no prompt, nothing written; a session the device opened is not proof), then asks the device for a new slot and writes it over the open vault's, replacing any, a refused ask leaving the old one. No verb removes the slot. 200 `VaultStanding` and `changed link`; 409 `no_device` (no slot), `device_invalid` (the slot no longer derives: a changed enrolment or another device's file; the password opens it, then `enroll_device` again), `device_unavailable`, `cancelled`, `not_sealed` (`unlock_device`), `unsealed` (`enroll_device`), `locked` (a lock overtook it, or `enroll_device` with nothing open, before `password` is tried), `vault_busy` |
 //! | `POST /verb/link/vault/ttl` | `LockAfter` — the absolute lock after an unlock, on (12) or off, written to `<state dir>/vault.json` `{"ttl_hours"}` (absent is 12); 200 `VaultTtl` and `changed link`, 400 `hours` for any other value |
 //! | `POST /verb/link/venue/link` | `VenueLink` — `live` seals the pair under the venue's live record and mints a live account row; on the agentic venue it is live either way (the venue has no paper account) and the pair is the grant's `{key: refresh token, secret: DCR client id}`; on a gateway venue there is no pair and `live?: bool` is the live-intent rule's (`env: live` without `live: true` 409 `live_intent`, `live: true` on paper 409 `not_live`, before the vault): the ceremony walks this env's ports on 127.0.0.1 (paper 4002 then 7497, live 4001 then 7496) and client ids 1701, 1703, 1705 on 326, and seals the Gateway whose login lists the env's accounts as `{key: host:port, secret: client id}` (under its live record for live); a typed `key`+`secret` is the scripted override; it fails `not_running` (no port accepted TCP), `unreachable` (the handshake or the listing failed), `client_id` (every id 326), `no_accounts`, or `env` when the login's accounts are not the env's (`DU` is paper); on a futures venue the body is `{name, password, cid, sec}` in place of a pair (a missing field is 400 naming it): the kernel logs in on the env's host (demo for paper), lists the accounts and seals `{method: login, name, password, cid, sec, device_id}` (under its live record for live; `device_id` minted once and kept across relinks), a refused login answering 409 `{"error": "denied", "reason": <the venue's errorText>, "record"}` and a locked-out one `captcha` or `penalized`; 409 `vault` before any dial on a vault that is not open (any venue), 400 `bad_ask` for a venue word this build does not have, for an `env` of any other word, `live` on a venue whose live credential is not a pasted pair (the refresh-token venue signs in), or `paper` on a venue with no paper account. A body that seals a live record (`env: live`, `live: true` on a gateway venue, the agentic venue) while `link.vault.device.enrolled` is `true` has the kernel ask the device itself after that `vault` check, before any dial (one prompt, as `vault/unlock_device` asks): 409 `cancelled`, `device_unavailable` or `device_invalid` dial and seal nothing; while it asks, every other credential verb but `lock` and `venue/cancel` is 409 `vault_busy`, a `lock` wins, the link answering 409 `vault`, and a `venue/cancel` ends the link as it ends any (the prompt stays until answered or timed out, and lands nothing). It BLOCKS until the link ends (90 s at most, counted after that proof, then `timeout`), never for the boot it starts: 200 `VenueLinked` once the record is sealed and its rows minted, each row as `link.accounts` says it then (on a first link or a rotation `state` `connecting`, `bound` false, `reason` `connecting to <venue>`, while the boot it started brings the row up; `bound` only where nothing boots, `settling` true on a row an earlier flight still carries), and the venue's tier (`null` for none), or 409 `{error, reason, record}` with the tag word; `changed link`/`failed link` frame the same, and the row's `bound` arrives on a later `changed link` frame or a read of `link/accounts`. Every credential verb (`vault/*`, `venue/*` but `cancel`, `data/*`) is 409 `{"error": "linking", "record", "verb"}` while a link is in flight. On a venue that is already linked, `venue/link` REPLACES the stored pair and boots the order path again on it — the rotation is the same act as the first link. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live`; 409 `gateway`, `captcha`, `client_id`, `env_mismatch`, `no_accounts`, `not_running`, `penalized` or `record` as the venue refuses, 502 `unreachable` where it does not answer |
-//! | `POST /verb/link/venue/oauth` | `VenueSignIn` — `callback` an OAuth venue's alone, whose loopback serves TLS on one leaf certificate kept in the state dir, which macOS asks once to trust (the browser warns only where it is not trusted), and which has a live record alone; on it a body with neither `key` nor `secret` signs in again on the sealed record's key, secret and callback (a `callback` given wins), 409 `key` with none sealed. A sign-in mints a row for each account the venue lists, paper and live alike where its one record serves both envs, so on any venue that declares a live record it asks the device first as `venue/link` does, the same refusals before the page opens or a token is minted, nothing sealed. The kernel opens the venue's sign-in page itself (`link.linking.url` carries it), holds a loopback listener for the redirect, and BLOCKS for the sign-in, five minutes at most, counted after that proof: `venue/link`'s 200 once the record, key and secret with it, is sealed and its rows minted, or 409 `denied`/`exchange`/`invalid_key`/`cancelled`, 504 `timeout`. 409 `vault` while the vault is not open; 400 `bad_ask` for a venue word this build does not have, a venue that takes a key instead, any other callback or one on a venue that fixes its own, a `key`/`secret` missing, a `callback` not a string. On the refresh-token venue, `refresh_token` given skips the sign-in page and the loopback: the kernel mints a token off it, lists the accounts and seals the same record, 409 `exchange` (the grant refused) or `invalid_key` (the accounts read refused) with nothing sealed; 400 `bad_ask` for `refresh_token` on any other venue, with a `callback`, or not a string; it crosses in the request only. The key and secret cross in the request only, never in an answer or a frame. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live` |
+//! | `POST /verb/link/venue/oauth` | `VenueSignIn` — `callback` an OAuth venue's alone, whose loopback serves TLS on one leaf certificate kept in the state dir, which macOS asks once to trust (the browser warns only where it is not trusted), and which has a live record alone; on it a body with neither `key` nor `secret` signs in again on the sealed record's key, secret and callback (a `callback` given wins), 409 `key` with none sealed. A sign-in mints a row for each account the venue lists, paper and live alike where its one record serves both envs, so on any venue that declares a live record it asks the device first as `venue/link` does, the same refusals before the page opens or a token is minted, nothing sealed. The kernel opens the venue's sign-in page itself (`link.linking.url` carries it), holds a loopback listener for the redirect, and BLOCKS for the sign-in, 15 minutes at most, counted after that proof: `venue/link`'s 200 once the record, key and secret with it, is sealed and its rows minted, or 409 `denied`/`exchange`/`invalid_key`/`cancelled`, 504 `timeout`. 409 `vault` while the vault is not open; 400 `bad_ask` for a venue word this build does not have, a venue that takes a key instead, any other callback or one on a venue that fixes its own, a `key`/`secret` missing, a `callback` not a string. On the refresh-token venue, `refresh_token` given skips the sign-in page and the loopback: the kernel mints a token off it, lists the accounts and seals the same record, 409 `exchange` (the grant refused) or `invalid_key` (the accounts read refused) with nothing sealed; 400 `bad_ask` for `refresh_token` on any other venue, with a `callback`, or not a string; it crosses in the request only. The key and secret cross in the request only, never in an answer or a frame. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live` |
 //! | `POST /verb/link/venue/redirect` | `SignInRedirect` — the URL checked as the loopback checks it (each value percent-decoded, our `state`, the callback's path), its code handed to the sign-in in flight, whose blocked `venue/oauth` answers the verdict; this one 200 `RedirectHanded`, 409 `idle` with no OAuth sign-in waiting, `denied` for `error=` or another `state`, `redirect` for no code or another path; 400 `url` missing. The URL is never echoed or logged; the link lock admits it. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live`; 409 `redirect` for a pasted URL with no code or on another path |
-//! | `POST /verb/link/venue/start` | `SignInStart`, 200 `VenueLinked`; 400 `bad_ask` for a word that is not the agentic venue. The agentic venue's sign-in is the kernel's own OAuth grant: register a client, open its consent screen in the browser (`link.linking.url` carries it), catch the redirect on a loopback port, exchange, list the one Agentic account, then `link/venue/link`'s sealing path. BLOCKS for the sign-in, five minutes at most, counted after the device's proof `venue/link` asks for a live record (409 `cancelled`, `device_unavailable` or `device_invalid` before the browser opens, nothing granted): `venue/link`'s 200, 409 `vault` before any grant while the vault is not open, else 409 `register_refused`, `denied`, `exchange`, `no_agentic`, `many_agentic`, `invalid_key` or `cancelled`, or 504 `timeout`. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live` |
+//! | `POST /verb/link/venue/start` | `SignInStart`, 200 `VenueLinked`; 400 `bad_ask` for a word that is not the agentic venue. The agentic venue's sign-in is the kernel's own OAuth grant: register a client, open its consent screen in the browser (`link.linking.url` carries it), catch the redirect on a loopback port, exchange, list the one Agentic account, then `link/venue/link`'s sealing path. BLOCKS for the sign-in, 15 minutes at most, counted after the device's proof `venue/link` asks for a live record (409 `cancelled`, `device_unavailable` or `device_invalid` before the browser opens, nothing granted): `venue/link`'s 200, 409 `vault` before any grant while the vault is not open, else 409 `register_refused`, `denied`, `exchange`, `no_agentic`, `many_agentic`, `invalid_key` or `cancelled`, or 504 `timeout`. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live` |
 //! | `POST /verb/link/venue/cancel` | `Nothing`; ends the link in flight, a live one still waiting on the device's proof included: its blocked call answers 409 `cancelled` (framed `failed link`, read at `last.err`) and this one 200 `LinkCancelled`; 409 `idle` when nothing is in flight. The one credential verb the lock admits |
 //! | `POST /verb/link/venue/unlink` | `VenueUnlink`; 200 `VenueUnlinked` — the key leaves the vault, the arms that read it come down, and every account row reading that record binds nothing at the next boot; 400 `venue` or `env`; 409 `unlinked` when no record of that venue (in that env) is sealed; 409 `vault` when the delete was refused, which leaves the record sealed. An order already working stays at the venue. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live` |
 //! | `POST /verb/link/data/link` | `DataKey`; 400 `bad_ask` (`provider is not one that links a key or signs in`) for a provider word this build does not have or a provider that takes no key (the metered, keyed and series sources and a plugin whose `[sign_in]` is a key do), a missing `key`, 409 `{"error": "budget_unset", "needs": "link/data/budget"}` for a metered provider (`link.metered`) while the device's data budget is unset, before any vendor call, 409 `vault` while the vault is not open, 409 `linking` while a venue link is in flight; 200 `DataLinked` and `changed link`. It BLOCKS on the vendor first, on the provider's own check (each vendor GET five seconds at most; the metered source prices one daily bar and buys none; the keyed source one stocks minute-bars GET and, on its 200, each class's sockets, which set the plan; a series source one `series` GET; a plugin whose `[sign_in]` is a key its process's `check`, within its `call_timeout_s`), and only the vendor's yes seals the key: any other answer is 409 `rejected`, `reason` the vendor's own words, and a vendor that cannot be reached is 502 `unreachable`; both seal nothing and frame `failed link`. The key never comes back out. A data link touches neither the venue nor the arm. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live` |
 //! | `POST /verb/link/data/unlink` | `DataSource`; 200 `DataUnlinked` — the key leaves the vault, or a plugin's sign-in, its login forgotten; 400 `bad_ask` as for the link (a plugin that signs in is taken by either kind), 409 `vault` when the delete was refused. The `agent` token's call parks for the user's approval (any verb, below), and `read/approvals` serves none of its body but its `venue`, `provider`, `env` and `live` |
 //! | `POST /verb/link/data/reopen` | `Reopening`; starts again the provider's source whose `down` a status or `data/liveness` names with `reopen: true`, its own or an option's (Robinhood's window: Chrome started again, or its page run again). 200 `DataReopened` `{reopened}`, the provider's word; 400 `bad_ask` for no provider's word; 409 `not_reopenable` for a provider whose source does not reopen, or one that is off or not seated. The `agent` token's call parks for the user's approval (any verb, below) |
 //! | `POST /verb/link/data/sign_out` | `SigningOut`; switches the provider's option off (`data.<provider>.<option>` set `false` as `ui/settings/set` sets it, so the source stops it), then the source forgets the sign-in the option keeps (Robinhood's window: its Chrome profile). 200 `DataSignedOut` `{provider, option}`; 400 `bad_ask` for no provider's word or an option it does not declare; 409 `not_signed_in` where the option keeps no sign-in (`link.data`'s `options[].signed_in` false), nothing changed. The `agent` token's call parks for the user's approval (any verb, below) |
-//! | `POST /verb/link/plugin/oauth` | `PluginSignIn` — signed in as `venue/oauth` signs in, on the user's own app: the kernel opens the manifest's `authorize` page (`link.linking.url` carries it), holds the declared callback's loopback (an `https://127.0.0.1` one on the state dir's loopback leaf), exchanges the code at its `token` url by Basic or the form as `client_auth` says, with PKCE where `pkce`, and BLOCKS for the sign-in, five minutes at most: 200 `PluginSignedIn` once the sign-in is sealed under the plugin's id and its process greeted with it (no account rows: a sign-in reads data), or 409 `denied`/`exchange`/`cancelled`, `port`/`callback` before the page opens, 504 `timeout`; `changed link`/`failed link` frame the same. 409 `vault` while the vault is not open; 400 `bad_ask` for a plugin that does not sign in by OAuth or a missing `client_id`/`client_secret`. The client id and secret cross in the request only; a refresh its token url refuses marks `data.<plugin>.expired` until it signs in again |
+//! | `POST /verb/link/plugin/oauth` | `PluginSignIn` — signed in as `venue/oauth` signs in, on the user's own app: the kernel opens the manifest's `authorize` page (`link.linking.url` carries it), holds the declared callback's loopback (an `https://127.0.0.1` one on the state dir's loopback leaf), exchanges the code at its `token` url by Basic or the form as `client_auth` says, with PKCE where `pkce`, and BLOCKS for the sign-in, 15 minutes at most: 200 `PluginSignedIn` once the sign-in is sealed under the plugin's id and its process greeted with it (no account rows: a sign-in reads data), or 409 `denied`/`exchange`/`cancelled`, `port`/`callback` before the page opens, 504 `timeout`; `changed link`/`failed link` frame the same. 409 `vault` while the vault is not open; 400 `bad_ask` for a plugin that does not sign in by OAuth or a missing `client_id`/`client_secret`. The client id and secret cross in the request only; a refresh its token url refuses marks `data.<plugin>.expired` until it signs in again |
 //! | `POST /verb/link/data/budget` | `DataBudget`: the device's data budget, written to `<state dir>/data_budget.json`, which holds every fetch; 0 counts as set. 200 `BudgetSet` and `changed link`; 400 `data_budget`. The sheet's metered-source and budget forms post it; the `agent` and `page` tokens are 403 `scope` |
 //! | `POST /verb/link/venue/redetect` | `Nothing` — probe the stored key again for its plan tier, BLOCKING as `venue/link` does (90 s at most): its 200, rows as `venue/link`'s, once the tier is written to `venue.tier`, 409 `storage_failed` when nothing is linked or the vault holds none, 409 `method` for a venue with no tier to probe |
 //! | `POST /verb/link/accounts/<handle>/approve` | `RoutingConsent` — whether the router may choose this LIVE row for an order that names no account; the click is the consent, and no phrase, and a call but the by-hand token's parks for the user's approval, a plain page's or the sheet's 409 `not_by_hand` (any verb, below). 200 `AccountChanged`, the row as `link.accounts` reads it, and `changed link`; 400 `approved` for a missing or non-bool one, 404 `account` for a handle this device has no row for, 409 `locked` on a live row while the vault is `locked`, nothing written. A paper or sim row accepts it and stays approved |
@@ -300,7 +300,7 @@
 //! | `GET /read/agent/requests` | 200 `AgentRequests` — what each request to a chat's agent changed, one row a request that changed something, oldest first: the last 20, in memory (none after a relaunch). Its acts are the `POST`s its chat's bridge sent while it was the chat's last, a call landing after its turn ended included; an outside MCP client's name no request. `changed` holds what `POST /verb/agent/undo` can take back (drawings, indicators, a pane's or an answer's props, a chart's symbol and interval, a pane added), each compared with the desk as it stands when asked; `stays` names the rest (an alert, a watchlist row, a layout move, an order, one waiting for approval "Asked for"). Answers every token. Framed `changed agent/requests` whenever a row would differ, by whoever's hand |
 //! | `GET /read/agent/wakes` | 200 `WakeLog` — the turns Taji started of the user's agent on an event they opted in to (a fire of a watch with `notify.agent`; a fault of a plugin, or a Kernel hold of a strategy, `taji.agent.wakes` names), and those it did not start, newest first, the newest 100 kept in `<state dir>/agent-wakes.json`. Each is a new chat of its desk, never the desk's current one; one per subject while it runs or within 300 s of its last, 3 a day per fault or strategy, 6 an hour in all; more fold into the subject's newest row (`folded`), or are a `skipped` row with `why`. Answers every token. Framed `changed agent/wakes` at each change |
 //! | `POST /verb/agent/wakes/read` | `WakesRead` — the rows `ids` names marked read, every row with no `ids`; 200 `Changed`, framed `changed agent/wakes`; 404 `wake` for an id no row has, nothing marked |
-//! | `POST /verb/agent/start` | `ChatOpening` — the user's own agent with the kernel as its ACP client: its pinned ACP program under `npx -y` (Antigravity's own `agy acp`, Grok's own `grok agent stdio`) in its own process group on an allowlisted environment, spawned only when none of that agent's runs (Claude Code's is also started, initialized alone with no chat, when the run's first window page loads or a phone signs in with no agent running), as one agent process holds every chat as a session; the desk's current chat (kept in `<state dir>/agent-panel.json`), or `session`, one the agent lists for `desk`, or, given `new`, a new one. A chat the agent holds answers at once with no request, keeping its own options, every other chat running on, and one no desk shows that runs no turn and waits on no card is closed (ACP's `session/close`) and its frames dropped; else ACP's `session/resume` when the kernel still holds its frames (after a `stop`), which replays nothing, else `session/load`, whose replayed history is framed as the chat's first `update`s; `session/new` for `new`, a desk with no current chat, or one never asked, no longer listed or that the agent cannot resume; each with Taji's MCP server, on the desk's own cwd under the user's data dir's real path (`taji-agent`, so its "always" rules last; Codex lists a thread by its resolved cwd alone); Claude Code with none of the user's permissions, hooks, MCP servers, plugins or skills, only Taji's `taji` skill and Claude Code's project-local settings file in the desk cwd (where its "always" rules land), and Claude Code's full built-in tool preset (the agent still reads the user's Claude Code settings file for its effort, `apiKeyHelper` and default mode, which it then leaves, and its model until one is picked); Codex on `<state dir>/codex` as its `CODEX_HOME`, holding links to the user's `auth.json` and Taji's `taji` skill (so none of their `config.toml`, MCP servers, hooks, plugins or sessions), none of their skills, and its default features, shell included, in its own sandbox; Antigravity on `<state dir>/antigravity` as its `--gemini-dir`, empty (none of the user's `~/.gemini`: settings, rules, MCP servers, skills, plugins, conversations), its sign-in the CLI's own; Grok on `<state dir>/grok` as its `HOME`, holding links to the user's `.grok/auth.json` and Taji's `taji` skill under `.grok/skills` (so none of their Grok, Claude Code or Cursor setup at the session's start: skills, plugins, MCP servers, hooks, permissions, instructions; a skill beside a path it later touches still loads), its `always-approve` command never served; `config` `{<id>: <value>}`, the user's picks among the session's `configOptions`, each set by ACP's `session/set_config_option` and confirmed from the answer's `currentValue`: `mode` first, for an agent that has modes (the agent's auto when absent: its own classifier decides every call, Claude Code's `auto`, Codex's `agent`; a requested auto the agent clamps confirmed as its clamped mode, Claude Code's `acceptEdits`), a bypass or full-access mode never; then the rest in the session's own order (a model before its effort), one the session does not offer or take left at the agent's own with a `note` frame saying so. 200 `ChatStarted` once the agent holds one, `config` its options as `/ws/agent`'s `config` serves them, `edit` why `agent/edit` is refused on this agent (it cannot fork, or is not the version Taji pins) else `null`, `images` whether it takes images (its `initialize`'s `promptCapabilities.image`) (a first launch downloads the agent's ACP program, up to 5 min); 400 `bad_ask` for an `agent` not listed or a `desk` that is no desk's id, `config` for one naming a bypass or full-access mode; 404 `chat` for a `session` the agent does not list for `desk` or another desk files, and "the chat was deleted" when it was deleted while it opened, the chat closed; 404 `desk` "the desk was deleted" when the desk was deleted while the chat opened, the chat closed; 409 `starting` while another start runs, `stopped` when `stop` came first, and `node`; 401 `login`, the vendor's sign-in opened in a terminal window (macOS's Terminal; Linux's first of `x-terminal-emulator`, `gnome-terminal`, `konsole`, `xterm`), or the reason saying none opened and the command to run in one, or, for an agent whose sign-in opens in the browser, none opened and its `agent/adapters` row's `sign_in` `asked`, for `agent/sign_in`; 502 `agent` or `mode` (`mode` when the mode is not confirmed); 504 `start_timeout`; 500 `spawn` when its process does not start; 409 `node` where the agent would not start, 409 `stopped` when `stop` came first |
+//! | `POST /verb/agent/start` | `ChatOpening` — the user's own agent with the kernel as its ACP client: its pinned ACP program under `npx -y` (Antigravity's own `agy acp`, Grok's own `grok agent stdio`) in its own process group on an allowlisted environment, spawned only when none of that agent's runs (Claude Code's is also started, initialized alone with no chat, when the run's first window page loads or a phone signs in with no agent running), as one agent process holds every chat as a session; the desk's current chat (kept in `<state dir>/agent-panel.json`), or `session`, one the agent lists for `desk`, or, given `new`, a new one. A chat the agent holds answers at once with no request, keeping its own options, every other chat running on, and one no desk shows that runs no turn and waits on no card is closed (ACP's `session/close`) and its frames dropped; else ACP's `session/resume` when the kernel still holds its frames (after a `stop`), which replays nothing, else `session/load`, whose replayed history is framed as the chat's first `update`s; `session/new` for `new`, a desk with no current chat, or one never asked, no longer listed or that the agent cannot resume; each with Taji's MCP server, on the desk's own cwd under the user's data dir's real path (`taji-agent`, so its "always" rules last; Codex lists a thread by its resolved cwd alone); Claude Code with none of the user's permissions, hooks, MCP servers, plugins or skills, only Taji's `taji` skill and Claude Code's project-local settings file in the desk cwd (where its "always" rules land), and Claude Code's full built-in tool preset (the agent still reads the user's Claude Code settings file for its effort, `apiKeyHelper` and default mode, which it then leaves, and its model until one is picked); Codex on `<state dir>/codex` as its `CODEX_HOME`, holding links to the user's `auth.json` and Taji's `taji` skill (so none of their `config.toml`, MCP servers, hooks, plugins or sessions), none of their skills, and its default features, shell included, in its own sandbox; Antigravity on `<state dir>/antigravity` as its `--gemini-dir`, empty (none of the user's `~/.gemini`: settings, rules, MCP servers, skills, plugins, conversations), its sign-in the CLI's own; Grok on `<state dir>/grok` as its `HOME`, holding links to the user's `.grok/auth.json` and Taji's `taji` skill under `.grok/skills` (so none of their Grok, Claude Code or Cursor setup at the session's start: skills, plugins, MCP servers, hooks, permissions, instructions; a skill beside a path it later touches still loads), its `always-approve` command never served; `config` `{<id>: <value>}`, the user's picks among the session's `configOptions`, each set by ACP's `session/set_config_option` and confirmed from the answer's `currentValue`: `mode` first, for an agent that has modes (the agent's auto when absent: its own classifier decides every call, Claude Code's `auto`, Codex's `agent`; a requested auto the agent clamps confirmed as its clamped mode, Claude Code's `acceptEdits`), a bypass or full-access mode never; then the rest in the session's own order (a model before its effort), one the session does not offer or take left at the agent's own with a `note` frame saying so. 200 `ChatStarted` once the agent holds one, `config` its options as `/ws/agent`'s `config` serves them, `edit` why `agent/edit` is refused on this agent (it cannot fork, or is not the version Taji pins) else `null`, `images` whether it takes images (its `initialize`'s `promptCapabilities.image`) (a first launch downloads the agent's ACP program, up to 30 min); 400 `bad_ask` for an `agent` not listed or a `desk` that is no desk's id, `config` for one naming a bypass or full-access mode; 404 `chat` for a `session` the agent does not list for `desk` or another desk files, and "the chat was deleted" when it was deleted while it opened, the chat closed; 404 `desk` "the desk was deleted" when the desk was deleted while the chat opened, the chat closed; 409 `starting` while another start runs, `stopped` when `stop` came first, and `node`; 401 `login`, the vendor's sign-in opened in a terminal window (macOS's Terminal; Linux's first of `x-terminal-emulator`, `gnome-terminal`, `konsole`, `xterm`), or the reason saying none opened and the command to run in one, or, for an agent whose sign-in opens in the browser, none opened and its `agent/adapters` row's `sign_in` `asked`, for `agent/sign_in`; 502 `agent` or `mode` (`mode` when the mode is not confirmed); 504 `start_timeout`; 500 `spawn` when its process does not start; 409 `node` where the agent would not start, 409 `stopped` when `stop` came first |
 //! | `POST /verb/agent/prompt` | `ChatQuestion` — each mention sent as an embedded text `resource` (ACP's), a text's `</context` escaped `<\/context`; each image as an ACP `image` block; the prompt the text (none when blank, which only images may leave it), the images, then the mentions. With no turn running, a turn (framed `prompt` `{text, mentions, images, request}`, `mentions` `[{uri, name}]`, `request` the id minted for the turn, a UUID, which the `acted` rows of its acts carry, then its frames and its end on `/ws/agent`), `when` ignored: 200 `Prompted`. With one running, `when` `now` (the default) is ACP's `_session/steering` of the same blocks (Antigravity's a second `session/prompt`, which is how its question tool takes the answer), which the agent takes into the running turn, framed `prompt` with `steer` `true`: 200 `Prompted` with `steer`; refused by the agent, or the turn ended before it landed, it is queued as `next` is; `next` is queued: the chat's queue, framed `queue` on every change, sends its first as the chat's next turn when the running one ends (`done`), but not after a cancelled one, which keeps the queue; eight at most: 200 `Prompted` with `queued` and `id`. 404 `session` for a chat not open on the running agent, 400 `bad_ask` for a blank `text` with no `images` or a mention whose `uri` names no path or whose `name` is empty, `images` for an image's `data` not base64 or any image to an agent that takes none, 409 `queue` past eight, `editing` while `agent/edit` forks the chat, 413 `mention` for a mention's `text` over 32 KiB, more than five, or over 64 KiB together, `image` for an image over a cap, 410 when the agent has quit; 400 `images` for an image whose data is not base64, 413 `image` for one too large, 410 `agent_quit` once the agent has quit |
 //! | `POST /verb/agent/unqueue` | `QueuedMessage` — the queued message `id` removed, framed `queue`; 200 `Unqueued`, 404 `session` or `queued` |
 //! | `POST /verb/agent/undo` | `TakingBack` — a request's changes that still stand as it left them put back, newest first, each by the edit a hand makes, so `chart/undo` afterwards steps through them; with `redo`, those an undo took back put again: a pane under its own id, in its old place while the layout is as the undo left it, else where `add_pane` puts one. A chart turns alone, whatever is linked or synced with it, and gets its `box` and `legs` back; a draft's view closed is dismissed, with no redo. A change that moved since is left as it is; an edit of a `taji.view` is the parts it wrote, so another part changed since stays and stops nothing, as does a control or a table's sort the user set. One only the active Desk can make (a pane opened or closed, a chart's symbol or interval) waits for its Desk. 200 `Request`, the row as it now stands; 404 `not_found` for one no longer kept; 409 `changed` with nothing left to take back or put again, 409 `not_active` when what is left is all on Desks not shown, nothing changed on either. Not the `agent` token's (403 `scope`): an agent does not take back its own request |
@@ -13929,10 +13929,6 @@ steps = [
         Arc::new(reg)
     }
 
-    fn post_as(addr: std::net::SocketAddr, token: &str, body: &str) -> (u16, Value) {
-        post_to(addr, "/verb/flow/open", token, body)
-    }
-
     fn post_to(addr: std::net::SocketAddr, path: &str, token: &str, body: &str) -> (u16, Value) {
         let (status, raw) = tests::http(
             addr,
@@ -13947,17 +13943,151 @@ steps = [
     }
 
     #[test]
-    fn flow_open_refuses_unknown_flow_or_step_with_no_open_without_spawning() {
+    fn a_flow_verb_refuses_a_bad_ask_and_an_unknown_flow_or_step_and_answers_false_with_no_hand() {
+        const EVERY: &[&str] = &[tests::TOKEN, tests::AGENT, "test-page", "test-sheet"];
+        const WINDOW: &[&str] = &[tests::TOKEN];
         let addr = tests::wire_over(registry());
-        for token in [tests::TOKEN, tests::AGENT, "test-page", "test-sheet"] {
-            let (status, body) = post_as(addr, token, r#"{"flow":"unknown","step":"account"}"#);
-            assert_eq!((status, body["error"].as_str()), (404, Some("step")));
-
-            let (status, body) = post_as(addr, token, r#"{"flow":"plain","step":"keys"}"#);
-            assert_eq!((status, body["error"].as_str()), (404, Some("step")));
+        for (path, tokens, asks, want) in [
+            (
+                "/verb/flow/open",
+                EVERY,
+                &[
+                    r#"{"flow":"unknown","step":"account"}"#,
+                    r#"{"flow":"plain","step":"keys"}"#,
+                ][..],
+                Err((404, "step")),
+            ),
+            ("/verb/flow/open", WINDOW, &[r#"{}"#], Err((400, "bad_ask"))),
+            (
+                "/verb/flow/mark",
+                EVERY,
+                &[
+                    r#"{}"#,
+                    r#"{"flow":"plain"}"#,
+                    r#"{"step":"account"}"#,
+                    r#"{"flow":"plain","step":""}"#,
+                    r#"{"flow":"plain","step":3}"#,
+                ],
+                Err((400, "bad_ask")),
+            ),
+            (
+                "/verb/flow/mark",
+                EVERY,
+                &[
+                    r#"{"flow":"nope","step":"account"}"#,
+                    r#"{"flow":"nope","step":null}"#,
+                    r#"{"flow":"plain","step":"nope"}"#,
+                    // `type` is the kernel's step, not a `do` step the manifest names.
+                    r#"{"flow":"plain","step":"type"}"#,
+                ],
+                Err((404, "step")),
+            ),
+            (
+                "/verb/flow/need",
+                EVERY,
+                &[
+                    "not json",
+                    r#"{}"#,
+                    r#"{"flow":"plain"}"#,
+                    r#"{"need":true}"#,
+                    r#"{"flow":"","need":true}"#,
+                    r#"{"flow":3,"need":true}"#,
+                    r#"{"flow":"plain","need":"yes"}"#,
+                    r#"{"flow":"plain","need":null}"#,
+                    r#"{"flow":"plain","need":1}"#,
+                    r#"{"flow":"plain","need":true,"extra":1}"#,
+                ],
+                Err((400, "bad_ask")),
+            ),
+            (
+                "/verb/flow/need",
+                EVERY,
+                &[
+                    r#"{"flow":"nope","need":true}"#,
+                    r#"{"flow":"nope","need":false}"#,
+                ],
+                Err((404, "flow")),
+            ),
+            (
+                "/verb/flow/need",
+                EVERY,
+                &[
+                    r#"{"flow":"plain","need":true}"#,
+                    r#"{"flow":"plain","need":false}"#,
+                    r#"{"flow":"first","need":true}"#,
+                ],
+                Ok(json!({ "needs": false })),
+            ),
+            (
+                "/verb/flow/pass",
+                &[tests::TOKEN, tests::AGENT],
+                &[
+                    "not json",
+                    r#"{}"#,
+                    r#"{"flow":"first"}"#,
+                    r#"{"to":"plain"}"#,
+                    r#"{"flow":3,"to":"plain"}"#,
+                    r#"{"flow":"first","to":null}"#,
+                    r#"{"flow":"first","to":"plain","extra":1}"#,
+                ],
+                Err((400, "bad_ask")),
+            ),
+            (
+                "/verb/flow/pass",
+                &[tests::TOKEN, tests::AGENT],
+                &[
+                    r#"{"flow":"nope","to":"plain"}"#,
+                    r#"{"flow":"first","to":"nope"}"#,
+                ],
+                Err((404, "flow")),
+            ),
+            (
+                "/verb/flow/pass",
+                &[tests::TOKEN, tests::AGENT],
+                &[r#"{"flow":"first","to":"plain"}"#],
+                Ok(json!({ "passed": false })),
+            ),
+            (
+                "/verb/flow/take",
+                WINDOW,
+                &[
+                    "not json",
+                    r#"{}"#,
+                    r#"{"flow":3}"#,
+                    r#"{"flow":null}"#,
+                    r#"{"flow":"plain","extra":1}"#,
+                ],
+                Err((400, "bad_ask")),
+            ),
+            (
+                "/verb/flow/take",
+                WINDOW,
+                &[r#"{"flow":"nope"}"#],
+                Err((404, "flow")),
+            ),
+            (
+                "/verb/flow/take",
+                &[tests::TOKEN, "test-page", "test-sheet"],
+                &[r#"{"flow":"plain"}"#],
+                Ok(json!({ "taken": false })),
+            ),
+        ] {
+            for token in tokens {
+                for ask in asks {
+                    let (status, body) = post_to(addr, path, token, ask);
+                    match &want {
+                        Err((code, word)) => assert_eq!(
+                            (status, body["error"].as_str()),
+                            (*code, Some(*word)),
+                            "{path} {token} {ask}"
+                        ),
+                        Ok(answer) => {
+                            assert_eq!((status, &body), (200, answer), "{path} {token} {ask}")
+                        }
+                    }
+                }
+            }
         }
-        let (status, body) = post_as(addr, tests::TOKEN, r#"{}"#);
-        assert_eq!((status, body["error"].as_str()), (400, Some("bad_ask")));
     }
 
     #[test]
@@ -13977,206 +14107,72 @@ steps = [
     }
 
     #[test]
-    fn flow_mark_refuses_bad_asks_and_unknown_flows_or_steps_for_every_scope() {
-        let addr = tests::wire_over(registry());
-        for token in [tests::TOKEN, tests::AGENT, "test-page", "test-sheet"] {
-            for bad in [
-                r#"{}"#,
-                r#"{"flow":"plain"}"#,
-                r#"{"step":"account"}"#,
-                r#"{"flow":"plain","step":""}"#,
-                r#"{"flow":"plain","step":3}"#,
-            ] {
-                let (status, body) = post_to(addr, "/verb/flow/mark", token, bad);
-                assert_eq!(
-                    (status, body["error"].as_str()),
-                    (400, Some("bad_ask")),
-                    "{bad}"
-                );
-            }
-            for unknown in [
-                r#"{"flow":"nope","step":"account"}"#,
-                r#"{"flow":"nope","step":null}"#,
-                r#"{"flow":"plain","step":"nope"}"#,
-                // `type` is the kernel's step, not a `do` step the manifest names.
-                r#"{"flow":"plain","step":"type"}"#,
-            ] {
-                let (status, body) = post_to(addr, "/verb/flow/mark", token, unknown);
-                assert_eq!(
-                    (status, body["error"].as_str()),
-                    (404, Some("step")),
-                    "{unknown}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn flow_need_refuses_bad_asks_and_unknown_flows_and_answers_false_with_no_hand() {
-        let addr = tests::wire_over(registry());
-        for token in [tests::TOKEN, tests::AGENT, "test-page", "test-sheet"] {
-            for bad in [
-                "not json",
-                r#"{}"#,
-                r#"{"flow":"plain"}"#,
-                r#"{"need":true}"#,
-                r#"{"flow":"","need":true}"#,
-                r#"{"flow":3,"need":true}"#,
-                r#"{"flow":"plain","need":"yes"}"#,
-                r#"{"flow":"plain","need":null}"#,
-                r#"{"flow":"plain","need":1}"#,
-                r#"{"flow":"plain","need":true,"extra":1}"#,
-            ] {
-                let (status, body) = post_to(addr, "/verb/flow/need", token, bad);
-                assert_eq!(
-                    (status, body["error"].as_str()),
-                    (400, Some("bad_ask")),
-                    "{token} {bad}"
-                );
-            }
-            for unknown in [
-                r#"{"flow":"nope","need":true}"#,
-                r#"{"flow":"nope","need":false}"#,
-            ] {
-                let (status, body) = post_to(addr, "/verb/flow/need", token, unknown);
-                assert_eq!(
-                    (status, body["error"].as_str()),
-                    (404, Some("flow")),
-                    "{token} {unknown}"
-                );
-            }
-            for no_hand in [
-                r#"{"flow":"plain","need":true}"#,
-                r#"{"flow":"plain","need":false}"#,
-                r#"{"flow":"first","need":true}"#,
-            ] {
-                let (status, body) = post_to(addr, "/verb/flow/need", token, no_hand);
-                assert_eq!(
-                    (status, body),
-                    (200, json!({ "needs": false })),
-                    "{token} {no_hand}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn flow_pass_refuses_bad_asks_and_unknown_flows_and_answers_false_with_no_hand() {
-        let addr = tests::wire_over(registry());
-        for token in [tests::TOKEN, tests::AGENT] {
-            for bad in [
-                "not json",
-                r#"{}"#,
-                r#"{"flow":"first"}"#,
-                r#"{"to":"plain"}"#,
-                r#"{"flow":3,"to":"plain"}"#,
-                r#"{"flow":"first","to":null}"#,
-                r#"{"flow":"first","to":"plain","extra":1}"#,
-            ] {
-                let (status, body) = post_to(addr, "/verb/flow/pass", token, bad);
-                assert_eq!(
-                    (status, body["error"].as_str()),
-                    (400, Some("bad_ask")),
-                    "{token} {bad}"
-                );
-            }
-            for unknown in [
-                r#"{"flow":"nope","to":"plain"}"#,
-                r#"{"flow":"first","to":"nope"}"#,
-            ] {
-                let (status, body) = post_to(addr, "/verb/flow/pass", token, unknown);
-                assert_eq!(
-                    (status, body["error"].as_str()),
-                    (404, Some("flow")),
-                    "{token} {unknown}"
-                );
-            }
-            let (status, body) = post_to(
-                addr,
-                "/verb/flow/pass",
-                token,
-                r#"{"flow":"first","to":"plain"}"#,
-            );
-            assert_eq!((status, body), (200, json!({ "passed": false })), "{token}");
-        }
-    }
-
-    #[test]
-    fn flow_open_resolves_target_and_maps_unsupported() {
-        let reg = registry();
-        let facts = crate::entitlements::flows::Facts {
-            link: &json!({}),
-            channels: &json!([]),
-            voice: &json!([]),
-            standing: &|_| None,
-            remote: None,
-            carried: &|_| Vec::new(),
-            mark: &|_| None,
-            can: &|_| None,
-            hand: &|_| None,
-            agent: &Value::Null,
-            moves: false,
-        };
-        let all = to_wire(crate::entitlements::flows::read(&reg, &facts));
-        let mut seen = String::new();
-        let ok = flow_open_with(
-            br#"{"flow":"plain","step":"account"}"#,
-            || all.clone(),
-            |to| {
-                seen = to.to_string();
-                Ok(true)
-            },
-        );
-        answers::held(
-            "POST",
-            "/verb/flow/open",
-            r#"{"flow":"plain","step":"account"}"#,
-            &ok,
-        );
-        assert_eq!(ok.status, 200);
-        assert_eq!(seen, "https://example.com/signup");
-        assert_eq!(
-            serde_json::from_slice::<Value>(&ok.body).unwrap(),
-            json!({ "opened": true })
-        );
-
-        let err = flow_open_with(
-            br#"{"flow":"plain","step":"account"}"#,
-            || all.clone(),
-            |_| Err(crate::opener::Unsupported),
-        );
-        assert_eq!(err.status, 422);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&err.body).unwrap()["error"],
-            "not_macos"
-        );
-    }
-
-    #[test]
-    fn flow_open_after_opens_the_flows_after_open() {
-        let all = json!({
+    fn flow_open_opens_a_steps_page_or_the_flows_after_open_and_maps_unsupported() {
+        let read = plain_flows(false);
+        let after = json!({
             "tailscale": { "steps": [], "after_open": {
                 "to": "https://login.tailscale.com/admin/machines", "label": "Turn off key expiry",
             } },
             "plain": { "steps": [], "after_open": null },
         });
-        let mut seen = String::new();
-        let ok = flow_open_with(
-            br#"{"flow":"tailscale","step":"after"}"#,
-            || all.clone(),
-            |to| {
-                seen = to.to_string();
-                Ok(true)
-            },
-        );
-        assert_eq!(ok.status, 200);
-        assert_eq!(seen, "https://login.tailscale.com/admin/machines");
-        let none = flow_open_with(
-            br#"{"flow":"plain","step":"after"}"#,
-            || all.clone(),
-            |_| unreachable!("nothing to open"),
-        );
-        assert_eq!(none.status, 404);
+        let account = r#"{"flow":"plain","step":"account"}"#;
+        let signup = Some("https://example.com/signup");
+        for (case, flows, ask, opens, asked, status, answer) in [
+            (
+                "a step's page",
+                &read,
+                account,
+                Ok(true),
+                signup,
+                200,
+                json!({ "opened": true }),
+            ),
+            (
+                "an OS that opens none",
+                &read,
+                account,
+                Err(crate::opener::Unsupported),
+                signup,
+                422,
+                json!("not_macos"),
+            ),
+            (
+                "the page after a flow",
+                &after,
+                r#"{"flow":"tailscale","step":"after"}"#,
+                Ok(true),
+                Some("https://login.tailscale.com/admin/machines"),
+                200,
+                json!({ "opened": true }),
+            ),
+            (
+                "no page after a flow",
+                &after,
+                r#"{"flow":"plain","step":"after"}"#,
+                Ok(true),
+                None,
+                404,
+                json!("step"),
+            ),
+        ] {
+            let mut seen = None;
+            let reply = flow_open_with(
+                ask.as_bytes(),
+                || flows.clone(),
+                |to| {
+                    seen = Some(to.to_string());
+                    opens
+                },
+            );
+            assert_eq!((seen.as_deref(), reply.status), (asked, status), "{case}");
+            let body = said(&reply);
+            if status == 200 {
+                answers::held("POST", "/verb/flow/open", ask, &reply);
+                assert_eq!(body, answer, "{case}");
+            } else {
+                assert_eq!(body["error"], answer, "{case}");
+            }
+        }
     }
 
     fn plain_flows(carried: bool) -> Value {
@@ -14233,81 +14229,59 @@ steps = [
         serde_json::from_slice(&reply.body).unwrap()
     }
 
+    /// `flow/hand` asks the flow's own prompt and records the chat it opened;
+    /// the agent's refusal passes through, and what cannot be handed asks
+    /// nothing: neither records a chat.
     #[test]
-    fn flow_hand_asks_the_flows_prompt_and_passes_refusals_through() {
+    fn flow_hand_asks_the_flows_prompt_and_records_the_chat_or_refuses_and_records_none() {
+        let started = || Reply::json(200, &json!({ "session": "s1" }));
         let prompt = plain_flows(false)["plain"]["prompt"]
             .as_str()
             .unwrap()
             .to_string();
-        let (reply, seen, _) = hand(
-            r#"{"flow":"plain"}"#,
-            false,
-            Reply::json(200, &json!({ "session": "s1" })),
-        );
+        let (reply, seen, recorded) = hand(r#"{"flow":"plain"}"#, false, started());
         assert_eq!(
             (reply.status, said(&reply)),
             (200, json!({ "opened": true, "session": "s1" }))
         );
         assert_eq!(seen, Some(prompt.clone()));
-        let (_, seen, _) = hand(
-            r#"{"flow":"plain","agent":"codex"}"#,
-            false,
-            Reply::json(200, &json!({ "session": "s1" })),
-        );
+        assert_eq!(recorded, Some(("plain".into(), "s1".into())));
+        let (_, seen, _) = hand(r#"{"flow":"plain","agent":"codex"}"#, false, started());
         assert_eq!(seen, Some(format!("{prompt} @codex")));
 
         for word in [Code::Busy, Code::BadAgent, Code::NoDesk] {
-            let (reply, _, _) = hand(r#"{"flow":"plain"}"#, false, Reply::refusal(word, "why"));
+            let (reply, _, recorded) =
+                hand(r#"{"flow":"plain"}"#, false, Reply::refusal(word, "why"));
             assert_eq!(
                 (reply.status, said(&reply)["error"].clone()),
                 (word.status(), json!(word))
             );
+            assert!(recorded.is_none(), "{recorded:?}");
         }
-    }
-
-    #[test]
-    fn flow_hand_refuses_what_it_cannot_hand() {
-        let refused = |body: &str, carried: bool| {
-            let (reply, seen, _) = hand(body, carried, Reply::json(200, &json!({})));
-            assert!(seen.is_none(), "{seen:?}");
+        for (body, carried, status, error) in [
+            ("not json", false, 400, "bad_ask"),
+            ("{}", false, 400, "bad_ask"),
             (
-                reply.status,
-                said(&reply)["error"].as_str().map(str::to_string),
-            )
-        };
-        let word = |status: u16, word: &str| (status, Some(word.to_string()));
-        assert_eq!(refused("not json", false), word(400, "bad_ask"));
-        assert_eq!(refused("{}", false), word(400, "bad_ask"));
-        assert_eq!(
-            refused(r#"{"flow":"plain","platform":"agent"}"#, false),
-            word(400, "bad_ask")
-        );
-        assert_eq!(
-            refused(r#"{"flow":"plain","agent":""}"#, false),
-            word(400, "bad_ask")
-        );
-        assert_eq!(
-            refused(r#"{"flow":"plain","agent":7}"#, false),
-            word(400, "bad_ask")
-        );
-        assert_eq!(refused(r#"{"flow":"nope"}"#, false), word(404, "flow"));
-        // A carried field leaves nothing for an agent: `prompt` is null.
-        assert_eq!(refused(r#"{"flow":"plain"}"#, true), word(404, "flow"));
-    }
-
-    #[test]
-    fn flow_hand_is_by_hand_alone() {
-        let addr = tests::wire_over(registry());
-        let body = r#"{"flow":"plain"}"#;
-        let (status, said) = post_to(addr, "/verb/flow/hand", tests::AGENT, body);
-        assert_eq!((status, said["error"].as_str()), (403, Some("scope")));
-    }
-
-    #[test]
-    fn flow_hand_with_no_desk_is_409() {
-        let addr = tests::wire_over(registry());
-        let (status, said) = post_to(addr, "/verb/flow/hand", tests::TOKEN, r#"{"flow":"plain"}"#);
-        assert_eq!((status, said["error"].as_str()), (409, Some("no_desk")));
+                r#"{"flow":"plain","platform":"agent"}"#,
+                false,
+                400,
+                "bad_ask",
+            ),
+            (r#"{"flow":"plain","agent":""}"#, false, 400, "bad_ask"),
+            (r#"{"flow":"plain","agent":7}"#, false, 400, "bad_ask"),
+            (r#"{"flow":"nope"}"#, false, 404, "flow"),
+            // A carried field leaves nothing for an agent: `prompt` is null.
+            (r#"{"flow":"plain"}"#, true, 404, "flow"),
+        ] {
+            let (reply, seen, recorded) = hand(body, carried, started());
+            assert!(seen.is_none(), "{body}: {seen:?}");
+            assert!(recorded.is_none(), "{body}: {recorded:?}");
+            assert_eq!(
+                (reply.status, said(&reply)["error"].as_str()),
+                (status, Some(error)),
+                "{body}"
+            );
+        }
     }
 
     #[test]
@@ -14370,81 +14344,33 @@ steps = [
         );
     }
 
+    /// Stop, Take over and the hand-off are the window's and the sheet's, never
+    /// the agent's: the window's `flow/hand` reaches the Desks (none here: 409
+    /// `no_desk`), the sheet's `agent/cancel` the panel (no chat runs here: 404
+    /// `session`).
     #[test]
-    fn flow_take_refuses_bad_asks_and_unknown_flows() {
+    fn flow_take_flow_hand_and_agent_cancel_refuse_the_agent_and_admit_the_person() {
         let addr = tests::wire_over(registry());
-        for bad in [
-            "not json",
-            r#"{}"#,
-            r#"{"flow":3}"#,
-            r#"{"flow":null}"#,
-            r#"{"flow":"plain","extra":1}"#,
+        let (plain, session) = (r#"{"flow":"plain"}"#, r#"{"session":"s1"}"#);
+        for (path, token, body, want) in [
+            ("/verb/flow/take", tests::AGENT, plain, (403, "scope")),
+            ("/verb/flow/hand", tests::AGENT, plain, (403, "scope")),
+            ("/verb/agent/cancel", tests::AGENT, session, (403, "scope")),
+            ("/verb/flow/hand", tests::TOKEN, plain, (409, "no_desk")),
+            (
+                "/verb/agent/cancel",
+                "test-sheet",
+                session,
+                (404, "session"),
+            ),
         ] {
-            let (status, body) = post_to(addr, "/verb/flow/take", tests::TOKEN, bad);
-            assert_eq!(
-                (status, body["error"].as_str()),
-                (400, Some("bad_ask")),
-                "{bad}"
-            );
-        }
-        let (status, body) = post_to(addr, "/verb/flow/take", tests::TOKEN, r#"{"flow":"nope"}"#);
-        assert_eq!((status, body["error"].as_str()), (404, Some("flow")));
-        for token in [tests::TOKEN, "test-page", "test-sheet"] {
-            let (status, body) = post_to(addr, "/verb/flow/take", token, r#"{"flow":"plain"}"#);
-            assert_eq!((status, body), (200, json!({ "taken": false })), "{token}");
-        }
-    }
-
-    /// Stop and Take over are the window's and the sheet's, never the agent's;
-    /// the sheet's `agent/cancel` reaches the panel (no chat runs here: 404 `session`).
-    #[test]
-    fn flow_take_agent_cancel_and_flow_hand_refuse_the_agent_and_cancel_admits_the_sheet() {
-        let addr = tests::wire_over(registry());
-        for (path, body) in [
-            ("/verb/flow/take", r#"{"flow":"plain"}"#),
-            ("/verb/flow/hand", r#"{"flow":"plain"}"#),
-            ("/verb/agent/cancel", r#"{"session":"s1"}"#),
-        ] {
-            let (status, said) = post_to(addr, path, tests::AGENT, body);
+            let (status, said) = post_to(addr, path, token, body);
             assert_eq!(
                 (status, said["error"].as_str()),
-                (403, Some("scope")),
-                "{path}"
+                (want.0, Some(want.1)),
+                "{path} {token}"
             );
         }
-        let (status, said) = post_to(
-            addr,
-            "/verb/agent/cancel",
-            "test-sheet",
-            r#"{"session":"s1"}"#,
-        );
-        assert_eq!((status, said["error"].as_str()), (404, Some("session")));
-    }
-
-    #[test]
-    fn flow_hand_records_the_chat_it_started() {
-        let (reply, _, recorded) = hand(
-            r#"{"flow":"plain"}"#,
-            false,
-            Reply::json(200, &json!({ "session": "s1" })),
-        );
-        assert_eq!(reply.status, 200);
-        assert_eq!(recorded, Some(("plain".into(), "s1".into())));
-
-        for word in [Code::Busy, Code::BadAgent, Code::NoDesk] {
-            let (reply, _, recorded) =
-                hand(r#"{"flow":"plain"}"#, false, Reply::refusal(word, "why"));
-            assert_eq!(reply.status, word.status());
-            assert!(recorded.is_none());
-        }
-
-        let (reply, _, recorded) = hand(
-            r#"{"flow":"nope"}"#,
-            false,
-            Reply::json(200, &json!({ "session": "s1" })),
-        );
-        assert_eq!(reply.status, 404);
-        assert!(recorded.is_none());
     }
 }
 

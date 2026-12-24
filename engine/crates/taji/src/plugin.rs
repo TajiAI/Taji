@@ -3393,10 +3393,13 @@ pub(crate) mod tests {
                 ("taji.path_fan".to_owned(), false),
             ]
         );
-        assert!(
-            streams(&gex).iter().all(|(_, on)| *on),
-            "{:?}",
-            streams(&gex)
+        assert_eq!(
+            streams(&gex),
+            [
+                ("taji-gex.walls".to_owned(), true),
+                ("taji-gex.profile".to_owned(), true),
+                ("taji-gex.curve".to_owned(), true),
+            ]
         );
     }
 
@@ -3568,24 +3571,25 @@ description = "the waves, on the root"
         assert_eq!(rows_of(&registry)[0]["reason"], "off");
     }
 
+    /// A verb is handed the body's object, an empty one for an empty body, and
+    /// whose token called; any other body is 400 and runs no handler.
     #[test]
-    fn a_verb_is_told_whose_token_called() {
-        let (registry, _hello, _events) = registry(false);
-        for (by, word) in [(Scope::Page, "page"), (Scope::Agent, "agent")] {
-            let reply = call_by(&registry, "hello/wave", b"{}", by).expect("held");
-            assert_eq!(body(&reply)["by"], word);
-        }
-    }
-
-    #[test]
-    fn an_empty_body_is_an_empty_object_and_any_other_non_object_is_400() {
+    fn a_verb_is_handed_an_object_and_whose_token_called() {
         let (registry, _, events) = registry(false);
-        let reply = call(&registry, "hello/wave", b"").expect("held");
-        assert_eq!(
-            (reply.status, body(&reply)["args"].clone()),
-            (200, json!({}))
-        );
-        events.try_recv().expect("posted");
+        for (case, sent, by, word) in [
+            ("an empty body", &b""[..], Scope::Local, "local"),
+            ("the page", &b"{}"[..], Scope::Page, "page"),
+            ("the agent", &b"{}"[..], Scope::Agent, "agent"),
+        ] {
+            let reply = call_by(&registry, "hello/wave", sent, by).expect("held");
+            let said = body(&reply);
+            assert_eq!(
+                (reply.status, &said["args"], &said["by"]),
+                (200, &json!({}), &json!(word)),
+                "{case}"
+            );
+            events.try_recv().expect("posted");
+        }
         for bad in [&b"[]"[..], b"1", b"{"] {
             let reply = call(&registry, "hello/wave", bad).expect("held");
             assert_eq!(reply.status, 400);
@@ -3833,7 +3837,7 @@ schema = { type = "object" }
 
     #[test]
     fn the_rows_and_the_references_carry_every_descriptor() {
-        let (registry, _, _) = registry(false);
+        let (mut registry, _, _) = registry(false);
         let rows = rows_of(&registry);
         assert_eq!(rows[0]["id"], "hello");
         assert_eq!(rows[0]["verbs"][0]["name"], "hello_wave");
@@ -3863,6 +3867,12 @@ schema = { type = "object" }
                 Cow::Borrowed("## Hello\n\n`hello_wave` waves.\n")
             )]
         );
+
+        let (wake, _) = crate::data::wake_lanes();
+        registry.add(Arc::new(Termed), &wake, None);
+        let rows = rows_of(&registry);
+        assert_eq!(rows[1]["terms"], "Its terms.", "{rows}");
+        assert!(rows[0].get("terms").is_none(), "{rows}");
     }
 
     struct Termed;
@@ -3873,17 +3883,6 @@ schema = { type = "object" }
             )
         }
         fn build(&self, _: &mut Build) {}
-    }
-
-    #[test]
-    fn a_row_carries_its_manifests_terms() {
-        let (wake, _) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
-        registry.add(Arc::new(Termed), &wake, None);
-        registry.add(Arc::new(Hello::default()), &wake, None);
-        let rows = rows_of(&registry);
-        assert_eq!(rows[0]["terms"], "Its terms.", "{rows}");
-        assert!(rows[1].get("terms").is_none(), "{rows}");
     }
 
     /// `fold_of` answers a `figures` product's fold with its figures, and another's without.
@@ -3922,11 +3921,46 @@ schema = { type = "object" }
         Arc::new(Squatter(vec![claim.to_string()]))
     }
 
-    #[test]
-    #[should_panic(expected = "claims `link`, which the kernel serves")]
-    fn a_core_noun_is_a_boot_error() {
+    /// The sentence `registry`'s boot ends with on `plugin`.
+    fn boot_error(mut registry: Registry, plugin: Arc<dyn Plugin>) -> String {
         let (wake, _) = crate::data::wake_lanes();
-        Registry::default().add(squat("link"), &wake, None);
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            registry.add(plugin, &wake, None);
+        }));
+        match ended {
+            Ok(()) => "it booted".into(),
+            Err(said) => (said.downcast_ref::<String>().cloned())
+                .or_else(|| said.downcast_ref::<&str>().map(ToString::to_string))
+                .unwrap_or_default(),
+        }
+    }
+
+    #[test]
+    fn a_claim_or_a_node_a_plugin_may_not_take_is_a_boot_error() {
+        for (case, said, why) in [
+            (
+                "a core noun",
+                boot_error(Registry::default(), squat("link")),
+                "claims `link`, which the kernel serves",
+            ),
+            (
+                "another plugin's claim",
+                boot_error(registry(false).0, squat("hello")),
+                "claims `hello`, which plugin hello holds",
+            ),
+            (
+                "a claim inside another plugin's",
+                boot_error(deep(), squat("link/deep/more")),
+                "claims `link/deep/more`, which plugin deep holds",
+            ),
+            (
+                "a node outside its claims",
+                boot_error(Registry::default(), Arc::new(Stray)),
+                "node `elsewhere` is outside its claims",
+            ),
+        ] {
+            assert!(said.contains(why), "{case}: {said}");
+        }
     }
 
     /// Every root word and desk tail the wire's own route table (the `//!`
@@ -4187,14 +4221,6 @@ description = "the deep"
         }
     }
 
-    #[test]
-    #[should_panic(expected = "claims `link/deep/more`, which plugin deep holds")]
-    fn a_claim_inside_another_plugins_is_a_boot_error() {
-        let mut registry = deep();
-        let (wake, _) = crate::data::wake_lanes();
-        registry.add(squat("link/deep/more"), &wake, None);
-    }
-
     /// `desk/<id>/things/<name>/log?tail=` and `history/<id>/diff?against=`
     /// read their query keys; their `/describe` lines are counted per request.
     #[test]
@@ -4222,14 +4248,6 @@ description = "the deep"
         assert_eq!(registry.describe("deep").as_deref(), Some("the deep"));
     }
 
-    #[test]
-    #[should_panic(expected = "claims `hello`, which plugin hello holds")]
-    fn a_shared_claim_is_a_boot_error() {
-        let (mut registry, _, _) = registry(false);
-        let (wake, _) = crate::data::wake_lanes();
-        registry.add(squat("hello"), &wake, None);
-    }
-
     struct Stray;
     impl Plugin for Stray {
         fn manifest(&self) -> Manifest {
@@ -4240,13 +4258,6 @@ description = "the deep"
         fn build(&self, k: &mut Build) {
             k.node("elsewhere", |_| None);
         }
-    }
-
-    #[test]
-    #[should_panic(expected = "node `elsewhere` is outside its claims")]
-    fn a_node_outside_the_claims_is_a_boot_error() {
-        let (wake, _) = crate::data::wake_lanes();
-        Registry::default().add(Arc::new(Stray), &wake, None);
     }
 
     /// A `TAJI_PLUGINS` directory: `echo` and three that break a rule, each
@@ -4358,7 +4369,18 @@ description = "the last text"
                         taji_plugin::API
                     ))
                 ),
-                ("unread".into(), false, rows[4]["reason"].clone()),
+                (
+                    "unread".into(),
+                    false,
+                    json!(format!(
+                        "{}: taji-plugin.toml: TOML parse error at line 2, column 7\n  |\n2 | name =\n  |       ^\nstring values must be quoted, expected literal string\n",
+                        plugins
+                            .path()
+                            .join("unread")
+                            .join("taji-plugin.toml")
+                            .display()
+                    ))
+                ),
             ]
         );
         assert_eq!(rows[0]["sandbox"], "unsandboxed (dev)");
@@ -4671,58 +4693,85 @@ hosts = ["127.0.0.1:9"]
         said
     }
 
-    /// A venue's hosts are its own: a dev plugin naming one in `[sign_in]` or
-    /// `net.hosts`, exactly or under a wildcard, is a refused row.
+    /// A venue's hosts and a compiled-in one's local order endpoint are its
+    /// own: a dev plugin naming one in `[sign_in]` or `net.hosts`, a host
+    /// exactly or under a wildcard, is a refused row. Another domain, and the
+    /// endpoint's address on another port, are not.
     #[test]
-    fn a_venue_host_in_a_dev_plugins_sign_in_or_net_hosts_is_refused() {
-        let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        hosting(
-            plugins.path(),
-            "signs",
-            "\n[[sources]]\nid = \"signs\"\nreads = [{ class = \"index\", product = \"quotes\", span = \"live\", delay_s = 0 }]\n\n[sign_in]\nkind = \"key\"\nhosts = [\"api.brokery.example\"]\n",
-        );
-        hosting(
-            plugins.path(),
-            "reaches",
-            "\n[grants]\nnet.hosts = [\"*.brokery.example\"]\n",
-        );
-        hosting(
-            plugins.path(),
-            "elsewhere",
-            "\n[grants]\nnet.hosts = [\"brokery.example.org\"]\n",
-        );
-        let (wake, _) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
-        registry.add(Arc::new(Brokery), &wake, None);
-        registry.host(
-            plugins.path(),
-            state.path(),
-            &Err(String::new()),
-            &wake,
-            |_| Ok(taji_host::Backend::Unsandboxed),
-            crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
-        );
-        assert_eq!(
-            said(&registry),
-            [
-                (json!("brokery"), json!(true), Value::Null),
-                (json!("elsewhere"), json!(true), Value::Null),
-                (
-                    json!("reaches"),
-                    json!(false),
-                    json!(
-                        "plugin reaches: `*.brokery.example` names api.brokery.example, a host of the venue brokery, which only the venue reaches"
-                    )
-                ),
-                (
-                    json!("signs"),
-                    json!(false),
-                    json!(
-                        "plugin signs: `api.brokery.example` names api.brokery.example, a host of the venue brokery, which only the venue reaches"
-                    )
-                ),
-            ]
-        );
+    fn a_venues_host_or_local_endpoint_is_refused_to_a_dev_plugin() {
+        let loads = |id: &str| (json!(id), json!(true), Value::Null);
+        let refused = |id: &str, why: &str| (json!(id), json!(false), json!(why));
+        for (venue, dev, want) in [
+            (
+                Arc::new(Brokery) as Arc<dyn Plugin>,
+                [
+                    (
+                        "signs",
+                        "\n[[sources]]\nid = \"signs\"\nreads = [{ class = \"index\", product = \"quotes\", span = \"live\", delay_s = 0 }]\n\n[sign_in]\nkind = \"key\"\nhosts = [\"api.brokery.example\"]\n",
+                    ),
+                    (
+                        "reaches",
+                        "\n[grants]\nnet.hosts = [\"*.brokery.example\"]\n",
+                    ),
+                    (
+                        "elsewhere",
+                        "\n[grants]\nnet.hosts = [\"brokery.example.org\"]\n",
+                    ),
+                ],
+                [
+                    loads("brokery"),
+                    loads("elsewhere"),
+                    refused(
+                        "reaches",
+                        "plugin reaches: `*.brokery.example` names api.brokery.example, a host of the venue brokery, which only the venue reaches",
+                    ),
+                    refused(
+                        "signs",
+                        "plugin signs: `api.brokery.example` names api.brokery.example, a host of the venue brokery, which only the venue reaches",
+                    ),
+                ],
+            ),
+            (
+                Arc::new(taji_ibkr::Plugin) as Arc<dyn Plugin>,
+                [
+                    ("gateway", "\n[grants]\nnet.hosts = [\"127.0.0.1:4001\"]\n"),
+                    (
+                        "signs",
+                        "\n[[sources]]\nid = \"signs\"\nreads = [{ class = \"index\", product = \"quotes\", span = \"live\", delay_s = 0 }]\n\n[sign_in]\nkind = \"key\"\nhosts = [\"[::1]:4002\"]\n",
+                    ),
+                    ("beside", "\n[grants]\nnet.hosts = [\"127.0.0.1:4003\"]\n"),
+                ],
+                [
+                    loads("beside"),
+                    refused(
+                        "gateway",
+                        "plugin gateway: `127.0.0.1:4001` is where the venue ibkr takes orders, which no plugin reaches",
+                    ),
+                    loads("ibkr"),
+                    refused(
+                        "signs",
+                        "plugin signs: `[::1]:4002` is where the venue ibkr takes orders, which no plugin reaches",
+                    ),
+                ],
+            ),
+        ] {
+            let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            for (id, extra) in dev {
+                hosting(plugins.path(), id, extra);
+            }
+            let (wake, _) = crate::data::wake_lanes();
+            let mut registry = Registry::default();
+            registry.add(venue, &wake, None);
+            registry.host(
+                plugins.path(),
+                state.path(),
+                &Err(String::new()),
+                &wake,
+                |_| Ok(taji_host::Backend::Unsandboxed),
+                crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
+            );
+            assert_eq!(said(&registry), want);
+        }
     }
 
     /// A verb whose `schema` is no JSON Schema object refuses its manifest, so
@@ -4761,63 +4810,9 @@ hosts = ["127.0.0.1:9"]
         }
     }
 
-    /// A compiled-in venue's local order endpoint is no process plugin's, a
-    /// dev one's included, in `net.hosts` or `[sign_in]`; the same address on
-    /// another port is.
-    #[test]
-    fn a_venues_local_endpoint_is_refused_to_a_dev_plugin() {
-        let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        hosting(
-            plugins.path(),
-            "gateway",
-            "\n[grants]\nnet.hosts = [\"127.0.0.1:4001\"]\n",
-        );
-        hosting(
-            plugins.path(),
-            "signs",
-            "\n[[sources]]\nid = \"signs\"\nreads = [{ class = \"index\", product = \"quotes\", span = \"live\", delay_s = 0 }]\n\n[sign_in]\nkind = \"key\"\nhosts = [\"[::1]:4002\"]\n",
-        );
-        hosting(
-            plugins.path(),
-            "beside",
-            "\n[grants]\nnet.hosts = [\"127.0.0.1:4003\"]\n",
-        );
-        let (wake, _) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
-        registry.add(Arc::new(taji_ibkr::Plugin), &wake, None);
-        registry.host(
-            plugins.path(),
-            state.path(),
-            &Err(String::new()),
-            &wake,
-            |_| Ok(taji_host::Backend::Unsandboxed),
-            crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
-        );
-        assert_eq!(
-            said(&registry),
-            [
-                (json!("beside"), json!(true), Value::Null),
-                (
-                    json!("gateway"),
-                    json!(false),
-                    json!(
-                        "plugin gateway: `127.0.0.1:4001` is where the venue ibkr takes orders, which no plugin reaches"
-                    )
-                ),
-                (json!("ibkr"), json!(true), Value::Null),
-                (
-                    json!("signs"),
-                    json!(false),
-                    json!(
-                        "plugin signs: `[::1]:4002` is where the venue ibkr takes orders, which no plugin reaches"
-                    )
-                ),
-            ]
-        );
-    }
-
-    /// A dev plugin reaches a loopback or private literal; the same package
-    /// loaded as an install loads it does not.
+    /// A dev plugin reaches a loopback or private literal, and signs in at
+    /// one; the same package loaded as an install loads it does not, and one
+    /// shipped with the build is refused with the installed one's sentence.
     #[test]
     fn a_loopback_or_private_literal_is_a_dev_plugins_alone() {
         let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -4857,12 +4852,7 @@ hosts = ["127.0.0.1:9"]
                 "{id}"
             );
         }
-    }
 
-    /// A package shipped with the build is held to an installed one's hosts:
-    /// a loopback or private literal refuses its row with the same sentence.
-    #[test]
-    fn a_bundled_plugins_literal_is_refused_as_an_installed_ones_is() {
         let (bundled, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         hosting(
             bundled.path(),
@@ -4888,12 +4878,7 @@ hosts = ["127.0.0.1:9"]
                 json!(installed.expect("an install refuses it"))
             )]
         );
-    }
 
-    /// A dev plugin signs in at a loopback literal; the same package loaded
-    /// as an install loads it does not.
-    #[test]
-    fn a_loopback_sign_in_literal_is_a_dev_plugins_alone() {
         let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         hosting(
             plugins.path(),
@@ -4960,79 +4945,104 @@ reads = ["{read}"]
     const LEVELS: &str = "\n[[sources]]\nid = \"needy\"\nreads = [{ class = \"equity\", product = \"needy.levels\", span = \"history\" }]\n\n[[products]]\nname = \"levels\"\ndescription = \"Levels.\"\nshape = \"values\"\ncolumns = [{ name = \"ts_utc\", type = \"int\" }, { name = \"price\", type = \"decimal\", unit = \"price\" }]\n";
 
     /// Data5: `[grants] reads` of a manifest that could state a need names
-    /// only what one does, so its grant never reaches past its statement.
+    /// only what one does (a `needs` row's `product`, a pane's
+    /// `/get/<product>` route or a layer's `product`), so its grant never
+    /// reaches past its statement. The grant of one with no table that could
+    /// carry a need (no `[[products]]`, `[[kernel.indicators]]`, `[[ui.panes]]`
+    /// or `[[ui.layers]]`) is its statement.
     #[test]
     fn a_grant_no_need_names_is_refused_at_admission() {
-        let chains = format!("{LEVELS}needs = [{{ product = \"chains\", span = \"history\" }}]\n");
-        assert_eq!(
-            process_admits(&needy("\"chains\", \"bars\"", &chains)),
-            Err("grants: reads `bars`, which no need names: state a need for it, a `needs` row of the [[products]] or [[kernel.indicators]] row that reads it, a [[ui.panes]] `reads` route `/get/bars` or a [[ui.layers]] `product`, or drop it from [grants] reads".into())
-        );
-        assert_eq!(process_admits(&needy("\"chains\"", &chains)), Ok(()));
-        let indicator = "\n[[kernel.indicators]]\nname = \"needy_bars\"\nsource = \"indicators/needy_bars.rs\"\nneeds = [{ product = \"bars\", span = \"history\" }]\n";
-        assert_eq!(
-            process_admits(&needy(
-                "\"chains\", \"bars\"",
-                &format!("{chains}{indicator}")
-            )),
-            Ok(()),
-            "an indicator's need names it"
-        );
-        assert_eq!(
-            process_admits(&needy("\"needy.levels\"", LEVELS)),
-            Ok(()),
-            "its own source's product needs no need"
-        );
-        assert!(
-            process_admits(&needy(
-                "\"bar\"",
-                &format!("{LEVELS}needs = [{{ product = \"bars\", span = \"history\" }}]\n")
+        let unnamed = |word: &str| -> Result<(), String> {
+            Err(format!(
+                "grants: reads `{word}`, which no need names: state a need for it, a `needs` row of the [[products]] or [[kernel.indicators]] row that reads it, a [[ui.panes]] `reads` route `/get/{word}` or a [[ui.layers]] `product`, or drop it from [grants] reads"
             ))
-            .is_err(),
-            "a word matches whole"
-        );
-    }
-
-    /// A pane's `/get/<product>` route and a layer's `product` are needs too.
-    #[test]
-    fn a_panes_route_and_a_layers_product_each_state_a_need() {
+        };
+        let chains = format!("{LEVELS}needs = [{{ product = \"chains\", span = \"history\" }}]\n");
+        let indicator = "\n[[kernel.indicators]]\nname = \"needy_bars\"\nsource = \"indicators/needy_bars.rs\"\nneeds = [{ product = \"bars\", span = \"history\" }]\n";
         let pane = |route: &str| {
             format!(
                 "\n[[ui.panes]]\nkind = \"needy.board\"\nlabel = \"Board\"\nreads = [\"{route}\"]\n"
             )
         };
-        assert_eq!(
-            process_admits(&needy("\"constituents\"", &pane("/get/constituents"))),
-            Ok(())
-        );
-        for route in ["/get/constituents_x", "/read/constituents"] {
-            assert!(
-                (process_admits(&needy("\"constituents\"", &pane(route)))).is_err_and(
-                    |why| why.starts_with("grants: reads `constituents`, which no need names")
-                ),
-                "{route}"
-            );
-        }
         let product = "\n[[products]]\nname = \"heat\"\ndescription = \"Heat.\"\nshape = \"values\"\ncolumns = [{ name = \"ts_utc\", type = \"int\" }, { name = \"price\", type = \"decimal\", unit = \"price\" }]\n";
         let layer = "\n[[ui.layers]]\nid = \"needy.heat\"\nlabel = \"Heat\"\nproduct = \"needy.heat\"\nrenderer = \"taji.levels\"\n";
-        assert_eq!(
-            process_admits(&needy("\"needy.heat\"", &format!("{product}{layer}"))),
-            Ok(())
-        );
-        assert!(
-            process_admits(&needy("\"needy.heat\"", product)).is_err(),
-            "its product alone states nothing"
-        );
-    }
-
-    /// A manifest with no table that could carry a need (no `[[products]]`,
-    /// `[[kernel.indicators]]`, `[[ui.panes]]` or `[[ui.layers]]`): its grant
-    /// is its statement.
-    #[test]
-    fn a_verb_only_plugins_grant_is_its_statement() {
         let verb = "\n[[kernel.verbs]]\nroute = \"needy/range\"\nname = \"needy_range\"\ndescription = \"A symbol's range.\"\nschema = { type = \"object\" }\nscopes = [\"local\", \"agent\"]\n";
-        assert_eq!(process_admits(&needy("\"bars\"", verb)), Ok(()));
-        assert_eq!(process_admits(&needy("\"bars\", \"chains\"", "")), Ok(()));
+        for (case, reads, tables, admitted) in [
+            (
+                "a word past its product's need",
+                "\"chains\", \"bars\"",
+                chains.clone(),
+                unnamed("bars"),
+            ),
+            (
+                "its product's need names it",
+                "\"chains\"",
+                chains.clone(),
+                Ok(()),
+            ),
+            (
+                "an indicator's need names it",
+                "\"chains\", \"bars\"",
+                format!("{chains}{indicator}"),
+                Ok(()),
+            ),
+            (
+                "its own source's product needs no need",
+                "\"needy.levels\"",
+                LEVELS.to_owned(),
+                Ok(()),
+            ),
+            (
+                "a need's word cut short is no product",
+                "\"bar\"",
+                format!("{LEVELS}needs = [{{ product = \"bars\", span = \"history\" }}]\n"),
+                Err("grants: reads `bar` is no data product: a core product's word or a plugin's `<id>.<name>`".into()),
+            ),
+            (
+                "a pane's route names it",
+                "\"constituents\"",
+                pane("/get/constituents"),
+                Ok(()),
+            ),
+            (
+                "a pane's route matches whole",
+                "\"constituents\"",
+                pane("/get/constituents_x"),
+                unnamed("constituents"),
+            ),
+            (
+                "a pane's route off `/get/`",
+                "\"constituents\"",
+                pane("/read/constituents"),
+                unnamed("constituents"),
+            ),
+            (
+                "a layer's product names it",
+                "\"needy.heat\"",
+                format!("{product}{layer}"),
+                Ok(()),
+            ),
+            (
+                "its product alone states nothing",
+                "\"needy.heat\"",
+                product.to_owned(),
+                unnamed("needy.heat"),
+            ),
+            (
+                "a verb alone states none",
+                "\"bars\"",
+                verb.to_owned(),
+                Ok(()),
+            ),
+            (
+                "no table to state one",
+                "\"bars\", \"chains\"",
+                String::new(),
+                Ok(()),
+            ),
+        ] {
+            assert_eq!(process_admits(&needy(reads, &tables)), admitted, "{case}");
+        }
         let pane = Manifest::try_parse("id = \"needy\"\nname = \"Needy\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n\n[grants]\nreads = [\"quotes\"]\n\n[[ui.panes]]\nkind = \"needy.board\"\nlabel = \"Board\"\n").unwrap();
         assert_eq!(
             process_admits(&pane),
@@ -5095,37 +5105,10 @@ steps = [{{ id = "allow", title = "Allow", say = "Allow it.", open = "{to}" }}]
     }
 
     #[test]
-    fn a_process_source_may_not_take_a_first_party_id() {
-        for id in ["synthetic", "composite"] {
-            let manifest = Manifest::try_parse(&format!(
-                r#"id = "{id}"
-name = "Taken"
-version = "0.1.0"
-taji = ">=0.4, <0.5"
-
-[process]
-run = ["bin"]
-
-[[sources]]
-id = "{id}"
-reads = [{{ class = "index", product = "quotes", span = "live", delay_s = 0 }}]
-"#
-            ))
-            .unwrap();
-            assert_eq!(
-                process_admits(&manifest),
-                Err(format!(
-                    "source {id}: a process source may not take a first-party provider's id"
-                ))
-            );
-        }
-    }
-
-    #[test]
-    fn a_source_id_is_its_plugins() {
-        let source = |id: &str| {
+    fn a_process_source_id_is_its_plugins_and_no_first_party_providers() {
+        let source = |plugin: &str, id: &str, reads: &str| {
             Manifest::try_parse(&format!(
-                r#"id = "owner"
+                r#"id = "{plugin}"
 name = "Owner"
 version = "0.1.0"
 taji = ">=0.4, <0.5"
@@ -5135,21 +5118,31 @@ run = ["bin"]
 
 [[sources]]
 id = "{id}"
-reads = [{{ class = "index", product = "owner.daily", span = "history" }}]
+reads = [{{ class = "index", {reads} }}]
 "#
             ))
             .unwrap()
         };
+        let daily = |id: &str| source("owner", id, r#"product = "owner.daily", span = "history""#);
         for id in ["owner", "owner-two", "owner-a-b"] {
-            assert_eq!(process_admits(&source(id)), Ok(()), "{id}");
+            assert_eq!(process_admits(&daily(id)), Ok(()), "{id}");
         }
         for id in ["other", "ownert", "owner-", "own", "other-owner"] {
             assert_eq!(
-                process_admits(&source(id)),
+                process_admits(&daily(id)),
                 Err(format!(
                     "source {id}: a source id is its plugin's id, `owner`, or `owner-<word>`"
                 )),
                 "{id}"
+            );
+        }
+        for id in ["synthetic", "composite"] {
+            let taken = source(id, id, r#"product = "quotes", span = "live", delay_s = 0"#);
+            assert_eq!(
+                process_admits(&taken),
+                Err(format!(
+                    "source {id}: a process source may not take a first-party provider's id"
+                ))
             );
         }
     }
@@ -5259,11 +5252,13 @@ reads = [{ class = "index", product = "quotes", span = "now" }]
         .expect_err("an unseated source reads nothing")
     }
 
-    /// A watch's bars read pinned to a refused plugin's source answers that
-    /// plugin's refusal, as the hub answers any unseated source: never
-    /// `not_linked; run taji-link`.
+    /// A bars read pinned to a refused plugin's source answers that plugin's
+    /// refusal, as the hub answers any unseated source: a watch's, never
+    /// `not_linked; run taji-link`, and the wire's, 501 `not_served`. The
+    /// refusal is its own registry's: a hub booted on another registry's
+    /// vendors reads the same provider as not linked.
     #[test]
-    fn a_watch_pinned_to_a_refused_plugins_source_answers_its_refusal() {
+    fn a_read_pinned_to_a_refused_plugins_source_answers_its_own_registrys_refusal() {
         let state = tempfile::tempdir().unwrap();
         let shut = "no sandbox: the canary gave no answer in 60 s";
         let (registry, p) = refused_feed(shut, state.path());
@@ -5274,16 +5269,7 @@ reads = [{ class = "index", product = "quotes", span = "now" }]
             format!("not_served: refused-feed is not running: {shut}"),
             "{unread:?}"
         );
-    }
 
-    /// The wire's read pinned to a refused plugin's source is the hub's
-    /// unseated answer: 501 `not_served`, in the refusal's words.
-    #[test]
-    fn a_wire_read_pinned_to_a_refused_plugins_source_is_not_served() {
-        let state = tempfile::tempdir().unwrap();
-        let shut = "no sandbox: the canary gave no answer in 60 s";
-        let (registry, _) = refused_feed(shut, state.path());
-        let (_rt, hub) = booted(&registry, state.path());
         let query = "symbols=index:SPX&timeframe=D&from=0&to=1800000000&provider=refused-feed";
         let refused =
             crate::wire::data::bars(query, hub.as_ref(), 1_800_000_000).expect_err("a refusal");
@@ -5297,17 +5283,10 @@ reads = [{ class = "index", product = "quotes", span = "now" }]
             ),
             "{said}"
         );
-    }
 
-    /// A refusal belongs to the registry that listed it: a hub booted on
-    /// another registry's vendors reads the same provider as not linked.
-    #[test]
-    fn two_registries_do_not_see_each_others_refusals() {
-        let state = tempfile::tempdir().unwrap();
-        let (_refusing, p) = refused_feed("no sandbox", state.path());
-        let (_rt, hub) = booted(&Registry::default(), state.path());
-        assert_eq!(hub.unseated(), Vec::new());
-        let unread = pinned_read(&hub, p);
+        let (_rt, other) = booted(&Registry::default(), state.path());
+        assert_eq!(other.unseated(), Vec::new());
+        let unread = pinned_read(&other, p);
         assert_eq!(
             unread.why, "not_linked: refused-feed is not linked; run taji-link",
             "{unread:?}"
@@ -5445,15 +5424,6 @@ reads = [{ class = "index", product = "quotes", span = "now" }]
             Manifest::parse(HELLO.replace("\"hello", "\"mute").as_str())
         }
         fn build(&self, _: &mut Build) {}
-    }
-
-    #[test]
-    #[should_panic(
-        expected = "plugin `mute` declares `mute/wave` under [[kernel.verbs]] in its taji-plugin.toml, but registers no handler for it with Build::verb"
-    )]
-    fn a_plugin_that_disagrees_with_its_manifest_is_a_boot_error() {
-        let (wake, _) = crate::data::wake_lanes();
-        Registry::default().add(Arc::new(Mute), &wake, None);
     }
 
     /// A compiled-in plugin of the one `[[sidecars]]` row `helper`, whose
@@ -5796,7 +5766,7 @@ fields = [{{ name = "key", label = "API key", kind = "secret" }}]
     }
 
     #[test]
-    fn a_refused_seat_changes_nothing() {
+    fn a_seat_replaces_the_plugin_holding_its_id_and_a_refused_one_changes_nothing() {
         let (wake, lanes) = crate::data::wake_lanes();
         let mut registry = Registry::new(&wake, None);
         registry.add(Arc::new(Hello::default()), &wake, None);
@@ -5843,26 +5813,7 @@ fields = [{{ name = "key", label = "API key", kind = "secret" }}]
             let reply = call(&registry, "quiet/hush", b"{}").expect("still seated");
             assert_eq!(body(&reply), json!({"from": "0.1.0"}));
         }
-        assert_eq!(
-            registry.unseat("quiet").expect("its process").sandbox(),
-            "one"
-        );
-    }
 
-    #[test]
-    fn a_seat_replaces_the_plugin_holding_its_id() {
-        let (wake, lanes) = crate::data::wake_lanes();
-        let mut registry = Registry::new(&wake, None);
-        registry.add(Arc::new(Hello::default()), &wake, None);
-        registry
-            .seat(
-                of(&quiet("0.1.0", "hush")),
-                Some(process("one")),
-                None,
-                Default::default(),
-            )
-            .expect("seated");
-        assert!(moved(&lanes.events));
         // The same claim, node and form as the plugin it replaces: weighed without it.
         let replaced = registry
             .seat(
@@ -6016,9 +5967,11 @@ fields = [{{ name = "key", label = "API key", kind = "secret" }}]
     }
 
     /// P9: no field key is read by registration order, so the root and a
-    /// Desk's summary cannot answer two plugins' values under one key.
+    /// Desk's summary cannot answer two plugins' values under one key. A field
+    /// joins those two alone, the only nodes it is read on, so the desk check
+    /// of a pushed value always has a `{desk}` to read.
     #[test]
-    fn a_field_key_another_plugin_adds_to_its_node_is_refused() {
+    fn a_field_on_another_node_or_under_a_key_its_node_holds_is_refused() {
         const DUP: Keyed = Keyed("dup", &[("", "dup_k"), ("desk/{desk}", "dup_k")]);
         const DUP_K: Keyed = Keyed("dup_k", &[("", "dup_k")]);
         for (first, second) in [(DUP, DUP_K), (DUP_K, DUP)] {
@@ -6053,12 +6006,6 @@ fields = [{{ name = "key", label = "API key", kind = "secret" }}]
                 .admit(Arc::new(keyed), &wake, Default::default())
                 .expect("another node");
         }
-    }
-
-    /// A field joins the root or a Desk's summary, the only nodes it is read
-    /// on, so the desk check of a pushed value always has a `{desk}` to read.
-    #[test]
-    fn a_field_on_another_node_is_refused() {
         for keyed in [
             Keyed("deskd", &[("desk/{d}", "deskd")]),
             Keyed("charted", &[("desk/{desk}/chart", "charted")]),
@@ -6685,8 +6632,23 @@ done
         }
     }
 
+    /// Keeps the `Post` its `build` is handed, then disagrees with its
+    /// manifest: refused after `build` ran.
+    #[derive(Default)]
+    struct Candidate(Arc<Mutex<Option<Post>>>);
+    impl Plugin for Candidate {
+        fn manifest(&self) -> Manifest {
+            Manifest::parse(
+                "id = \"candidate\"\nname = \"Candidate\"\nversion = \"0.1.0\"\n\n[[kernel.verbs]]\nroute = \"candidate/go\"\ndescription = \"Goes.\"\nschema = { type = \"object\" }\n",
+            )
+        }
+        fn build(&self, k: &mut Build) {
+            *self.0.lock().unwrap() = Some(k.post.clone());
+        }
+    }
+
     #[test]
-    fn an_event_for_an_unseated_plugin_is_dropped() {
+    fn a_slot_vacated_or_refused_is_never_reused_so_its_events_reach_no_plugin() {
         let (wake, lanes) = crate::data::wake_lanes();
         let registry = Registry::new(&wake, None);
         registry
@@ -6709,25 +6671,7 @@ done
         assert_ne!(first, second, "a vacated slot is never reused");
         assert!(registry.plugin(first).is_none());
         assert!(registry.plugin(second).is_some());
-    }
 
-    /// Keeps the `Post` its `build` is handed, then disagrees with its
-    /// manifest: refused after `build` ran.
-    #[derive(Default)]
-    struct Candidate(Arc<Mutex<Option<Post>>>);
-    impl Plugin for Candidate {
-        fn manifest(&self) -> Manifest {
-            Manifest::parse(
-                "id = \"candidate\"\nname = \"Candidate\"\nversion = \"0.1.0\"\n\n[[kernel.verbs]]\nroute = \"candidate/go\"\ndescription = \"Goes.\"\nschema = { type = \"object\" }\n",
-            )
-        }
-        fn build(&self, k: &mut Build) {
-            *self.0.lock().unwrap() = Some(k.post.clone());
-        }
-    }
-
-    #[test]
-    fn a_refused_seat_burns_its_index() {
         let (wake, lanes) = crate::data::wake_lanes();
         let registry = Registry::new(&wake, None);
         let candidate = Candidate::default();
@@ -6969,60 +6913,51 @@ icon = "ui/levels.svg"
     }
 
     #[test]
-    fn a_refused_bundled_plugins_row_is_this_builds() {
-        let (bundled, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fn a_bundled_plugins_row_is_this_builds_refused_or_window_only() {
         let process = "\n[process]\nrun = [\"bin\"]\n";
-        let files = ["bin", "ui/index.js", "ui/levels.svg"];
-        package(bundled.path(), "proc", &windowed("proc", process), &files);
-        let (wake, _) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
         let shut = "no sandbox: the canary was not refused `tcp 1.1.1.1:443`";
-        registry.bundle(
-            bundled.path(),
-            state.path(),
-            &Err(String::new()),
-            &wake,
-            |_| Err(shut.into()),
-            crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
-        );
-        let rows = rows_of(&registry);
-        let [row] = rows.as_array().unwrap().as_slice() else {
-            panic!("one row: {rows}")
-        };
-        assert_eq!(
-            (&row["id"], &row["source"], &row["enabled"], &row["reason"]),
-            (&json!("proc"), &json!("build"), &json!(false), &json!(shut))
-        );
-    }
-
-    #[test]
-    fn a_bundled_window_only_plugin_boots_as_this_builds() {
-        let (bundled, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let files = ["ui/index.js", "ui/levels.svg"];
-        package(bundled.path(), "sect", &windowed("sect", ""), &files);
-        let (wake, _) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
-        registry.bundle(
-            bundled.path(),
-            state.path(),
-            &Err(String::new()),
-            &wake,
-            |_| Err("no sandbox runs for a window-only plugin".into()),
-            crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
-        );
-        let rows = rows_of(&registry);
-        let [row] = rows.as_array().unwrap().as_slice() else {
-            panic!("one row: {rows}")
-        };
-        assert_eq!(
-            (&row["id"], &row["source"], &row["enabled"], &row["ui"]),
+        for (id, process, files, gate, enabled, reason, ui) in [
             (
-                &json!("sect"),
-                &json!("build"),
-                &json!(true),
-                &ui_row("sect")
-            )
-        );
+                "proc",
+                process,
+                &["bin", "ui/index.js", "ui/levels.svg"][..],
+                shut,
+                false,
+                json!(shut),
+                None,
+            ),
+            (
+                "sect",
+                "",
+                &["ui/index.js", "ui/levels.svg"][..],
+                "no sandbox runs for a window-only plugin",
+                true,
+                Value::Null,
+                Some(ui_row("sect")),
+            ),
+        ] {
+            let (bundled, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            package(bundled.path(), id, &windowed(id, process), files);
+            let (wake, _) = crate::data::wake_lanes();
+            let mut registry = Registry::default();
+            registry.bundle(
+                bundled.path(),
+                state.path(),
+                &Err(String::new()),
+                &wake,
+                |_| Err(gate.into()),
+                crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
+            );
+            let rows = rows_of(&registry);
+            let [row] = rows.as_array().unwrap().as_slice() else {
+                panic!("one row: {rows}")
+            };
+            assert_eq!(
+                (&row["id"], &row["source"], &row["enabled"], &row["reason"]),
+                (&json!(id), &json!("build"), &json!(enabled), &reason)
+            );
+            assert_eq!(row.get("ui"), ui.as_ref(), "{id}");
+        }
     }
 
     /// A registry reserving `package`'s ids, then hosting `plugins` and
@@ -7072,30 +7007,6 @@ icon = "ui/levels.svg"
         ))
     }
 
-    /// Decision 11: an id the package holds is reserved, so its
-    /// `TAJI_PLUGINS` copy is a refused row naming the package and the
-    /// package's own loads.
-    #[test]
-    fn a_taji_plugins_copy_of_a_packaged_id_is_refused() {
-        let (package, plugins) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        hosting(package.path(), "gexy", "");
-        hosting(plugins.path(), "gexy", "");
-        hosting(plugins.path(), "mine", "");
-        assert_eq!(
-            rows_booted(package.path(), plugins.path(), package.path()),
-            [
-                [json!("gexy"), json!("build"), json!(true), Value::Null],
-                [
-                    json!("gexy"),
-                    json!("dev"),
-                    json!(false),
-                    shadowed("gexy", &package.path().join("gexy"), "TAJI_PLUGINS")
-                ],
-                [json!("mine"), json!("dev"), json!(true), Value::Null],
-            ]
-        );
-    }
-
     /// `root/<id>`, a process plugin as [`hosting`] lays it, claiming `claims`.
     fn claiming(root: &Path, id: &str, claims: &str) {
         hosting(root, id, "");
@@ -7116,91 +7027,13 @@ icon = "ui/levels.svg"
         ))
     }
 
-    /// Decision 11: a `TAJI_PLUGINS` plugin of another id that claims a
-    /// packaged plugin's routes is refused, and the package's own loads.
-    #[test]
-    fn a_taji_plugins_plugin_claiming_a_packaged_prefix_is_refused() {
-        let (package, plugins) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        hosting(package.path(), "gexy", "");
-        claiming(plugins.path(), "squat", r#"["squat", "gexy/levels"]"#);
-        hosting(plugins.path(), "mine", "");
-        assert_eq!(
-            rows_booted(package.path(), plugins.path(), package.path()),
-            [
-                [json!("gexy"), json!("build"), json!(true), Value::Null],
-                [json!("mine"), json!("dev"), json!(true), Value::Null],
-                [
-                    json!("squat"),
-                    json!("dev"),
-                    json!(false),
-                    claimed(
-                        "squat",
-                        "gexy/levels",
-                        "gexy",
-                        &package.path().join("gexy"),
-                        "TAJI_PLUGINS"
-                    )
-                ],
-            ]
-        );
-    }
-
-    /// A `TAJI_BUNDLED` directory's plugin claiming a packaged plugin's routes
-    /// is refused, though the package's own does not load beside it.
-    #[test]
-    fn a_taji_bundled_plugin_claiming_a_packaged_prefix_is_refused() {
-        let (package, plugins, bundled) = (
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-        );
-        hosting(package.path(), "gexy", "");
-        claiming(bundled.path(), "squat", r#"["gexy"]"#);
-        assert_eq!(
-            rows_booted(package.path(), plugins.path(), bundled.path()),
-            [[
-                json!("squat"),
-                json!("build"),
-                json!(false),
-                claimed(
-                    "squat",
-                    "gexy",
-                    "gexy",
-                    &package.path().join("gexy"),
-                    "TAJI_BUNDLED"
-                )
-            ]]
-        );
-    }
-
     /// A bundled plugin with no `[process]` declaring `[[sidecars]]` is refused
-    /// as an installed one is, not by `Build::sidecar`, which its author cannot call.
+    /// as an installed one is, not by `Build::sidecar`, which its author cannot
+    /// call. A refused plugin runs nothing, so its row lists no helper, and
+    /// none as outside the sandbox.
     #[test]
-    fn a_bundled_plugin_without_process_declaring_sidecars_needs_a_process() {
-        let (package, plugins) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let dir = package.path().join("tiny");
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::write(
-            dir.join("taji-plugin.toml"),
-            "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n\n[[sidecars]]\nname = \"x\"\nrun = [\"x\"]\n",
-        )
-        .unwrap();
-        assert_eq!(
-            rows_booted(package.path(), plugins.path(), package.path()),
-            [[
-                json!("tiny"),
-                json!("build"),
-                json!(false),
-                json!("tiny: [[sidecars]] needs a [process]")
-            ]]
-        );
-    }
-
-    /// A refused plugin runs nothing, so its row lists no helper, and none
-    /// as outside the sandbox.
-    #[test]
-    fn a_refused_rows_sidecars_are_not_listed() {
-        let (bundled, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fn a_bundled_plugin_without_process_declaring_sidecars_is_refused_and_lists_none() {
+        let (bundled, plugins) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let dir = bundled.path().join("tiny");
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(
@@ -7208,6 +7041,17 @@ icon = "ui/levels.svg"
             "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n\n[[sidecars]]\nname = \"x\"\nrun = [\"x\"]\n",
         )
         .unwrap();
+        assert_eq!(
+            rows_booted(bundled.path(), plugins.path(), bundled.path()),
+            [[
+                json!("tiny"),
+                json!("build"),
+                json!(false),
+                json!("tiny: [[sidecars]] needs a [process]")
+            ]]
+        );
+
+        let state = tempfile::tempdir().unwrap();
         let (wake, _) = crate::data::wake_lanes();
         let mut registry = Registry::default();
         registry.bundle(
@@ -7226,73 +7070,106 @@ icon = "ui/levels.svg"
         );
     }
 
-    /// A `TAJI_BUNDLED` directory without the package's id leaves it reserved.
+    /// Decision 11: an id the package holds is reserved, its routes with it,
+    /// so a `TAJI_PLUGINS` or `TAJI_BUNDLED` copy of it, or a plugin of another
+    /// id claiming its routes, is a refused row naming the package, whether or
+    /// not the package's own loads beside it. An id only a `TAJI_BUNDLED`
+    /// directory holds is a development one: a `TAJI_PLUGINS` copy of it loads
+    /// instead.
     #[test]
-    fn a_taji_bundled_dir_does_not_unreserve_a_packaged_id() {
-        let (package, plugins, bundled) = (
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-        );
+    fn an_id_or_a_claim_the_package_holds_is_its_own_alone() {
+        /// Each plugin a directory holds, its id and the claims it states.
+        type Laid = &'static [(&'static str, Option<&'static str>)];
+        /// `TAJI_PLUGINS`, `TAJI_BUNDLED` (none, the package itself) and the rows they boot.
+        type Case = (&'static str, Laid, Option<Laid>, Vec<[Value; 4]>);
+        let package = tempfile::tempdir().unwrap();
         hosting(package.path(), "gexy", "");
-        hosting(plugins.path(), "gexy", "");
-        hosting(bundled.path(), "other", "");
-        assert_eq!(
-            rows_booted(package.path(), plugins.path(), bundled.path()),
-            [
-                [
-                    json!("gexy"),
-                    json!("dev"),
-                    json!(false),
-                    shadowed("gexy", &package.path().join("gexy"), "TAJI_PLUGINS")
+        let at = package.path().join("gexy");
+        let loads = |id: &str, source: &str| [json!(id), json!(source), json!(true), Value::Null];
+        let held =
+            |id: &str, source: &str, why: Value| [json!(id), json!(source), json!(false), why];
+        let cases: [Case; 6] = [
+            (
+                "a TAJI_PLUGINS copy",
+                &[("gexy", None), ("mine", None)],
+                None,
+                vec![
+                    loads("gexy", "build"),
+                    held("gexy", "dev", shadowed("gexy", &at, "TAJI_PLUGINS")),
+                    loads("mine", "dev"),
                 ],
-                [json!("other"), json!("build"), json!(true), Value::Null],
-            ]
-        );
-    }
-
-    /// A `TAJI_BUNDLED` directory's copy of an id the package holds is a
-    /// refused row naming the package: it does not load in the package's place.
-    #[test]
-    fn a_taji_bundled_copy_of_a_packaged_id_does_not_replace_the_packages() {
-        let (package, plugins, bundled) = (
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-        );
-        hosting(package.path(), "gexy", "");
-        hosting(bundled.path(), "gexy", "");
-        hosting(bundled.path(), "other", "");
-        assert_eq!(
-            rows_booted(package.path(), plugins.path(), bundled.path()),
-            [
-                [
-                    json!("gexy"),
-                    json!("build"),
-                    json!(false),
-                    shadowed("gexy", &package.path().join("gexy"), "TAJI_BUNDLED")
+            ),
+            (
+                "a TAJI_PLUGINS plugin claiming its routes",
+                &[
+                    ("squat", Some(r#"["squat", "gexy/levels"]"#)),
+                    ("mine", None),
                 ],
-                [json!("other"), json!("build"), json!(true), Value::Null],
-            ]
-        );
-    }
-
-    /// An id only a `TAJI_BUNDLED` directory holds is a development one: a
-    /// `TAJI_PLUGINS` copy of it loads instead.
-    #[test]
-    fn an_id_only_taji_bundled_holds_stays_replaceable() {
-        let (package, plugins, bundled) = (
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-        );
-        hosting(package.path(), "gexy", "");
-        hosting(plugins.path(), "lab", "");
-        hosting(bundled.path(), "lab", "");
-        assert_eq!(
-            rows_booted(package.path(), plugins.path(), bundled.path()),
-            [[json!("lab"), json!("dev"), json!(true), Value::Null]]
-        );
+                None,
+                vec![
+                    loads("gexy", "build"),
+                    loads("mine", "dev"),
+                    held(
+                        "squat",
+                        "dev",
+                        claimed("squat", "gexy/levels", "gexy", &at, "TAJI_PLUGINS"),
+                    ),
+                ],
+            ),
+            (
+                "a TAJI_BUNDLED plugin claiming its routes",
+                &[],
+                Some(&[("squat", Some(r#"["gexy"]"#))]),
+                vec![held(
+                    "squat",
+                    "build",
+                    claimed("squat", "gexy", "gexy", &at, "TAJI_BUNDLED"),
+                )],
+            ),
+            (
+                "a TAJI_PLUGINS copy beside a TAJI_BUNDLED directory without it",
+                &[("gexy", None)],
+                Some(&[("other", None)]),
+                vec![
+                    held("gexy", "dev", shadowed("gexy", &at, "TAJI_PLUGINS")),
+                    loads("other", "build"),
+                ],
+            ),
+            (
+                "a TAJI_BUNDLED copy",
+                &[],
+                Some(&[("gexy", None), ("other", None)]),
+                vec![
+                    held("gexy", "build", shadowed("gexy", &at, "TAJI_BUNDLED")),
+                    loads("other", "build"),
+                ],
+            ),
+            (
+                "an id TAJI_BUNDLED alone holds",
+                &[("lab", None)],
+                Some(&[("lab", None)]),
+                vec![loads("lab", "dev")],
+            ),
+        ];
+        for (case, plugins, bundled, rows) in cases {
+            let lay = |laid: Laid| {
+                let root = tempfile::tempdir().unwrap();
+                for (id, claims) in laid {
+                    match claims {
+                        Some(claims) => claiming(root.path(), id, claims),
+                        None => hosting(root.path(), id, ""),
+                    }
+                }
+                root
+            };
+            let (plugins, bundled) = (lay(plugins), bundled.map(lay));
+            let bundled = bundled.as_ref().map_or(package.path(), |dir| dir.path());
+            assert_eq!(
+                rows_booted(package.path(), plugins.path(), bundled),
+                rows,
+                "{case}"
+            );
+        }
     }
 
     const PLAIN_SHADE: &str = "fn shade(in: ShadeIn) -> vec4f {\n  return in.base;\n}\n";
@@ -7335,21 +7212,40 @@ renderer = "{renderer}"
     }
 
     #[test]
-    fn a_layers_shader_that_fails_refuses_the_plugin_at_the_seat() {
+    fn a_layer_seats_with_its_renderer_packed_and_its_shader_passing_and_no_index_js() {
         let looped = "fn shade(in: ShadeIn) -> vec4f {\n  var c = in.base;\n  for (var i = 0; i < 4; i++) { c *= 0.9; }\n  return c;\n}\n";
-        let (seated, _) = seat_layer("ui/walls.js", &["ui/walls.js"], Some(looped));
-        assert_eq!(
-            seated,
-            Err("[[ui.layers]] `gexy.walls`: ui/walls.wgsl line 3: loops are not allowed: the cost of a layer shader must be static. Unroll it, or compute the value in the backend and serve it as a column.".into())
-        );
-        let (seated, _) = seat_layer("ui/walls.js", &["ui/walls.js"], Some(PLAIN_SHADE));
-        assert_eq!(seated, Ok(()));
-        let (seated, _) = seat_layer("ui/walls.js", &["ui/walls.js"], None);
-        assert_eq!(seated, Ok(()));
-    }
-
-    #[test]
-    fn a_custom_renderer_must_be_packed_and_a_layer_needs_no_index_js() {
+        for (case, renderer, files, source, seated) in [
+            (
+                "a shader that fails",
+                "ui/walls.js",
+                &["ui/walls.js"][..],
+                Some(looped),
+                Err("[[ui.layers]] `gexy.walls`: ui/walls.wgsl line 3: loops are not allowed: the cost of a layer shader must be static. Unroll it, or compute the value in the backend and serve it as a column.".to_owned()),
+            ),
+            (
+                "a shader that passes",
+                "ui/walls.js",
+                &["ui/walls.js"][..],
+                Some(PLAIN_SHADE),
+                Ok(()),
+            ),
+            (
+                "no shader",
+                "ui/walls.js",
+                &["ui/walls.js"][..],
+                None,
+                Ok(()),
+            ),
+            (
+                "a stock renderer, the window's own",
+                "taji.levels",
+                &[][..],
+                None,
+                Ok(()),
+            ),
+        ] {
+            assert_eq!(seat_layer(renderer, files, source).0, seated, "{case}");
+        }
         let (seated, dir) = seat_layer("ui/walls.js", &[], None);
         assert_eq!(
             seated,
@@ -7358,9 +7254,6 @@ renderer = "{renderer}"
                 dir.display()
             ))
         );
-        // A stock renderer is the window's own, and `ui/index.js` is not asked of a layer.
-        let (seated, _) = seat_layer("taji.levels", &[], None);
-        assert_eq!(seated, Ok(()));
     }
 
     #[test]

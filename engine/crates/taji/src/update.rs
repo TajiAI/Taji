@@ -229,10 +229,6 @@ mod tests {
         ] {
             assert!(!newer(named, own), "{named} over {own}");
         }
-    }
-
-    #[test]
-    fn anything_unparsable_is_not_newer() {
         for named in [
             "",
             "0.2",
@@ -247,20 +243,11 @@ mod tests {
             "1.2.3.",
             "99999999999999999999.0.0",
         ] {
-            assert!(!newer(named, "0.1.0"), "{named:?}");
+            assert!(!newer(named, "0.1.0"), "{named:?} is no three numbers");
         }
-        // Nor is anything newer than a version of its own that is not three numbers.
-        assert!(!newer("9.9.9", "0.1.0-dev"));
-    }
-
-    #[test]
-    fn the_node_is_the_newer_version_or_null() {
-        assert_eq!(to_wire(node(None)), Value::Null);
-        assert_eq!(to_wire(node(Some("0.2.0"))), json!({ "version": "0.2.0" }));
-        let state = tempfile::tempdir().unwrap();
-        assert_eq!(
-            to_wire(Update::new(state.path().into()).node()),
-            Value::Null
+        assert!(
+            !newer("9.9.9", "0.1.0-dev"),
+            "nothing is newer than an own version that is no three numbers"
         );
     }
 
@@ -277,7 +264,8 @@ mod tests {
         let changes = Stamper::booted();
         let mut events = changes.subscribe();
         for entries in [json!({}), json!({ "update_url": "" })] {
-            settings(state.path(), entries);
+            settings(state.path(), entries.clone());
+            assert_eq!(page(state.path(), None), None, "{entries} names no page");
             update.check(&changes).await;
             assert_eq!(
                 (to_wire(update.node()), framed(&mut events)),
@@ -356,6 +344,10 @@ mod tests {
             ("200 OK", "<html>".into()),
             ("200 OK", named(&next)),
             ("200 OK", json!({ "version": 2 }).to_string()),
+            (
+                "200 OK",
+                json!({ "tag_name": format!("v{next}") }).to_string(),
+            ),
         ]);
         let state = tempfile::tempdir().unwrap();
         settings(state.path(), json!({ "update_url": url }));
@@ -363,6 +355,7 @@ mod tests {
         let changes = Stamper::booted();
         let mut events = changes.subscribe();
         let newer = json!({ "version": next });
+        assert_eq!(to_wire(update.node()), Value::Null, "nothing asked yet");
 
         update.check(&changes).await;
         assert_eq!(
@@ -394,22 +387,31 @@ mod tests {
             "a body that names no version is not newer"
         );
         update.check(&changes).await;
-        assert_eq!((to_wire(update.node()), framed(&mut events)), (newer, 1));
+        assert_eq!(
+            (to_wire(update.node()), framed(&mut events)),
+            (newer.clone(), 1)
+        );
         update.check(&changes).await;
         assert_eq!(
             (to_wire(update.node()), framed(&mut events)),
             (Value::Null, 1)
         );
-        // The site is gone: no answer, and the node holds.
         update.check(&changes).await;
         assert_eq!(
             (to_wire(update.node()), framed(&mut events)),
-            (Value::Null, 0)
+            (newer.clone(), 1),
+            "GitHub's latest release names its version as `tag_name`, `v` first"
+        );
+        update.check(&changes).await;
+        assert_eq!(
+            (to_wire(update.node()), framed(&mut events)),
+            (newer, 0),
+            "the site is gone: no answer, and the node holds"
         );
 
         // A bare GET each time: the head names this build and nothing of the user or this machine.
         let heard = heard.lock().expect("heard");
-        assert_eq!(heard.len(), 7, "{heard:?}");
+        assert_eq!(heard.len(), 8, "{heard:?}");
         for head in heard.iter() {
             assert_eq!(head[0], "GET /version.json HTTP/1.1");
             for line in &head[1..] {
@@ -423,22 +425,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    /// GitHub's latest-release answer names its version as `tag_name`, `v` first.
-    #[tokio::test]
-    async fn a_github_tag_name_is_the_version() {
-        let own = numbers(crate::VERSION).expect("this kernel's version is x.y.z");
-        let next = format!("{}.{}.{}", own[0], own[1], own[2] + 1);
-        let (url, _) = site(vec![(
-            "200 OK",
-            json!({ "tag_name": format!("v{next}") }).to_string(),
-        )]);
-        let state = tempfile::tempdir().unwrap();
-        settings(state.path(), json!({ "update_url": url }));
-        let update = Update::new(state.path().into());
-        update.check(&Stamper::booted()).await;
-        assert_eq!(to_wire(update.node()), json!({ "version": next }));
     }
 
     #[test]

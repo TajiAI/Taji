@@ -216,9 +216,9 @@ mod tests {
     }
 
     /// A record sealed before `redirect_uri` and `issued_at_unix` existed
-    /// parses unchanged.
+    /// parses unchanged; a key pair under the same id is no sign-in.
     #[test]
-    fn an_older_record_parses_without_the_new_fields() {
+    fn an_older_sign_in_parses_and_a_key_pair_does_not() {
         let back = parse(
             r#"{"method":"oauth","env":"paper","client_id":"c","client_secret":"s",
                 "refresh_token":"r","access_token":"a","expires_at_unix":5,"account":"A1"}"#,
@@ -227,13 +227,14 @@ mod tests {
         assert_eq!(back.account, "A1");
         assert_eq!(back.redirect_uri, "");
         assert_eq!(back.issued_at_unix, 0);
-    }
 
-    #[test]
-    fn a_key_pair_is_not_a_sign_in() {
-        assert!(parse(r#"{"key":"k","secret":"s"}"#).is_none());
-        assert!(parse(r#"{"method":"key","account":"a"}"#).is_none());
-        assert!(parse("not json").is_none());
+        for payload in [
+            r#"{"key":"k","secret":"s"}"#,
+            r#"{"method":"key","account":"a"}"#,
+            "not json",
+        ] {
+            assert!(parse(payload).is_none(), "{payload}");
+        }
     }
 
     #[test]

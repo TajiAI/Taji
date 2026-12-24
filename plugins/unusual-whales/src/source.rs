@@ -815,23 +815,6 @@ mod tests {
         assert_eq!(body["rows"], json!([]));
     }
 
-    #[tokio::test]
-    async fn an_old_tape_cursor_falls_through() {
-        let server = MockServer::start().await;
-        Mock::given(path("/api/option-trades"))
-            .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": {
-                "code": "historical_data_not_supported", "message": "latest trading day only"}})))
-            .mount(&server)
-            .await;
-        let ask = Unit {
-            from: Some(NOW - 7 * 86_400),
-            to: Some(NOW - 6 * 86_400),
-            ..unit(DataProduct::OptionFlow, InstrumentClass::Option, "SPY")
-        };
-        let e = answer(&client(&server), &ask, NOW).await.unwrap_err();
-        assert!(matches!(e, VendorError::NoSource(_)), "{e:?}");
-    }
-
     fn contract(symbol: &str) -> Value {
         json!({"option_symbol": symbol, "nbbo_bid": "1.00", "nbbo_ask": "1.10",
                "implied_volatility": "0.25", "delta": 0.5, "gamma": "0.01", "theta": -0.01,
@@ -902,82 +885,73 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_past_chain_names_its_day_and_an_expiry_word() {
-        let server = MockServer::start().await;
-        Mock::given(path("/api/stock/SPY/option-contracts"))
-            .and(query_param("date", "2026-12-04"))
-            .and(query_param("expiry", "2026-12-18"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
-            .expect(1)
-            .mount(&server)
-            .await;
+    async fn a_chain_names_its_day_and_expiry_where_past_and_no_day_now() {
         let session = |date: &str, market_time: &str, close: &str| {
             json!({"date": date, "market_time": market_time, "open": "99.0", "high": "101.0",
                    "low": "98.0", "close": close, "volume": 1, "total_volume": 1})
         };
-        Mock::given(path("/api/stock/SPY/ohlc/1d"))
-            .and(query_param("end_date", "2026-12-04"))
-            .and(query_param("limit", "5"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [
-                session("2026-12-03", "r", "99.0"),
-                session("2026-12-04", "pr", "99.5"),
-                session("2026-12-04", "r", "100.0"),
-                session("2026-12-04", "po", "100.5"),
-            ]})))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let ask = Unit {
+        let past = Unit {
             to: Some(NOW - 7 * 86_400),
             words: BTreeMap::from([("expiry".into(), "2026-12-18".into())]),
             ..unit(DataProduct::Chains, InstrumentClass::Option, "SPY")
         };
-        let body = answer(&client(&server), &ask, NOW).await.unwrap();
-        assert_eq!(px::from_json(&body["spot"]), Some("100.0".parse().unwrap()));
-    }
-
-    #[tokio::test]
-    async fn a_chain_now_names_no_day() {
-        let server = MockServer::start().await;
-        Mock::given(path("/api/stock/SPY/option-contracts"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(path("/api/stock/SPY/stock-state"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {
-                "open": "99.0", "high": "101.0", "low": "98.0", "close": "100.0",
-                "prev_close": "99.0", "volume": 1, "total_volume": 1,
-                "tape_time": "2026-12-11 15:00:00 UTC", "market_time": "regular"}})))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let ask = unit(DataProduct::Chains, InstrumentClass::Option, "SPY");
-        let body = answer(&client(&server), &ask, NOW).await.unwrap();
-        assert_eq!(px::from_json(&body["spot"]), Some("100.0".parse().unwrap()));
-        for got in server.received_requests().await.unwrap() {
-            assert!(!got.url.query().unwrap_or_default().contains("date="));
+        let now = unit(DataProduct::Chains, InstrumentClass::Option, "SPY");
+        for (case, ask, dated, contracts, spot) in [
+            (
+                "a past day",
+                past,
+                true,
+                &[("date", "2026-12-04"), ("expiry", "2026-12-18")][..],
+                (
+                    "/api/stock/SPY/ohlc/1d",
+                    &[("end_date", "2026-12-04"), ("limit", "5")][..],
+                    json!([
+                        session("2026-12-03", "r", "99.0"),
+                        session("2026-12-04", "pr", "99.5"),
+                        session("2026-12-04", "r", "100.0"),
+                        session("2026-12-04", "po", "100.5"),
+                    ]),
+                ),
+            ),
+            (
+                "now",
+                now,
+                false,
+                &[][..],
+                (
+                    "/api/stock/SPY/stock-state",
+                    &[][..],
+                    json!({"open": "99.0", "high": "101.0", "low": "98.0", "close": "100.0",
+                        "prev_close": "99.0", "volume": 1, "total_volume": 1,
+                        "tape_time": "2026-12-11 15:00:00 UTC", "market_time": "regular"}),
+                ),
+            ),
+        ] {
+            let server = MockServer::start().await;
+            let listed = ("/api/stock/SPY/option-contracts", contracts, json!([]));
+            for (route, query, data) in [listed, spot] {
+                let mut mock = Mock::given(path(route));
+                for (key, word) in query {
+                    mock = mock.and(query_param(*key, *word));
+                }
+                mock.respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({ "data": data })),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            }
+            let body = answer(&client(&server), &ask, NOW).await.expect(case);
+            for got in server.received_requests().await.unwrap() {
+                let query = got.url.query().unwrap_or_default();
+                assert_eq!(query.contains("date="), dated, "{case}: {}", got.url);
+            }
+            assert_eq!(
+                px::from_json(&body["spot"]),
+                Some("100.0".parse().unwrap()),
+                "{case}"
+            );
         }
-    }
-
-    #[tokio::test]
-    async fn a_spot_refusal_other_than_422_fails_the_chain() {
-        let server = MockServer::start().await;
-        Mock::given(path("/api/stock/SPY/option-contracts"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
-            .mount(&server)
-            .await;
-        Mock::given(path("/api/stock/SPY/stock-state"))
-            .respond_with(ResponseTemplate::new(403).set_body_json(
-                json!({"code": "api_feature_access_required", "message": "not on your plan"}),
-            ))
-            .mount(&server)
-            .await;
-        let ask = unit(DataProduct::Chains, InstrumentClass::Option, "SPY");
-        assert!(matches!(
-            answer(&client(&server), &ask, NOW).await,
-            Err(VendorError::PlanRefused(_))
-        ));
     }
 
     fn day(date: &str, iv: &str) -> Value {
@@ -1079,7 +1053,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_empty_options_volume_is_no_volume_rows_and_a_refusal_refuses_the_read() {
+    async fn an_empty_options_volume_is_no_volume_rows() {
         let server = MockServer::start().await;
         Mock::given(path("/api/stock/SPY/iv-rank"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [
@@ -1090,52 +1064,101 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
             .mount(&server)
             .await;
-        let c = client(&server);
         let ask = unit(DataProduct::Statistics, InstrumentClass::Equity, "SPY");
-        let body = answer(&c, &ask, NOW).await.unwrap();
+        let body = answer(&client(&server), &ask, NOW).await.unwrap();
         assert_eq!(body["rows"].as_array().unwrap().len(), 1);
-
-        let server = MockServer::start().await;
-        Mock::given(path("/api/stock/SPY/iv-rank"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
-            .mount(&server)
-            .await;
-        Mock::given(path("/api/stock/SPY/options-volume"))
-            .respond_with(ResponseTemplate::new(403).set_body_json(
-                json!({"code": "api_feature_access_required", "message": "not on your plan"}),
-            ))
-            .mount(&server)
-            .await;
-        assert!(matches!(
-            answer(&client(&server), &ask, NOW).await,
-            Err(VendorError::PlanRefused(_))
-        ));
     }
 
+    /// `plan` holds the words of a plan's refusal, `None` a read that falls
+    /// through to the next provider; a read of no route is refused unsent.
     #[tokio::test]
-    async fn an_index_quote_refused_with_422_falls_through_and_a_plan_refusal_is_learned() {
-        let server = MockServer::start().await;
-        Mock::given(path("/api/stock/SPX/iv-rank"))
-            .respond_with(ResponseTemplate::new(422).set_body_json(json!({"msg": "not supported"})))
-            .mount(&server)
-            .await;
-        Mock::given(path("/api/stock/SPY/iv-rank"))
-            .respond_with(ResponseTemplate::new(403).set_body_json(
-                json!({"code": "historic_data_access_missing", "message": "beyond your lookback"}),
-            ))
-            .mount(&server)
-            .await;
-        let c = client(&server);
-        let index = unit(DataProduct::Statistics, InstrumentClass::Equity, "$SPX");
-        assert!(matches!(
-            answer(&c, &index, NOW).await,
-            Err(VendorError::NoSource(_))
-        ));
-        let spy = unit(DataProduct::Statistics, InstrumentClass::Equity, "SPY");
-        assert!(matches!(
-            answer(&c, &spy, NOW).await,
-            Err(VendorError::PlanRefused(m)) if m.contains("beyond your lookback")
-        ));
+    async fn a_refusal_on_any_route_refuses_the_read_as_the_hub_routes_it() {
+        let old_tape = Unit {
+            from: Some(NOW - 7 * 86_400),
+            to: Some(NOW - 6 * 86_400),
+            ..unit(DataProduct::OptionFlow, InstrumentClass::Option, "SPY")
+        };
+        let chain = unit(DataProduct::Chains, InstrumentClass::Option, "SPY");
+        let statistics =
+            |symbol: &str| unit(DataProduct::Statistics, InstrumentClass::Equity, symbol);
+        let off_plan =
+            json!({"code": "api_feature_access_required", "message": "not on your plan"});
+        for (case, ask, routes, plan) in [
+            (
+                "a tape cursor before the latest day",
+                old_tape,
+                vec![(
+                    "/api/option-trades",
+                    400_u16,
+                    json!({"error": {"code": "historical_data_not_supported",
+                        "message": "latest trading day only"}}),
+                )],
+                None,
+            ),
+            (
+                "a chain's spot, not a 422",
+                chain,
+                vec![
+                    ("/api/stock/SPY/option-contracts", 200, json!({"data": []})),
+                    ("/api/stock/SPY/stock-state", 403, off_plan.clone()),
+                ],
+                Some("not on your plan"),
+            ),
+            (
+                "the options volume",
+                statistics("SPY"),
+                vec![
+                    ("/api/stock/SPY/iv-rank", 200, json!({"data": []})),
+                    ("/api/stock/SPY/options-volume", 403, off_plan),
+                ],
+                Some("not on your plan"),
+            ),
+            (
+                "an index's IV",
+                statistics("$SPX"),
+                vec![(
+                    "/api/stock/SPX/iv-rank",
+                    422,
+                    json!({"msg": "not supported"}),
+                )],
+                None,
+            ),
+            (
+                "IV past the plan's lookback",
+                statistics("SPY"),
+                vec![(
+                    "/api/stock/SPY/iv-rank",
+                    403,
+                    json!({"code": "historic_data_access_missing",
+                        "message": "beyond your lookback"}),
+                )],
+                Some("beyond your lookback"),
+            ),
+            (
+                "bars, which it reads none of",
+                unit(DataProduct::Bars, InstrumentClass::Equity, "SPY"),
+                vec![],
+                None,
+            ),
+        ] {
+            let server = MockServer::start().await;
+            for (route, status, body) in &routes {
+                Mock::given(path(*route))
+                    .respond_with(ResponseTemplate::new(*status).set_body_json(body))
+                    .mount(&server)
+                    .await;
+            }
+            let got = answer(&client(&server), &ask, NOW).await;
+            let sent = server.received_requests().await.unwrap();
+            assert_eq!(sent.is_empty(), routes.is_empty(), "{case}: {sent:?}");
+            match (&got, plan) {
+                (Err(VendorError::NoSource(_)), None) => {}
+                (Err(VendorError::PlanRefused(why)), Some(words)) => {
+                    assert!(why.contains(words), "{case}: {why}");
+                }
+                _ => panic!("{case}: {got:?}"),
+            }
+        }
     }
 
     #[test]
@@ -1154,17 +1177,6 @@ mod tests {
             trading(UwError::Unreachable("down".into())),
             VendorError::Vendor(_)
         ));
-    }
-
-    #[tokio::test]
-    async fn a_product_it_reads_none_of_is_no_source() {
-        let server = MockServer::start().await;
-        let ask = unit(DataProduct::Bars, InstrumentClass::Equity, "SPY");
-        assert!(matches!(
-            answer(&client(&server), &ask, NOW).await,
-            Err(VendorError::NoSource(_))
-        ));
-        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     #[test]
@@ -1234,49 +1246,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn both_roots_relay_each_print_once() {
-        let (spx, spxw) = (broadcast::channel(8).0, broadcast::channel(8).0);
-        let heard = vec![spx.subscribe(), spxw.subscribe()];
-        let (tx, mut rx) = taji_plugin::vendor::tick_channel(8);
+    async fn a_print_relays_once_by_its_id_and_always_without_one() {
         let print = |id: &str, contract: &str| Heard::Print(socket_payload(id, contract));
-        spx.send(print("a", "SPX261218C00100000")).unwrap();
-        spxw.send(print("a", "SPX261218C00100000")).unwrap();
-        spxw.send(print("b", "SPXW261218P00100000")).unwrap();
-        spx.send(Heard::Shut("down".into())).unwrap();
-        spxw.send(Heard::Refused("no plan".into())).unwrap();
-        let end = relay(heard, "$SPX", &tx).await;
-        assert_eq!(end, Some(TickEvent::PlanRefused("no plan".into())));
-        let mut contracts = Vec::new();
-        while let Ok(event) = rx.try_recv() {
-            contracts.push(match event {
-                TickEvent::OptionPrint(p) => p.contract,
-                TickEvent::Shut(why) => why,
-                other => format!("{other:?}"),
-            });
-        }
-        contracts.sort();
-        assert_eq!(
-            contracts,
-            ["SPX261218C00100000", "SPXW261218P00100000", "down"]
-        );
-    }
-
-    #[tokio::test]
-    async fn prints_without_an_id_each_relay() {
-        let root = broadcast::channel(8).0;
-        let heard = vec![root.subscribe()];
-        let (tx, mut rx) = taji_plugin::vendor::tick_channel(8);
-        for contract in ["SPX261218C00100000", "SPX261218P00100000"] {
+        let bare = |contract: &str| {
             let mut payload = socket_payload("x", contract);
             payload.as_object_mut().unwrap().remove("id");
-            root.send(Heard::Print(payload)).unwrap();
+            Heard::Print(payload)
+        };
+        for (case, count, frames, ended, want) in [
+            (
+                "both roots carry one",
+                2,
+                vec![
+                    (0, print("a", "SPX261218C00100000")),
+                    (1, print("a", "SPX261218C00100000")),
+                    (1, print("b", "SPXW261218P00100000")),
+                    (0, Heard::Shut("down".into())),
+                    (1, Heard::Refused("no plan".into())),
+                ],
+                TickEvent::PlanRefused("no plan".into()),
+                vec!["SPX261218C00100000", "SPXW261218P00100000", "down"],
+            ),
+            (
+                "none has an id",
+                1,
+                vec![
+                    (0, bare("SPX261218C00100000")),
+                    (0, bare("SPX261218P00100000")),
+                    (0, Heard::Lapsed("gone".into())),
+                ],
+                TickEvent::Lapsed("gone".into()),
+                vec!["SPX261218C00100000", "SPX261218P00100000"],
+            ),
+        ] {
+            let roots: Vec<broadcast::Sender<Heard>> =
+                (0..count).map(|_| broadcast::channel(8).0).collect();
+            let heard = roots.iter().map(|root| root.subscribe()).collect();
+            let (tx, mut rx) = taji_plugin::vendor::tick_channel(8);
+            for (root, frame) in frames {
+                roots[root].send(frame).unwrap();
+            }
+            let end = relay(heard, "$SPX", &tx).await;
+            assert_eq!(end, Some(ended), "{case}");
+            let mut contracts = Vec::new();
+            while let Ok(event) = rx.try_recv() {
+                contracts.push(match event {
+                    TickEvent::OptionPrint(p) => p.contract,
+                    TickEvent::Shut(why) => why,
+                    other => format!("{other:?}"),
+                });
+            }
+            contracts.sort();
+            assert_eq!(contracts, want, "{case}");
         }
-        root.send(Heard::Lapsed("gone".into())).unwrap();
-        relay(heard, "$SPX", &tx).await;
-        let mut prints = 0;
-        while let Ok(event) = rx.try_recv() {
-            prints += usize::from(matches!(event, TickEvent::OptionPrint(_)));
-        }
-        assert_eq!(prints, 2);
     }
 }

@@ -1261,34 +1261,33 @@ mod tests {
         }
     }
 
-    /// Every answer names the feed its quotes came off.
+    /// Every answer names the feed its quotes came off. The finder and the
+    /// surface state when their chain read's source answered, its
+    /// `snapshot_dt`; the payoff its legs' quote time.
     #[test]
-    fn every_answer_names_its_feed() {
-        for tail in [
-            format!("payoff?symbols=spread:{SPY_PUT_VERTICAL}"),
-            "presets?symbols=equity:SPY&width=1".to_string(),
-            "finder?symbols=equity:SPY&expiry_from=2026-10-08&expiry_to=2026-10-31".to_string(),
-            "surface?symbols=equity:SPY".to_string(),
-        ] {
-            assert_eq!(options_read(&tail)["feed"], "indicative", "{tail}");
-        }
-    }
-
-    /// The finder and the surface state when their chain read's source
-    /// answered, its `snapshot_dt`; the payoff its legs' quote time.
-    #[test]
-    fn every_answer_states_its_as_of() {
+    fn every_answer_names_its_feed_and_states_its_as_of() {
         let at = jiff::Timestamp::from_second(CHAIN_AT)
             .expect("an instant")
             .to_string();
-        for tail in [
-            "finder?symbols=equity:SPY&expiry_from=2026-10-08&expiry_to=2026-10-31",
-            "surface?symbols=equity:SPY",
+        let payoff = format!("payoff?symbols=spread:{SPY_PUT_VERTICAL}");
+        for (tail, as_of) in [
+            (payoff.as_str(), None),
+            ("presets?symbols=equity:SPY&width=1", None),
+            (
+                "finder?symbols=equity:SPY&expiry_from=2026-10-08&expiry_to=2026-10-31",
+                Some(at.as_str()),
+            ),
+            ("surface?symbols=equity:SPY", Some(at.as_str())),
         ] {
-            assert_eq!(options_read(tail)["as_of"], at.as_str(), "{tail}");
+            let body = options_read(tail);
+            assert_eq!(body["feed"], "indicative", "{tail}");
+            if let Some(at) = as_of {
+                assert_eq!(body["as_of"], at, "{tail}");
+            }
+            if tail == payoff {
+                assert!(body["quote"]["ts"].is_string(), "{body}");
+            }
         }
-        let payoff = options_read(&format!("payoff?symbols=spread:{SPY_PUT_VERTICAL}"));
-        assert!(payoff["quote"]["ts"].is_string(), "{payoff}");
     }
 
     #[test]

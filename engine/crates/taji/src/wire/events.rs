@@ -1098,18 +1098,6 @@ mod tests {
         })
     }
 
-    /// A repriced plan leg's source is the `Actor` that moved it, not an order's source.
-    #[test]
-    fn a_moved_legs_source_is_the_actor_that_moved_it() {
-        let rig = Rig::new(1_700_000_000);
-        let actor = json!({ "Agent": { "session_id": "s1", "rationale": "tighten" } });
-        let mut leg = outcome(1, "modified", "", "SL modified on AAPL");
-        leg["source"] = actor.clone();
-        rig.set("/read/trading/taji_sim/outcomes", json!([leg]));
-        rig.changed("trading/taji_sim/outcomes");
-        assert_eq!(rig.rows()[0]["source"], actor);
-    }
-
     #[test]
     fn outcomes_is_reread_on_every_changed_outcomes_and_copies_each_kind() {
         let rig = Rig::new(1_700_000_000);
@@ -1220,6 +1208,14 @@ mod tests {
         assert_eq!(rows.len(), 8);
         assert_eq!(rows[7]["order"], json!("ord-8"));
         assert!(rows[7]["seq"].as_u64() > rows[6]["seq"].as_u64());
+
+        // A repriced plan leg's source is the `Actor` that moved it, not an order's source.
+        let actor = json!({ "Agent": { "session_id": "s1", "rationale": "tighten" } });
+        let mut leg = outcome(1, "modified", "", "SL modified on AAPL");
+        leg["source"] = actor.clone();
+        rig.set("/read/trading/taji_sim/outcomes", json!([leg]));
+        rig.changed("trading/taji_sim/outcomes");
+        assert_eq!(rig.rows()[8]["source"], actor);
     }
 
     #[test]
@@ -1613,29 +1609,6 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_in_refused_as_dead_is_dated_now_not_its_refresh_by() {
-        let rig = Rig::with_nodes(
-            1_700_001_000,
-            [(
-                "/read/link",
-                json!({
-                    "venues": {
-                        "schwab": {
-                            "relink": true,
-                            "expired": true,
-                            "refresh_by_utc": 1_700_400_000,
-                        }
-                    },
-                    "accounts": [],
-                }),
-            )],
-        );
-        let rows = rig.rows();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["at_utc"], json!(1_700_001_000));
-    }
-
-    #[test]
     fn relink_stands_at_boot_and_fires_on_edge() {
         let rig = Rig::with_nodes(
             1_700_001_000,
@@ -1699,6 +1672,27 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1]["kind"], json!("relink"));
         assert_eq!(rows[1]["at_utc"], json!(1_700_002_000));
+
+        // A sign-in refused as dead is dated now, not its `refresh_by_utc`.
+        let rig = Rig::with_nodes(
+            1_700_001_000,
+            [(
+                "/read/link",
+                json!({
+                    "venues": {
+                        "schwab": {
+                            "relink": true,
+                            "expired": true,
+                            "refresh_by_utc": 1_700_400_000,
+                        }
+                    },
+                    "accounts": [],
+                }),
+            )],
+        );
+        let rows = rig.rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["at_utc"], json!(1_700_001_000));
     }
 
     #[test]
@@ -1889,11 +1883,8 @@ mod tests {
             rx.try_recv(),
             Ok(Stamped(_, ModelEvent::Changed { path })) if path == "events"
         ));
-    }
 
-    #[test]
-    fn an_acted_row_carries_the_call_it_was_given() {
-        let rig = Rig::new(1_700_000_000);
+        // A row carries the call it was given; a row no act made has none.
         rig.events.acted(
             "desk/d1/chart/add_annotation",
             &json!({}),
@@ -1908,9 +1899,9 @@ mod tests {
         );
         rig.events.lagged();
         let rows = rig.rows();
-        assert_eq!(rows[0]["call"], json!("c1"));
+        assert_eq!(rows[3]["call"], json!("c1"));
         assert_eq!(
-            (&rows[1]["kind"], &rows[1]["call"]),
+            (&rows[4]["kind"], &rows[4]["call"]),
             (&json!("relink"), &Value::Null)
         );
     }

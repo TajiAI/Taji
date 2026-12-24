@@ -6,15 +6,15 @@ Welcome: a bug with steps to reproduce it, a docs gap, a plugin the platform can
 
 ## Pull requests
 
-Welcome. A fix, a docs change or a small feature can come straight as a pull request; a new feature, provider, plugin, or a change to the API (below) opens an issue first, so the shape is agreed before the code. One change per pull request, held to `AGENTS.md`'s rules: a bug fix carries a regression test seen failing first, and what your change makes false is deleted in the same change. CI's `ci-pass` must be green; a maintainer approves the first run of an outside contributor's workflows. Pull requests are squash-merged, so `main` stays one commit per change. What you contribute is licensed under Apache-2.0, as its section 5 provides.
+Welcome. A fix, a docs change or a small feature can come straight as a pull request; a new feature, provider, plugin, or a change to the API (below) opens an issue first, so the shape is agreed before the code. One change per pull request, held to `AGENTS.md`'s rules: a bug fix carries a regression test seen failing first, and what your change makes false is deleted in the same change. `ci-pass` is the one check that must be green. A maintainer approves each run of an outside contributor's workflows before its checks start, and merges; if nothing happens in a week, comment. Pull requests are squash-merged, so `main` stays one commit per change. What you contribute is licensed under Apache-2.0, as its section 5 provides.
 
 ## Changes
 
-`AGENTS.md`: the build and test commands and the repository's rules.
+[Build from source](docs/guide/install.md) sets up a checkout, [Checks a change needs](docs/contribute/testing.md) says what to run before you push, and `AGENTS.md` holds every command and the repository's rules.
 
 ## Agent-written contributions
 
-Use any agent, but what you send is yours: you ran it, understand it, and can answer for it without the agent. A report states, in your own words, what you observed and the commands that reproduce it. Unreproduced findings close it; fabricated ones get the sender blocked. Nothing is accepted from an agent acting alone, unread by a person, pull requests included. A pull request names the agents that took part and what they wrote; its template asks.
+Use any agent, but what you send is yours: you ran it, understand it, and can answer for it without the agent. A report states, in your own words, what you observed and the commands that reproduce it. We close a report we cannot reproduce; comment with steps and we reopen it. Fabricated findings get the sender blocked. Nothing is accepted from an agent acting alone, unread by a person, pull requests included. A pull request names the agents that took part and what they wrote; its template asks.
 
 ## API changes
 

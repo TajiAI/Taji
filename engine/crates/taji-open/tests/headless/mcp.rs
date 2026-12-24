@@ -108,12 +108,14 @@ fn stops(port: u16) -> bool {
     false
 }
 
-/// What a row's call must answer: a read is not an error; a setter is not
+/// What a row's call must answer: a read is not an error; a `describe` of a
+/// user's words names the route among its first three lines; a setter is not
 /// an error and its `read` read-back holds (`Set`) or lacks (`Gone`) the
 /// needle; a route that cannot succeed keylessly answers its refusal; one the
 /// agent's token always parks answers its approval at once.
 enum Want {
     Read,
+    Top(&'static str),
     Set(&'static str, &'static str),
     Gone(&'static str, &'static str),
     Refused(&'static str),
@@ -190,6 +192,15 @@ const ARGS: &[Row] = &[
     ("commit", r#"{"route": "/verb/report/send", "body": {"id": "$report"}}"#, Refused("reports_off"), &[]),
     ("call", r#"{"route": "/verb/desk/$spare/switch"}"#, Set("", r#""active":"$spare""#), &[]),
     ("commit", r#"{"route": "/verb/desk/$desk/delete"}"#, Gone("desks", "$desk"), &[]),
+    ("describe", r#"{"q": "alert"}"#, Top("/verb/desk/<id>/watches/add"), &[]),
+    ("describe", r#"{"q": "horizontal line drawing"}"#, Top("/verb/desk/<id>/chart/add_annotation"), &[]),
+    ("describe", r#"{"q": "split two charts"}"#, Top("/verb/desk/<id>/layout/set_layout"), &[]),
+    ("describe", r#"{"q": "watchlist"}"#, Top("/verb/desk/<id>/watchlist/add"), &[]),
+    ("describe", r#"{"q": "layout"}"#, Top("/verb/desk/<id>/layout/set_layout"), &[]),
+    ("describe", r#"{"q": "note"}"#, Top("/verb/desk/<id>/notes/add"), &[]),
+    ("describe", r#"{"q": "indicator"}"#, Top("/verb/desk/<id>/chart/add_indicator"), &[]),
+    ("describe", r#"{"q": "reprice"}"#, Top("/verb/trading/<acct>/orders/<order>/reprice"), &[]),
+    ("describe", r#"{"q": "calendar"}"#, Top("/read/calendar/<class>"), &[]),
     ("commit", r#"{"route": "/verb/ui/quit"}"#, Read, &[]),
 ];
 
@@ -287,6 +298,13 @@ fn catalog() {
                 "{tool} {args}: not parked: {text}"
             ),
             Read => {}
+            Top(route) => {
+                let top: Vec<&str> = (text.lines().take(3))
+                    .filter_map(|line| line.split(" — ").next()?.split_once(' '))
+                    .map(|(_, route)| route)
+                    .collect();
+                assert!(top.contains(route), "{tool} {args}: no {route} in\n{text}");
+            }
             Set(path, needle) => {
                 let needle = fill(needle, &kept);
                 let back = read(path);
@@ -310,40 +328,6 @@ fn catalog() {
 
 /// With nothing listening, the bridge's first request boots `TAJI_BIN`
 /// headless on its port, answers off it, and `ui/quit` stops it.
-/// What a user's words find: each query's route among the first three lines
-/// `describe {q}` answers off this kernel's catalog.
-#[test]
-fn describe_finds_the_route_a_request_names() {
-    let kernel = boot();
-    let mut bridge = Bridge::spawn(
-        kernel.root.path(),
-        kernel.port,
-        &kernel.root.path().join("no-taji"),
-    );
-    for (q, route) in [
-        ("alert", "/verb/desk/<id>/watches/add"),
-        (
-            "horizontal line drawing",
-            "/verb/desk/<id>/chart/add_annotation",
-        ),
-        ("split two charts", "/verb/desk/<id>/layout/set_layout"),
-        ("watchlist", "/verb/desk/<id>/watchlist/add"),
-        ("layout", "/verb/desk/<id>/layout/set_layout"),
-        ("note", "/verb/desk/<id>/notes/add"),
-        ("indicator", "/verb/desk/<id>/chart/add_indicator"),
-        ("reprice", "/verb/trading/<acct>/orders/<order>/reprice"),
-        ("calendar", "/read/calendar/<class>"),
-    ] {
-        let (found, error) = bridge.call("describe", json!({ "q": q }));
-        assert!(!error, "{q}: {found}");
-        let top: Vec<&str> = (found.lines().take(3))
-            .filter_map(|line| line.split(" — ").next()?.split_once(' '))
-            .map(|(_, route)| route)
-            .collect();
-        assert!(top.contains(&route), "{q}: {route} not in\n{found}");
-    }
-}
-
 #[test]
 fn cold_boot() {
     let root = tempfile::tempdir().unwrap();

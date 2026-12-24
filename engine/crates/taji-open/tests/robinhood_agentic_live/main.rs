@@ -98,10 +98,11 @@ async fn hour_starts(session: EquitySession, keep: (i8, i8), ticks: &[(Timeframe
 
 /// `bounds: extended`: clock hours 04:00 to 19:00, and 04:00, 08:00, 12:00,
 /// 16:00. (2026-11-01 measured: SPY `hour` 2026-10-29 11:00 ET carries a volume
-/// far below its neighbours', a value reported, not folded.)
+/// far below its neighbours', a value reported, not folded.) `bounds: 24_5`:
+/// clock hours from 20:00 ET, and the 4h grid from 20:00.
 #[tokio::test]
 #[ignore = "needs the Agentic client id and refresh token"]
-async fn equity_extended_1h_4h() {
+async fn equity_extended_and_24h_1h_4h() {
     hour_starts(
         EquitySession::Extended,
         (4, 20),
@@ -111,12 +112,6 @@ async fn equity_extended_1h_4h() {
         ],
     )
     .await;
-}
-
-/// `bounds: 24_5`: clock hours from 20:00 ET, and the 4h grid from 20:00.
-#[tokio::test]
-#[ignore = "needs the Agentic client id and refresh token"]
-async fn equity_24h_1h_4h() {
     hour_starts(
         EquitySession::H24,
         (0, 24),

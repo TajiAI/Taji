@@ -484,16 +484,13 @@ mod tests {
     }
 
     #[test]
-    fn reconnect_walks_the_waits_then_ends() {
+    fn reconnect_walks_the_waits_once_and_again_only_after_a_steady_connection() {
         let mut reconnect = Reconnect::default();
         reconnect.ended(Instant::now() - Duration::from_secs(60));
         let waits: Vec<_> = reconnect.by_ref().collect();
         assert_eq!(waits, RECONNECT_WAITS);
         assert_eq!(reconnect.next(), None);
-    }
 
-    #[test]
-    fn reconnect_starts_again_only_after_a_steady_connection() {
         let mut reconnect = Reconnect::default();
         reconnect.next();
         reconnect.next();

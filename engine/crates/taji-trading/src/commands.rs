@@ -1276,51 +1276,47 @@ mod tests {
             .collect()
     }
 
-    /// A seat declares a discrepancy table only where it is seated: on
-    /// an account its row does not admit, refused and not journaled.
+    /// A seat declares a discrepancy table and journals a decision only where
+    /// it is seated: on an account its row does not admit, refused and not
+    /// journaled.
     #[tokio::test]
-    async fn a_policy_from_a_seat_with_no_gate_on_the_account_is_refused_unjournaled() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = seated_root(dir.path()).await;
-        let policy = stadium::discrepancy::HUMAN_POLICY;
-        match root.declare_policy("desk/breakout", UNSEATED, policy).await {
-            Err(TradingError::Refused(why)) => {
-                assert_eq!(why, format!("seat:desk/breakout has no gate on {UNSEATED}"))
+    async fn a_policy_or_decision_from_a_seat_with_no_gate_on_the_account_is_refused_unjournaled() {
+        for kind in ["PolicyDeclared", "SeatDecision"] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = seated_root(dir.path()).await;
+            let send = async |account: &str| {
+                if kind == "PolicyDeclared" {
+                    let policy = stadium::discrepancy::HUMAN_POLICY;
+                    return root.declare_policy("desk/breakout", account, policy).await;
+                }
+                root.journal_decision(
+                    "desk/breakout",
+                    account,
+                    root.now(),
+                    format!("{account}/desk/breakout/1"),
+                    "acted".into(),
+                    serde_json::json!({}),
+                )
+                .await
+            };
+            match send(UNSEATED).await {
+                Err(TradingError::Refused(why)) => {
+                    assert_eq!(
+                        why,
+                        format!("seat:desk/breakout has no gate on {UNSEATED}"),
+                        "{kind}"
+                    )
+                }
+                other => panic!("{kind}: {other:?}"),
             }
-            other => panic!("{other:?}"),
+            assert_eq!(
+                orb_rows(&root, UNSEATED).await,
+                Vec::<&str>::new(),
+                "{kind}"
+            );
+            send(SEATED).await.expect("seated, it journals");
+            assert_eq!(orb_rows(&root, SEATED).await, [kind]);
         }
-        assert_eq!(orb_rows(&root, UNSEATED).await, Vec::<&str>::new());
-        root.declare_policy("desk/breakout", SEATED, policy)
-            .await
-            .expect("seated, it journals");
-        assert_eq!(orb_rows(&root, SEATED).await, ["PolicyDeclared"]);
-    }
-
-    /// A seat's decision journals only where it is seated: on an account
-    /// its row does not admit, refused and not journaled.
-    #[tokio::test]
-    async fn a_decision_from_a_seat_with_no_gate_on_the_account_is_refused_unjournaled() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = seated_root(dir.path()).await;
-        let decide = |account: &'static str| {
-            root.journal_decision(
-                "desk/breakout",
-                account,
-                root.now(),
-                format!("{account}/desk/breakout/1"),
-                "acted".into(),
-                serde_json::json!({}),
-            )
-        };
-        match decide(UNSEATED).await {
-            Err(TradingError::Refused(why)) => {
-                assert_eq!(why, format!("seat:desk/breakout has no gate on {UNSEATED}"))
-            }
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(orb_rows(&root, UNSEATED).await, Vec::<&str>::new());
-        decide(SEATED).await.expect("seated, it journals");
-        assert_eq!(orb_rows(&root, SEATED).await, ["SeatDecision"]);
     }
 
     /// One AMD at 100 on `account`: it rests, and a seat's row admits it.
@@ -1391,62 +1387,65 @@ mod tests {
     /// A person's resting order on `first`, then its id sent to `second`
     /// through `door`: refused there before any line is written, and a
     /// restart still finds it on `first` alone, whichever account sorts first.
-    async fn one_id_on_two_accounts(door: Door, first: &'static str, second: &'static str) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = seated_root(dir.path()).await;
-        let placed = root
-            .place_working(resting_on(first).compose())
-            .await
-            .expect("the actor answers");
-        assert!(
-            matches!(placed.outcome, SubmitOutcome::Accepted { .. }),
-            "{placed:?}"
-        );
-        let id = placed.intent_id;
-        let again = resting_on(second);
-        let sent = match door {
-            Door::Working => {
-                root.place_working(again.compose_with(OrderSource::Human, id))
-                    .await
-            }
-            Door::Market => {
-                root.place_market(again.compose_with(OrderSource::Human, id))
-                    .await
-            }
-            Door::Seat => {
-                root.place_seat("desk/breakout", id, seat_on(&root, second))
-                    .await
-            }
-        };
-        assert!(
-            matches!(&sent, Ok(Placed { outcome: SubmitOutcome::Rejected(RejectReason::IntentIdOnAnotherAccount { intent_id, account }), .. })
-                if *intent_id == id && account == first),
-            "{sent:?}"
-        );
-        assert_eq!(lines_naming(dir.path(), second, id), 0);
-        assert_eq!(holders(&root, id).await, [first]);
-
-        root.quiesce().await;
-        drop(root);
-        let reopened = seated_root(dir.path()).await;
-        assert_eq!(holders(&reopened, id).await, [first]);
-    }
-
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_persons_working_order_under_another_accounts_id_is_refused_unwritten() {
-        // SEATED sorts first: the order the probe moved a row in.
-        one_id_on_two_accounts(Door::Working, UNSEATED, SEATED).await;
-        one_id_on_two_accounts(Door::Working, SEATED, UNSEATED).await;
-    }
+    async fn an_order_under_another_accounts_id_is_refused_unwritten_at_every_door() {
+        for (case, door, first, second) in [
+            // SEATED sorts first: the order the probe moved a row in.
+            (
+                "a working order, its id on the account sorting last",
+                Door::Working,
+                UNSEATED,
+                SEATED,
+            ),
+            (
+                "a working order, its id on the account sorting first",
+                Door::Working,
+                SEATED,
+                UNSEATED,
+            ),
+            ("a market order", Door::Market, UNSEATED, SEATED),
+            ("a seat's order", Door::Seat, UNSEATED, SEATED),
+        ] {
+            eprintln!("case: {case}");
+            let dir = tempfile::tempdir().unwrap();
+            let root = seated_root(dir.path()).await;
+            let placed = root
+                .place_working(resting_on(first).compose())
+                .await
+                .expect("the actor answers");
+            assert!(
+                matches!(placed.outcome, SubmitOutcome::Accepted { .. }),
+                "{placed:?}"
+            );
+            let id = placed.intent_id;
+            let again = resting_on(second);
+            let sent = match door {
+                Door::Working => {
+                    root.place_working(again.compose_with(OrderSource::Human, id))
+                        .await
+                }
+                Door::Market => {
+                    root.place_market(again.compose_with(OrderSource::Human, id))
+                        .await
+                }
+                Door::Seat => {
+                    root.place_seat("desk/breakout", id, seat_on(&root, second))
+                        .await
+                }
+            };
+            assert!(
+                matches!(&sent, Ok(Placed { outcome: SubmitOutcome::Rejected(RejectReason::IntentIdOnAnotherAccount { intent_id, account }), .. })
+                    if *intent_id == id && account == first),
+                "{sent:?}"
+            );
+            assert_eq!(lines_naming(dir.path(), second, id), 0, "{case}");
+            assert_eq!(holders(&root, id).await, [first], "{case}");
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_persons_market_place_under_another_accounts_id_is_refused_unwritten() {
-        one_id_on_two_accounts(Door::Market, UNSEATED, SEATED).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_seats_order_under_another_accounts_id_is_refused_unwritten() {
-        one_id_on_two_accounts(Door::Seat, UNSEATED, SEATED).await;
+            root.quiesce().await;
+            drop(root);
+            let reopened = seated_root(dir.path()).await;
+            assert_eq!(holders(&reopened, id).await, [first], "{case}: reopened");
+        }
     }
 
     /// The wire's and the tree's door claims an id first, and a claim reads
@@ -1519,93 +1518,69 @@ mod tests {
             .expect("it goes after");
     }
 
-    /// A held seat's order under an id a person's order holds on another
-    /// account is refused for the id before the hold's refusal row is
-    /// written, so no line on the seat's account names it; its order under an
-    /// id of its own is still refused for the hold.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_held_seats_order_under_another_accounts_id_is_refused_unwritten() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = seated_root(dir.path()).await;
-        let placed = root
-            .place_working(resting_on(UNSEATED).compose())
-            .await
-            .expect("the actor answers");
-        let id = placed.intent_id;
-        (root.hold("desk/breakout", stadium::halt::Holder::Person, "stop"))
-            .await
-            .expect("held");
-
-        let sent = root
-            .place_seat("desk/breakout", id, seat_on(&root, SEATED))
-            .await;
-
-        assert!(
-            matches!(&sent, Ok(Placed { outcome: SubmitOutcome::Rejected(RejectReason::IntentIdOnAnotherAccount { intent_id, account }), .. })
-                if *intent_id == id && account == UNSEATED),
-            "{sent:?}"
-        );
-        assert_eq!(lines_naming(dir.path(), SEATED, id), 0);
-        assert_eq!(holders(&root, id).await, [UNSEATED]);
-        let own = root
-            .place_seat(
-                "desk/breakout",
-                taji_types::ids::mint("intent"),
-                seat_on(&root, SEATED),
-            )
-            .await;
-        assert!(
-            matches!(
-                &own,
-                Ok(Placed {
-                    outcome: SubmitOutcome::Rejected(RejectReason::Halted {
-                        taxonomy: stadium::halt::HaltTaxonomy::Requested,
-                        ..
-                    }),
-                    ..
-                })
-            ),
-            "{own:?}"
-        );
-    }
-
     /// A seat's order under an id a person's order holds on another account,
-    /// past its notional cap as well, is refused for the id before any row
-    /// names it: no refusal row on the seat's account makes a retry of the id
-    /// answer that account.
+    /// the seat held or the order past its notional cap as well, is refused for
+    /// the id before any row names it: no refusal row on the seat's account
+    /// makes a retry of the id answer that account. Under an id of its own the
+    /// same order is refused for the hold or the cap, in a row that names it.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_id_another_account_holds_is_refused_before_any_refusal_row() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = seated_root(dir.path()).await;
-        let placed = root
-            .place_working(resting_on(UNSEATED).compose())
-            .await
-            .expect("the actor answers");
-        assert!(
-            matches!(placed.outcome, SubmitOutcome::Accepted { .. }),
-            "{placed:?}"
-        );
-        let id = placed.intent_id;
-        let mut over_cap = seat_on(&root, SEATED);
-        if let OrderKind::Order { qty, .. } = &mut over_cap.kind {
-            *qty = Decimal::new(50, 0);
+        for (case, held, qty) in [("the seat held", true, 1), ("past its cap", false, 50)] {
+            eprintln!("case: {case}");
+            let dir = tempfile::tempdir().unwrap();
+            let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
+            let placed = root
+                .place_working(resting_on(UNSEATED).compose())
+                .await
+                .expect("the actor answers");
+            assert!(
+                matches!(placed.outcome, SubmitOutcome::Accepted { .. }),
+                "{placed:?}"
+            );
+            let id = placed.intent_id;
+            if held {
+                (root.hold("desk/breakout", stadium::halt::Holder::Person, "stop"))
+                    .await
+                    .expect("held");
+            }
+            let send = async |id| {
+                let mut order = seat_on(&root, SEATED);
+                if let OrderKind::Order { qty: q, .. } = &mut order.kind {
+                    *q = Decimal::new(qty, 0);
+                }
+                root.place_seat("desk/breakout", id, order).await
+            };
+
+            let sent = send(id).await;
+
+            assert!(
+                matches!(&sent, Ok(Placed { outcome: SubmitOutcome::Rejected(RejectReason::IntentIdOnAnotherAccount { intent_id, account }), .. })
+                    if *intent_id == id && account == UNSEATED),
+                "{sent:?}"
+            );
+            assert_eq!(lines_naming(dir.path(), SEATED, id), 0, "{case}");
+            assert_eq!(holders(&root, id).await, [UNSEATED], "{case}");
+            let known = root.claim(id, &OrderSource::Human, None, None).await;
+            assert_eq!(
+                known.map(drop),
+                Err(crate::root::Known::Placed {
+                    account: UNSEATED.to_string()
+                }),
+                "{case}"
+            );
+
+            let own = taji_types::ids::mint("intent");
+            let refused = send(own).await.expect("the actor answers").outcome;
+            let for_its_own_reason = match &refused {
+                SubmitOutcome::Rejected(RejectReason::Halted { taxonomy, .. }) => {
+                    held && *taxonomy == HaltTaxonomy::Requested
+                }
+                SubmitOutcome::Rejected(RejectReason::NotionalCap { .. }) => !held,
+                _ => false,
+            };
+            assert!(for_its_own_reason, "{case}: {refused:?}");
+            assert_ne!(lines_naming(dir.path(), SEATED, own), 0, "{case}");
         }
-
-        let sent = root.place_seat("desk/breakout", id, over_cap).await;
-
-        assert!(
-            matches!(&sent, Ok(Placed { outcome: SubmitOutcome::Rejected(RejectReason::IntentIdOnAnotherAccount { intent_id, account }), .. })
-                if *intent_id == id && account == UNSEATED),
-            "{sent:?}"
-        );
-        assert_eq!(lines_naming(dir.path(), SEATED, id), 0);
-        let known = root.claim(id, &OrderSource::Human, None, None).await;
-        assert_eq!(
-            known.map(drop),
-            Err(crate::root::Known::Placed {
-                account: UNSEATED.to_string()
-            })
-        );
     }
 
     /// An id whose order rests on an account that did not bind this boot (its
@@ -1862,39 +1837,13 @@ mod tests {
         );
     }
 
-    /// A trailing entry triggers wherever the market takes it, so today's ask
-    /// caps nothing: a source's is refused, the amount form and the limit form.
-    #[test]
-    fn a_sources_trailing_entry_has_no_stamp() {
-        use taji_brokerage::intent::Trail;
-        let book = crate::model::Book {
-            bid: d(99, 0),
-            ask: d(100, 0),
-            last: None,
-            at: taji_types::clock::now(),
-            provider: taji_alpaca::provider(),
-        };
-        let trail = Trail::Amount(d(50, 0));
-        for entry in [
-            Exec::TrailingStop(trail),
-            Exec::TrailingStopLimit {
-                trail,
-                limit_offset: Decimal::ONE,
-            },
-        ] {
-            let why = single_stamp(&amd(Side::Buy, entry, 100).kind, &book, None);
-            assert!(
-                matches!(&why, Err(TradingError::Refused(why)) if why == "a source's trailing entry has no stamp rule yet"),
-                "{why:?}"
-            );
-        }
-    }
-
     /// A sell is stamped off the bid, a buy off the ask, each raised to a
-    /// last printed past it and to every price its exits state.
+    /// last printed past it and to every price its exits state. A trailing
+    /// entry triggers wherever the market takes it, so today's ask caps
+    /// nothing: refused, the amount form and the limit form.
     #[test]
     fn a_single_stamp_is_its_side_of_the_book_raised_to_the_last_and_its_exits() {
-        use taji_brokerage::intent::{OcaMode, Stop, Tranche};
+        use taji_brokerage::intent::{OcaMode, Stop, Trail, Tranche};
         let book = |last| crate::model::Book {
             bid: d(11, 0),
             ask: d(12, 0),
@@ -1928,51 +1877,117 @@ mod tests {
         assert_eq!(stamp(&stop_limit, None), Some(d(15, 0)));
         let short_stop = exiting(Side::Sell, None, d(16, 0), None);
         assert_eq!(stamp(&short_stop, None), Some(d(16, 0)));
+        let quoted = crate::model::Book {
+            bid: d(99, 0),
+            ask: d(100, 0),
+            ..book(None)
+        };
+        let trail = Trail::Amount(d(50, 0));
+        for entry in [
+            Exec::TrailingStop(trail),
+            Exec::TrailingStopLimit {
+                trail,
+                limit_offset: Decimal::ONE,
+            },
+        ] {
+            let why = single_stamp(&amd(Side::Buy, entry, 100).kind, &quoted, None);
+            assert!(
+                matches!(&why, Err(TradingError::Refused(why)) if why == "a source's trailing entry has no stamp rule yet"),
+                "{why:?}"
+            );
+        }
     }
 
-    /// A market buy is stamped at the ask it fills at, above the last.
+    /// A seat's order past a $1,000 cap is refused at the worst price it may
+    /// fill at, on the quotes beside it.
     #[tokio::test]
-    async fn a_market_buy_is_stamped_at_the_ask() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
-        quote(&root, "AMD", (d(99, 0), d(10_050, 2)), Some(d(10_025, 2)));
-        let outcome = stamped(&root, amd(Side::Buy, Exec::Market, 20)).await;
-        assert_eq!(over_cap(&outcome), d(2_010, 0));
-    }
-
-    /// A buy limit below the ask is capped at the ask: ten at 100 would pass
-    /// a $1,000 cap, at the 100.50 ask they do not.
-    #[tokio::test]
-    async fn a_buy_limit_below_the_ask_is_capped_at_the_ask() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
-        quote(&root, "AMD", (d(99, 0), d(10_050, 2)), None);
-        let outcome = stamped(&root, amd(Side::Buy, Exec::Limit(d(100, 0)), 10)).await;
-        assert_eq!(over_cap(&outcome), d(1_005, 0));
-    }
-
-    /// A buy limit above the ask is capped at its limit, the worst it fills at.
-    #[tokio::test]
-    async fn a_limit_above_the_ask_is_capped_at_its_limit() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
-        quote(&root, "AMD", (d(99, 0), d(10_050, 2)), None);
-        let outcome = stamped(&root, amd(Side::Buy, Exec::Limit(d(101, 0)), 10)).await;
-        assert_eq!(over_cap(&outcome), d(1_010, 0));
-    }
-
-    /// A buy chase is stamped at its cap, the price it may walk to.
-    #[tokio::test]
-    async fn a_buy_chase_is_stamped_at_its_cap() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
-        quote(&root, "AMD", (d(99, 0), Decimal::ONE_HUNDRED), None);
-        let mut chased = amd(Side::Buy, Exec::Limit(d(100, 0)), 10);
+    async fn a_seats_order_is_gated_at_the_worst_price_it_may_fill_at() {
+        use taji_brokerage::intent::{Constraints, OptionRight, PositionIntentEffect};
+        let limit = |px| amd(Side::Buy, Exec::Limit(px), 10);
+        let mut chased = limit(d(100, 0));
         if let OrderKind::Order { chase: c, .. } = &mut chased.kind {
             *c = Some(chase(d(10_080, 2), Default::default()));
         }
-        let outcome = stamped(&root, chased).await;
-        assert_eq!(over_cap(&outcome), d(1_008, 0));
+        let closing = |chase| SeatOrder {
+            account: SEATED.to_string(),
+            kind: vertical(10, NetPrice::Debit(d(150, 2)), true, chase),
+        };
+        let call = spy(500, OptionRight::Call);
+        let call_id = call.id();
+        let mut hedged = amd(Side::Buy, Exec::Limit(d(200, 2)), 1);
+        if let OrderKind::Order {
+            instrument,
+            effect,
+            constraints,
+            ..
+        } = &mut hedged.kind
+        {
+            *instrument = call;
+            *effect = Some(PositionIntentEffect::Open);
+            *constraints = Some(Constraints {
+                delta_hedge: true,
+                ..Constraints::default()
+            });
+        }
+        let asked = (d(99, 0), d(10_050, 2));
+        for (case, quotes, order, notional) in [
+            (
+                "a market buy, at the ask it fills at, above the last",
+                vec![("AMD", asked, Some(d(10_025, 2)))],
+                amd(Side::Buy, Exec::Market, 20),
+                d(2_010, 0),
+            ),
+            (
+                "a limit below the ask, at the ask: at 100 it would pass",
+                vec![("AMD", asked, None)],
+                limit(d(100, 0)),
+                d(1_005, 0),
+            ),
+            (
+                "a limit above the ask, at its limit",
+                vec![("AMD", asked, None)],
+                limit(d(101, 0)),
+                d(1_010, 0),
+            ),
+            (
+                "a chase, at the cap it may walk to",
+                vec![("AMD", (d(99, 0), Decimal::ONE_HUNDRED), None)],
+                chased,
+                d(1_008, 0),
+            ),
+            (
+                "an all-close spread, at its own net",
+                vec![],
+                closing(None),
+                d(1_500, 0),
+            ),
+            (
+                "an all-close spread's chase, at its cap",
+                vec![],
+                closing(Some(chase(d(160, 2), Default::default()))),
+                d(1_600, 0),
+            ),
+            // One call at 2.00 is $200, its hedge 100 shares at 500.50: the
+            // underlying's reference is the larger of its ask and its last.
+            (
+                "a hedged option, at its premium and its hedge at delta one",
+                vec![
+                    (call_id.as_str(), (d(190, 2), d(200, 2)), None),
+                    ("SPY", (d(499, 0), d(500, 0)), Some(d(50_050, 2))),
+                ],
+                hedged,
+                d(50_250, 0),
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let dir = tempfile::tempdir().unwrap();
+            let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
+            for (symbol, book, last) in quotes {
+                quote(&root, symbol, book, last);
+            }
+            let outcome = stamped(&root, order).await;
+            assert_eq!(over_cap(&outcome), notional, "{case}");
+        }
     }
 
     /// An open put credit vertical is capped at its max loss, $400 a spread,
@@ -1998,39 +2013,16 @@ mod tests {
         );
     }
 
-    /// An all-close spread is stamped at its own net, or its chase's cap.
+    /// An order with no stamp rule (a spread chase that ends crossing walks past
+    /// its cap) or that nothing quotes is refused before the actor, no row
+    /// written.
     #[tokio::test]
-    async fn an_all_close_spread_is_stamped_at_its_own_net() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
-        let order = |chase| SeatOrder {
-            account: SEATED.to_string(),
-            kind: vertical(10, NetPrice::Debit(d(150, 2)), true, chase),
-        };
-        assert_eq!(over_cap(&stamped(&root, order(None)).await), d(1_500, 0));
-        let chased = Some(chase(d(160, 2), Default::default()));
-        assert_eq!(over_cap(&stamped(&root, order(chased)).await), d(1_600, 0));
-    }
-
-    /// A spread chase that ends crossing walks past its cap: refused unsent.
-    #[tokio::test]
-    async fn a_seat_spread_chase_then_cross_is_refused_unsent() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
-        let crossing = Some(chase(d(80, 2), taji_brokerage::intent::ChaseEnd::Cross));
-        let kind = vertical(1, NetPrice::Credit(Decimal::ONE), false, crossing);
-        assert_eq!(
-            unsent(&root, kind).await,
-            "a source's spread chase ends at its cap"
-        );
-    }
-
-    /// A future spread has no stamp rule: refused unsent.
-    #[tokio::test]
-    async fn a_future_spread_seat_order_is_refused_unsent() {
+    async fn an_unpriced_seat_order_is_refused_unsent() {
         use taji_brokerage::intent::Leg as SpreadLeg;
         let dir = tempfile::tempdir().unwrap();
         let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
+        quote(&root, "QQQ", (d(99, 0), Decimal::ONE_HUNDRED), None);
+        let crossing = Some(chase(d(80, 2), taji_brokerage::intent::ChaseEnd::Cross));
         let es = |year, month, side| SpreadLeg {
             instrument: Instrument::Future {
                 root: "ES".into(),
@@ -2051,50 +2043,24 @@ mod tests {
             chase: None,
             exits: vec![],
         };
-        assert_eq!(
-            unsent(&root, calendar).await,
-            "a source's future spread has no stamp rule yet"
-        );
-    }
-
-    /// An order nothing quotes is refused before the actor, no row written.
-    #[tokio::test]
-    async fn an_unpriced_seat_order_is_refused_unsent() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
-        quote(&root, "QQQ", (d(99, 0), Decimal::ONE_HUNDRED), None);
-        let why = unsent(&root, amd(Side::Buy, Exec::Limit(d(100, 0)), 1).kind).await;
-        assert!(why.starts_with("no price for AMD"), "{why}");
-    }
-
-    /// A hedged option is gated at its premium and its hedge at delta one,
-    /// the underlying's reference the larger of its ask and its last: one
-    /// call at 2.00 is $200, its hedge 100 shares at 500.50.
-    #[tokio::test]
-    async fn a_hedged_option_is_gated_at_the_underlyings_reference() {
-        use taji_brokerage::intent::{Constraints, OptionRight, PositionIntentEffect};
-        let dir = tempfile::tempdir().unwrap();
-        let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
-        let call = spy(500, OptionRight::Call);
-        quote(&root, &call.id(), (d(190, 2), d(200, 2)), None);
-        quote(&root, "SPY", (d(499, 0), d(500, 0)), Some(d(50_050, 2)));
-        let mut hedged = amd(Side::Buy, Exec::Limit(d(200, 2)), 1);
-        if let OrderKind::Order {
-            instrument,
-            effect,
-            constraints,
-            ..
-        } = &mut hedged.kind
-        {
-            *instrument = call;
-            *effect = Some(PositionIntentEffect::Open);
-            *constraints = Some(Constraints {
-                delta_hedge: true,
-                ..Constraints::default()
-            });
+        for (kind, refused) in [
+            (
+                vertical(1, NetPrice::Credit(Decimal::ONE), false, crossing),
+                "a source's spread chase ends at its cap",
+            ),
+            (calendar, "a source's future spread has no stamp rule yet"),
+        ] {
+            assert_eq!(unsent(&root, kind).await, refused);
         }
-        let outcome = stamped(&root, hedged).await;
-        assert_eq!(over_cap(&outcome), d(50_250, 0));
+        let buy = || amd(Side::Buy, Exec::Limit(d(100, 0)), 1);
+        let why = unsent(&root, buy().kind).await;
+        assert!(why.starts_with("no price for AMD"), "{why}");
+        quote(&root, "AMD", (d(99, 0), Decimal::ONE_HUNDRED), None);
+        let sent = stamped(&root, buy()).await;
+        assert!(
+            matches!(sent, SubmitOutcome::Accepted { .. }),
+            "quoted, it goes: {sent:?}"
+        );
     }
 
     /// A sim order is stamped off the hub's feed the sim fills on, at the
@@ -2129,49 +2095,37 @@ mod tests {
         assert_eq!(stamp, Some((d(10_050, 2), second)));
     }
 
-    /// A seat that sends its id again keeps the stamp journaled with it: a
-    /// book now crossed, which refuses a new order, never refuses the replay.
+    /// A seat that sends its id again keeps the stamp journaled with it, the
+    /// read model having folded its first send or not: a book now crossed,
+    /// which refuses a new order, never refuses the replay.
     #[tokio::test]
     async fn a_resubmitted_seat_intent_reuses_its_journaled_stamp() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
-        quote(&root, "AMD", (d(99, 0), Decimal::ONE_HUNDRED), None);
-        let resting = || amd(Side::Buy, Exec::Limit(d(100, 0)), 1);
-        let id = taji_types::ids::mint("intent");
-        let first =
-            (root.place_seat("desk/breakout", id, resting()).await).expect("the actor answers");
-        assert_eq!(first.outcome, SubmitOutcome::Accepted { intent_id: id });
-        quote(&root, "AMD", (d(101, 0), Decimal::ONE_HUNDRED), None);
-        let why = unsent(&root, resting().kind).await;
-        assert_eq!(why, "no price for AMD: its book is crossed");
-        let again =
-            (root.place_seat("desk/breakout", id, resting()).await).expect("the replay answers");
-        assert_eq!(again.outcome, SubmitOutcome::Accepted { intent_id: id });
-    }
-
-    /// A seat that sends its id again before the read model has folded its
-    /// first send still keeps the stamp journaled with it: a crossed book
-    /// never refuses a replay the journal already holds.
-    #[tokio::test]
-    async fn a_resubmit_the_read_model_has_not_folded_reuses_its_journaled_stamp() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
-        quote(&root, "AMD", (d(99, 0), Decimal::ONE_HUNDRED), None);
-        let resting = || amd(Side::Buy, Exec::Limit(d(100, 0)), 1);
-        let id = taji_types::ids::mint("intent");
-        let unfolded = root.read_model().hold_refolds().await;
-        let first =
-            (root.place_seat("desk/breakout", id, resting()).await).expect("the actor answers");
-        assert_eq!(first.outcome, SubmitOutcome::Accepted { intent_id: id });
-        assert!(
-            root.read_model().order(SEATED, id).is_none(),
-            "the read model has not folded the first send"
-        );
-        quote(&root, "AMD", (d(101, 0), Decimal::ONE_HUNDRED), None);
-        let again =
-            (root.place_seat("desk/breakout", id, resting()).await).expect("the replay answers");
-        assert_eq!(again.outcome, SubmitOutcome::Accepted { intent_id: id });
-        drop(unfolded);
+        for folds in [true, false] {
+            eprintln!("case: the read model folds: {folds}");
+            let dir = tempfile::tempdir().unwrap();
+            let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
+            quote(&root, "AMD", (d(99, 0), Decimal::ONE_HUNDRED), None);
+            let resting = || amd(Side::Buy, Exec::Limit(d(100, 0)), 1);
+            let id = taji_types::ids::mint("intent");
+            let unfolded = match folds {
+                true => None,
+                false => Some(root.read_model().hold_refolds().await),
+            };
+            let first =
+                (root.place_seat("desk/breakout", id, resting()).await).expect("the actor answers");
+            assert_eq!(first.outcome, SubmitOutcome::Accepted { intent_id: id });
+            assert!(
+                folds || root.read_model().order(SEATED, id).is_none(),
+                "the read model has not folded the first send"
+            );
+            quote(&root, "AMD", (d(101, 0), Decimal::ONE_HUNDRED), None);
+            let why = unsent(&root, resting().kind).await;
+            assert_eq!(why, "no price for AMD: its book is crossed");
+            let again = (root.place_seat("desk/breakout", id, resting()).await)
+                .expect("the replay answers");
+            assert_eq!(again.outcome, SubmitOutcome::Accepted { intent_id: id });
+            drop(unfolded);
+        }
     }
 
     /// A book older than the row's `max_ref_price_age_ms` stamps an order the
@@ -2255,7 +2209,7 @@ mod tests {
     /// A seat's own reprice may not pass the price its order was capped at:
     /// to buy higher it places a new order, which is stamped again.
     #[tokio::test]
-    async fn a_seats_reprice_past_its_stamp_is_refused() {
+    async fn a_seats_reprice_past_its_stamp_is_refused_and_one_inside_it_passes() {
         let dir = tempfile::tempdir().unwrap();
         let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
         let id = seat_rests_at_99(&root).await;
@@ -2266,13 +2220,6 @@ mod tests {
             ),
             other => panic!("{other:?}"),
         }
-    }
-
-    #[tokio::test]
-    async fn a_seats_reprice_inside_its_stamp_passes() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
-        let id = seat_rests_at_99(&root).await;
         let out = repriced(&root, &breakout(), id, Decimal::ONE_HUNDRED).await;
         assert!(
             matches!(out, Ok(ReplaceOutcome::Replaced { .. })),
@@ -2357,75 +2304,73 @@ mod tests {
     /// its halt dir, and the order sent again under its id after the restart:
     /// the replay's `Accepted`, with no refusal row under the id of an order
     /// that rests. A new id through the door is refused and journaled.
-    async fn replayed_after_a_halted_restart(door: Door, scope: HaltScope) {
-        let dir = tempfile::tempdir().unwrap();
-        let send = |root: std::sync::Arc<TradingRoot>, id: Uuid| async move {
-            match door {
-                Door::Working => {
-                    root.place_working(resting_on(SEATED).compose_with(OrderSource::Human, id))
-                        .await
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_resting_order_sent_again_after_a_halted_restart_replays() {
+        let human = HaltScope::Source(source_key(&OrderSource::Human));
+        let seat = HaltScope::Source(source_key(&breakout()));
+        for (case, door, scope) in [
+            ("a person's, all halted", Door::Working, HaltScope::Global),
+            ("a person's, theirs halted", Door::Working, human),
+            ("a seat's, all halted", Door::Seat, HaltScope::Global),
+            ("a seat's, its own halted", Door::Seat, seat),
+        ] {
+            eprintln!("case: {case}");
+            let dir = tempfile::tempdir().unwrap();
+            let send = |root: std::sync::Arc<TradingRoot>, id: Uuid| async move {
+                match door {
+                    Door::Working => {
+                        root.place_working(resting_on(SEATED).compose_with(OrderSource::Human, id))
+                            .await
+                    }
+                    Door::Market => unreachable!("a market order does not rest"),
+                    Door::Seat => {
+                        root.place_seat("desk/breakout", id, seat_on(&root, SEATED))
+                            .await
+                    }
                 }
-                Door::Market => unreachable!("a market order does not rest"),
-                Door::Seat => {
-                    root.place_seat("desk/breakout", id, seat_on(&root, SEATED))
-                        .await
-                }
-            }
-        };
-        let refusals = |root: std::sync::Arc<TradingRoot>, id: Uuid| async move {
-            Journal::events_since(&**root.journal(), SEATED, None)
+            };
+            let refusals = |root: std::sync::Arc<TradingRoot>, id: Uuid| async move {
+                Journal::events_since(&**root.journal(), SEATED, None)
                 .await
                 .expect("the journal reads")
                 .iter()
                 .filter(|e| matches!(&e.kind, EventKind::IntentRejected { intent_id, .. } if *intent_id == id))
                 .count()
-        };
-        let root = seated_root(dir.path()).await;
-        let id = taji_types::ids::mint("intent");
-        let placed = send(root.clone(), id).await.expect("the actor answers");
-        assert_eq!(placed.outcome, SubmitOutcome::Accepted { intent_id: id });
-        root.quiesce().await;
-        drop(root);
-        let taxonomy = HaltTaxonomy::SettlementOverdue;
-        HaltController::new(
-            std::sync::Arc::new(stadium::journal::mem::MemJournal::new()),
-            dir.path().join("halt"),
-            stadium::clock::Clock::Wall,
-        )
-        .halt(scope.clone(), taxonomy, "latched")
-        .await;
+            };
+            let root = seated_root(dir.path()).await;
+            let id = taji_types::ids::mint("intent");
+            let placed = send(root.clone(), id).await.expect("the actor answers");
+            assert_eq!(placed.outcome, SubmitOutcome::Accepted { intent_id: id });
+            root.quiesce().await;
+            drop(root);
+            let taxonomy = HaltTaxonomy::SettlementOverdue;
+            HaltController::new(
+                std::sync::Arc::new(stadium::journal::mem::MemJournal::new()),
+                dir.path().join("halt"),
+                stadium::clock::Clock::Wall,
+            )
+            .halt(scope.clone(), taxonomy, "latched")
+            .await;
 
-        let reopened = seated_root(dir.path()).await;
-        let again = send(reopened.clone(), id).await;
-        assert!(
-            matches!(&again, Ok(Placed { outcome: SubmitOutcome::Accepted { intent_id }, .. }) if *intent_id == id),
-            "{again:?}"
-        );
-        assert_eq!(refusals(reopened.clone(), id).await, 0);
+            let reopened = seated_root(dir.path()).await;
+            let again = send(reopened.clone(), id).await;
+            assert!(
+                matches!(&again, Ok(Placed { outcome: SubmitOutcome::Accepted { intent_id }, .. }) if *intent_id == id),
+                "{again:?}"
+            );
+            assert_eq!(refusals(reopened.clone(), id).await, 0, "{case}");
 
-        let fresh = taji_types::ids::mint("intent");
-        let refused = send(reopened.clone(), fresh)
-            .await
-            .expect("the actor answers");
-        assert_eq!(
-            refused.outcome,
-            SubmitOutcome::Rejected(RejectReason::Halted { scope, taxonomy })
-        );
-        assert_eq!(refusals(reopened, fresh).await, 1);
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_persons_resting_order_sent_again_after_a_halted_restart_replays() {
-        replayed_after_a_halted_restart(Door::Working, HaltScope::Global).await;
-        let human = HaltScope::Source(source_key(&OrderSource::Human));
-        replayed_after_a_halted_restart(Door::Working, human).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_seats_resting_order_sent_again_after_a_halted_restart_replays() {
-        replayed_after_a_halted_restart(Door::Seat, HaltScope::Global).await;
-        let seat = HaltScope::Source(source_key(&OrderSource::Seat("desk/breakout".into())));
-        replayed_after_a_halted_restart(Door::Seat, seat).await;
+            let fresh = taji_types::ids::mint("intent");
+            let refused = send(reopened.clone(), fresh)
+                .await
+                .expect("the actor answers");
+            assert_eq!(
+                refused.outcome,
+                SubmitOutcome::Rejected(RejectReason::Halted { scope, taxonomy }),
+                "{case}"
+            );
+            assert_eq!(refusals(reopened, fresh).await, 1, "{case}");
+        }
     }
 
     #[test]
@@ -2447,127 +2392,31 @@ mod tests {
         );
     }
 
+    /// A limit's price is its limit and a stop's or a touch's its stop, on an
+    /// entry or a leg. A market or trailing entry has neither, an option
+    /// bracket's entry and a crypto entry do not reprice.
     #[test]
-    fn a_future_group_reprices_its_entry_and_legs() {
-        use taji_brokerage::intent::{OcaMode, Stop, Trail, Tranche};
-        let px = Decimal::new(21_000, 0);
-        let stop = Stop {
-            price: px,
-            limit: None,
-            adjust: None,
+    fn a_reprice_moves_the_limit_or_the_stop_of_what_it_names() {
+        use taji_brokerage::intent::{OcaMode, OptionRight, Stop, Trail, Tranche};
+        let mnq = || Instrument::Future {
+            root: "MNQ".into(),
+            year: 2026,
+            month: 12,
         };
-        let pair = Tranche {
-            qty: Decimal::ONE,
-            take: Some(px),
-            stop: stop.clone(),
-            oca: OcaMode::default(),
+        let call = || Instrument::Option {
+            root: "AAPL".into(),
+            expiry: jiff::civil::date(2026, 10, 16),
+            strike: Decimal::new(190, 0),
+            right: OptionRight::Call,
         };
-        let bracket = |entry| OrderKind::Order {
-            instrument: Instrument::Future {
-                root: "MNQ".into(),
-                year: 2026,
-                month: 12,
-            },
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(entry),
-            exits: vec![pair.clone()],
-            tif: Tif::Day,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
+        let crypto = Instrument::Crypto {
+            pair: "BTC/USD".into(),
         };
-        let oto = OrderKind::Order {
-            instrument: Instrument::Future {
-                root: "MNQ".into(),
-                year: 2026,
-                month: 12,
-            },
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(Exec::Stop(px)),
-            exits: vec![Tranche {
-                qty: Decimal::ONE,
-                take: None,
-                stop: stop.clone(),
-                oca: OcaMode::default(),
-            }],
-            tif: Tif::Day,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        };
-        let oco = OrderKind::Order {
-            instrument: Instrument::Future {
-                root: "MNQ".into(),
-                year: 2026,
-                month: 12,
-            },
-            side: Side::Sell,
-            qty: Decimal::ONE,
-            entry: None,
-            exits: vec![pair.clone()],
-            tif: Tif::Day,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        };
-        let single = |exec| OrderKind::Order {
-            instrument: Instrument::Future {
-                root: "MNQ".into(),
-                year: 2026,
-                month: 12,
-            },
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(exec),
-            exits: vec![],
-            tif: Tif::Day,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        };
-        let moved = |kind: &OrderKind, leg: Option<Leg>| {
-            replace_request(kind, leg.map(|l| (0, l)), px)
-                .map(|r| (r.limit_price.is_some(), r.stop_price.is_some()))
-        };
-        let (limit, stop_only) = ((true, false), (false, true));
-        assert_eq!(moved(&bracket(Exec::Limit(px)), None).ok(), Some(limit));
-        assert!(moved(&bracket(Exec::Market), None).is_err());
-        assert_eq!(moved(&oto, None).ok(), Some(stop_only));
-        for kind in [&bracket(Exec::Market), &oco] {
-            assert_eq!(moved(kind, Some(Leg::Take)).ok(), Some(limit));
-        }
-        for kind in [&bracket(Exec::Market), &oto, &oco] {
-            assert_eq!(moved(kind, Some(Leg::Stop)).ok(), Some(stop_only));
-        }
-        assert_eq!(moved(&single(Exec::Mit(px)), None).ok(), Some(stop_only));
-        let trail = Exec::TrailingStopLimit {
-            trail: Trail::Amount(Decimal::ONE),
-            limit_offset: Decimal::ONE,
-        };
-        assert!(moved(&single(trail), None).is_err());
-    }
-
-    /// An option bracket's legs reprice like an equity's; its entry and a
-    /// crypto entry do not.
-    #[test]
-    fn an_option_bracket_reprices_its_legs_and_a_crypto_entry_does_not() {
-        use taji_brokerage::intent::{OcaMode, OptionRight, Stop, Tranche};
-        let px = Decimal::new(3, 0);
-        let order = |instrument, exits| OrderKind::Order {
+        let kind = |instrument, side, entry, exits| OrderKind::Order {
             instrument,
-            side: Side::Buy,
+            side,
             qty: Decimal::ONE,
-            entry: Some(Exec::Limit(px)),
+            entry,
             exits,
             tif: Tif::Day,
             session: EquitySession::Regular,
@@ -2576,48 +2425,99 @@ mod tests {
             constraints: None,
             chase: None,
         };
-        let call = Instrument::Option {
-            root: "AAPL".into(),
-            expiry: jiff::civil::date(2026, 10, 16),
-            strike: Decimal::new(190, 0),
-            right: OptionRight::Call,
-        };
-        let bracket = order(
-            call.clone(),
+        let exit = |take, stop| {
             vec![Tranche {
                 qty: Decimal::ONE,
-                take: Some(px),
+                take,
                 stop: Stop {
-                    price: Decimal::ONE,
+                    price: stop,
                     limit: None,
                     adjust: None,
                 },
                 oca: OcaMode::default(),
-            }],
-        );
-        let refused = |kind: &OrderKind, leg: Option<Leg>| match replace_request(
-            kind,
-            leg.map(|l| (0, l)),
-            px,
-        ) {
-            Err(TradingError::Config(why)) => why,
-            other => panic!("{other:?}"),
+            }]
         };
-        for (leg, shape) in [(Leg::Take, (true, false)), (Leg::Stop, (false, true))] {
-            let req = replace_request(&bracket, Some((0, leg)), px).expect("a leg request");
-            assert_eq!(
-                (req.leg, req.limit_price.is_some(), req.stop_price.is_some()),
-                (Some(leg), shape.0, shape.1)
-            );
+        let px = Decimal::new(21_000, 0);
+        let bracket = |entry| kind(mnq(), Side::Buy, Some(entry), exit(Some(px), px));
+        let oto = kind(mnq(), Side::Buy, Some(Exec::Stop(px)), exit(None, px));
+        let oco = kind(mnq(), Side::Sell, None, exit(Some(px), px));
+        let single = |entry| kind(mnq(), Side::Buy, Some(entry), vec![]);
+        let trail = Exec::TrailingStopLimit {
+            trail: Trail::Amount(Decimal::ONE),
+            limit_offset: Decimal::ONE,
+        };
+        let three = Decimal::new(3, 0);
+        let at_three =
+            |instrument, exits| kind(instrument, Side::Buy, Some(Exec::Limit(three)), exits);
+        let option = at_three(call(), exit(Some(three), Decimal::ONE));
+
+        let (limit, stop) = (Ok((true, false)), Ok((false, true)));
+        let unpriced = Err("not a limit or stop to reprice");
+        let not_one = Err("not an order to reprice");
+        let (take_leg, stop_leg) = (Some(Leg::Take), Some(Leg::Stop));
+        for (case, kind, px, leg, moved) in [
+            (
+                "a bracket's limit entry",
+                &bracket(Exec::Limit(px)),
+                px,
+                None,
+                limit,
+            ),
+            (
+                "a bracket's market entry",
+                &bracket(Exec::Market),
+                px,
+                None,
+                unpriced,
+            ),
+            ("a stop entry", &oto, px, None, stop),
+            (
+                "a bracket's take",
+                &bracket(Exec::Market),
+                px,
+                take_leg,
+                limit,
+            ),
+            ("a pair's take", &oco, px, take_leg, limit),
+            (
+                "a bracket's stop",
+                &bracket(Exec::Market),
+                px,
+                stop_leg,
+                stop,
+            ),
+            ("an entry's stop", &oto, px, stop_leg, stop),
+            ("a pair's stop", &oco, px, stop_leg, stop),
+            ("a touch", &single(Exec::Mit(px)), px, None, stop),
+            ("a trailing stop limit", &single(trail), px, None, unpriced),
+            ("an option bracket's take", &option, three, take_leg, limit),
+            ("an option bracket's stop", &option, three, stop_leg, stop),
+            ("an option bracket's entry", &option, three, None, not_one),
+            (
+                "a crypto entry",
+                &at_three(crypto, vec![]),
+                three,
+                None,
+                not_one,
+            ),
+            (
+                "an option's entry",
+                &at_three(call(), vec![]),
+                three,
+                None,
+                limit,
+            ),
+        ] {
+            let asked = match replace_request(kind, leg.map(|l| (0, l)), px) {
+                Ok(r) => Ok((r.leg, r.limit_price, r.stop_price)),
+                Err(TradingError::Config(why)) => Err(why),
+                other => panic!("{case}: {other:?}"),
+            };
+            let to = |moves: bool| moves.then_some(px);
+            let moved = moved
+                .map(|(limit, stop)| (leg, to(limit), to(stop)))
+                .map_err(str::to_owned);
+            assert_eq!(asked, moved, "{case}");
         }
-        assert_eq!(refused(&bracket, None), "not an order to reprice");
-        let crypto = Instrument::Crypto {
-            pair: "BTC/USD".into(),
-        };
-        assert_eq!(
-            refused(&order(crypto, vec![]), None),
-            "not an order to reprice"
-        );
-        assert!(replace_request(&order(call, vec![]), None, px).is_ok());
     }
 }

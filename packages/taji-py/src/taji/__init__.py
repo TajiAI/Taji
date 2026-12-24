@@ -54,6 +54,7 @@ and the kernel's other calls each a hook; any hook may be `async def`, and a pla
     @p.on_desk                          # def moved(kind, desk): "made", "restored" or "deleted", told in order
     @p.on_ended                         # def ended(child): {child, status, why}, a child's end
     p.desks; p.records                  # the kernel's desk ids, sorted; whether it keeps desk record folders
+    p.replay                            # whether the feeds are played from fixtures (`taji plugin check`): wait for a batch, never a clock
     p.changed(path); p.field(node, key, value); p.event(title, words, node); p.notice(title, words, node)
     p.search(desk, texts, found); p.busy(items)
 
@@ -391,6 +392,7 @@ class Plugin:
         self.login = None
         self._desks = set()
         self.records = False
+        self.replay = False
         self._asks = itertools.count()
         self._asking = {}
         # Each open feed's (and order feed's) lines, and each open scan's, by the kernel's number.
@@ -620,6 +622,7 @@ class Plugin:
         self.login = hello.get("login")
         self._desks = set(hello.get("desks") or [])
         self.records = hello.get("records") is True
+        self.replay = hello.get("replay") is True
 
     async def _serve(self):
         reader = asyncio.StreamReader(limit=MAX_LINE + 1)

@@ -217,68 +217,50 @@ async fn sync() {
 }
 
 /// A 3xx is the caller's answer: the host it names hears nothing.
-async fn not_followed(first: &Upstream, second: &Upstream, call: &str) {
-    assert!(
-        second.sent().await.is_empty(),
-        "{call} followed to the second host"
-    );
-    assert!(!first.sent().await.is_empty());
-}
-
 #[tokio::test]
-async fn a_login_redirect_is_not_followed() {
-    let (first, second) = (Upstream::start().await, Upstream::start().await);
-    second.answer(200, &minted(ACCESS_1, 90)).await;
-    first
-        .redirect(
+async fn a_redirect_of_a_place_a_read_or_a_sign_in_is_not_followed() {
+    for (case, status, path, there) in [
+        (
+            "the place",
             307,
-            &format!("{}/v1/auth/accesstokenrequest", second.http()),
-        )
-        .await;
-    let signed = session(&first, "a_login_redirect_is_not_followed")
-        .user_id()
-        .await;
-    assert!(
-        matches!(signed, Err(TradovateError::Http { status: 307, .. })),
-        "{signed:?}"
-    );
-    not_followed(&first, &second, "the sign-in").await;
-}
-
-#[tokio::test]
-async fn a_read_redirect_is_not_followed() {
-    let (first, second) = (Upstream::start().await, Upstream::start().await);
-    second.answer(200, "[]").await;
-    first.answer(200, &minted(ACCESS_1, 90)).await;
-    first
-        .redirect(302, &format!("{}/v1/account/list", second.http()))
-        .await;
-    let read = session(&first, "a_read_redirect_is_not_followed")
-        .get("/account/list")
-        .await;
-    assert!(
-        matches!(read, Err(TradovateError::Http { status: 302, .. })),
-        "{read:?}"
-    );
-    not_followed(&first, &second, "the read").await;
-}
-
-#[tokio::test]
-async fn a_write_redirect_is_not_followed() {
-    let (first, second) = (Upstream::start().await, Upstream::start().await);
-    second.answer(200, r#"{"orderId":1234567}"#).await;
-    first.answer(200, &minted(ACCESS_1, 90)).await;
-    first
-        .redirect(307, &format!("{}/v1/order/placeorder", second.http()))
-        .await;
-    let placed = session(&first, "a_write_redirect_is_not_followed")
-        .post_write("/order/placeorder", &json!({"accountSpec": "acct-test"}))
-        .await;
-    assert!(
-        matches!(placed, Err(TradovateError::Http { status: 307, .. })),
-        "{placed:?}"
-    );
-    not_followed(&first, &second, "the place").await;
+            "/order/placeorder",
+            r#"{"orderId":1234567}"#.to_string(),
+        ),
+        ("the read", 302, "/account/list", "[]".to_string()),
+        (
+            "the sign-in",
+            307,
+            "/auth/accesstokenrequest",
+            minted(ACCESS_1, 90),
+        ),
+    ] {
+        let (first, second) = (Upstream::start().await, Upstream::start().await);
+        second.answer(200, &there).await;
+        if case != "the sign-in" {
+            first.answer(200, &minted(ACCESS_1, 90)).await;
+        }
+        first
+            .redirect(status, &format!("{}/v1{path}", second.http()))
+            .await;
+        let session = session(&first, case);
+        let answer = match case {
+            "the place" => session
+                .post_write(path, &json!({"accountSpec": "acct-test"}))
+                .await
+                .map(|_| ()),
+            "the read" => session.get(path).await.map(|_| ()),
+            _ => session.user_id().await.map(|_| ()),
+        };
+        assert!(
+            second.sent().await.is_empty(),
+            "{case} followed to the second host"
+        );
+        assert!(!first.sent().await.is_empty(), "{case}");
+        assert!(
+            matches!(answer, Err(TradovateError::Http { status: s, .. }) if s == status),
+            "{case}: {answer:?}"
+        );
+    }
 }
 
 /// A place answered 401 leaves once: `GET /auth/me` on its token answers,

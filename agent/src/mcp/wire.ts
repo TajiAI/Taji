@@ -173,9 +173,8 @@ export function tajiBin(host: Host = HERE, execPath: string = process.execPath):
 
 /** With no window count to watch, how long `openWindow` watches `taji ui` for an early exit before it calls the window up. */
 const WINDOW_WAIT_MS = 4000;
-/** With one, how often it reads `ui/clients`, and how long it waits for the count to rise. */
+/** With one, how often it reads `ui/clients`. */
 const WINDOW_POLL_MS = 200;
-const WINDOW_LOAD_MS = 60_000;
 
 /** `ui/clients`: how many pages this run's kernel has served the window's token; null where it cannot say. */
 async function windows(taji: Wire | undefined): Promise<number | null> {
@@ -193,12 +192,12 @@ async function windows(taji: Wire | undefined): Promise<number | null> {
  * Answers once the window is up: the kernel's `ui/clients` count rising past its count before the
  * launch (read on `taji` when given; the first window), or exited 0 (a window already open on this
  * state dir took the form). Where no count answers within `WINDOW_WAIT_MS` (no `taji`, a kernel
- * still booting), still running then is up. A count that never rises within
- * `loadMs` (`WINDOW_LOAD_MS`) throws. A non-zero exit throws its last `taji ui:` line, else its last line.
+ * still booting), still running then is up. A count that never rises is
+ * waited on until `taji ui` gives up. A non-zero exit throws its last `taji ui:` line, else its last line.
  * Stderr goes to `<state dir>/window.log`, truncated each launch and kept: never a pipe, which the
  * window outlives.
  */
-export async function openWindow(args: string[], taji?: Wire, loadMs = WINDOW_LOAD_MS): Promise<void> {
+export async function openWindow(args: string[], taji?: Wire): Promise<void> {
   const bin = tajiBin();
   // A spawn error's text is the OS's (ENOENT, Bun's "Executable not found in $PATH" on Windows): name the cause here, as boot.ts does.
   if (!existsSync(bin)) throw new Error(`Taji's window did not open: there is no Taji binary at ${bin} (set TAJI_BIN)`);
@@ -206,21 +205,20 @@ export async function openWindow(args: string[], taji?: Wire, loadMs = WINDOW_LO
   const log = join(stateDir(), "window.log");
   const before = (await windows(taji)) ?? 0;
   const fd = openSync(log, "w");
-  let code: number | null | "up" | "slow";
+  let code: number | null | "up";
   try {
     const child = spawn(bin, ["ui", ...args], { detached: true, stdio: ["ignore", "ignore", fd], windowsHide: true });
-    code = await new Promise<number | null | "up" | "slow">((resolve, reject) => {
+    code = await new Promise<number | null | "up">((resolve, reject) => {
       let counted = false;
       let done = false;
       const timers: ReturnType<typeof setTimeout>[] = [];
-      const end = (how: number | null | "up" | "slow") => {
+      const end = (how: number | null | "up") => {
         done = true;
         timers.forEach(clearTimeout);
         resolve(how);
       };
       timers.push(setTimeout(() => counted || end("up"), WINDOW_WAIT_MS));
       if (taji) {
-        timers.push(setTimeout(() => end("slow"), loadMs));
         const poll = async () => {
           const now = await windows(taji);
           if (done) return;
@@ -242,7 +240,6 @@ export async function openWindow(args: string[], taji?: Wire, loadMs = WINDOW_LO
     closeSync(fd);
   }
   if (code === "up" || code === 0) return;
-  if (code === "slow") throw new Error(`Taji's window has not loaded after ${loadMs / 1000} s (${log})`);
   const lines = readFileSync(log, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const said = lines.findLast((line) => line.startsWith("taji ui:")) ?? lines.at(-1);
   throw new Error(`Taji's window did not open: ${said ?? `taji ui exited ${code ?? "on a signal"}`} (${log})`);

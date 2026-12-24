@@ -543,7 +543,7 @@ async function linkForm(taji: Wire, credential: Credential, state: string): Prom
                 : { venue: credential.venue, key: first, secret: second, ...(callback === undefined ? {} : { callback }) },
               credential,
               (url) => {
-                console.log(`Sign in to ${venueName(credential.venue)} (within 5 minutes); if no browser opened:\n${url}`);
+                console.log(`Sign in to ${venueName(credential.venue)} (within 15 minutes); if no browser opened:\n${url}`);
                 if ("callback" in credential) {
                   console.log("On macOS or Windows, approve the system dialog once so your browser accepts Taji's certificate on 127.0.0.1 (a browser already open may need a restart). On Linux the browser warns once: go on past it, or paste the address below.");
                   void pasteWhile(taji, answered);

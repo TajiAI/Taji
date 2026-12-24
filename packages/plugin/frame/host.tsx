@@ -5,7 +5,7 @@
 // commands it may run), and the host's services (`ui/host.ts`); a key it forwards, a question it asks, and a draft verb it calls act only while it has focus. Every
 // socket the host opens for the frame closes with it. A pointer pressed in the frame is pressed on its iframe, so the
 // grid focuses its pane and the host's menus close. A frame refused at its hello, or silent past `HELLO_MS`, is
-// replaced by the sentence saying why; one whose module or body threw, or that faulted `FAULTS_HELD` times in `FAULTS_MS`, by
+// replaced by the sentence saying why, a silent one's beside Restart; one whose module or body threw, or that faulted `FAULTS_HELD` times in `FAULTS_MS`, by
 // its fault's view (`Framing.fault`), held until Reload or a new seat. A sentence names a written plugin by its id, never the name its agent wrote, but
 // the one saying Taji stopped a hung frame (`hung.ts`), which names it as its pane's head does, beside Restart. A new
 // `seat` (the row's generation) loads its frame unseen over the shown one, which it replaces once its `mount` answers or it
@@ -463,19 +463,26 @@ function Frame(p: Framing & { kept: Holding; next: boolean; onSettled?: () => vo
     setStep("Starting");
   };
   useEffect(() => shut, []);
+  /** The frame gives its region to `said`, with Restart where a new mount may do better. */
+  const end = (said: string, restart: boolean) => {
+    shut();
+    setOff({ said, restart });
+    settle();
+  };
   // Its plugin's frames process killed (`hung.ts`): hung, the sentence and Restart; another plugin's hang, a new mount. A
-  // Restart anywhere in the plugin mounts each of its stopped frames again, its hidden home frame too.
+  // Restart anywhere in the plugin mounts each of its stopped or silent frames again, its hidden home frame too.
   const hungSaid = `${p.grant.name} stopped responding, so Taji stopped it.`;
   const killed = useRef<{ on(hung: boolean): void; fault(): void; restart(): void }>(null!);
   killed.current = {
     on(hung) {
-      shut();
       if (hung) {
         // Restart must recover: the state it carried may be what hung it.
         p.kept.drop();
-        setOff({ said: hungSaid, restart: true });
-        settle();
-      } else setMounts((n) => n + 1);
+        end(hungSaid, true);
+      } else {
+        shut();
+        setMounts((n) => n + 1);
+      }
     },
     fault: () => faulted(p.plugin, p.grant, hungSaid, ""),
     restart() {
@@ -518,11 +525,7 @@ function Frame(p: Framing & { kept: Holding; next: boolean; onSettled?: () => vo
         channel.call("mount", p.region, p.id, open.told).then(drew, (error: unknown) => void (error instanceof Gone || drew()));
         if (canStop()) beat.current = watch(() => channel.call("ping"), () => void stopped(p.plugin));
       },
-      off(sentence) {
-        shut();
-        setOff({ said: sentence, restart: false });
-        settle();
-      },
+      off: (sentence) => end(sentence, false),
       fault(said, sentence) {
         if (sentence === null && !trips.trip()) return;
         shut();
@@ -550,7 +553,7 @@ function Frame(p: Framing & { kept: Holding; next: boolean; onSettled?: () => vo
     if (p.region === "home") HOMES.set(p.plugin, channel);
     // An opaque origin matches no target origin but "*"; the port is the only thing sent.
     frame.contentWindow!.postMessage("taji-plugin/frame", "*", [port2]);
-    silent.current = setTimeout(() => seat.off(`${named(p.plugin, p.grant)} did not start: its frame said no hello in ${HELLO_MS / 1000} s`), HELLO_MS);
+    silent.current = setTimeout(() => end(`${named(p.plugin, p.grant)} did not start: its frame said no hello in ${HELLO_MS / 1000} s`, true), HELLO_MS);
   };
   if (off?.fault && p.fault) return <div className={p.next ? "framed-next" : undefined} data-eid="framed.fault">{p.fault({ ...off.fault, sentence: off.said, reload })}</div>;
   if (off !== null)

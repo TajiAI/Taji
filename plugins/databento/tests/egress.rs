@@ -127,20 +127,18 @@ async fn a_range_redirect_is_not_followed() {
     );
 }
 
-/// A login granted the vendor's host alone, aimed at a loopback upstream:
-/// refused before any byte leaves.
+/// A login granted the vendor's host alone, aimed at a loopback upstream, is
+/// refused before any byte leaves; one granted loopback alone is refused at the
+/// gateway's own URL by its host's name, a host the crate declares.
 #[tokio::test]
-async fn a_range_post_to_an_ungranted_host_reaches_nothing() {
+async fn a_range_post_to_an_ungranted_host_reaches_nothing_and_its_own_is_declared() {
     let up = Upstream::start().await;
     up.answer(200, "").await;
     ungranted(get_range(&DatabentoClient::at(login(HOSTS), &up.http())).await);
     assert!(up.sent().await.is_empty(), "the upstream heard it");
-}
+    post_range(&client(&up)).await;
+    assert_eq!(up.sent().await.len(), 1, "granted, it is heard");
 
-/// The gateway's range POST is on a host the crate declares: a login granted
-/// loopback alone is refused there by that host's name, and nothing leaves.
-#[tokio::test]
-async fn the_range_url_is_on_a_declared_host() {
     let why = ungranted(get_range(&DatabentoClient::new(login(&["127.0.0.1"]))).await);
     assert!(
         HOSTS

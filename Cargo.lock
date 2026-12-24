@@ -6701,7 +6701,6 @@ dependencies = [
  "sha2 0.11.3",
  "ssga",
  "static_assertions",
- "taji",
  "taji-alpaca",
  "taji-bitstamp",
  "taji-brokerage",
@@ -7170,6 +7169,7 @@ name = "taji-open"
 version = "0.5.3"
 dependencies = [
  "arrow",
+ "async-trait",
  "cboe-daily",
  "env_logger",
  "hello",
@@ -7185,6 +7185,8 @@ dependencies = [
  "taji-alpaca",
  "taji-bitstamp",
  "taji-brokerage",
+ "taji-chart",
+ "taji-chart-objects",
  "taji-coinbase",
  "taji-databento",
  "taji-discord",
@@ -7200,6 +7202,7 @@ dependencies = [
  "taji-massive",
  "taji-open-ties",
  "taji-openai",
+ "taji-pane-layout",
  "taji-plugin",
  "taji-python",
  "taji-robinhood",

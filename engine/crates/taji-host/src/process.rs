@@ -34,7 +34,8 @@
 //! `502 plugin_exited` and restarts at the next call after the delay its
 //! [`Slot`] owes (1, 2, 4, then 8 s), or at that delay's end while a
 //! [`Process::restart_while`] holds; the fifth exit in 10 minutes, or a
-//! plugin's start without its hello, turns it off until the next boot. A process
+//! plugin's first line that is no hello, turns it off until the next boot,
+//! while a start silent for [`HELLO_WAIT`] is an exit. A process
 //! under a [`Spec::ceiling`] is killed at its tree's breach (its [`Slot`]'s sampler), an exit that reads why. [`Process::recycle`] ends a run without counting it. Ten lines in a row that are not JSON objects, or one
 //! over `taji_plugin::MAX_LINE`, count as an exit, as does a `{id, ping}`,
 //! sent every [`PING`] while a [`Process::restart_while`] holds, unanswered
@@ -437,8 +438,8 @@ pub enum Phase {
 struct Unstarted {
     why: String,
     unlaid: Option<registry::Fail>,
-    /// An armed child's start without its hello, booked as its exit: the
-    /// refusal its caller is answered, nothing turned off.
+    /// An armed child's start without its hello, or a plugin's silent past
+    /// [`HELLO_WAIT`], booked as its exit: the refusal its caller is answered.
     booked: Option<Box<Refusal>>,
     /// An armed child's snapshot not as armed.
     changed: bool,
@@ -1131,7 +1132,7 @@ impl Process {
     }
 
     /// # Errors
-    /// Why it is off: the gate's sentence, a start without its hello, its
+    /// Why it is off: the gate's sentence, a first line that is no hello, its
     /// fifth exit in 10 minutes, or `stopped`.
     pub fn status(&self) -> Result<(), String> {
         self.gate();
@@ -1287,7 +1288,9 @@ impl Process {
     /// run past its hello.
     ///
     /// # Errors
-    /// Why it is off: the gate's sentence, a lay that failed, no hello.
+    /// Why it is off: the gate's sentence, a lay that failed, a first line
+    /// that is no hello; or its exit, silent past [`HELLO_WAIT`] or not yet
+    /// past its backoff.
     pub async fn start(&self) -> Result<(), String> {
         self.running().await.map(drop).map_err(|r| r.reason)
     }
@@ -1386,12 +1389,16 @@ impl Process {
         })?;
         let mut lines = pump_lines(stdout);
         let stdin = pump_stdin(stdin);
+        let mut silent = false;
         let got = tokio::select! {
             got = tokio::time::timeout(HELLO_WAIT, lines.recv()) => match got {
                 Ok(Some(Ok(line))) => line,
                 Ok(Some(Err(why))) => why,
                 Ok(None) => "nothing: its process exited or closed stdout".into(),
-                Err(_) => format!("nothing in {}", seconds(HELLO_WAIT)),
+                Err(_) => {
+                    silent = true;
+                    format!("nothing in {}", seconds(HELLO_WAIT))
+                }
             },
             _ = halts.changed() => {
                 end.abandon();
@@ -1415,7 +1422,8 @@ impl Process {
                     self.0.log.path.display()
                 )
             });
-            if plugin {
+            // A silent one may only be slow, as at a first start off a cold disk: it is tried again.
+            if plugin && !silent {
                 end.abandon();
                 return Err(why.into());
             }
@@ -1468,9 +1476,10 @@ impl Process {
         Ok(run)
     }
 
-    /// An armed child's start without its hello, `exit` its end: booked on
-    /// its slot as [`Self::serve`] books an exit, uncounted where it was
-    /// stopped meanwhile; the refusal its caller is answered.
+    /// An armed child's start without its hello, or a plugin's silent past
+    /// [`HELLO_WAIT`], `exit` its end: booked on its slot as [`Self::serve`]
+    /// books an exit, uncounted where it was stopped meanwhile; the refusal
+    /// its caller is answered.
     fn unhelloed(&self, exit: Option<&Exit>, why: &str, breach: Option<String>) -> Refusal {
         let status = format!("exited ({why})");
         self.0.log.line(&status);
@@ -2299,34 +2308,38 @@ mod tests {
     }
 
     #[test]
-    fn a_bundled_program_in_the_packages_bin_reads_that_bin_alone() {
-        let packaged = bun("/opt/taji/bin/bun", "/opt/taji/bin/taji-process.js");
-        assert_eq!(packaged.reads(), [PathBuf::from("/opt/taji/bin")]);
-    }
-
-    #[test]
-    fn a_bundled_program_outside_a_bin_holding_its_bun_reads_the_two_files() {
-        for (exe, program) in [
+    fn a_process_on_bun_reads_the_packages_bin_alone_or_the_binary_and_its_program() {
+        for (case, exe, program, reads) in [
             (
+                "bundled in the package's bin",
+                "/opt/taji/bin/bun",
+                "/opt/taji/bin/taji-process.js",
+                &["/opt/taji/bin"][..],
+            ),
+            (
+                "bundled outside a bin",
                 "/repo/target/debug/bun",
                 "/repo/target/debug/taji-process.js",
+                &[
+                    "/repo/target/debug/bun",
+                    "/repo/target/debug/taji-process.js",
+                ],
             ),
-            ("/home/me/.bun/bin/bun", "/opt/taji/bin/taji-process.js"),
+            (
+                "bundled in a bin that holds no Bun of its own",
+                "/home/me/.bun/bin/bun",
+                "/opt/taji/bin/taji-process.js",
+                &["/home/me/.bun/bin/bun", "/opt/taji/bin/taji-process.js"],
+            ),
+            (
+                "the unbundled boot, by its directory",
+                "/home/me/.bun/bin/bun",
+                "/repo/packages/taji-ts/boot.ts",
+                &["/home/me/.bun/bin/bun", "/repo/packages/taji-ts"],
+            ),
         ] {
-            let reads = bun(exe, program).reads();
-            assert_eq!(reads, [PathBuf::from(exe), PathBuf::from(program)]);
+            let reads: Vec<PathBuf> = reads.iter().map(PathBuf::from).collect();
+            assert_eq!(bun(exe, program).reads(), reads, "{case}");
         }
-    }
-
-    #[test]
-    fn the_unbundled_boot_reads_its_directory_and_the_binary() {
-        let reads = bun("/home/me/.bun/bin/bun", "/repo/packages/taji-ts/boot.ts").reads();
-        assert_eq!(
-            reads,
-            [
-                PathBuf::from("/home/me/.bun/bin/bun"),
-                PathBuf::from("/repo/packages/taji-ts")
-            ]
-        );
     }
 }

@@ -1,22 +1,24 @@
 #!/usr/bin/env bash
 # The desk gate: the binary keeps a desk across a quit. `KERNEL` (default the workspace's debug
-# `taji`, `cargo build -p taji-open`) boots headless on fresh state, store and
+# `taji`, `cargo build -p taji-open`; with `SAVED_BY`, that older kernel, so the relaunch is an update) boots headless on fresh state, store and
 # Taji home under a new `target/gate/desk.*`; the vault is minted (so the relaunch finds
 # it locked); on the active desk over the wire a layout (`layouts/add` over `two_col`; `set_layout`
 # never closes the default desk's panes), a watchlist (`watchlist/create`, `watchlist/add` twice) and a chart view
-# (`set_symbol`, `set_timeframe`, `set_view` on the second pane) are set. Then
+# (`set_symbol`, `set_timeframe`, `set_view` on the second pane), an alert and a desk note are set. Then
 # `GET /read/desks` and the desk's nodes (its summary, layout, layouts,
-# watchlist, and each chart pane's view) are saved, `ui/quit` stops the kernel,
-# and it boots again on the same dirs, `link/vault/unlock` opens the vault, the
+# watchlist, alerts, notes, and each chart pane's view) are saved, `ui/quit` stops the kernel,
+# and `KERNEL` boots on the same dirs, `link/vault/unlock` opens the vault, no file was set aside as unreadable, the
 # same reads are saved again and each is `cmp`ed with the first (the data a
 # source serves after the read, which is not the desk, left out of both: a
-# view's `bar_count`, `price_range`, `loading` and `error`, a watchlist row's figures). Builds nothing.
+# view's `bar_count`, `price_range`, `loading` and `error`, a watchlist row's figures, all of an alert but its terms).
+# After `SAVED_BY`, each holds everything the first did, and may hold more. Builds nothing.
 # Exit code = FAIL count; it stops the kernel and removes its dirs.
 # Under Git Bash `C:/…`, the one spelling bash, the kernel and a native Python all read.
 ROOT=$(cd "$(dirname "$0")/../../../.." && { pwd -W 2>/dev/null || pwd; })
 . "$ROOT/engine/crates/taji/scripts/boot.sh"
 TARGET=${CARGO_TARGET_DIR:-$ROOT/target}
 KERNEL=${KERNEL:-$TARGET/debug/taji}
+SAVED_BY=${SAVED_BY:-$KERNEL}
 GATE=$(gate_dir desk) || exit 1
 mkdir -p "$GATE/before" "$GATE/after"
 STATE=$GATE/state; STORE=$GATE/store; HOME_DIR=$GATE/home
@@ -55,8 +57,8 @@ finish() {
   rm -rf "$GATE"
 }
 trap finish EXIT
-boot() {
-  taji_boot "$STATE" "$GATE/boot.log" "$KERNEL"
+boot() { # <kernel>
+  taji_boot "$STATE" "$GATE/boot.log" "$1"
   [ -n "$TOKEN" ]; check $? "the kernel answers on its port"
   [ -n "$TOKEN" ] || verdict
 }
@@ -66,11 +68,13 @@ boot() {
 # keeps its `symbol`).
 save() {
   call GET /read/desks > /dev/null; cp "$GATE/body.json" "$1/desks.json"
-  for node in "" /layout /layouts /watchlist $(for p in $PANES; do echo "/chart/$p/view"; done); do
+  for node in "" /layout /layouts /watchlist /watches /notes $(for p in $PANES; do echo "/chart/$p/view"; done); do
     [ "$(call GET "/read/desk/$DESK$node")" = 200 ] || check 1 "GET /read/desk/<desk>$node is not 200"
-    "$PY" - "$GATE/body.json" > "$1/$(echo "node$node" | tr / _).json" <<'PY'
+    "$PY" - "$GATE/body.json" "$node" > "$1/$(echo "node$node" | tr / _).json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
+if sys.argv[2] == "/watches":
+    d = [{k: w[k] for k in ("id", "symbol", "when", "price", "name", "state")} for w in d]
 if isinstance(d, dict):
     d.pop("bar_count", None)
     d.pop("price_range", None)
@@ -83,8 +87,23 @@ PY
   done
 }
 
-say "boot: $KERNEL"
-boot
+# kept <before> <after>: byte-equal, or after another kernel's save, every value the first read held.
+kept() {
+  [ "$SAVED_BY" = "$KERNEL" ] && { cmp -s "$1" "$2"; return; }
+  "$PY" - "$1" "$2" <<'PY'
+import json, sys
+def within(a, b):
+    if isinstance(a, dict):
+        return isinstance(b, dict) and all(k in b and within(v, b[k]) for k, v in a.items())
+    if isinstance(a, list):
+        return isinstance(b, list) and len(a) == len(b) and all(map(within, a, b))
+    return a == b
+sys.exit(not within(*(json.load(open(f)) for f in sys.argv[1:])))
+PY
+}
+
+say "boot: $SAVED_BY"
+boot "$SAVED_BY"
 call GET / > /dev/null
 DESK=$(jq_ "$GATE/body.json" "d['active']")
 [ -n "$DESK" ] && [ "$DESK" != None ]; check $? "the first boot has an active desk"
@@ -110,10 +129,16 @@ WANT="equity:AAPL 1h log line"
 [ "$(jq_ "$GATE/body.json" "d['symbol'], d['timeframe'], d['scale'], d['style']" | tr -d "(),'")" = "$WANT" ]
 check $? "the view reads $WANT"
 
-say "save the desk, quit, boot again, unlock"
+[ "$(call POST "/verb/desk/$DESK/watches/add" '{"symbol":"equity:AAPL","when":"crosses_up","price":200,"name":"Gate alert"}')" = 200 ]
+check $? "watches/add 200: $(cat "$GATE/body.json")"
+[ "$(call POST "/verb/desk/$DESK/notes/add" '{"text":"Gate note"}')" = 200 ]; check $? "notes/add 200: $(cat "$GATE/body.json")"
+
+say "save the desk, quit, boot $KERNEL, unlock"
 save "$GATE/before"
 stop
-boot
+boot "$KERNEL"
+BAD=$(find "$STATE" "$STORE" "$HOME_DIR" -name '*.bad*' -o -name '*.unread-*')
+[ -z "$BAD" ]; check $? "no saved file is set aside as unreadable${BAD:+: $BAD}"
 [ "$(call GET /read/link/vault)" = 200 ] && [ "$(jq_ "$GATE/body.json" "d['state']")" = locked ]
 check $? "the relaunch finds the vault locked: $(cat "$GATE/body.json")"
 [ "$(call POST /verb/link/vault/unlock '{"password":"desk-gate-throwaway"}')" = 200 ]
@@ -125,9 +150,9 @@ say "read again, cmp"
 save "$GATE/after"
 for f in "$GATE"/before/*.json; do
   name=$(basename "$f")
-  [ -s "$f" ] && cmp -s "$f" "$GATE/after/$name"
-  check $? "$name is non-empty and byte-equal after the relaunch ($(wc -c < "$f" | tr -d ' ') bytes)"
-  cmp -s "$f" "$GATE/after/$name" \
+  [ -s "$f" ] && kept "$f" "$GATE/after/$name"
+  check $? "$name is non-empty and kept after the relaunch ($(wc -c < "$f" | tr -d ' ') bytes)"
+  kept "$f" "$GATE/after/$name" \
     || diff <("$PY" -m json.tool "$f") <("$PY" -m json.tool "$GATE/after/$name") | head -10
 done
 verdict

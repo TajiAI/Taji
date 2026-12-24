@@ -1325,6 +1325,7 @@ async fn start(
     };
     let gate = taji_host::sandbox::probe(false);
     let process = Process::new(spec, &gate);
+    process.greet(|| serde_json::Map::from_iter([("replay".to_owned(), true.into())]));
     let played = Arc::new(Mutex::new(Played::default()));
     let moved = Arc::new(Notify::new());
     let fixtures = Arc::new(fixtures.clone());
@@ -1782,61 +1783,75 @@ columns = [
     }
 
     #[test]
-    fn plugin_check_fails_a_row_missing_a_column_naming_product_row_and_column() {
+    fn plugin_check_rows_names_the_first_row_end_or_ask_that_does_not_fit() {
         let m = toy();
-        let mut played = Played::default();
+        let ended = |status: u16, rows: Vec<Value>| {
+            let mut run = played(rows);
+            run.ended.insert(
+                "levels".into(),
+                json!({ "sub": 1, "status": status, "reason": "done" }),
+            );
+            run
+        };
+        let with = |column: &str, value: Value| {
+            let mut row = row();
+            row[column] = value;
+            row
+        };
+        for (case, rows) in [
+            ("one row", vec![row()]),
+            ("a row at each of two instants", vec![row(), at(2)]),
+        ] {
+            assert_eq!(ended(503, rows).rows_fit(&m), Ok(()), "{case}");
+        }
+
         let mut missing = row();
         missing.as_object_mut().unwrap().remove("spot");
-        played.rows.insert("levels".into(), vec![row(), missing]);
-        played.ended.insert(
-            "levels".into(),
-            json!({ "sub": 1, "status": 503, "reason": "done" }),
-        );
-        let line = played.rows_fit(&m).unwrap_err();
-        assert!(
-            line.starts_with("FAIL rows: levels row 1 column `spot` is missing or null — "),
-            "{line}"
-        );
-
-        let mut uneven = row();
-        uneven["size"] = json!([0.5]);
-        played.rows.insert("levels".into(), vec![uneven]);
-        let line = played.rows_fit(&m).unwrap_err();
-        assert!(
-            line.contains("levels row 0 column `size` holds 1 items, `price` 2"),
-            "{line}"
-        );
-
-        let mut typed = row();
-        typed["spot"] = json!(6000.5);
-        played.rows.insert("levels".into(), vec![typed]);
-        assert!(
-            played
-                .rows_fit(&m)
-                .unwrap_err()
-                .contains("column `spot` is not a decimal")
-        );
-
-        played.rows.insert("levels".into(), Vec::new());
-        assert!(
-            played
-                .rows_fit(&m)
-                .unwrap_err()
-                .contains("levels pushed no row")
-        );
-
-        played.rows.insert("levels".into(), vec![row()]);
-        assert_eq!(played.rows_fit(&m), Ok(()));
-        played.refused.push((
+        let mut refused = ended(503, vec![row()]);
+        refused.refused.push((
             "get bars?symbols=x".into(),
             Refusal::new(403, "not_granted", "from no fixture"),
         ));
-        assert!(
-            played
-                .rows_fit(&m)
-                .unwrap_err()
-                .contains("`get bars?symbols=x` was refused 403 not_granted")
-        );
+        for (case, run, said) in [
+            (
+                "a column missing",
+                ended(503, vec![row(), missing]),
+                "FAIL rows: levels row 1 column `spot` is missing or null — ",
+            ),
+            (
+                "lists of two lengths",
+                ended(503, vec![with("size", json!([0.5]))]),
+                "FAIL rows: levels row 0 column `size` holds 1 items, `price` 2",
+            ),
+            (
+                "a number for a decimal",
+                ended(503, vec![with("spot", json!(6000.5))]),
+                "FAIL rows: levels row 0 column `spot` is not a decimal",
+            ),
+            (
+                "no row",
+                ended(503, Vec::new()),
+                "FAIL rows: levels pushed no row",
+            ),
+            (
+                "a second row at one instant, which the kernel drops",
+                ended(503, vec![row(), row()]),
+                "FAIL rows: a second toy.levels row at ts_utc 1, dropped: one row an instant — ",
+            ),
+            (
+                "a live ended other than 503",
+                ended(500, vec![row()]),
+                "FAIL rows: levels's live ended 500 \"done\" — ",
+            ),
+            (
+                "a refused ask",
+                refused,
+                "FAIL rows: its ask `get bars?symbols=x` was refused 403 not_granted",
+            ),
+        ] {
+            let line = run.rows_fit(&m).unwrap_err();
+            assert!(line.starts_with(said), "{case}: {line}");
+        }
     }
 
     fn played(rows: Vec<Value>) -> Played {
@@ -1891,21 +1906,6 @@ columns = [
         (Manifest::try_parse(&text).unwrap(), played)
     }
 
-    #[test]
-    fn plugin_check_prefix_holds_the_half_to_the_full_runs_rows_up_to_its_last_instant() {
-        let m = toy();
-        let first = played(vec![at(1), at(2), at(3), at(4)]);
-        let prefix = |half: Vec<Value>| compared(&m, &first, Ok(played(half)), Some(2));
-        assert_eq!(prefix(vec![at(1), at(2)]), "PASS prefix");
-        let mut changed = at(2);
-        changed["size"] = json!([0.5, 2.0]);
-        let line = prefix(vec![at(1), changed]);
-        assert!(
-            line.starts_with("FAIL prefix: levels row 1 column `size` differs on the first half of the batches — "),
-            "{line}"
-        );
-    }
-
     /// A backend that asked `get` once scored one batch, the newest: the fix names the walk back.
     #[test]
     fn plugin_check_prefix_names_the_walk_back_to_a_plugin_whose_get_was_answered() {
@@ -1937,17 +1937,6 @@ columns = [
         );
     }
 
-    #[test]
-    fn plugin_check_prefix_fails_a_back_filled_product_alone_or_beside_an_honest_one() {
-        let first = played(vec![at(1), at(2), at(3), at(4)]);
-        let back = compared(&toy(), &first, Ok(played(Vec::new())), Some(2));
-        assert!(back.starts_with("FAIL prefix: levels row 0 "), "{back}");
-        let (m, first) = pair(&[1, 2, 3, 4], &[1, 2, 3, 4]);
-        let (_, half) = pair(&[1, 2], &[]);
-        let line = compared(&m, &first, Ok(half), Some(2));
-        assert!(line.starts_with("FAIL prefix: b row 0 "), "{line}");
-    }
-
     /// `levels` rows at `at`, each pushed once the batch at `after(t)` was handed.
     fn pushed(at: &[i64], after: impl Fn(i64) -> i64) -> Played {
         let mut played = played(at.iter().map(|&t| self::at(t)).collect());
@@ -1957,41 +1946,80 @@ columns = [
     }
 
     #[test]
-    fn plugin_check_prefix_holds_a_row_knowable_at_the_newest_batch_handed_before_it() {
-        let m = toy();
-        // Each second's row is pushed once the next second's batch closes it.
-        let first = pushed(&[1, 2, 3, 4], |t| t + 1);
-        assert_eq!(
-            compared(&m, &first, Ok(pushed(&[1], |t| t + 1)), Some(2)),
-            "PASS prefix"
-        );
-        // A row pushed as its own second's batch was handed holds on the half.
-        let first = pushed(&[1, 2, 3, 4], |t| t);
-        let missing = compared(&m, &first, Ok(pushed(&[1], |t| t)), Some(2));
-        assert!(
-            missing.starts_with("FAIL prefix: levels row 1 "),
-            "{missing}"
-        );
-        let mut changed = pushed(&[1, 2], |t| t);
-        changed.rows.get_mut("levels").unwrap()[1]["size"] = json!([0.5, 2.0]);
-        let line = compared(&m, &first, Ok(changed), Some(2));
-        assert!(
-            line.starts_with("FAIL prefix: levels row 1 column `size` differs "),
-            "{line}"
-        );
-    }
+    fn plugin_check_prefix_holds_the_half_to_the_full_runs_rows_knowable_by_its_last_instant() {
+        let changed = || {
+            let mut row = at(2);
+            row["size"] = json!([0.5, 2.0]);
+            row
+        };
+        let four = || played(vec![at(1), at(2), at(3), at(4)]);
+        let two = || pair(&[1, 2], &[]).1;
+        for (case, (m, first), half, said) in [
+            (
+                "the full run's own rows",
+                (toy(), four()),
+                played(vec![at(1), at(2)]),
+                "PASS prefix",
+            ),
+            (
+                "each second's row pushed once the next second's batch closes it",
+                (toy(), pushed(&[1, 2, 3, 4], |t| t + 1)),
+                pushed(&[1], |t| t + 1),
+                "PASS prefix",
+            ),
+            (
+                "a warm-up past the half",
+                (toy(), played(vec![at(3), at(4)])),
+                played(Vec::new()),
+                "SKIP prefix: nothing compared: no row at or before the half's last instant; widen the fixture",
+            ),
+            (
+                "a warm-up past the half beside a product that compares",
+                pair(&[1, 2, 3, 4], &[3, 4]),
+                two(),
+                "PASS prefix",
+            ),
+        ] {
+            assert_eq!(compared(&m, &first, Ok(half), Some(2)), said, "{case}");
+        }
 
-    #[test]
-    fn plugin_check_prefix_skips_a_warm_up_past_the_half_unless_another_product_compares() {
-        let m = toy();
-        let first = played(vec![at(3), at(4)]);
-        assert_eq!(
-            compared(&m, &first, Ok(played(Vec::new())), Some(2)),
-            "SKIP prefix: nothing compared: no row at or before the half's last instant; widen the fixture"
-        );
-        let (m, first) = pair(&[1, 2, 3, 4], &[3, 4]);
-        let (_, half) = pair(&[1, 2], &[]);
-        assert_eq!(compared(&m, &first, Ok(half), Some(2)), "PASS prefix");
+        let mut late = pushed(&[1, 2], |t| t);
+        late.rows.get_mut("levels").unwrap()[1] = changed();
+        for (case, (m, first), half, said) in [
+            (
+                "a row that differs",
+                (toy(), four()),
+                played(vec![at(1), changed()]),
+                "FAIL prefix: levels row 1 column `size` differs on the first half of the batches — ",
+            ),
+            (
+                "a back-filled product alone",
+                (toy(), four()),
+                played(Vec::new()),
+                "FAIL prefix: levels row 0 ",
+            ),
+            (
+                "a back-filled product beside an honest one",
+                pair(&[1, 2, 3, 4], &[1, 2, 3, 4]),
+                two(),
+                "FAIL prefix: b row 0 ",
+            ),
+            (
+                "no row of an instant whose own batch the half was handed",
+                (toy(), pushed(&[1, 2, 3, 4], |t| t)),
+                pushed(&[1], |t| t),
+                "FAIL prefix: levels row 1 ",
+            ),
+            (
+                "a row pushed at its own batch that differs",
+                (toy(), pushed(&[1, 2, 3, 4], |t| t)),
+                late,
+                "FAIL prefix: levels row 1 column `size` differs ",
+            ),
+        ] {
+            let line = compared(&m, &first, Ok(half), Some(2));
+            assert!(line.starts_with(said), "{case}: {line}");
+        }
     }
 
     #[test]
@@ -2221,19 +2249,25 @@ columns = [
     }
 
     #[test]
-    fn plugin_check_takes_batches_at_one_instant_and_halves_between_instants() {
-        let text = concat!(
-            "{\"item\":\"equity:TOY\"}\n",
-            "{\"knowable_utc\":100,\"rows\":[{\"a\":1}]}\n",
-            "{\"knowable_utc\":101,\"rows\":[{\"a\":2}]}\n",
-            "{\"knowable_utc\":101,\"rows\":[{\"a\":3}]}\n",
-            "{\"knowable_utc\":102,\"rows\":[{\"a\":4}]}\n",
+    fn plugin_check_halves_between_instants_and_not_into_no_batch_or_every_batch() {
+        let fixtures = |product: &str, text: &str| {
+            Fixtures(BTreeMap::from([(
+                product.to_string(),
+                parse(product, text).unwrap(),
+            )]))
+        };
+        let full = fixtures(
+            "trades",
+            concat!(
+                "{\"item\":\"equity:TOY\"}\n",
+                "{\"knowable_utc\":100,\"rows\":[{\"a\":1}]}\n",
+                "{\"knowable_utc\":101,\"rows\":[{\"a\":2}]}\n",
+                "{\"knowable_utc\":101,\"rows\":[{\"a\":3}]}\n",
+                "{\"knowable_utc\":102,\"rows\":[{\"a\":4}]}\n",
+            ),
         );
-        let fixture = parse("trades", text).unwrap();
-        assert_eq!(fixture.batches.len(), 4);
-        let (half, last) = Fixtures(BTreeMap::from([("trades".to_string(), fixture)]))
-            .halved()
-            .unwrap();
+        assert_eq!(full.0["trades"].batches.len(), 4);
+        let (half, last) = full.halved().unwrap();
         assert_eq!(last, 101);
         let half = &half.0["trades"];
         assert_eq!(half.batches.len(), 3);
@@ -2241,54 +2275,30 @@ columns = [
             half.entries,
             [Entry::Batch(0), Entry::Batch(1), Entry::Batch(2)]
         );
-    }
 
-    #[test]
-    fn plugin_check_skips_prefix_where_halving_leaves_no_batch_or_every_batch() {
-        let fixtures = |text: &str| {
-            Fixtures(BTreeMap::from([(
-                "chains".to_string(),
-                parse("chains", text).unwrap(),
-            )]))
-        };
-        let one = fixtures("{\"item\":\"index:$SPX\"}\n{\"knowable_utc\":100,\"rows\":[]}\n");
-        assert_eq!(one.halved().err(), Some("half of the batches holds none"));
-        let same = fixtures(concat!(
-            "{\"item\":\"index:$SPX\"}\n",
-            "{\"knowable_utc\":100,\"rows\":[]}\n",
-            "{\"knowable_utc\":100,\"rows\":[]}\n",
-        ));
-        assert_eq!(
-            same.halved().err(),
-            Some("every batch is at one knowable_utc")
-        );
-        let two = fixtures(concat!(
-            "{\"item\":\"index:$SPX\"}\n",
-            "{\"knowable_utc\":100,\"rows\":[]}\n",
-            "{\"knowable_utc\":160,\"rows\":[]}\n",
-        ));
-        assert_eq!(two.halved().map(|(_, last)| last), Ok(100));
-    }
-
-    #[test]
-    fn plugin_check_fails_a_second_row_at_one_instant_as_the_kernel_drops_it() {
-        let m = toy();
-        let mut played = played(vec![row(), row()]);
-        played.ended.insert(
-            "levels".into(),
-            json!({ "sub": 1, "status": 503, "reason": "done" }),
-        );
-        let line = played.rows_fit(&m).unwrap_err();
-        assert!(
-            line.starts_with(
-                "FAIL rows: a second toy.levels row at ts_utc 1, dropped: one row an instant — "
+        for (batches, last) in [
+            (
+                "{\"knowable_utc\":100,\"rows\":[]}\n",
+                Err("half of the batches holds none"),
             ),
-            "{line}"
-        );
-        let mut later = row();
-        later["ts_utc"] = json!(2);
-        played.rows.insert("levels".into(), vec![row(), later]);
-        assert_eq!(played.rows_fit(&m), Ok(()));
+            (
+                concat!(
+                    "{\"knowable_utc\":100,\"rows\":[]}\n",
+                    "{\"knowable_utc\":100,\"rows\":[]}\n",
+                ),
+                Err("every batch is at one knowable_utc"),
+            ),
+            (
+                concat!(
+                    "{\"knowable_utc\":100,\"rows\":[]}\n",
+                    "{\"knowable_utc\":160,\"rows\":[]}\n",
+                ),
+                Ok(100),
+            ),
+        ] {
+            let full = fixtures("chains", &format!("{{\"item\":\"index:$SPX\"}}\n{batches}"));
+            assert_eq!(full.halved().map(|(_, last)| last), last, "{batches}");
+        }
     }
 
     /// A workspace member's plugin builds where its workspace builds.
@@ -2549,7 +2559,7 @@ columns = [
 
     #[cfg(unix)]
     #[test]
-    fn heavy_plugin_check_frames_a_batchs_depth_scope_for_the_plugin_to_branch_on() {
+    fn heavy_plugin_check_frames_a_batchs_depth_scope_and_a_shut_for_the_plugin_to_branch_on() {
         let tmp = tempfile::tempdir().unwrap();
         let manifest_text = concat!(
             "id = \"toy\"\n",
@@ -2567,6 +2577,7 @@ columns = [
             "columns = [\n",
             "  { name = \"ts_utc\", type = \"int\" },\n",
             "  { name = \"levels\", type = \"int\" },\n",
+            "  { name = \"shut\", type = \"int\" },\n",
             "]\n",
         );
         std::fs::write(tmp.path().join("taji-plugin.toml"), manifest_text).unwrap();
@@ -2577,10 +2588,12 @@ columns = [
                 "{\"item\":\"equity:TOY\"}\n",
                 "{\"knowable_utc\":100,\"scope\":{\"levels\":10,\"venues\":[\"XNAS\"]},\"rows\":[]}\n",
                 "{\"knowable_utc\":101,\"rows\":[]}\n",
+                "{\"knowable_utc\":102,\"shut\":\"halt\",\"rows\":[]}\n",
             ),
         )
         .unwrap();
-        // A frame naming `"levels":10` pushes 10, any other 0.
+        // A frame naming `"levels":10` pushes levels 10, one naming the shut `halt` of `equity:TOY` shut 1,
+        // any other 0. A shut's frame has no `seq`.
         write_script(
             tmp.path(),
             "toy.sh",
@@ -2597,10 +2610,11 @@ columns = [
                 "    *'\"end\":{'*)\n",
                 "      printf '{\"end\":{\"sub\":1,\"status\":503,\"error\":\"lapsed\",\"reason\":\"done\"}}\\n'\n",
                 "      ;;\n",
-                "    *'\"seq\":'*)\n",
+                "    *'\"seq\":'*|*'\"shut\":{'*)\n",
                 "      at=$(printf '%s' \"$line\" | sed -n 's/.*\"knowable_utc\":\\([0-9]*\\).*/\\1/p')\n",
                 "      n=0; case \"$line\" in *'\"levels\":10'*) n=10;; esac\n",
-                "      printf '{\"push\":{\"sub\":1,\"rows\":[{\"ts_utc\":%s,\"levels\":%s}]}}\\n' \"$at\" \"$n\"\n",
+                "      s=0; case \"$line\" in *'\"shut\":{'*'\"reason\":\"halt\"'*'\"symbol\":\"equity:TOY\"'*) s=1;; esac\n",
+                "      printf '{\"push\":{\"sub\":1,\"rows\":[{\"ts_utc\":%s,\"levels\":%s,\"shut\":%s}]}}\\n' \"$at\" \"$n\" \"$s\"\n",
                 "      ;;\n",
                 "  esac\n",
                 "done\n",
@@ -2613,8 +2627,9 @@ columns = [
         assert_eq!(
             played.rows["book"],
             vec![
-                json!({ "ts_utc": 100, "levels": 10 }),
-                json!({ "ts_utc": 101, "levels": 0 })
+                json!({ "ts_utc": 100, "levels": 10, "shut": 0 }),
+                json!({ "ts_utc": 101, "levels": 0, "shut": 0 }),
+                json!({ "ts_utc": 102, "levels": 0, "shut": 1 })
             ]
         );
     }
@@ -2628,20 +2643,7 @@ columns = [
     }
 
     #[test]
-    fn plugin_check_parses_a_shut_batch_and_refuses_one_with_rows() {
-        let text = concat!(
-            "{\"item\":\"equity:TOY\"}\n",
-            "{\"knowable_utc\":101,\"shut\":\"halt\",\"rows\":[]}\n",
-        );
-        let fixture = parse("depth", text).unwrap();
-        assert_eq!(fixture.batches[0].shut.as_deref(), Some("halt"));
-        let text =
-            "{\"item\":\"equity:TOY\"}\n{\"knowable_utc\":1,\"shut\":\"halt\",\"rows\":[{}]}";
-        assert!(parse("depth", text).unwrap_err().starts_with("line 2: "));
-    }
-
-    #[test]
-    fn plugin_check_parses_a_by_order_depth_fixture_and_refuses_orders_off_its_form() {
+    fn plugin_check_parses_a_shut_or_by_order_depth_batch_and_refuses_one_off_its_form() {
         let fixture =
             |batches: &[&str]| format!("{{\"item\":\"future:ES\"}}\n{}\n", batches.join("\n"));
         let clear = r#"{"knowable_utc":1,"orders":[{"action":"clear","ts_event":"1"}],"rows":[]}"#;
@@ -2679,77 +2681,20 @@ columns = [
             refused("depth", &[none]),
             "line 2: a book opens with clear, not no event"
         );
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn heavy_plugin_check_frames_a_shut_batch_for_the_plugin_to_branch_on() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest_text = concat!(
-            "id = \"toy\"\n",
-            "name = \"Toy\"\n",
-            "version = \"0.1.0\"\n",
-            "taji = \">=0.4, <0.5\"\n",
-            "[process]\n",
-            "run = [\"toy.sh\"]\n",
-            "[grants]\n",
-            "reads = [\"depth\"]\n",
-            "[[products]]\n",
-            "name = \"book\"\n",
-            "description = \"A toy.\"\n",
-            "shape = \"values\"\n",
-            "columns = [\n",
-            "  { name = \"ts_utc\", type = \"int\" },\n",
-            "  { name = \"shut\", type = \"int\" },\n",
-            "]\n",
+        let text = concat!(
+            "{\"item\":\"equity:TOY\"}\n",
+            "{\"knowable_utc\":101,\"shut\":\"halt\",\"rows\":[]}\n",
         );
-        std::fs::write(tmp.path().join("taji-plugin.toml"), manifest_text).unwrap();
-        std::fs::create_dir_all(tmp.path().join("fixtures")).unwrap();
-        std::fs::write(
-            tmp.path().join("fixtures/depth.jsonl"),
-            concat!(
-                "{\"item\":\"equity:TOY\"}\n",
-                "{\"knowable_utc\":100,\"rows\":[]}\n",
-                "{\"knowable_utc\":101,\"shut\":\"halt\",\"rows\":[]}\n",
-            ),
-        )
-        .unwrap();
-        // A frame naming the shut `halt` of `equity:TOY` pushes 1, any other 0.
-        write_script(
-            tmp.path(),
-            "toy.sh",
-            concat!(
-                "#!/bin/sh\n",
-                "printf '{\"hello\":\"taji-plugin/1\",\"id\":\"toy\"}\\n'\n",
-                "while IFS= read -r line; do\n",
-                "  case \"$line\" in\n",
-                "    *'\"subscribe\":'*)\n",
-                "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n",
-                "      printf '{\"id\":%s,\"ok\":{}}\\n' \"$id\"\n",
-                "      printf '{\"ask\":1,\"stream\":{\"product\":\"depth\",\"query\":\"symbols=equity:TOY\"}}\\n'\n",
-                "      ;;\n",
-                "    *'\"end\":{'*)\n",
-                "      printf '{\"end\":{\"sub\":1,\"status\":503,\"error\":\"lapsed\",\"reason\":\"done\"}}\\n'\n",
-                "      ;;\n",
-                "    *'\"knowable_utc\":'*)\n",
-                "      at=$(printf '%s' \"$line\" | sed -n 's/.*\"knowable_utc\":\\([0-9]*\\).*/\\1/p')\n",
-                "      n=0; case \"$line\" in *'\"shut\":{'*'\"reason\":\"halt\"'*'\"symbol\":\"equity:TOY\"'*) n=1;; esac\n",
-                "      printf '{\"push\":{\"sub\":1,\"rows\":[{\"ts_utc\":%s,\"shut\":%s}]}}\\n' \"$at\" \"$n\"\n",
-                "      ;;\n",
-                "  esac\n",
-                "done\n",
-            ),
-        );
-        let m = Manifest::try_parse(manifest_text).unwrap();
-        let (said, played) = ran(tmp.path(), &m);
-        assert!(said.iter().any(|l| l == "PASS rows"), "{said:?}");
-        let played = played.expect("run passed rows");
         assert_eq!(
-            played.rows["book"],
-            vec![
-                json!({ "ts_utc": 100, "shut": 0 }),
-                json!({ "ts_utc": 101, "shut": 1 })
-            ]
+            parse("depth", text).unwrap().batches[0].shut.as_deref(),
+            Some("halt")
+        );
+        let text =
+            "{\"item\":\"equity:TOY\"}\n{\"knowable_utc\":1,\"shut\":\"halt\",\"rows\":[{}]}";
+        assert_eq!(
+            parse("depth", text).unwrap_err(),
+            "line 2: a `shut` batch holds no rows"
         );
     }
 
@@ -3015,21 +2960,6 @@ columns = [
         );
     }
 
-    #[test]
-    fn plugin_check_takes_a_503_end_alone_as_a_played_live() {
-        let m = toy();
-        let mut played = played(vec![row()]);
-        let ended = |status: u16| json!({ "sub": 1, "status": status, "reason": "done" });
-        played.ended.insert("levels".into(), ended(503));
-        assert_eq!(played.rows_fit(&m), Ok(()));
-        played.ended.insert("levels".into(), ended(500));
-        let line = played.rows_fit(&m).unwrap_err();
-        assert!(
-            line.starts_with("FAIL rows: levels's live ended 500 \"done\" — "),
-            "{line}"
-        );
-    }
-
     /// A toy over a `chains` fixture of a batch at each of `at` that pushes one
     /// row at 100 and ends.
     #[cfg(unix)]
@@ -3095,6 +3025,23 @@ columns = [
         let said = report.printed();
         assert!(said.iter().any(|l| l == "PASS prefix"), "{said:?}");
         assert_eq!(report.fails(), 0, "{said:?}");
+    }
+
+    /// `check` tells the process its feeds are played, so a wait in real time is no part of its rows.
+    #[cfg(unix)]
+    #[test]
+    fn heavy_plugin_check_says_its_feeds_are_played() {
+        let tmp = tempfile::tempdir().unwrap();
+        pushes_one(tmp.path(), &[100, 160]);
+        let script = std::fs::read_to_string(tmp.path().join("toy.sh")).unwrap();
+        let read = "IFS= read -r answer\ncase \"$answer\" in *'\"replay\":true'*) ;; *) exit 1 ;; esac\nwhile IFS=";
+        write_script(
+            tmp.path(),
+            "toy.sh",
+            &script.replacen("while IFS=", read, 1),
+        );
+        let report = report(tmp.path(), &With::default());
+        assert_eq!(report.fails(), 0, "{:?}", report.printed());
     }
 
     #[cfg(unix)]
@@ -3355,20 +3302,6 @@ p.run()
         );
     }
 
-    #[test]
-    fn plugin_check_takes_a_python_plugins_script_from_its_directory_alone() {
-        let tmp = tempfile::tempdir().unwrap();
-        python_toy(tmp.path(), None);
-        std::fs::remove_file(tmp.path().join("main.py")).unwrap();
-        let said = lines(tmp.path());
-        let hello = said.iter().find(|l| l.starts_with("FAIL hello: "));
-        assert!(
-            hello.is_some_and(|l| l.contains("[process] `run[0]` `main.py`")
-                && l.ends_with(" — put the script run[0] names in the plugin's directory")),
-            "{said:?}"
-        );
-    }
-
     /// [`levels_toy`] in TypeScript, `tsck`, on `@taji/process` alone: each
     /// snapshot read off its `get`'s Arrow IPC stream by the script itself,
     /// its column `t` `clock` (TypeScript) or 0.
@@ -3554,16 +3487,20 @@ p.run();
     }
 
     #[test]
-    fn plugin_check_takes_a_bun_plugins_script_from_its_directory_alone() {
-        let tmp = tempfile::tempdir().unwrap();
-        bun_toy(tmp.path(), None);
-        std::fs::remove_file(tmp.path().join("main.ts")).unwrap();
-        let said = lines(tmp.path());
-        let hello = said.iter().find(|l| l.starts_with("FAIL hello: "));
-        assert!(
-            hello.is_some_and(|l| l.contains("[process] `run[0]` `main.ts`")
-                && l.ends_with(" — put the script run[0] names in the plugin's directory")),
-            "{said:?}"
-        );
+    fn plugin_check_takes_a_python_or_bun_plugins_script_from_its_directory_alone() {
+        type Toy = fn(&Path, Option<&str>);
+        let toys: [(Toy, &str); 2] = [(python_toy, "main.py"), (bun_toy, "main.ts")];
+        for (toy, script) in toys {
+            let tmp = tempfile::tempdir().unwrap();
+            toy(tmp.path(), None);
+            std::fs::remove_file(tmp.path().join(script)).unwrap();
+            let said = lines(tmp.path());
+            let hello = said.iter().find(|l| l.starts_with("FAIL hello: "));
+            assert!(
+                hello.is_some_and(|l| l.contains(&format!("[process] `run[0]` `{script}`"))
+                    && l.ends_with(" — put the script run[0] names in the plugin's directory")),
+                "{said:?}"
+            );
+        }
     }
 }

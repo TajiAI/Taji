@@ -1260,61 +1260,169 @@ mod tests {
             .collect()
     }
 
+    /// A figure Taji does not know leaves its clause and its row out, and an
+    /// opening order with no stop is warned of.
     #[test]
-    fn an_equity_limit_buy_reads_its_dollars_share_and_no_stop() {
-        let order = aapl(json!({ "Limit": "185" }), "Buy", "10", json!([]));
-        let money = json!({ "buying_power": "102777.78" });
-        let preview = json!({ "fee": "0" });
-        let stakes = figured(&order, &preview, &money);
-        assert_eq!(stakes.verb, "Place order");
-        assert_eq!(
-            stakes.sentence,
-            "Buy 10 AAPL at 185.00 limit · $1,850.00 · 1.8% of buying power · no stop"
-        );
-        assert_eq!(
-            (stakes.notional, stakes.buying_power_pct),
-            (Some(d("1850")), Some(d("1.80")))
-        );
-        assert_eq!(
-            labelled(&stakes),
-            [
-                (
-                    "Order",
-                    "AAPL · BUY · LIMIT 185.00 · 10 shares · DAY",
-                    false
-                ),
-                ("Cost", "$1,850.00", false),
-                ("Buying power", "1.8%", false),
-                ("Stop", "None", true),
-                ("Estimated fee", "$0.00", false),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_bracket_reads_its_stop_and_risk() {
-        let order = aapl(
+    fn an_orders_stakes_read_its_dollars_share_stop_and_risk() {
+        let limit =
+            |price: &str, side: &str| aapl(json!({ "Limit": price }), side, "10", json!([]));
+        let market = || aapl(json!("Market"), "Buy", "10", json!([]));
+        let bracket = aapl(
             json!({ "Limit": "185" }),
             "Buy",
             "10",
             json!([{ "qty": "10", "take": "195", "stop": { "price": "182.10" } }]),
         );
-        let stakes = figured(&order, &Value::Null, &Value::Null);
-        assert_eq!(
-            stakes.sentence,
-            "Buy 10 AAPL at 185.00 limit · $1,850.00 · stop 182.10 · risk $29.00"
-        );
-        assert_eq!(
-            (stakes.stops.clone(), stakes.risk),
-            (vec![d("182.10")], Some(d("29.00")))
-        );
-        assert!(labelled(&stakes).contains(&("Stop", "182.10", false)));
-        assert!(labelled(&stakes).contains(&("Risk to stop", "$29.00", false)));
-        let track = Some(Track::Mid);
+        let future = kind(json!({ "Order": {
+            "instrument": { "Future": { "root": "ES", "year": 2026, "month": 12 } },
+            "side": "Buy", "qty": "1", "entry": { "Limit": "6000" }, "tif": "Day" } }));
+        // The figures: notional, share of buying power, risk, fee.
+        for (case, order, stands, preview, money, sentence, figures, stops, details) in [
+            (
+                "a limit buy with no stop",
+                limit("185", "Buy"),
+                Stands::default(),
+                json!({ "fee": "0" }),
+                json!({ "buying_power": "102777.78" }),
+                "Buy 10 AAPL at 185.00 limit · $1,850.00 · 1.8% of buying power · no stop",
+                [Some("1850"), Some("1.80"), None, Some("0")],
+                vec![],
+                vec![
+                    (
+                        "Order",
+                        "AAPL · BUY · LIMIT 185.00 · 10 shares · DAY",
+                        false,
+                    ),
+                    ("Cost", "$1,850.00", false),
+                    ("Buying power", "1.8%", false),
+                    ("Stop", "None", true),
+                    ("Estimated fee", "$0.00", false),
+                ],
+            ),
+            (
+                "a bracket",
+                bracket.clone(),
+                Stands::default(),
+                Value::Null,
+                Value::Null,
+                "Buy 10 AAPL at 185.00 limit · $1,850.00 · stop 182.10 · risk $29.00",
+                [Some("1850"), None, Some("29.00"), None],
+                vec!["182.10"],
+                vec![
+                    (
+                        "Order",
+                        "AAPL · BUY · LIMIT 185.00 · 10 shares · DAY",
+                        false,
+                    ),
+                    ("Cost", "$1,850.00", false),
+                    ("Stop", "182.10", false),
+                    ("Take profit", "195.00", false),
+                    ("Risk to stop", "$29.00", false),
+                ],
+            ),
+            (
+                "a market order, about its preview's notional",
+                market(),
+                Stands::default(),
+                json!({ "notional": "1849.50" }),
+                json!({ "buying_power": "100000" }),
+                "Buy 10 AAPL at market · about $1,849.50 · 1.85% of buying power · no stop",
+                [Some("1849.50"), Some("1.85"), None, None],
+                vec![],
+                vec![
+                    ("Order", "AAPL · BUY · MARKET · 10 shares · DAY", false),
+                    ("Cost", "$1,849.50", false),
+                    ("Buying power", "1.85%", false),
+                    ("Stop", "None", true),
+                ],
+            ),
+            (
+                "a sell that reduces the position",
+                limit("190", "Sell"),
+                moves("25", Side::Sell, "10", &[]),
+                Value::Null,
+                json!({ "buying_power": "100000" }),
+                "Sell 10 AAPL at 190.00 limit · reduces your position from 25 to 15 · $1,900.00",
+                [Some("1900"), None, None, None],
+                vec![],
+                vec![
+                    (
+                        "Order",
+                        "AAPL · SELL · LIMIT 190.00 · 10 shares · DAY",
+                        false,
+                    ),
+                    ("Position", "Reduces your position from 25 to 15", false),
+                    ("Proceeds", "$1,900.00", false),
+                ],
+            ),
+            (
+                "a market order with every figure unknown",
+                market(),
+                Stands::default(),
+                Value::Null,
+                Value::Null,
+                "Buy 10 AAPL at market · no stop",
+                [None, None, None, None],
+                vec![],
+                vec![
+                    ("Order", "AAPL · BUY · MARKET · 10 shares · DAY", false),
+                    ("Cost", "Not known: no quote for AAPL", false),
+                    ("Stop", "None", true),
+                ],
+            ),
+            (
+                "a future with no multiplier",
+                future,
+                Stands::default(),
+                Value::Null,
+                json!({ "buying_power": "100000" }),
+                "Buy 1 ESZ26 at 6000.00 limit · no stop",
+                [None, None, None, None],
+                vec![],
+                vec![
+                    (
+                        "Order",
+                        "ESZ26 · BUY · LIMIT 6000.00 · 1 contract · DAY",
+                        false,
+                    ),
+                    (
+                        "Notional",
+                        "Not known: no point value stated for ESZ26",
+                        false,
+                    ),
+                    ("Stop", "None", true),
+                ],
+            ),
+        ] {
+            let stakes = card(
+                &order,
+                Beside {
+                    preview: Ok(preview),
+                    money,
+                    stands,
+                    ..Beside::default()
+                },
+            );
+            assert_eq!(stakes.verb, "Place order", "{case}");
+            assert_eq!(stakes.sentence, sentence, "{case}");
+            assert_eq!(
+                [
+                    stakes.notional,
+                    stakes.buying_power_pct,
+                    stakes.risk,
+                    stakes.fee
+                ],
+                figures.map(|figure| figure.map(d)),
+                "{case}"
+            );
+            let stops: Vec<Decimal> = stops.into_iter().map(d).collect();
+            assert_eq!(stakes.stops, stops, "{case}");
+            assert_eq!(labelled(&stakes), details, "{case}");
+        }
         let stakes = card(
-            &order,
+            &bracket,
             Beside {
-                track,
+                track: Some(Track::Mid),
                 ..Beside::default()
             },
         );
@@ -1323,18 +1431,17 @@ mod tests {
             "Buy 10 AAPL at 185.00 limit · about $1,850.00 · stop 182.10 · risk about $29.00",
             "it follows the quote"
         );
-    }
-
-    #[test]
-    fn a_market_order_reads_about_its_preview_notional() {
-        let order = aapl(json!("Market"), "Buy", "10", json!([]));
-        let preview = json!({ "notional": "1849.50" });
-        let money = json!({ "buying_power": "100000" });
-        let stakes = figured(&order, &preview, &money);
-        assert_eq!(
-            stakes.sentence,
-            "Buy 10 AAPL at market · about $1,849.50 · 1.85% of buying power · no stop"
+        let order = limit("185", "Buy");
+        let stakes = card(
+            &order,
+            Beside {
+                replaces: true,
+                rationale: Some("Breakout over 184".into()),
+                ..Beside::default()
+            },
         );
+        assert_eq!(stakes.verb, "Replace order", "a replacing draft");
+        assert_eq!(stakes.rationale.as_deref(), Some("Breakout over 184"));
     }
 
     /// The sentence and `Position` say what the order does to the position in
@@ -2084,50 +2191,6 @@ mod tests {
             assert!(stakes.sentence.ends_with("max loss not known"));
             assert!(labelled(&stakes).contains(&("Max loss", "Not known", true)));
         }
-    }
-
-    #[test]
-    fn every_figure_unknown_leaves_its_clause_out() {
-        let order = aapl(json!("Market"), "Buy", "10", json!([]));
-        let stakes = figured(&order, &Value::Null, &Value::Null);
-        assert_eq!(stakes.sentence, "Buy 10 AAPL at market · no stop");
-        assert_eq!(
-            (
-                stakes.notional,
-                stakes.buying_power_pct,
-                stakes.risk,
-                stakes.fee
-            ),
-            (None, None, None, None)
-        );
-        assert!(!stakes.sentence.contains("null") && !stakes.sentence.contains('—'));
-    }
-
-    #[test]
-    fn a_future_with_no_multiplier_has_no_notional() {
-        let order = kind(json!({ "Order": {
-            "instrument": { "Future": { "root": "ES", "year": 2026, "month": 12 } },
-            "side": "Buy", "qty": "1", "entry": { "Limit": "6000" }, "tif": "Day" } }));
-        let money = json!({ "buying_power": "100000" });
-        let stakes = figured(&order, &Value::Null, &money);
-        assert_eq!((stakes.notional, stakes.buying_power_pct), (None, None));
-        let why = "Not known: no point value stated for ESZ26";
-        assert!(labelled(&stakes).contains(&("Notional", why, false)));
-    }
-
-    #[test]
-    fn a_replacing_draft_reads_replace_and_keeps_its_rationale() {
-        let order = aapl(json!({ "Limit": "185" }), "Buy", "10", json!([]));
-        let stakes = card(
-            &order,
-            Beside {
-                replaces: true,
-                rationale: Some("Breakout over 184".into()),
-                ..Beside::default()
-            },
-        );
-        assert_eq!(stakes.verb, "Replace order");
-        assert_eq!(stakes.rationale.as_deref(), Some("Breakout over 184"));
     }
 
     #[test]

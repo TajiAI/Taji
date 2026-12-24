@@ -324,6 +324,69 @@ def count():
         assert_eq!(retrying, Vec::<&str>::new());
     }
 
+    /// `pd.NA` in a nullable DataFrame's cell is `None`, never a `TypeError`
+    /// or `"<NA>"`.
+    #[tokio::test]
+    #[ignore = "runs Python: python_gate.sh"]
+    async fn a_modules_nullable_na_cells_stay_none() {
+        for (module, stated, text, probe) in [
+            (
+                module!("comp"),
+                "  Pat  Example  ",
+                "Pat Example",
+                Module {
+                    key: "taji_edgar_comp_probe",
+                    file: "comp_probe.py",
+                    source: Cow::Borrowed(
+                        r#"
+import pandas as pd
+import taji_edgar_comp as c
+
+def check():
+    assert c.text(pd.NA) is None
+    assert c.dollars(pd.NA) is None
+    return True
+"#,
+                    ),
+                },
+            ),
+            (
+                module!("filings"),
+                "10-K",
+                "10-K",
+                Module {
+                    key: "taji_edgar_filings_probe",
+                    file: "filings_probe.py",
+                    source: Cow::Borrowed(
+                        r#"
+from datetime import date
+import pandas as pd
+import taji_edgar_filings as f
+
+def check():
+    assert f.text(pd.NA) is None
+    row = f.entry("0000000001-25-000001", "320193", "Apple Inc.", "10-K", date(2025, 10, 31), pd.NA, None, [], None)
+    assert row["accepted"] is None
+    return True
+"#,
+                    ),
+                },
+            ),
+        ] {
+            let (worker, _data) = direct_worker();
+            let got: Option<String> = worker
+                .call(&module, "text", json!([stated]), TIMEOUT)
+                .await
+                .expect(module.key);
+            assert_eq!(got.as_deref(), Some(text), "{}", module.key);
+            let ok: bool = worker
+                .call(&probe, "check", json!([]), TIMEOUT)
+                .await
+                .expect(probe.key);
+            assert!(ok, "{}", probe.key);
+        }
+    }
+
     /// Any other exception is named.
     #[tokio::test]
     #[ignore = "runs Python: python_gate.sh"]

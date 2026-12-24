@@ -96,6 +96,7 @@ jobs:
       - &mise
         uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
+          version: "2026.12.15"
           cache: false
       # uv, for `make setup`'s python.sh (which pins its own 0.13.10).
       - &uv
@@ -127,6 +128,8 @@ jobs:
           shared-key: platforms-macos
           add-job-id-key: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # rust-cache keeps `target/tmp` as folders without their files, and a test takes a folder there as laid.
+      - run: rm -rf target/tmp
       - &nextest
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
@@ -162,9 +165,12 @@ jobs:
         run: bash engine/crates/taji/scripts/desk_gate.sh
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash engine/crates/taji/scripts/register_gate.sh
-      # Here, not in gates-linux: `taji plugin check` draws a shaded layer on WebGPU, which Chrome gives no Linux runner.
+      # The one check outsider_gate.sh skips in gates-linux: a shaded layer draws on WebGPU, which Chrome gives no Linux runner.
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: bash engine/crates/taji/scripts/outsider_gate.sh
+        run: |
+          export CARGO_TARGET_DIR="$PWD/target" GATE_TIMING=0
+          cargo build --locked --manifest-path plugins/taji-gex/Cargo.toml
+          target/debug/taji plugin check plugins/taji-gex
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash engine/crates/taji/scripts/frame_gate.sh
       # The gates' logs and `taji plugin check`'s shots, to read a failure rather than rerun it; not their state dirs,
@@ -198,8 +204,8 @@ jobs:
       - *sccache-server
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # ci.yml's test-linux entry, which its first shard saves.
-          shared-key: test-linux
+          # ci.yml's test-linux entry of the crates holding the kernel's binary, which their first slice saves.
+          shared-key: test-linux-app
           add-job-id-key: false
           save-if: false
       # A workspace build fills a small runner's disk: there, drop the preinstalled SDKs it never uses.
@@ -211,7 +217,7 @@ jobs:
       # Ubuntu 24.04 refuses unprivileged user namespaces to unprofiled programs; bwrap needs them.
       - &userns
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: make deps && pnpm --filter @taji/ui exec playwright-core install --with-deps chromium-headless-shell
+      - run: make deps && pnpm --filter @taji/ui exec playwright-core install chromium-headless-shell
       - run: pnpm --filter @taji/ui build
       - id: built
         run: cargo build --locked -p taji-open
@@ -222,6 +228,8 @@ jobs:
         run: bash engine/crates/taji/scripts/plugin_install_gate.sh
       - if: ${{ !cancelled() && steps.built.outcome == 'success' }}
         run: bash engine/crates/taji/scripts/ui_gate.sh
+      - if: ${{ !cancelled() && steps.built.outcome == 'success' }}
+        run: bash engine/crates/taji/scripts/outsider_gate.sh
       # The gates' logs and `taji plugin check`'s shots, to read a failure rather than rerun it; not their state dirs,
       # which hold each throwaway kernel's token.
       - if: failure()
@@ -245,6 +253,7 @@ jobs:
       - &mise-ts
         uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
+          version: "2026.12.15"
           cache: false
           install_args: node pnpm bun
       - run: pnpm install --frozen-lockfile
@@ -298,6 +307,7 @@ jobs:
       - &mise-locked
         uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
+          version: "2026.12.15"
           cache: false
           install_args: --locked
       - *uv
@@ -305,21 +315,34 @@ jobs:
       - *sccache-action
       - *sccache-server
       - *setup
-      # stage.sh's notices.
+      # stage.sh's notices: the release's own binary, held to its sha256.
       - &cargo-about
-        run: cargo install --locked --features cli cargo-about@0.9.3
+        run: |
+          case $RUNNER_OS in
+            macOS) FOR=aarch64-apple-darwin SHA=45520df8680978a6e7c4023ace0e3f311c73efc208cd68e5a7f4ed4822fa0349 ;;
+            Linux) FOR=x86_64-unknown-linux-musl SHA=3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4 ;;
+          esac
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/cargo-about.tar.gz" "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-$FOR.tar.gz"
+          echo "$SHA  $RUNNER_TEMP/cargo-about.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/cargo-about.tar.gz" -C "$HOME/.cargo/bin" --strip-components 1 "cargo-about-0.9.3-$FOR/cargo-about"
       - id: packaged
         run: bash engine/crates/taji/scripts/package.sh mac build
         env:
           TAJI_COMMIT: ${{ github.sha }}
       # The artifact's zip drops the bundle's symlinks and modes; a tar keeps them.
       - run: tar -cf target/Taji-mac-unsigned.tar -C target Taji.app
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - id: uploaded
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: target/Taji-mac-unsigned.tar
           archive: false
           retention-days: 7
           overwrite: true
+      # Any job of this run could replace the file by name, but none can write another job's notice: release.yml compares the two.
+      - &built
+        run: echo "::notice title=package::$DIGEST"
+        env:
+          DIGEST: ${{ steps.uploaded.outputs.artifact-digest }}
       # The gates run what ships, after its upload: a kernel run in place may write beside itself. Each runs whatever an
       # earlier one said. No rustc, cargo, cc or bun is on the kernel's PATH.
       - if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
@@ -370,12 +393,14 @@ jobs:
         run: |
           docker run --rm -v "$PWD/target/Taji-linux-x64.deb:/Taji.deb:ro" debian:13 bash -euc 'apt-get update -q; apt-get install -yq --no-install-recommends /Taji.deb; for t in bwrap slirp4netns iptables ip; do PATH=$PATH:/usr/sbin:/sbin command -v "$t"; done; taji --version'
       - run: mv target/Taji-linux-x64.deb target/Taji-linux-x64.deb.unattested
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - id: uploaded
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: target/Taji-linux-x64.deb.unattested
           archive: false
           retention-days: 7
           overwrite: true
+      - *built
       # The gates run what ships, after its upload: a kernel run in place may write beside itself. Each runs whatever an
       # earlier one said. No rustc, cargo, cc or bun is on the kernel's PATH.
       - if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
@@ -392,6 +417,13 @@ jobs:
         env:
           PACKAGE_GATE_SANDBOX: required
         run: bash engine/crates/taji/scripts/package_gate.sh target/Taji-linux-x64/resources
+      # An update: the last release's kernel saves a desk and a vault, and this one opens them.
+      - if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/last.deb" https://github.com/TajiAI/Taji/releases/latest/download/Taji-linux-x64.deb
+          dpkg -x "$RUNNER_TEMP/last.deb" "$RUNNER_TEMP/last"
+          SAVED_BY="$RUNNER_TEMP/last/opt/Taji/resources/bin/taji" KERNEL="$PWD/target/Taji-linux-x64/resources/bin/taji" \
+            bash engine/crates/taji/scripts/desk_gate.sh
       - *sccache-stats
 
   # The Windows package release.yml's windows-sign signs, cross-built with cargo-xwin and the image's LLVM 21.
@@ -418,19 +450,24 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential ca-certificates curl git xz-utils unzip
       - *setup
       - *cargo-about
-      - run: cargo install --locked cargo-xwin@0.24.1
+      - run: |
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/cargo-xwin.tar.gz" https://github.com/rust-cross/cargo-xwin/releases/download/v0.24.1/cargo-xwin-v0.24.1.x86_64-unknown-linux-musl.tar.gz
+          echo "207ec5436db138b60d90cb41513ce2e3db4893a9c4e25da6209790c1a2db88cf  $RUNNER_TEMP/cargo-xwin.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cargo-xwin.tar.gz" -C "$HOME/.cargo/bin" cargo-xwin
       # The image's LLVM 21: clang-cl and lld-link (the MSVC STL wants 19 or later, stage.sh), and llvm-21's llvm-lib.
       - run: sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21 && echo /usr/lib/llvm-21/bin >> "$GITHUB_PATH"
       - run: bash engine/crates/taji/scripts/package.sh windows build
         env:
           TAJI_COMMIT: ${{ github.sha }}
       - run: tar -cf target/Taji-windows-unsigned.tar -C target Taji-win32-x64
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - id: uploaded
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: target/Taji-windows-unsigned.tar
           archive: false
           retention-days: 7
           overwrite: true
+      - *built
       - *sccache-stats
 
   build-windows:
@@ -454,6 +491,7 @@ jobs:
       - &windows-mise
         uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
+          version: "2026.12.15"
           cache: false
           install_args: node pnpm bun go
       - *uv
@@ -462,7 +500,7 @@ jobs:
       - *sccache-server
       # GNU make is absent from the image.
       - &make
-        run: choco install make -y
+        run: choco install make --version=4.4.1 -y
       - *setup
       # rust-cache reads `workspaces`, not CARGO_TARGET_DIR.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -624,7 +662,9 @@ jobs:
           save-if: false
       - *nextest
       - *test-clock
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
+      # The vendors' live suites, `test = false` in their manifests.
+      - run: cargo clippy --locked --workspace --test '*live' -- -D warnings
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
         working-directory: substrate
       - run: cargo nextest run --locked --profile ci --workspace && cargo test --locked --doc --workspace
@@ -741,6 +781,7 @@ jobs:
       # Bun at .mise.toml's line, which the pane build runs on.
       - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
+          version: "2026.12.15"
           cache: false
           install_args: bun
       - *uv

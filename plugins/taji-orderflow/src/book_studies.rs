@@ -1,6 +1,8 @@
 //! The book studies: figures read from the resting book, a row each second stamped at its start. A stale or lost frame still yields its second's row, every figure null.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
 use taji_sdk::hub::{Depth as Books, Trades};
 use taji_sdk::{Batch, Decimal};
@@ -454,6 +456,21 @@ impl Strength {
     }
 }
 
+/// The study once the tape has passed `b`'s instant. The two feeds race, so a frame waits for its second's prints; a
+/// quiet tape holds it `grace` at most, or with none until the tape passes or ends.
+pub fn caught_up<'a>(
+    (strength, heard): &'a (Mutex<Strength>, Condvar),
+    b: &Batch<Books>,
+    grace: Option<Duration>,
+) -> MutexGuard<'a, Strength> {
+    let held = strength.lock().unwrap();
+    let behind = |s: &mut Strength| !s.ready(b);
+    match grace {
+        Some(grace) => heard.wait_timeout_while(held, grace, behind).unwrap().0,
+        None => heard.wait_while(held, behind).unwrap(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -715,26 +732,25 @@ mod tests {
     }
 
     #[test]
-    fn two_jumps_at_one_price_are_one_lot() {
-        let mut sizes = vec![1.0, 11.0, 21.0];
-        sizes.extend([21.0; 7]);
-        let r = lot_rows(&mut lots(), 1_100, &sizes)
-            .pop()
-            .flatten()
-            .unwrap();
-        assert_eq!((r.bid_lot, r.bid_lots), (Some(20.0), Some(1)));
-        assert!((r.bid_age_s.unwrap() - 0.8).abs() < 1e-9);
-    }
-
-    #[test]
-    fn a_price_leaving_the_band_ends_its_lot() {
-        let mut sizes = vec![1.0, 11.0, 0.0];
-        sizes.extend([0.0; 7]);
-        let r = lot_rows(&mut lots(), 1_100, &sizes)
-            .pop()
-            .flatten()
-            .unwrap();
-        assert_eq!((r.bid_lot, r.bid_lots), (None, Some(0)));
+    fn a_lot_grows_by_a_second_jump_and_ends_when_its_price_leaves_the_band() {
+        let after = |then: f64| {
+            let mut sizes = vec![1.0, 11.0, then];
+            sizes.extend([then; 7]);
+            lot_rows(&mut lots(), 1_100, &sizes)
+                .pop()
+                .flatten()
+                .unwrap()
+        };
+        let r = after(21.0);
+        assert_eq!(
+            (r.bid_lot, r.bid_lots),
+            (Some(20.0), Some(1)),
+            "two jumps at one price are one lot"
+        );
+        let age = r.bid_age_s.unwrap();
+        assert!((age - 0.8).abs() < 1e-9, "aged from the first jump: {age}");
+        let r = after(0.0);
+        assert_eq!((r.bid_lot, r.bid_lots), (None, Some(0)), "its price left");
     }
 
     fn strength(min_volume: f64, sd_mult: f64) -> Strength {
@@ -937,5 +953,19 @@ mod tests {
         let mut quiet = strength(1.0, 2.0);
         quiet.tape_over();
         assert!(quiet.ready(&f));
+    }
+
+    #[test]
+    fn a_live_frame_waits_out_its_grace_and_a_played_one_waits_for_its_tape() {
+        let f = frame(7_000, &[(99, 10.0)], &[], None);
+        let joint = (Mutex::new(strength(1.0, 2.0)), Condvar::new());
+        assert!(!caught_up(&joint, &f, Some(Duration::ZERO)).ready(&f));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                joint.0.lock().unwrap().tape_over();
+                joint.1.notify_all();
+            });
+            assert!(caught_up(&joint, &f, None).ready(&f));
+        });
     }
 }

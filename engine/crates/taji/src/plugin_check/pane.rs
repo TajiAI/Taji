@@ -263,53 +263,86 @@ reads = ["/get/screener"]
         format!("PANE {seen}\n")
     }
 
-    fn parsed(stdout: &str) -> Result<String, String> {
-        parse_output(CMD, true, stdout, "")
-    }
-
     #[test]
-    fn plugin_check_pane_passes_and_skips_what_the_harness_says() {
-        assert_eq!(parsed(&drew("map", "")), Ok("PASS pane".into()));
-        // A pane with no Chart is held to nothing but its hello.
-        assert_eq!(
-            parsed(&drew("hello", "\"shapes\":null")),
-            Ok("PASS pane".into())
-        );
-        assert_eq!(
-            parsed("SKIP Chrome did not start: no binary\n"),
-            Ok("SKIP pane: Chrome did not start: no binary".into())
-        );
-        assert_eq!(
-            parse_output(CMD, false, "", "line 1\nboom\n\n"),
-            Err("FAIL pane: the pane harness failed: boom — run it by hand: bun run mock/app/check.ts a b c".into())
-        );
-        assert_eq!(
-            parsed(""),
-            Err("FAIL pane: the pane harness produced no result — run it by hand: bun run mock/app/check.ts a b c".into())
-        );
-    }
-
-    #[test]
-    fn plugin_check_pane_fails_a_refused_hello_an_error_and_zero_rects() {
+    fn plugin_check_pane_says_what_the_harness_saw() {
         let hello = "\"hello\":\"Toy's bundle and its taji-plugin.toml disagree on panes\"";
-        assert_eq!(
-            parsed(&drew("map", hello)),
-            Err("FAIL pane: map: the host refused its frame: Toy's bundle and its taji-plugin.toml disagree on panes — make definePlugin's id, panes and items say what [ui] of taji-plugin.toml says, and pack it again".into())
-        );
-        assert_eq!(
-            parsed(&drew("map", "\"error\":\"x is not defined\"")),
-            Err("FAIL pane: map: x is not defined — fix what the pane throws or the Chart refuses, then run check again".into())
-        );
-        assert_eq!(
-            parsed(&drew("map", "\"shapes\":{\"rects\":0,\"labels\":0}")),
-            Err("FAIL pane: map's Chart states \"rects\": 0 — serve rows its shapes function draws: fixtures/<product>.jsonl rows with a positive size column".into())
-        );
-        // The first pane that misses is the line.
-        assert!(
-            parsed(&(drew("a", "") + &drew("b", hello)))
-                .unwrap_err()
-                .starts_with("FAIL pane: b: the host refused")
-        );
+        for (case, ok, stdout, stderr, line) in [
+            ("as wanted", true, drew("map", ""), "", Ok("PASS pane")),
+            (
+                "a pane with no Chart, held to nothing but its hello",
+                true,
+                drew("hello", "\"shapes\":null"),
+                "",
+                Ok("PASS pane"),
+            ),
+            (
+                "no Chrome",
+                true,
+                "SKIP Chrome did not start: no binary\n".into(),
+                "",
+                Ok("SKIP pane: Chrome did not start: no binary"),
+            ),
+            (
+                "a harness that failed",
+                false,
+                String::new(),
+                "line 1\nboom\n\n",
+                Err(
+                    "FAIL pane: the pane harness failed: boom — run it by hand: bun run mock/app/check.ts a b c",
+                ),
+            ),
+            (
+                "a harness that said nothing",
+                true,
+                String::new(),
+                "",
+                Err(
+                    "FAIL pane: the pane harness produced no result — run it by hand: bun run mock/app/check.ts a b c",
+                ),
+            ),
+            (
+                "a refused hello",
+                true,
+                drew("map", hello),
+                "",
+                Err(
+                    "FAIL pane: map: the host refused its frame: Toy's bundle and its taji-plugin.toml disagree on panes — make definePlugin's id, panes and items say what [ui] of taji-plugin.toml says, and pack it again",
+                ),
+            ),
+            (
+                "an uncaught error",
+                true,
+                drew("map", "\"error\":\"x is not defined\""),
+                "",
+                Err(
+                    "FAIL pane: map: x is not defined — fix what the pane throws or the Chart refuses, then run check again",
+                ),
+            ),
+            (
+                "a Chart of no rect",
+                true,
+                drew("map", "\"shapes\":{\"rects\":0,\"labels\":0}"),
+                "",
+                Err(
+                    "FAIL pane: map's Chart states \"rects\": 0 — serve rows its shapes function draws: fixtures/<product>.jsonl rows with a positive size column",
+                ),
+            ),
+            (
+                "the first pane that misses, after one that does not",
+                true,
+                drew("a", "") + &drew("b", hello),
+                "",
+                Err(
+                    "FAIL pane: b: the host refused its frame: Toy's bundle and its taji-plugin.toml disagree on panes — make definePlugin's id, panes and items say what [ui] of taji-plugin.toml says, and pack it again",
+                ),
+            ),
+        ] {
+            assert_eq!(
+                parse_output(CMD, ok, &stdout, stderr),
+                line.map(String::from).map_err(String::from),
+                "{case}"
+            );
+        }
     }
 
     #[test]

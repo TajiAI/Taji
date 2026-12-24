@@ -1,17 +1,5 @@
-//! Selection-slice resolution coverage.
-//!
-//! A per-pane selection slice (len 0/1) resolves `selection: Option<ObjectId>`
-//! against the pane's `AnnotationSet`, gated by the shared
-//! `annotation_shows_on_pane` predicate. The predicate is the unit under test
-//! here; a small slice-builder resolution (id → set lookup → downcast → predicate) covers the
-//! end-to-end resolution including the `unknown id → empty` path that the
-//! predicate alone can't express.
-//!
-//! Assertions:
-//!   - a `Pane{P2}` selection resolves EMPTY for P1 (scope exclusion);
-//!   - a `Desk`-scoped selection resolves to the object on any pane;
-//!   - an `ObjectId` absent from the set resolves EMPTY (no panic);
-//!   - an invisible annotation resolves EMPTY even when selected.
+//! `annotation_shows_on_pane` over a pane's selection: the selected id looked
+//! up in the pane's `AnnotationSet`, then held to the predicate.
 
 use taji_chart_objects::{
     Annotation, AnnotationScope, AnnotationSet, AnnotationStyle, ChartObject, ChartObjectSource,
@@ -74,43 +62,17 @@ fn seed() -> (AnnotationSet, ObjectId, ObjectId, ObjectId) {
 }
 
 #[test]
-fn pane2_selection_excluded_from_pane1() {
-    let (set, _tid, p2id, _hid) = seed();
-    assert_eq!(
-        resolve_len(&set, Some(p2id), P1),
-        0,
-        "a Pane{{P2}} selection must not draw handles on P1"
-    );
-    // Sanity: it DOES resolve on its own pane.
-    assert_eq!(resolve_len(&set, Some(p2id), P2), 1);
-}
-
-#[test]
-fn desk_scoped_selection_resolves_on_any_pane() {
-    let (set, tid, _p2id, _hid) = seed();
-    assert_eq!(resolve_len(&set, Some(tid), P1), 1);
-    assert_eq!(resolve_len(&set, Some(tid), P2), 1);
-}
-
-#[test]
-fn unknown_id_resolves_empty() {
-    let (set, _tid, _p2id, _hid) = seed();
-    let ghost = ObjectId::new();
-    assert_eq!(
-        resolve_len(&set, Some(ghost), P1),
-        0,
-        "a selection id absent from the set resolves to an empty slice (no panic)"
-    );
-    // And no-selection is trivially empty.
-    assert_eq!(resolve_len(&set, None, P1), 0);
-}
-
-#[test]
-fn invisible_selection_resolves_empty() {
-    let (set, _tid, _p2id, hid) = seed();
-    assert_eq!(
-        resolve_len(&set, Some(hid), P1),
-        0,
-        "an invisible annotation must not draw handles even when selected"
-    );
+fn a_selection_resolves_only_to_a_held_visible_annotation_its_pane_shows() {
+    let (set, desk, pane2, hidden) = seed();
+    for (case, selection, pane, want) in [
+        ("pane 2's, on pane 1", Some(pane2), P1, 0),
+        ("pane 2's, on pane 2", Some(pane2), P2, 1),
+        ("the desk's, on pane 1", Some(desk), P1, 1),
+        ("the desk's, on pane 2", Some(desk), P2, 1),
+        ("an id the set does not hold", Some(ObjectId::new()), P1, 0),
+        ("none selected", None, P1, 0),
+        ("a hidden one", Some(hidden), P1, 0),
+    ] {
+        assert_eq!(resolve_len(&set, selection, pane), want, "{case}");
+    }
 }

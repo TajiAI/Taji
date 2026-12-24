@@ -1421,59 +1421,32 @@ ALPACA_API_SECRET=s
 
     /// Linked providers read off records, never a key: an empty state dir has
     /// EDGAR, Yahoo, Cboe, SSGA, Coinbase and Kraken, which need none, and Alpaca's `.env` is one.
-    #[test]
-    fn data_providers_read_the_records() {
-        let _vendors = crate::wire::fixture::composed();
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(
-            data_providers_at(dir.path()),
-            [
-                taji_edgar::provider(),
-                cboe_daily::provider(),
-                ssga::provider(),
-                taji_coinbase::provider(),
-                taji_kraken::provider(),
-                taji_bitstamp::provider(),
-                taji_yahoo::provider(),
-                crate::sessions::provider()
-            ]
-        );
-        std::fs::write(
-            dir.path().join(".env"),
-            "ALPACA_API_KEY=k
-ALPACA_API_SECRET=s
-",
-        )
-        .unwrap();
-        assert_eq!(
-            data_providers_at(dir.path()),
-            [
-                taji_alpaca::provider(),
-                taji_edgar::provider(),
-                cboe_daily::provider(),
-                ssga::provider(),
-                taji_coinbase::provider(),
-                taji_kraken::provider(),
-                taji_bitstamp::provider(),
-                taji_yahoo::provider(),
-                crate::sessions::provider()
-            ]
-        );
-    }
-
     /// A linked provider whose data is switched off stays linked and says
     /// `enabled: false`, is not one Taji reads, and an ask naming it is
     /// refused naming the fix; an unlinked one switched off says nothing and
     /// is refused as unlinked; on again, absent.
     #[test]
-    fn an_off_provider_stays_linked_and_says_enabled_false() {
+    fn data_providers_are_the_records_held_and_one_switched_off_stays_linked() {
         let _vendors = crate::wire::fixture::composed();
         let dir = tempfile::tempdir().unwrap();
+        let linked = [
+            taji_alpaca::provider(),
+            taji_edgar::provider(),
+            cboe_daily::provider(),
+            ssga::provider(),
+            taji_coinbase::provider(),
+            taji_kraken::provider(),
+            taji_bitstamp::provider(),
+            taji_yahoo::provider(),
+            crate::sessions::provider(),
+        ];
+        assert_eq!(data_providers_at(dir.path()), &linked[1..]);
         std::fs::write(
             dir.path().join(".env"),
             "ALPACA_API_KEY=k\nALPACA_API_SECRET=s\n",
         )
         .unwrap();
+        assert_eq!(data_providers_at(dir.path()), linked);
         let switch = |off: bool| {
             std::fs::write(
                 dir.path().join("settings.json"),
@@ -1494,20 +1467,7 @@ ALPACA_API_SECRET=s
                 crate::sessions::provider()
             ]
         );
-        assert_eq!(
-            data_linked_at(dir.path()),
-            [
-                taji_alpaca::provider(),
-                taji_edgar::provider(),
-                cboe_daily::provider(),
-                ssga::provider(),
-                taji_coinbase::provider(),
-                taji_kraken::provider(),
-                taji_bitstamp::provider(),
-                taji_yahoo::provider(),
-                crate::sessions::provider()
-            ]
-        );
+        assert_eq!(data_linked_at(dir.path()), linked);
         let data = link(dir.path())["data"].clone();
         assert_eq!(data["alpaca"]["enabled"], false, "{data}");
         assert_eq!(data["yahoo"]["enabled"], false, "{data}");
@@ -1525,20 +1485,7 @@ ALPACA_API_SECRET=s
             "massive is not linked; run taji-link"
         );
         switch(false);
-        assert_eq!(
-            data_providers_at(dir.path()),
-            [
-                taji_alpaca::provider(),
-                taji_edgar::provider(),
-                cboe_daily::provider(),
-                ssga::provider(),
-                taji_coinbase::provider(),
-                taji_kraken::provider(),
-                taji_bitstamp::provider(),
-                taji_yahoo::provider(),
-                crate::sessions::provider()
-            ]
-        );
+        assert_eq!(data_providers_at(dir.path()), linked);
         let data = link(dir.path())["data"].clone();
         assert!(
             data.get("alpaca").is_none() && data.get("yahoo").is_none(),
@@ -1546,11 +1493,12 @@ ALPACA_API_SECRET=s
         );
     }
 
-    /// A source that declares its facts and reads nothing.
     /// A linked provider that declares options is a `link.data` row while its data is on, each
-    /// option with its switch and its state; one that declares none is not.
+    /// option with its switch and its state; one that declares none is not. An option that is off
+    /// says nothing of how it fares, whatever its source says, and still says whether its source
+    /// keeps a sign-in for it.
     #[test]
-    fn a_provider_with_options_is_always_a_link_row() {
+    fn a_provider_with_options_is_always_a_link_row_and_an_option_off_has_no_state() {
         static WINDOW: [taji_plugin::vendor::SourceOption; 1] =
             [taji_plugin::vendor::SourceOption {
                 key: "window",
@@ -1562,11 +1510,12 @@ ALPACA_API_SECRET=s
                 )],
             }];
         let optioned = ProviderId::register("row-optioned").unwrap();
+        let switched_off = ProviderId::register("row-off").unwrap();
         let plain = ProviderId::register("row-plain").unwrap();
         let vendors = taji_trading::hub::Vendors::default();
         let dir = tempfile::tempdir().unwrap();
         let mut skeleton = skeleton_at(dir.path(), &[], &vendors, Vec::new);
-        skeleton.data_linked = vec![optioned, plain];
+        skeleton.data_linked = vec![optioned, switched_off, plain];
         let data = overlay(
             &skeleton,
             &BTreeMap::new(),
@@ -1580,6 +1529,14 @@ ALPACA_API_SECRET=s
             |_| false,
             |_, _| None,
             |p| {
+                if p == switched_off {
+                    return linked_options(
+                        &WINDOW,
+                        |_| false,
+                        |_| Some(Fares::Note("Ready".into())),
+                        |key| key == "window",
+                    );
+                }
                 if p != optioned {
                     return Vec::new();
                 }
@@ -1612,28 +1569,8 @@ ALPACA_API_SECRET=s
             }]}),
             "{data}"
         );
-        assert_eq!(data.get("row-plain"), None, "{data}");
-    }
-
-    /// An option that is off says nothing of how it fares, whatever its source says, and still
-    /// says whether its source keeps a sign-in for it.
-    #[test]
-    fn an_option_off_has_no_state() {
-        static WINDOW: [taji_plugin::vendor::SourceOption; 1] =
-            [taji_plugin::vendor::SourceOption {
-                key: "window",
-                label: "The window",
-                caption: "Futures bars from the window.",
-                products: &[],
-            }];
-        let listed = linked_options(
-            &WINDOW,
-            |_| false,
-            |_| Some(Fares::Note("Ready".into())),
-            |key| key == "window",
-        );
         assert_eq!(
-            to_wire(&listed),
+            data["row-off"]["options"],
             json!([{
                 "key": "window",
                 "label": "The window",
@@ -1641,10 +1578,13 @@ ALPACA_API_SECRET=s
                 "on": false,
                 "state": null,
                 "signed_in": true,
-            }])
+            }]),
+            "{data}"
         );
+        assert_eq!(data.get("row-plain"), None, "{data}");
     }
 
+    /// A source that declares its facts and reads nothing.
     struct Declared(&'static Facts);
 
     #[async_trait::async_trait]
@@ -1896,54 +1836,14 @@ ALPACA_API_SECRET=s
         assert_eq!(tier["index"], Value::Null, "{massive}");
     }
 
-    /// The read beside the venue entry: the last detection's plan tier.
+    /// The read beside the venue entry: the last detection's plan tier. An
+    /// undetected plan still says the venue has one, so a client draws its Plan
+    /// row; a venue with no plan concept says it has none.
     #[test]
-    fn the_tier_reads_beside_the_venue_entry() {
-        let dir = tempfile::tempdir().unwrap();
-        ceremony::write_marker_at(
-            &dir.path()
-                .join("sources")
-                .join(format!("{}.json", taji_alpaca::venue().wire())),
-            None,
-            Some("2026-09-11"),
-            LinkMethod::Key,
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            link(dir.path())["venues"]["alpaca"].get("tier"),
-            Some(&Value::Null)
-        );
-
-        ceremony::write_marker_at(
-            &dir.path()
-                .join("sources")
-                .join(format!("{}.json", taji_alpaca::venue().wire())),
-            Some(PlanTier::AlgoTraderPlus),
-            Some("2026-09-11"),
-            LinkMethod::Key,
-            None,
-        )
-        .unwrap();
-
-        let link = link(dir.path());
-        assert_eq!(link["venues"]["alpaca"]["tier"], "atp", "{link}");
-    }
-
-    /// An undetected plan still says the venue has one, so a client draws its
-    /// Plan row; a venue with no plan concept says it has none.
-    #[test]
-    fn plans_reads_whether_a_null_tier_is_undetected() {
+    fn a_venues_tier_is_its_last_detections_and_plans_says_whether_it_has_one() {
         let _vendors = crate::wire::fixture::composed();
         let dir = tempfile::tempdir().unwrap();
-        for (venue, method, tier) in [
-            (
-                taji_alpaca::venue(),
-                LinkMethod::Key,
-                Some(PlanTier::Undetected),
-            ),
-            (taji_tradestation::venue(), LinkMethod::Oauth, None),
-        ] {
+        let mark = |venue: Venue, tier, method| {
             ceremony::write_marker_at(
                 &dir.path()
                     .join("sources")
@@ -1954,19 +1854,26 @@ ALPACA_API_SECRET=s
                 None,
             )
             .unwrap();
+        };
+        mark(taji_tradestation::venue(), None, LinkMethod::Oauth);
+        for (tier, read) in [
+            (None, Value::Null),
+            (Some(PlanTier::Undetected), Value::Null),
+            (Some(PlanTier::AlgoTraderPlus), json!("atp")),
+        ] {
+            mark(taji_alpaca::venue(), tier, LinkMethod::Key);
+            let link = link(dir.path());
+            let alpaca = &link["venues"]["alpaca"];
+            assert_eq!(alpaca.get("tier"), Some(&read), "{tier:?}: {link}");
+            assert_eq!(alpaca["plans"], true, "{tier:?}: {link}");
+            assert_eq!(link["venues"]["tradestation"]["plans"], false, "{link}");
         }
-
-        let link = link(dir.path());
-        let alpaca = &link["venues"]["alpaca"];
-        assert_eq!(alpaca["tier"], Value::Null, "{link}");
-        assert_eq!(alpaca["plans"], true, "{link}");
-        assert_eq!(link["venues"]["tradestation"]["plans"], false, "{link}");
     }
 
     /// A venue linked by a sign-in has no key record, so the marker is what
-    /// says it is linked.
+    /// says it is linked, and its tier reads per class off the grants.
     #[test]
-    fn a_signed_in_venue_reads_off_its_marker() {
+    fn a_signed_in_venue_reads_off_its_marker_and_its_tier_per_class_off_the_grants() {
         let _vendors = crate::wire::fixture::composed();
         let dir = tempfile::tempdir().unwrap();
         ceremony::write_marker_at(
@@ -1980,10 +1887,10 @@ ALPACA_API_SECRET=s
         )
         .unwrap();
 
-        let link = link(dir.path());
-        let ts = &link["venues"]["tradestation"];
-        assert_eq!(ts["provider"], "tradestation", "{link}");
-        assert_eq!(ts["method"], "oauth", "{link}");
+        let node = link(dir.path());
+        let ts = &node["venues"]["tradestation"];
+        assert_eq!(ts["provider"], "tradestation", "{node}");
+        assert_eq!(ts["method"], "oauth", "{node}");
         assert_eq!(
             ts["tier"],
             json!({
@@ -1995,35 +1902,20 @@ ALPACA_API_SECRET=s
                 "index": null,
                 "option": null
             }),
-            "{link}"
+            "{node}"
         );
-        assert_eq!(link["venues"].get("alpaca"), None, "{link}");
-    }
+        assert_eq!(node["venues"].get("alpaca"), None, "{node}");
 
-    #[test]
-    fn tradestation_tier_reads_per_class_from_grants() {
-        let _vendors = crate::wire::fixture::composed();
-        let dir = tempfile::tempdir().unwrap();
-        ceremony::write_marker_at(
-            &dir.path()
-                .join("sources")
-                .join(format!("{}.json", taji_tradestation::venue().wire())),
-            None,
-            Some("2026-09-13"),
-            LinkMethod::Oauth,
-            None,
-        )
-        .unwrap();
         std::fs::write(
             dir.path().join("sources").join("grants.json"),
             r#"{"tradestation":{"equity":{"access":"realtime"},"option":{"access":"delayed","late_s":900}}}"#,
         )
         .unwrap();
-        let link = link(dir.path());
-        let tier = &link["venues"]["tradestation"]["tier"];
-        assert_eq!(tier["equity"], "realtime", "{link}");
-        assert_eq!(tier["option"], "delayed", "{link}");
-        assert_eq!(tier["future"], Value::Null, "{link}");
+        let node = link(dir.path());
+        let tier = &node["venues"]["tradestation"]["tier"];
+        assert_eq!(tier["equity"], "realtime", "{node}");
+        assert_eq!(tier["option"], "delayed", "{node}");
+        assert_eq!(tier["future"], Value::Null, "{node}");
     }
 
     /// A Schwab sign-in says when its 7 days end, and `relink` from a day
@@ -2343,37 +2235,6 @@ ALPACA_API_SECRET=s
         assert_eq!(approvals(), json!(true));
     }
 
-    /// With no strategy a row lists none and sets nothing aside, and the
-    /// book's total allocates nothing.
-    #[test]
-    fn no_strategy_allocates_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        accounts::ensure_sim(dir.path()).unwrap();
-        let link = linked_at(
-            dir.path(),
-            &accounts::read_all(dir.path()),
-            &taji_trading::hub::Vendors::default(),
-            Vec::new,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-        );
-        assert_eq!(link["accounts"][0]["allocated_usd"], json!("0"));
-        assert_eq!(link["accounts"][0]["strategies"], json!([]));
-        let book = crate::wire::book::read(
-            "trading/book?stage=paper",
-            &link,
-            crate::wire::Stage::Paper,
-            &|_| None,
-        )
-        .expect("the book");
-        assert_eq!(
-            book["totals"]["capital_allocated_usd"],
-            json!("0"),
-            "{book}"
-        );
-    }
-
     /// A strategy of `name` on `account` in `state`, setting `capital` aside.
     pub(crate) fn strategy(
         account: &str,
@@ -2459,7 +2320,8 @@ ALPACA_API_SECRET=s
 
     /// `allocated_usd` sums the capital of a row's strategies in force,
     /// `armed`, alone: a held, expired or proposed one sets nothing aside,
-    /// nor does another account's; the book's total sums the rows'.
+    /// nor does another account's; the book's total sums the rows'. With no
+    /// strategy a row lists none and both are zero.
     #[test]
     fn allocated_usd_sums_armed_rows_capital() {
         use crate::wire::strategies::RowState::{Armed, Expired, Held, Proposed};
@@ -2473,28 +2335,40 @@ ALPACA_API_SECRET=s
             strategy(&sim, "asked", Proposed, 4000),
             strategy("alpaca_paper_0000", "theirs", Armed, 8000),
         ];
-        let link = linked_at(
-            dir.path(),
-            &accounts::read_all(dir.path()),
-            &taji_trading::hub::Vendors::default(),
-            || listed.clone(),
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-        );
-        assert_eq!(link["accounts"][0]["allocated_usd"], json!("750"));
-        let book = crate::wire::book::read(
-            "trading/book?stage=paper",
-            &link,
-            crate::wire::Stage::Paper,
-            &|_| None,
-        )
-        .expect("the book");
-        assert_eq!(
-            book["totals"]["capital_allocated_usd"],
-            json!("750"),
-            "{book}"
-        );
+        for (listed, names, allocated) in [
+            (Vec::new(), json!([]), "0"),
+            (
+                listed,
+                json!(["one", "two", "halted", "late", "asked"]),
+                "750",
+            ),
+        ] {
+            let link = linked_at(
+                dir.path(),
+                &accounts::read_all(dir.path()),
+                &taji_trading::hub::Vendors::default(),
+                || listed.clone(),
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+            );
+            let row = &link["accounts"][0];
+            assert_eq!(row["allocated_usd"], allocated, "{link}");
+            let rows = row["strategies"].as_array().expect("strategies");
+            let named: Value = rows
+                .iter()
+                .map(|strategy| strategy["name"].clone())
+                .collect();
+            assert_eq!(named, names, "{link}");
+            let book = crate::wire::book::read(
+                "trading/book?stage=paper",
+                &link,
+                crate::wire::Stage::Paper,
+                &|_| None,
+            )
+            .expect("the book");
+            assert_eq!(book["totals"]["capital_allocated_usd"], allocated, "{book}");
+        }
     }
 
     /// A wire answer's root split, as data: `linked()` lists the

@@ -162,7 +162,7 @@ export class Refused extends Error {
 /** A verb that got no answer: its signal aborted or the network dropped it. */
 export const NO_ANSWER = { status: 0, body: { error: "no_answer", reason: "Taji did not answer" } };
 
-/** How long a read or a socket get waits for the kernel: a request it never answers (a dead keep-alive) would leave its pane loading for good. */
+/** How long a read waits for the kernel: a request it never answers (a dead keep-alive) would leave its pane loading for good. */
 export const ANSWER_MS = 30_000;
 
 /**

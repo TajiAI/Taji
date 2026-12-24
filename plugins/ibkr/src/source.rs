@@ -3968,7 +3968,10 @@ mod tests {
     }
 
     /// A delayed snapshot says so; a pre-open one has no trade, never a zero;
-    /// a refused one is no source.
+    /// an index quotes its last and close alone: a trade, never a quote; an
+    /// option's carries IB's model greeks and implied volatility, an equity's
+    /// neither key. A silent one is no source, and one IB refused for want of
+    /// data is the plan's refusal, which the hub learns.
     #[test]
     fn the_point_row_carries_what_ib_sent_and_nothing_else() {
         let snap = Snapshot {
@@ -4015,11 +4018,56 @@ mod tests {
         .unwrap();
         assert_eq!(unstamped["latest_trade"]["at_utc"], Value::Null);
 
+        let index = Snapshot {
+            ticks: vec![4, 9],
+            last: Some(6_500.0),
+            at: at(OPEN),
+            ..Snapshot::default()
+        };
+        let row = point("$SPX", &index, InstrumentClass::Index, None).unwrap();
+        assert_eq!(row["latest_trade"]["price"], 6_500.0);
+        assert_eq!(row["latest_quote"], Value::Null, "an index has no quote");
+
+        let row = point(
+            "AAPL261218C00200000",
+            &quoted(3.0, 3.5, Some(greeks(0.5))),
+            InstrumentClass::Option,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            row["greeks"],
+            json!({"delta": 0.5, "gamma": 0.01, "theta": -0.05, "vega": 0.2})
+        );
+        assert_eq!(row["implied_volatility"], 0.25);
+        assert_eq!(row["delayed"], true);
+        let equity = point(
+            "AAPL",
+            &quoted(3.0, 3.5, None),
+            InstrumentClass::Equity,
+            None,
+        )
+        .unwrap();
+        assert!(equity.get("greeks").is_none() && equity.get("implied_volatility").is_none());
+
         let silent =
             point("AAPL", &Snapshot::default(), InstrumentClass::Equity, None).unwrap_err();
         assert!(
             matches!(&silent, VendorError::Vendor(why) if why == "ibkr: no quote in 5 s"),
             "{silent:?}"
+        );
+        let refused = Snapshot {
+            refused: Some(354),
+            ..Snapshot::default()
+        };
+        let answer = point("AAPL", &refused, InstrumentClass::Equity, None);
+        assert!(
+            matches!(
+                &answer,
+                Err(VendorError::PlanRefused(why))
+                    if why == "ibkr: the Gateway's market data does not serve equity"
+            ),
+            "{answer:?}"
         );
     }
 
@@ -4049,25 +4097,6 @@ mod tests {
         assert!(
             matches!(held, VendorError::RateLimited { retry_after_ms } if retry_after_ms > 4000),
             "{held:?}"
-        );
-    }
-
-    /// A snapshot IB refused for want of data is the plan's refusal, which
-    /// the hub learns.
-    #[test]
-    fn a_point_its_plan_refuses_is_a_plan_refusal() {
-        let refused = Snapshot {
-            refused: Some(354),
-            ..Snapshot::default()
-        };
-        let answer = point("AAPL", &refused, InstrumentClass::Equity, None);
-        assert!(
-            matches!(
-                &answer,
-                Err(VendorError::PlanRefused(why))
-                    if why == "ibkr: the Gateway's market data does not serve equity"
-            ),
-            "{answer:?}"
         );
     }
 
@@ -4164,68 +4193,110 @@ mod tests {
         assert_eq!(book.ts_event, Some(OPEN * 1_000_000_000));
     }
 
+    /// Each class keeps its own USD type in Taji's spelling up to the limit, a
+    /// pair on its venue, class option the stocks IB lists options on.
     #[test]
-    fn search_keeps_usd_stocks_up_to_the_limit() {
-        let described = |symbol: &str, currency: &str| {
-            let mut contract = Contract::stock(symbol).in_currency(currency).build();
-            contract.description = format!("{symbol} INC");
+    fn search_keeps_a_classs_usd_listings_up_to_the_limit() {
+        let described = |mut contract: Contract, name: &str, derivatives: &[&str]| {
+            contract.description = name.into();
             ContractDescription {
                 contract,
-                derivative_security_types: vec![SecurityType::Option],
+                derivative_security_types: derivatives.iter().map(|d| d.parse().unwrap()).collect(),
             }
         };
-        let found = [
-            described("AAPL", "USD"),
-            described("AAPL", "MXN"),
-            described("APLE", "USD"),
-        ];
-        let rows = found_rows(&found, 25, InstrumentClass::Equity);
-        let symbols: Vec<&str> = rows.iter().filter_map(|r| r["symbol"].as_str()).collect();
-        assert_eq!(symbols, ["AAPL", "APLE"]);
-        assert_eq!(rows[0]["name"], "AAPL INC");
-        assert_eq!(found_rows(&found, 1, InstrumentClass::Equity).len(), 1);
-    }
-
-    /// Each class keeps its own USD type in Taji's spelling, a pair on its
-    /// venue.
-    #[test]
-    fn search_filters_by_class_and_spells_a_pair_and_an_index() {
-        let described = |contract: Contract| ContractDescription {
-            contract,
-            derivative_security_types: Vec::new(),
+        let stock = |symbol: &str, currency: &str| {
+            described(
+                Contract::stock(symbol).in_currency(currency).build(),
+                &format!("{symbol} INC"),
+                &["OPT"],
+            )
         };
-        let found = [
-            described(Contract::stock("SPY").build()),
-            described(Contract::crypto("BTC").build()),
-            described(Contract::crypto("BTC").in_currency("EUR").build()),
-            described(crate::contract::index_contract("SPX")),
+        let stocks = [
+            stock("AAPL", "USD"),
+            stock("AAPL", "MXN"),
+            stock("APLE", "USD"),
         ];
-        let read = |class| {
-            found_rows(&found, 25, class)
-                .iter()
-                .map(|r| (r["symbol"].clone(), r["exchange"].clone()))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(read(InstrumentClass::Equity), [(json!("SPY"), json!(""))]);
-        assert_eq!(
-            read(InstrumentClass::Crypto),
-            [(json!("BTC/USD"), json!("PAXOS"))]
+        let mixed = [
+            described(Contract::stock("SPY").build(), "", &[]),
+            described(Contract::crypto("BTC").build(), "", &[]),
+            described(Contract::crypto("BTC").in_currency("EUR").build(), "", &[]),
+            described(crate::contract::index_contract("SPX"), "", &[]),
+        ];
+        let optioned = [
+            described(Contract::stock("AAPL").build(), "", &["OPT", "WAR"]),
+            described(Contract::stock("AAPLX").build(), "", &["WAR"]),
+        ];
+        type Case<'a> = (
+            &'static str,
+            &'a [ContractDescription],
+            usize,
+            InstrumentClass,
+            &'static [[&'static str; 4]],
         );
-        assert_eq!(read(InstrumentClass::Index)[0].0, json!("$SPX"));
-    }
-
-    /// An index quotes its last and close alone: a trade, never a quote.
-    #[test]
-    fn an_index_point_row_has_a_trade_and_no_quote() {
-        let snap = Snapshot {
-            ticks: vec![4, 9],
-            last: Some(6_500.0),
-            at: at(OPEN),
-            ..Snapshot::default()
-        };
-        let row = point("$SPX", &snap, InstrumentClass::Index, None).unwrap();
-        assert_eq!(row["latest_trade"]["price"], 6_500.0);
-        assert_eq!(row["latest_quote"], Value::Null);
+        let cases: [Case<'_>; 7] = [
+            (
+                "USD stocks",
+                &stocks,
+                25,
+                InstrumentClass::Equity,
+                &[
+                    ["AAPL", "AAPL INC", "", "equity"],
+                    ["APLE", "APLE INC", "", "equity"],
+                ],
+            ),
+            (
+                "the limit",
+                &stocks,
+                1,
+                InstrumentClass::Equity,
+                &[["AAPL", "AAPL INC", "", "equity"]],
+            ),
+            (
+                "stocks alone",
+                &mixed,
+                25,
+                InstrumentClass::Equity,
+                &[["SPY", "", "", "equity"]],
+            ),
+            (
+                "a pair",
+                &mixed,
+                25,
+                InstrumentClass::Crypto,
+                &[["BTC/USD", "", "PAXOS", "crypto"]],
+            ),
+            (
+                "an index",
+                &mixed,
+                25,
+                InstrumentClass::Index,
+                &[["$SPX", "", "", "index"]],
+            ),
+            (
+                "underlyings with options",
+                &optioned,
+                25,
+                InstrumentClass::Option,
+                &[["AAPL", "", "", "option"]],
+            ),
+            (
+                "stocks, options or none",
+                &optioned,
+                25,
+                InstrumentClass::Equity,
+                &[["AAPL", "", "", "equity"], ["AAPLX", "", "", "equity"]],
+            ),
+        ];
+        for (case, found, limit, class, kept) in cases {
+            let rows = found_rows(found, limit, class);
+            let got: Vec<_> = rows
+                .iter()
+                .map(|r| {
+                    ["symbol", "name", "exchange", "class"].map(|key| r[key].as_str().unwrap())
+                })
+                .collect();
+            assert_eq!(got, kept, "{case}");
+        }
     }
 
     /// A pair's and an index's reads ask their own contracts, a pair's ticks
@@ -4295,58 +4366,6 @@ mod tests {
         assert!(!live_served(InstrumentClass::Crypto, DataProduct::Bars));
     }
 
-    #[test]
-    fn an_instrument_row_is_the_listing_and_its_ladder() {
-        let mut details = ContractDetails {
-            contract: Contract::stock("AAPL").build(),
-            min_tick: 0.01,
-            min_size: Some(1.0),
-            size_increment: Some(1.0),
-            time_zone_id: "US/Eastern".into(),
-            valid_exchanges: vec!["SMART".into(), "NASDAQ".into()],
-            ..ContractDetails::default()
-        };
-        details.contract.contract_id = 100_001;
-        let rule = MarketRule {
-            market_rule_id: 26,
-            price_increments: vec![crate::ibapi::contracts::PriceIncrement {
-                low_edge: 0.0,
-                increment: 0.01,
-            }],
-        };
-        let row = instrument("AAPL", &details, Some(&rule), &Generic::default(), OPEN);
-        assert_eq!(row["conid"], 100_001);
-        assert_eq!(
-            row["facts"],
-            json!({"ticks": [{"from": "0", "increment": "0.01"}], "qty_step": "1", "min_qty": "1"})
-        );
-        assert_eq!(row["shortable"], Value::Null);
-        assert_eq!(row["raw"]["min_tick"], 0.01);
-        // SPXW's rule: 0.05 under 3, 0.10 from 3; no rule is `minTick` alone.
-        let spxw = MarketRule {
-            market_rule_id: 110,
-            price_increments: [(0.0, 0.05), (3.0, 0.1)]
-                .into_iter()
-                .map(
-                    |(low_edge, increment)| crate::ibapi::contracts::PriceIncrement {
-                        low_edge,
-                        increment,
-                    },
-                )
-                .collect(),
-        };
-        let row = instrument("AAPL", &details, Some(&spxw), &Generic::default(), OPEN);
-        assert_eq!(
-            row["facts"]["ticks"],
-            json!([{"from": "0", "increment": "0.05"}, {"from": "3", "increment": "0.1"}])
-        );
-        let row = instrument("AAPL", &details, None, &Generic::default(), OPEN);
-        assert_eq!(
-            row["facts"]["ticks"],
-            json!([{"from": "0", "increment": "0.01"}])
-        );
-    }
-
     /// A root's search rows spell each contract as Taji does, up to the
     /// limit; its instrument carries the multiplier and expiry, a stock's
     /// neither.
@@ -4405,21 +4424,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn open_interest_is_one_statistics_row_or_none() {
-        assert_eq!(
-            open_interest("ESZ26", Some(2_150_000.0), OPEN),
-            [
-                json!({"ts_utc": OPEN, "symbol": "ESZ26", "stat_type": "open_interest",
-                    "quantity": 2_150_000.0})
-            ]
-        );
-        assert!(open_interest("ESZ26", None, OPEN).is_empty());
-    }
-
     /// One quote per change; a repeated value is no quote; the delayed
     /// advisory is read past; the error ends it in IB's words. IB states no
-    /// quote time, so the book's is `None`, never the arrival.
+    /// quote time, so the book's is `None`, never the arrival. A frame that
+    /// moves only the bid sends the quote alone: the last trade went with the
+    /// frame that brought it.
     #[tokio::test]
     async fn quotes_fold_to_one_row_per_change() {
         use crate::ibapi::contracts::tick_types::TickType;
@@ -4473,13 +4482,7 @@ mod tests {
         assert_eq!(rows[1].ts_event, None);
         assert_eq!(rows[1].delayed, Some(true));
         assert_eq!(rows[1].provider, crate::provider());
-    }
 
-    /// A frame that moves only the bid sends the quote alone: the last trade
-    /// went with the frame that brought it.
-    #[tokio::test]
-    async fn a_bid_change_sends_no_trade_again() {
-        use crate::ibapi::contracts::tick_types::TickType;
         let (frames_tx, frames) = tokio::sync::mpsc::unbounded_channel();
         let (tx, mut rx) = taji_plugin::vendor::tick_channel(16);
         for tick in [
@@ -4497,7 +4500,7 @@ mod tests {
             .iter()
             .filter(|e| matches!(e, TickEvent::Trade(_)))
             .count();
-        assert_eq!(trades, 1, "{events:?}");
+        assert_eq!(trades, 1, "a bid change sends no trade again: {events:?}");
         assert!(
             events.iter().any(|e| matches!(e, TickEvent::Quote(_))),
             "{events:?}"
@@ -4505,16 +4508,19 @@ mod tests {
     }
 
     /// A point row's last trade keeps IB's last-trade time; each exchange
-    /// rides in the tick it names, the volume in the quote's.
+    /// rides in the tick it names, the volume in the quote's. IB's halt code
+    /// rides to the quote: 0 no halt, above 0 a halt, never sent none; an unset
+    /// -1 tick is none.
     #[test]
-    fn a_point_row_is_a_pair() {
-        let point = json!({"symbol": "AAPL",
+    fn a_point_row_is_a_quote_with_its_halt_and_a_trade() {
+        use crate::ibapi::market_data::realtime::TickGeneric;
+        let row = json!({"symbol": "AAPL",
             "latest_trade": {"price": 213.5, "size": 5.0, "at_utc": 1_790_087_404, "exchange": "NASDAQ"},
             "latest_quote": {"bid": 213.49, "bid_size": 3.0, "ask": 213.51, "ask_size": 2.0,
                 "bid_exchanges": ["ARCA"], "ask_exchanges": null, "at_utc": 1_790_087_405},
             "daily_bar": null, "prev_daily_bar": null, "volume": 1200.0, "delayed": false,
             "at_utc": 1_790_087_405});
-        let (book, trade) = quote_row("AAPL", InstrumentClass::Equity, &point, 9);
+        let (book, trade) = quote_row("AAPL", InstrumentClass::Equity, &row, 9);
         let (book, trade) = (book.expect("a book"), trade.expect("a trade"));
         assert_eq!(
             (trade.price, trade.size, trade.ts_event, trade.exchange),
@@ -4526,6 +4532,25 @@ mod tests {
             )
         );
         assert_eq!((book.ts_event, book.ts_init), (None, 9));
+
+        let halted = |codes: &[f64]| {
+            let mut snap = quoted(3.0, 3.5, None);
+            for code in codes {
+                snap.apply(TickTypes::Generic(TickGeneric {
+                    tick_type: TickType::Halted,
+                    value: *code,
+                }));
+            }
+            let row = point("AAPL", &snap, InstrumentClass::Equity, None).unwrap();
+            quote_row("AAPL", InstrumentClass::Equity, &row, 9)
+                .0
+                .expect("a book")
+                .halted
+        };
+        assert_eq!(halted(&[]), None);
+        assert_eq!(halted(&[-1.0]), None);
+        assert_eq!(halted(&[0.0]), Some(false));
+        assert_eq!(halted(&[0.0, 2.0]), Some(true));
     }
 
     fn letters(tick_type: TickType, value: &str) -> TickTypes {
@@ -4803,58 +4828,6 @@ mod tests {
         }
     }
 
-    /// An option's point row carries IB's model greeks and implied
-    /// volatility; an equity's has neither key.
-    #[test]
-    fn an_option_point_carries_the_model_greeks() {
-        let row = point(
-            "AAPL261218C00200000",
-            &quoted(3.0, 3.5, Some(greeks(0.5))),
-            InstrumentClass::Option,
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            row["greeks"],
-            json!({"delta": 0.5, "gamma": 0.01, "theta": -0.05, "vega": 0.2})
-        );
-        assert_eq!(row["implied_volatility"], 0.25);
-        assert_eq!(row["delayed"], true);
-        let equity = point(
-            "AAPL",
-            &quoted(3.0, 3.5, None),
-            InstrumentClass::Equity,
-            None,
-        )
-        .unwrap();
-        assert!(equity.get("greeks").is_none() && equity.get("implied_volatility").is_none());
-    }
-
-    /// IB's halt code rides the point row to the quote: 0 no halt, above 0 a
-    /// halt, never sent none; an unset -1 tick is none.
-    #[test]
-    fn a_quotes_halted_is_ibs_halt_code() {
-        use crate::ibapi::market_data::realtime::TickGeneric;
-        let halted = |codes: &[f64]| {
-            let mut snap = quoted(3.0, 3.5, None);
-            for code in codes {
-                snap.apply(TickTypes::Generic(TickGeneric {
-                    tick_type: TickType::Halted,
-                    value: *code,
-                }));
-            }
-            let row = point("AAPL", &snap, InstrumentClass::Equity, None).unwrap();
-            quote_row("AAPL", InstrumentClass::Equity, &row, 9)
-                .0
-                .expect("a book")
-                .halted
-        };
-        assert_eq!(halted(&[]), None);
-        assert_eq!(halted(&[-1.0]), None);
-        assert_eq!(halted(&[0.0]), Some(false));
-        assert_eq!(halted(&[0.0, 2.0]), Some(true));
-    }
-
     /// A contract's row: quoted with the greeks it was given and the chain's
     /// multiplier; a dead strike a listing.
     #[test]
@@ -4886,30 +4859,11 @@ mod tests {
         assert_eq!(refusals(&[354]), ["ibkr refused snapshots with 354"]);
     }
 
-    /// On class option, search keeps the stocks IB lists options on.
+    /// An option's instrument row and a future option's add the contract's
+    /// terms.
     #[test]
-    fn option_search_keeps_the_underlyings_ib_lists_options_on() {
-        let described = |symbol: &str, derivatives: &[&str]| ContractDescription {
-            contract: Contract::stock(symbol).build(),
-            derivative_security_types: derivatives.iter().map(|d| d.parse().unwrap()).collect(),
-        };
-        let found = [
-            described("AAPL", &["OPT", "WAR"]),
-            described("AAPLX", &["WAR"]),
-        ];
-        let rows = found_rows(&found, 25, InstrumentClass::Option);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            (&rows[0]["symbol"], &rows[0]["class"]),
-            (&json!("AAPL"), &json!("option"))
-        );
-        assert_eq!(found_rows(&found, 25, InstrumentClass::Equity).len(), 2);
-    }
-
-    /// An option's instrument row adds its contract's terms.
-    #[test]
-    fn an_option_instrument_adds_its_contract() {
-        let mut details = ContractDetails {
+    fn an_option_and_a_future_option_instrument_add_their_contract() {
+        let mut option = ContractDetails {
             contract: Contract::option(
                 "AAPL",
                 "20261218".parse().unwrap(),
@@ -4920,46 +4874,9 @@ mod tests {
             min_tick: 0.01,
             ..ContractDetails::default()
         };
-        details.contract.multiplier = Some(100.0);
-        details.contract.trading_class = "AAPL".into();
-        let row = instrument(
-            "AAPL261218C00200000",
-            &details,
-            None,
-            &Generic::default(),
-            OPEN,
-        );
-        assert_eq!(
-            [
-                &row["facts"]["multiplier"],
-                &row["under_conid"],
-                &row["expiry"],
-                &row["strike"],
-                &row["right"],
-                &row["trading_class"]
-            ],
-            [
-                &json!("100"),
-                &json!(100_001),
-                &json!("2026-12-18"),
-                &json!(200.0),
-                &json!("call"),
-                &json!("AAPL")
-            ]
-        );
-        let stock = instrument(
-            "AAPL",
-            &ContractDetails::default(),
-            None,
-            &Generic::default(),
-            OPEN,
-        );
-        assert!(stock["facts"].get("multiplier").is_none());
-    }
-
-    #[test]
-    fn a_future_option_instrument_adds_its_contract() {
-        let details = ContractDetails {
+        option.contract.multiplier = Some(100.0);
+        option.contract.trading_class = "AAPL".into();
+        let future_option = ContractDetails {
             contract: Contract {
                 symbol: "NQ".into(),
                 security_type: Some(SecurityType::FuturesOption),
@@ -4973,21 +4890,39 @@ mod tests {
             underlying_contract_id: 100_004,
             ..ContractDetails::default()
         };
-        let row = instrument("NQZ26 C30750", &details, None, &Generic::default(), OPEN);
-        assert_eq!(
-            [
-                &row["facts"]["multiplier"],
-                &row["under_conid"],
-                &row["strike"],
-                &row["right"]
-            ],
-            [
-                &json!("20"),
-                &json!(100_004),
-                &json!(30750.0),
-                &json!("call")
-            ]
+        for (symbol, details, multiplier, under, strike, class) in [
+            ("AAPL261218C00200000", option, "100", 100_001, 200.0, "AAPL"),
+            ("NQZ26 C30750", future_option, "20", 100_004, 30750.0, "NQ"),
+        ] {
+            let row = instrument(symbol, &details, None, &Generic::default(), OPEN);
+            assert_eq!(
+                [
+                    &row["facts"]["multiplier"],
+                    &row["under_conid"],
+                    &row["expiry"],
+                    &row["strike"],
+                    &row["right"],
+                    &row["trading_class"]
+                ],
+                [
+                    &json!(multiplier),
+                    &json!(under),
+                    &json!("2026-12-18"),
+                    &json!(strike),
+                    &json!("call"),
+                    &json!(class)
+                ],
+                "{symbol}"
+            );
+        }
+        let stock = instrument(
+            "AAPL",
+            &ContractDetails::default(),
+            None,
+            &Generic::default(),
+            OPEN,
         );
+        assert!(stock["facts"].get("multiplier").is_none());
     }
 
     /// Corn's details are in dollars and its quote in cents: its multiplier, tick
@@ -5344,48 +5279,6 @@ mod tests {
         }
     }
 
-    /// Tick 456 is the next dividend in Alpaca's keys, stamped at its ex-date's
-    /// New York midnight (2026-11-09, EST); no next date, or a text that does
-    /// not parse, is no row.
-    #[test]
-    fn tick_456_is_the_next_dividend() {
-        assert_eq!(
-            dividend("AAPL", "1.00,1.10,20261109,0.25").unwrap(),
-            json!({"ts_utc": 1_794_182_400 + 5 * 3600, "type": "cash_dividend", "symbol": "AAPL",
-                   "ex_date": "2026-11-09", "rate": 0.25, "past_12m": 1.0, "next_12m": 1.1,
-                   "record_date": null, "payable_date": null})
-        );
-        for text in [
-            "0,0,,",
-            "1.00,1.10,2026,0.25",
-            "1.00;1.10;20261109;0.25",
-            "",
-        ] {
-            assert_eq!(dividend("AAPL", text), None, "{text}");
-        }
-    }
-
-    #[test]
-    fn a_status_row_reads_ibs_halt_code() {
-        for (tick, value, status, code) in [
-            (TickType::Halted, -1.0, Value::Null, Value::Null),
-            (TickType::Halted, 0.0, json!("trading"), json!(0)),
-            (TickType::DelayedHalted, 1.0, json!("halted"), json!(1)),
-            (TickType::Halted, 2.0, json!("halted"), json!(2)),
-        ] {
-            let row = status_row(&generic(vec![(tick, value)], Vec::new()), OPEN);
-            assert_eq!(
-                (&row["status"], &row["status_code"]),
-                (&status, &code),
-                "{value}"
-            );
-            assert_eq!(row["kind"], "status");
-            assert_eq!(row["reason"], Value::Null);
-        }
-        let silent = status_row(&Generic::default(), OPEN);
-        assert_eq!(silent["status"], Value::Null);
-    }
-
     /// Tick 46 above 2.5 is easy to borrow, 1.5–2.5 shortable with a locate,
     /// below 1.5 not shortable; none sent is unknown.
     #[test]
@@ -5540,6 +5433,53 @@ mod tests {
 
     #[test]
     fn instrument_rows_are_the_listing_its_ladder_and_its_flags() {
+        let one = MarketRule {
+            market_rule_id: 26,
+            price_increments: vec![crate::ibapi::contracts::PriceIncrement {
+                low_edge: 0.0,
+                increment: 0.01,
+            }],
+        };
+        for (case, rule, ladder, rungs) in [
+            (
+                "one increment at every price is no schedule",
+                Some(one),
+                json!([{"from": "0", "increment": "0.01"}]),
+                0,
+            ),
+            (
+                "SPXW's rule: 0.05 under 3, 0.10 from 3",
+                Some(spxw()),
+                json!([{"from": "0", "increment": "0.05"}, {"from": "3", "increment": "0.1"}]),
+                2,
+            ),
+            (
+                "no rule is `minTick` alone",
+                None,
+                json!([{"from": "0", "increment": "0.01"}]),
+                0,
+            ),
+        ] {
+            let row = instrument(
+                "AAPL",
+                &aapl_details(),
+                rule.as_ref(),
+                &Generic::default(),
+                OPEN,
+            );
+            assert_eq!(row["conid"], 100_001, "{case}");
+            assert_eq!(
+                row["facts"],
+                json!({"ticks": ladder, "qty_step": "1", "min_qty": "1"}),
+                "{case}"
+            );
+            assert_eq!(row["shortable"], Value::Null, "{case}");
+            assert_eq!(row["raw"]["min_tick"], 0.01, "{case}");
+            let typed = &instrument_rows(&body(vec![row]), SEEN)[0];
+            assert_eq!(typed.tick_size, dec("0.01"), "{case}");
+            assert_eq!(typed.tick_schedule.len(), rungs, "{case}");
+        }
+
         let ticks = generic(
             vec![(TickType::Shortable, 3.0), (TickType::ShortableShares, 9e6)],
             Vec::new(),
@@ -5579,12 +5519,6 @@ mod tests {
         assert_eq!(row.tradable, None);
         assert_eq!(row.expiry_date, None);
         reference::instrument::to_batch(&rows).unwrap();
-
-        // One increment at every price is no schedule.
-        let flat = instrument("AAPL", &aapl_details(), None, &Generic::default(), OPEN);
-        let flat = &instrument_rows(&body(vec![flat]), SEEN)[0];
-        assert_eq!(flat.tick_size, dec("0.01"));
-        assert!(flat.tick_schedule.is_empty());
     }
 
     #[test]
@@ -5781,10 +5715,28 @@ mod tests {
         assert!(news_rows(&body(vec![no_time]), SEEN).is_empty());
     }
 
+    /// Tick 456 is the next dividend in Alpaca's keys, stamped at its ex-date's
+    /// New York midnight (2026-11-09, EST); no next date, or a text that does
+    /// not parse, is no row.
     #[test]
-    fn the_next_dividend_is_a_dvca_row_known_when_seen() {
-        let row = dividend("AAPL", "1.00,1.10,20261109,0.25").unwrap();
-        let rows = corporate_actions_rows(&body(vec![row.clone()]), SEEN);
+    fn tick_456_is_the_next_dividend_a_dvca_row_known_when_seen() {
+        let next = dividend("AAPL", "1.00,1.10,20261109,0.25").unwrap();
+        assert_eq!(
+            next,
+            json!({"ts_utc": 1_794_182_400 + 5 * 3600, "type": "cash_dividend", "symbol": "AAPL",
+                   "ex_date": "2026-11-09", "rate": 0.25, "past_12m": 1.0, "next_12m": 1.1,
+                   "record_date": null, "payable_date": null})
+        );
+        for text in [
+            "0,0,,",
+            "1.00,1.10,2026,0.25",
+            "1.00;1.10;20261109;0.25",
+            "",
+        ] {
+            assert_eq!(dividend("AAPL", text), None, "{text}");
+        }
+
+        let rows = corporate_actions_rows(&body(vec![next.clone()]), SEEN);
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
         assert_eq!(row.id, "ibkr:AAPL:DVCA:2026-11-09");
@@ -5804,10 +5756,7 @@ mod tests {
 
         // Read after the ex date, the end of that day bounds it.
         let late = 1_794_182_400 + 10 * 86_400;
-        let rows = corporate_actions_rows(
-            &body(vec![dividend("AAPL", "1.00,1.10,20261109,0.25").unwrap()]),
-            late,
-        );
+        let rows = corporate_actions_rows(&body(vec![next]), late);
         assert_eq!(
             rows[0].knowable_utc,
             1_794_182_400 + 86_400 + 5 * 3600,
@@ -5921,7 +5870,16 @@ mod tests {
             && r.ts_event == SEP_28 * 1_000_000_000
             && r.ts_init == known));
 
-        let oi = statistics_rows(&body(open_interest("ESZ26", Some(2_150_000.0), OPEN)), SEEN);
+        let oi = open_interest("ESZ26", Some(2_150_000.0), OPEN);
+        assert_eq!(
+            oi,
+            [
+                json!({"ts_utc": OPEN, "symbol": "ESZ26", "stat_type": "open_interest",
+                    "quantity": 2_150_000.0})
+            ]
+        );
+        assert!(open_interest("ESZ26", None, OPEN).is_empty());
+        let oi = statistics_rows(&body(oi), SEEN);
         assert_eq!(oi.len(), 1);
         assert_eq!(oi[0].stat, Some(Stat::OpenInterest));
         assert_eq!((oi[0].quantity, oi[0].price), (dec("2150000"), None));
@@ -5967,6 +5925,22 @@ mod tests {
 
     #[test]
     fn a_status_row_is_ibs_halt_code() {
+        for (tick, value, status, code) in [
+            (TickType::Halted, -1.0, Value::Null, Value::Null),
+            (TickType::Halted, 0.0, json!("trading"), json!(0)),
+            (TickType::DelayedHalted, 1.0, json!("halted"), json!(1)),
+            (TickType::Halted, 2.0, json!("halted"), json!(2)),
+        ] {
+            let row = status_row(&generic(vec![(tick, value)], Vec::new()), OPEN);
+            assert_eq!(
+                (&row["status"], &row["status_code"]),
+                (&status, &code),
+                "{value}"
+            );
+            assert_eq!(row["kind"], "status");
+            assert_eq!(row["reason"], Value::Null);
+        }
+
         let halted = generic(vec![(TickType::Halted, 2.0)], Vec::new());
         let mut live = status_row(&halted, OPEN);
         live["symbol"] = json!("AAPL");
@@ -5987,6 +5961,7 @@ mod tests {
         assert_eq!(status_rows(&live, SEEN)[0].is_trading, Some(true));
 
         let mut unknown = status_row(&Generic::default(), OPEN);
+        assert_eq!(unknown["status"], Value::Null);
         unknown["symbol"] = json!("AAPL");
         assert!(
             status_rows(&unknown, SEEN).is_empty(),
@@ -5994,6 +5969,9 @@ mod tests {
         );
     }
 
+    /// A book update is one row per level: a level is a price, its size the
+    /// sum. IB's L2 rows are one per maker or exchange, so two can sit at one
+    /// price, and a size-0 level takes no rank.
     #[test]
     fn a_book_update_is_one_row_per_level() {
         let mut book = Book::default();
@@ -6003,52 +5981,40 @@ mod tests {
         let mut live = book.row(OPEN);
         assert!(depth_rows(&live, SEEN).is_empty(), "no symbol stamped");
         live["symbol"] = json!("AAPL");
-        let rows = depth_rows(&live, SEEN);
-        let got: Vec<_> = rows
-            .iter()
-            .map(|r| (r.side.as_deref().unwrap(), r.level, r.price, r.size))
-            .collect();
-        assert_eq!(
-            got,
-            [
-                ("bid", 0, dec("10"), dec("1")),
-                ("bid", 1, dec("9.9"), dec("5")),
-                ("ask", 0, dec("10.2"), dec("3")),
-            ]
-        );
-        assert!(rows.iter().all(|r| r.symbol == "AAPL"
-            && r.ts_event == OPEN * 1_000_000_000
-            && r.ts_init == SEEN * 1_000_000_000
-            && r.count.is_none()));
-        reference::depth::to_batch(&rows).unwrap();
-    }
-
-    /// IB's L2 rows are one per maker or exchange, so two can sit at one
-    /// price: a level is a price, its size the sum.
-    #[test]
-    fn makers_at_one_price_are_one_level() {
-        let live = json!({"ts_utc": OPEN, "symbol": "AAPL",
+        let makers = json!({"ts_utc": OPEN, "symbol": "AAPL",
             "bids": [{"price": 10.0, "size": 1.0, "mm": "NSDQ"},
                      {"price": 10.0, "size": 4.0, "mm": "ARCA"},
                      {"price": 9.95, "size": 0.0, "mm": "EDGX"},
                      {"price": 9.9, "size": 5.0, "mm": ""}],
             "asks": [{"price": 10.1, "size": 0.0, "mm": "EDGX"},
                      {"price": 10.2, "size": 3.0, "mm": "NSDQ"}]});
-        let rows = depth_rows(&live, SEEN);
-        let got: Vec<_> = rows
-            .iter()
-            .map(|r| (r.side.as_deref().unwrap(), r.level, r.price, r.size))
-            .collect();
-        assert_eq!(
-            got,
-            [
-                ("bid", 0, dec("10"), dec("5")),
-                ("bid", 1, dec("9.9"), dec("5")),
-                ("ask", 0, dec("10.2"), dec("3")),
-            ]
-        );
-        assert_eq!(rows.len(), 3, "a size-0 level takes no rank");
-        assert!(rows.iter().all(|r| r.count.is_none()));
+        for (case, live, touch) in [
+            ("a maker a price", live, dec("1")),
+            ("two makers at one price", makers, dec("5")),
+        ] {
+            let rows = depth_rows(&live, SEEN);
+            let got: Vec<_> = rows
+                .iter()
+                .map(|r| (r.side.as_deref().unwrap(), r.level, r.price, r.size))
+                .collect();
+            assert_eq!(
+                got,
+                [
+                    ("bid", 0, dec("10"), touch),
+                    ("bid", 1, dec("9.9"), dec("5")),
+                    ("ask", 0, dec("10.2"), dec("3")),
+                ],
+                "{case}"
+            );
+            assert!(
+                rows.iter().all(|r| r.symbol == "AAPL"
+                    && r.ts_event == OPEN * 1_000_000_000
+                    && r.ts_init == SEEN * 1_000_000_000
+                    && r.count.is_none()),
+                "{case}"
+            );
+            reference::depth::to_batch(&rows).unwrap();
+        }
     }
 
     /// `rows`, what a fixture decodes of `class` and `product`, fill what [`FACTS`] declares.

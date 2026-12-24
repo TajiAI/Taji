@@ -664,73 +664,68 @@ mod tests {
     const T0: i64 = 1_797_000_000;
 
     #[tokio::test]
-    async fn the_tape_follows_its_oldest_print_until_a_short_page() {
-        let server = MockServer::start().await;
+    async fn the_tape_follows_its_oldest_print_to_a_short_page_a_print_before_from_or_its_cap() {
         let first = page("a", T0, PAGE);
         let oldest = (T0 - PAGE as i64 + 1) * 1000;
-        Mock::given(path("/api/option-trades"))
-            .and(query_param("ticker_symbol", "SPY"))
-            .and(query_param("limit", "500"))
-            .and(query_param("older_than", (T0 * 1000 + 5).to_string()))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": first })))
-            .expect(1)
-            .mount(&server)
-            .await;
         // The cursor's own print again, then three more.
         let mut second = vec![first[PAGE - 1].clone()];
         second.extend(page("b", T0 - PAGE as i64, 3));
-        Mock::given(path("/api/option-trades"))
-            .and(query_param("older_than", oldest.to_string()))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": second })))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let tape = client(&server).tape("SPY", 0, T0 * 1000 + 5).await.unwrap();
-        assert_eq!(tape.rows.len(), PAGE + 3, "the repeat is deduped by id");
-        assert!(!tape.clamped);
-    }
-
-    #[tokio::test]
-    async fn the_tape_stops_at_a_print_older_than_from() {
-        let server = MockServer::start().await;
-        Mock::given(path("/api/option-trades"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({ "data": page("a", T0, PAGE) })),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        let from_ms = (T0 - 9) * 1000;
-        let tape = client(&server)
-            .tape("SPY", from_ms, T0 * 1000)
-            .await
-            .unwrap();
-        assert_eq!(tape.rows.len(), 10);
-    }
-
-    #[tokio::test]
-    async fn the_tape_is_clamped_at_its_page_cap() {
-        let server = MockServer::start().await;
-        for n in 0..=FLOW_PAGES as i64 {
-            let start = T0 - n * PAGE as i64;
-            let cursor = if n == 0 {
-                T0 * 1000
-            } else {
-                (start + 1) * 1000
-            };
-            Mock::given(path("/api/option-trades"))
-                .and(query_param("older_than", cursor.to_string()))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_body_json(json!({ "data": page(&format!("p{n}-"), start, PAGE) })),
-                )
-                .mount(&server)
-                .await;
+        let past_the_cap = (0..=FLOW_PAGES as i64)
+            .map(|n| {
+                let start = T0 - n * PAGE as i64;
+                let cursor = if n == 0 {
+                    T0 * 1000
+                } else {
+                    (start + 1) * 1000
+                };
+                (cursor, page(&format!("p{n}-"), start, PAGE))
+            })
+            .collect::<Vec<_>>();
+        for (case, pages, from_ms, rows, clamped, asked) in [
+            (
+                "a short page, the repeat deduped by id",
+                vec![(T0 * 1000 + 5, first), (oldest, second)],
+                0,
+                PAGE + 3,
+                false,
+                2,
+            ),
+            (
+                "a print older than from",
+                vec![(T0 * 1000, page("a", T0, PAGE))],
+                (T0 - 9) * 1000,
+                10,
+                false,
+                1,
+            ),
+            (
+                "the page cap",
+                past_the_cap,
+                0,
+                FLOW_PAGES * PAGE,
+                true,
+                FLOW_PAGES,
+            ),
+        ] {
+            let server = MockServer::start().await;
+            let older_than = pages[0].0;
+            for (cursor, prints) in pages {
+                Mock::given(path("/api/option-trades"))
+                    .and(query_param("ticker_symbol", "SPY"))
+                    .and(query_param("limit", "500"))
+                    .and(query_param("older_than", cursor.to_string()))
+                    .respond_with(
+                        ResponseTemplate::new(200).set_body_json(json!({ "data": prints })),
+                    )
+                    .mount(&server)
+                    .await;
+            }
+            let tape = (client(&server).tape("SPY", from_ms, older_than).await)
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!(tape.rows.len(), rows, "{case}");
+            assert_eq!(tape.clamped, clamped, "{case}");
+            assert_eq!(sent(&server).await, asked, "{case}");
         }
-        let tape = client(&server).tape("SPY", 0, T0 * 1000).await.unwrap();
-        assert!(tape.clamped);
-        assert_eq!(tape.rows.len(), FLOW_PAGES * PAGE);
-        assert_eq!(sent(&server).await, FLOW_PAGES);
     }
 
     #[tokio::test]
@@ -820,61 +815,69 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_concurrency_429_holds_a_second_and_the_next_is_refused_unsent() {
-        let (server, c) = answering(
-            429,
-            json!({"code": "concurrent_limit_exceeded", "current_limit": 3}),
-        )
-        .await;
-        assert_eq!(
-            c.check().await,
-            Err(UwError::RateLimited { retry_after_s: 1 })
-        );
-        let held = c.budget.spend().held_until.expect("the 429 holds it");
-        assert!(held <= Instant::now() + Duration::from_secs(1));
-        assert!(matches!(
-            c.check().await,
-            Err(UwError::RateLimited { retry_after_s: 1 })
-        ));
-        assert_eq!(sent(&server).await, 1, "never resent, the next unsent");
+    async fn a_429_holds_a_second_or_a_spent_daily_cap_to_the_reset_and_the_next_is_unsent() {
+        for (case, daily, body) in [
+            (
+                "a concurrency limit",
+                false,
+                json!({"code": "concurrent_limit_exceeded", "current_limit": 3}),
+            ),
+            (
+                "a spent daily cap",
+                true,
+                json!({"code": "daily_request_limit_hit"}),
+            ),
+            ("any other", false, json!({"code": "something_else"})),
+        ] {
+            let (server, c) = answering(429, body).await;
+            let want = || {
+                if daily {
+                    until_reset(taji_plugin::clock::now())
+                } else {
+                    1
+                }
+            };
+            // The reset is read again after the answer; a second is exact.
+            let slack = u64::from(daily);
+            let Err(UwError::RateLimited { retry_after_s }) = c.check().await else {
+                panic!("{case}: not a rate limit");
+            };
+            assert!(
+                retry_after_s.abs_diff(want()) <= slack,
+                "{case}: {retry_after_s} vs {}",
+                want()
+            );
+            let held =
+                (c.budget.spend().held_until).unwrap_or_else(|| panic!("{case}: the 429 holds it"));
+            assert!(
+                held <= Instant::now() + Duration::from_secs(want() + slack),
+                "{case}"
+            );
+            let Err(UwError::RateLimited { retry_after_s }) = c.check().await else {
+                panic!("{case}: the next is not refused");
+            };
+            assert!(
+                retry_after_s.abs_diff(want()) <= slack,
+                "{case}, the next: {retry_after_s} vs {}",
+                want()
+            );
+            assert_eq!(
+                sent(&server).await,
+                1,
+                "{case}: never resent, the next unsent"
+            );
+        }
     }
 
-    #[tokio::test]
-    async fn a_spent_daily_cap_holds_until_the_reset() {
-        let (server, c) = answering(429, json!({"code": "daily_request_limit_hit"})).await;
-        let Err(UwError::RateLimited { retry_after_s }) = c.check().await else {
-            panic!("not a rate limit");
-        };
-        let want = until_reset(taji_plugin::clock::now());
-        assert!(
-            retry_after_s.abs_diff(want) <= 1,
-            "{retry_after_s} vs {want}"
-        );
-        assert!(c.check().await.is_err());
-        assert_eq!(sent(&server).await, 1);
-    }
-
-    #[tokio::test]
-    async fn any_other_429_holds_a_second() {
-        let (server, c) = answering(429, json!({"code": "something_else"})).await;
-        assert_eq!(
-            c.check().await,
-            Err(UwError::RateLimited { retry_after_s: 1 })
-        );
-        assert!(c.budget.spend().held_until.is_some());
-        assert!(c.check().await.is_err());
-        assert_eq!(sent(&server).await, 1);
-    }
-
-    async fn capped(limit: &str, used: &str) -> (MockServer, Client) {
+    /// Every GET answered with no rows and `headers`.
+    async fn headed(headers: &[(&str, &str)]) -> (MockServer, Client) {
         let server = MockServer::start().await;
+        let answer = headers.iter().fold(
+            ResponseTemplate::new(200).set_body_json(json!({"data": []})),
+            |answer, (name, value)| answer.insert_header(*name, *value),
+        );
         Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("x-uw-token-req-limit", limit)
-                    .insert_header("x-uw-daily-req-count", used)
-                    .set_body_json(json!({"data": []})),
-            )
+            .respond_with(answer)
             .mount(&server)
             .await;
         let c = client(&server);
@@ -882,21 +885,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_capped_tokens_headers_set_its_quota_and_what_remains() {
-        let (_server, c) = capped("1000", "40").await;
-        c.check().await.unwrap();
-        let spend = c.budget.spend();
-        assert_eq!(spend.quota, Some(1000));
-        assert_eq!(spend.window, DAY);
-        assert_eq!(spend.basis.word(), "venue");
-        assert!(spend.held_until.is_none());
-        assert_eq!(spend.used, 1, "Spend counts this process's requests");
-        assert_eq!(c.budget.spend().debt, 0);
+    async fn a_tokens_two_headers_set_its_quota_and_without_both_it_is_unbounded() {
+        let headers = [
+            ("x-uw-token-req-limit", "1000"),
+            ("x-uw-daily-req-count", "40"),
+        ];
+        for (case, headers, quota, basis) in [
+            ("both", &headers[..], Some((1000, DAY)), "venue"),
+            ("neither", &headers[..0], None, "unbounded"),
+            ("the limit alone", &headers[..1], None, "unbounded"),
+        ] {
+            let (_server, c) = headed(headers).await;
+            c.check().await.unwrap();
+            let spend = c.budget.spend();
+            assert_eq!(spend.quota.map(|q| (q, spend.window)), quota, "{case}");
+            assert_eq!(spend.basis.word(), basis, "{case}");
+            assert!(spend.held_until.is_none(), "{case}");
+            assert_eq!(
+                spend.used, 1,
+                "{case}: Spend counts this process's requests"
+            );
+            assert_eq!(spend.debt, 0, "{case}");
+        }
     }
 
     #[tokio::test]
     async fn a_spent_count_refuses_the_next_request_unsent_until_the_reset() {
-        let (server, c) = capped("1000", "1000").await;
+        let (server, c) = headed(&[
+            ("x-uw-token-req-limit", "1000"),
+            ("x-uw-daily-req-count", "1000"),
+        ])
+        .await;
         c.check().await.unwrap();
         let Err(UwError::RateLimited { retry_after_s }) = c.check().await else {
             panic!("not refused");
@@ -907,31 +926,6 @@ mod tests {
             "{retry_after_s} vs {want}"
         );
         assert_eq!(sent(&server).await, 1);
-    }
-
-    #[tokio::test]
-    async fn a_response_without_the_headers_leaves_the_budget_unbounded() {
-        let (_server, c) = answering(200, json!({"data": []})).await;
-        c.check().await.unwrap();
-        let spend = c.budget.spend();
-        assert_eq!((spend.quota, spend.basis.word()), (None, "unbounded"));
-        assert_eq!(spend.used, 1);
-    }
-
-    #[tokio::test]
-    async fn one_header_alone_is_not_folded() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("x-uw-token-req-limit", "1000")
-                    .set_body_json(json!({"data": []})),
-            )
-            .mount(&server)
-            .await;
-        let c = client(&server);
-        c.check().await.unwrap();
-        assert_eq!(c.budget.spend().quota, None);
     }
 
     #[test]
@@ -946,38 +940,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_5xx_is_resent_five_times_then_unreachable() {
-        let (server, c) = answering(502, json!({})).await;
-        assert!(matches!(c.check().await, Err(UwError::Unreachable(_))));
-        assert_eq!(sent(&server).await, 1 + RETRIES as usize);
-    }
-
-    #[tokio::test]
-    async fn a_5xx_then_an_answer_is_the_answer() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(500))
-            .up_to_n_times(2)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
-            .mount(&server)
-            .await;
-        client(&server).check().await.unwrap();
-        assert_eq!(sent(&server).await, 3);
-    }
-
-    #[tokio::test]
-    async fn a_503_with_retry_after_is_not_resent() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(503).insert_header("retry-after", "5"))
-            .mount(&server)
-            .await;
-        let c = client(&server);
-        assert!(matches!(c.check().await, Err(UwError::Unreachable(_))));
-        assert_eq!(sent(&server).await, 1);
+    async fn a_5xx_is_resent_up_to_five_times_and_a_503_with_retry_after_never() {
+        let unreachable = |why: &str| Err(UwError::Unreachable(why.to_string()));
+        for (case, refusal, times, asked, want) in [
+            (
+                "always a 502",
+                ResponseTemplate::new(502).set_body_json(json!({})),
+                u64::MAX,
+                1 + RETRIES as usize,
+                unreachable("HTTP 502"),
+            ),
+            (
+                "two 500s, then an answer",
+                ResponseTemplate::new(500),
+                2,
+                3,
+                Ok(()),
+            ),
+            (
+                "a 503 with retry-after",
+                ResponseTemplate::new(503).insert_header("retry-after", "5"),
+                u64::MAX,
+                1,
+                unreachable("HTTP 503"),
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(refusal)
+                .up_to_n_times(times)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+                .mount(&server)
+                .await;
+            assert_eq!(client(&server).check().await, want, "{case}");
+            assert_eq!(sent(&server).await, asked, "{case}");
+        }
     }
 
     #[tokio::test]

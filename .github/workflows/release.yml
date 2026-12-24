@@ -3,7 +3,7 @@
 # notarizes for real but drafts and attests nothing.
 # A `check` job first requires the commit on main and, for a tag, its signature against main's .github/allowed_signers
 # and the tag's version in taji-open's Cargo.toml, package.json and CHANGELOG.md, and, of main's runs on the commit, a passed
-# ci.yml and each part of platforms.yml passed, whose packages the sign jobs download by their run's id (kept 7 days).
+# ci.yml and each part of platforms.yml passed, whose packages the sign jobs download by id and digest (kept 7 days).
 # Each signed installer is installed and its kernel booted headless and quit, and the Windows one's refuses a written
 # plugin with its sandbox gate's sentence; the draft waits for all.
 # Nothing here builds: platforms.yml's package jobs run the toolchains, and with them every dependency's build scripts,
@@ -40,10 +40,12 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     outputs:
-      # platforms.yml's passed runs: the one that holds the macOS package, and the one that holds the others.
-      macos-package: ${{ steps.runs.outputs.macos-package }}
-      rest: ${{ steps.runs.outputs.rest }}
+      # Each package's artifact id and digest.
+      package-macos: ${{ steps.packages.outputs.package-macos }}
+      package-linux: ${{ steps.packages.outputs.package-linux }}
+      package-windows: ${{ steps.packages.outputs.package-windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,6 +92,35 @@ jobs:
             [ -n "$run" ] || { echo "::error::no platforms.yml run of main's passed $part on $GITHUB_SHA: gh workflow run platforms.yml --ref main -f part=$part"; exit 1; }
             echo "$part=$run" >> "$GITHUB_OUTPUT"
           done
+      # A name is not enough: any job of a run can replace its files, and a rerun leaves the earlier attempt's beside the new one.
+      # The digest is the notice of the newest package job that passed; a rerun of another job lists this one again, with no notice.
+      - name: Each package is the one its passed job built
+        id: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          MACOS: ${{ steps.runs.outputs.macos-package }}
+          REST: ${{ steps.runs.outputs.rest }}
+        run: |
+          while read -r run job file; do
+            jobs="$(gh api --paginate "repos/$REPO/actions/runs/$run/jobs?filter=all&per_page=100" --jq \
+              ".jobs[] | select(.name == \"$job\" and .conclusion == \"success\") | \"\(.run_attempt) \(.id)\"" | sort -rn | cut -d' ' -f2)"
+            digest="" package=""
+            for id in $jobs; do
+              digest="$(gh api --paginate "repos/$REPO/check-runs/$id/annotations?per_page=100" --jq '.[] | select(.title == "package") | .message')"
+              [ -z "$digest" ] || break
+            done
+            # The notice is a build job's to write: anything but one digest would write its own outputs here.
+            [[ -z "$digest" || "$digest" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::$job of run $run noticed no one digest"; exit 1; }
+            [ -z "$digest" ] || package="$(gh api "repos/$REPO/actions/runs/$run/artifacts?name=$file&per_page=100" --jq \
+              "[.artifacts[] | select(.digest == \"sha256:$digest\" and (.expired | not)) | .id][0] // empty")"
+            [ -n "$package" ] || { echo "::error::run $run holds no $file that a passed $job built (${digest:-no digest})"; exit 1; }
+            echo "$job=$package $digest" >> "$GITHUB_OUTPUT"
+          done <<EOF
+          $MACOS package-macos Taji-mac-unsigned.tar
+          $REST package-linux Taji-linux-x64.deb.unattested
+          $REST package-windows Taji-windows-unsigned.tar
+          EOF
 
   mac-sign:
     needs: check
@@ -107,12 +138,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: Taji-mac-unsigned.tar
-          path: target
-          run-id: ${{ needs.check.outputs.macos-package }}
-          github-token: ${{ github.token }}
+      - name: Fetch the package by its id and digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE: ${{ needs.check.outputs.package-macos }}
+          FILE: target/Taji-mac-unsigned.tar
+        run: |
+          mkdir -p target
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/${PACKAGE% *}/zip" > "$FILE"
+          echo "${PACKAGE#* }  $FILE" | shasum -a 256 -c -
       - run: tar -xf target/Taji-mac-unsigned.tar -C target
       - name: Configure signing keychain and notary credentials
         env:
@@ -202,12 +236,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: Taji-windows-unsigned.tar
-          path: target
-          run-id: ${{ needs.check.outputs.rest }}
-          github-token: ${{ github.token }}
+      - name: Fetch the package by its id and digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE: ${{ needs.check.outputs.package-windows }}
+          FILE: target/Taji-windows-unsigned.tar
+        run: |
+          mkdir -p target
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/${PACKAGE% *}/zip" > "$FILE"
+          echo "${PACKAGE#* }  $FILE" | shasum -a 256 -c -
       - run: tar -xf target/Taji-windows-unsigned.tar -C target
       # makensis 3 for the installer and osslsigncode to verify it.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis osslsigncode
@@ -264,7 +301,10 @@ jobs:
           path: ${{ runner.temp }}
       - run: |
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "$RUNNER_TEMP/Taji-macos-arm64.dmg"
-          echo "KERNEL=$RUNNER_TEMP/dmg/Taji.app/Contents/Resources/bin/taji" >> "$GITHUB_ENV"
+          # As a person installs it: read off its compressed image, the app starts several times slower.
+          ditto "$RUNNER_TEMP/dmg/Taji.app" "$RUNNER_TEMP/Taji.app"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          echo "KERNEL=$RUNNER_TEMP/Taji.app/Contents/Resources/bin/taji" >> "$GITHUB_ENV"
       - &smoke
         name: Boot the shipped kernel headless and quit it
         run: |
@@ -278,6 +318,21 @@ jobs:
           taji_boot "$STATE" "$RUNNER_TEMP/smoke.log" "$KERNEL"
           TAJI_STATE_DIR=$STATE TAJI_WIRE=0 "$KERNEL" quit
           wait "$PID"
+      - name: The app opens its window
+        run: |
+          . engine/crates/taji/scripts/boot.sh
+          TAJI_STATE_DIR=$(mktemp -d)
+          TAJI_STORE_DIR=$(mktemp -d)
+          TAJI_HOME=$(mktemp -d)
+          export TAJI_STATE_DIR TAJI_STORE_DIR TAJI_HOME TAJI_NO_UPDATE_CHECK=1 TAJI_NO_REPORT=1
+          "$RUNNER_TEMP/Taji.app/Contents/MacOS/Taji" > "$RUNNER_TEMP/window.log" 2>&1 &
+          window_shows "$TAJI_STATE_DIR" "$RUNNER_TEMP/window-macos.png" || { cat "$RUNNER_TEMP/window.log"; exit 1; }
+          "$KERNEL" quit
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/window-macos.png
+          archive: false
+          retention-days: 1
 
   windows-smoke:
     needs: windows-sign
@@ -295,6 +350,15 @@ jobs:
       - run: |
           MSYS_NO_PATHCONV=1 "$RUNNER_TEMP/Taji-windows-x64-setup.exe" /S
           echo "KERNEL=$(cygpath -m "$LOCALAPPDATA")/Programs/Taji/resources/bin/taji.exe" >> "$GITHUB_ENV"
+      - name: The window the installer opened
+        run: |
+          . engine/crates/taji/scripts/boot.sh
+          window_shows "$(cygpath -m "$LOCALAPPDATA")/Taji" "$RUNNER_TEMP/window-windows.png"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/window-windows.png
+          archive: false
+          retention-days: 1
       - *smoke
       # The checkout's .python, which drives written_gate.sh's wire.
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -324,20 +388,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: Taji-linux-x64.deb.unattested
-          path: target
-          run-id: ${{ needs.check.outputs.rest }}
-          github-token: ${{ github.token }}
+      - name: Fetch the package by its id and digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE: ${{ needs.check.outputs.package-linux }}
+          FILE: target/Taji-linux-x64.deb.unattested
+        run: |
+          mkdir -p target
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/${PACKAGE% *}/zip" > "$FILE"
+          echo "${PACKAGE#* }  $FILE" | shasum -a 256 -c -
       - name: The root-run files are the commit's
         run: |
           deb=target/Taji-linux-x64.deb.unattested
           dpkg-deb -e "$deb" "$RUNNER_TEMP/control"
           cmp "$RUNNER_TEMP/control/postinst" window/linux/postinst
           cmp "$RUNNER_TEMP/control/prerm" window/linux/prerm
-          [ ! -e "$RUNNER_TEMP/control/preinst" ] && [ ! -e "$RUNNER_TEMP/control/postrm" ]
-          dpkg-deb --fsys-tarfile "$deb" | tar -xO ./etc/apparmor.d/taji-window | cmp - window/linux/apparmor
+          [ "$(find "$RUNNER_TEMP/control" -mindepth 1 -printf '%P\n' | sort | paste -sd ' ')" = "conffiles control postinst prerm" ]
+          dpkg-deb --fsys-tarfile "$deb" | python3 -I engine/crates/taji/scripts/deb_files.py window/linux/apparmor
           mv "$deb" target/Taji-linux-x64.deb
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: github.event_name == 'push'
@@ -386,10 +453,13 @@ jobs:
       # network gate pass: a Python data worker, a network process, starts under Ubuntu's own unpriv_bwrap.
       - name: The window opens sandboxed and its kernel runs a network worker in bubblewrap
         run: |
+          . engine/crates/taji/scripts/boot.sh
           STATE=$HOME/.local/share/taji
-          xvfb-run -a /opt/Taji/Taji > "$RUNNER_TEMP/window.log" 2>&1 &
-          for _ in $(seq 300); do [ -s "$STATE/wire-token" ] && break; sleep 0.2; done
-          [ -s "$STATE/wire-token" ] || { echo "no $STATE/wire-token after 60 s; window.log:"; cat "$RUNNER_TEMP/window.log"; exit 1; }
+          # A screen of its own: the first process hands off to the kernel's window and leaves, and xvfb-run's leaves with it.
+          Xvfb :77 -screen 0 1600x1000x24 > "$RUNNER_TEMP/xvfb.log" 2>&1 &
+          until_ 60 test -S /tmp/.X11-unix/X77 || { cat "$RUNNER_TEMP/xvfb.log"; exit 1; }
+          DISPLAY=:77 /opt/Taji/Taji > "$RUNNER_TEMP/window.log" 2>&1 &
+          window_shows "$STATE" "$RUNNER_TEMP/window-linux.png" || { cat "$RUNNER_TEMP/window.log"; exit 1; }
           # The wire port's listener: the sandbox gate's canary runs the kernel's binary too. The kernel is non-dumpable
           # (taji-host's harden.rs), so only root reads its /proc/<pid>/fd, which ss -p needs, and its attr/current.
           port=$(cat "$STATE/wire-port")
@@ -408,6 +478,11 @@ jobs:
           [[ $label == "bwrap//&unpriv_bwrap "* ]] || { echo "the worker, pid $worker, runs as '$label'"; exit 1; }
           taji quit
           if grep -Ei 'FATAL|sandbox' "$RUNNER_TEMP/window.log"; then exit 1; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/window-linux.png
+          archive: false
+          retention-days: 1
 
   draft:
     needs: [mac-smoke, windows-smoke, linux-smoke]

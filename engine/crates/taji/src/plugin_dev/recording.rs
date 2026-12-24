@@ -381,34 +381,70 @@ mod tests {
 
     const TAPE: &str = "engine/crates/taji/scripts/tape/trades.jsonl";
     const SCAFFOLD: &str = "engine/crates/taji/src/plugin/scaffold/chains.jsonl.tmpl";
+    /// A depth fixture with no orders, then a shut, and the print beside it.
+    const BOOK: &str = "{\"item\":\"future:ES\"}\n{\"knowable_utc\":60,\"rows\":[{\"side\":\"bid\",\"level\":0,\"price\":\"1.5\",\"size\":\"3\"}]}\n{\"knowable_utc\":120,\"shut\":\"gone\",\"rows\":[]}\n";
+    const PRINT: &str = "{\"item\":\"future:ES\"}\n{\"knowable_utc\":61,\"rows\":[{\"price\":\"1.5\",\"size\":\"1\"}]}\n";
 
     #[test]
-    fn plugin_dev_recording_of_the_gex_fixture_is_eighteen_chains_lines_and_bars() {
-        let r = Recording::of(&set(&[(
-            "chains",
-            &repo("plugins/taji-gex/fixtures/chains.jsonl"),
-        )]))
-        .unwrap();
+    fn plugin_dev_recording_is_its_played_fixtures_lines_their_bars_and_the_minutes_they_cover() {
+        let gex: &str = &repo("plugins/taji-gex/fixtures/chains.jsonl");
+        let scaffold: &str = &repo(SCAFFOLD);
+        let tape: &str = &repo(TAPE);
+        let quotes = "{\"item\":\"index:$TOY\"}\n{\"knowable_utc\":1,\"rows\":[]}\n";
+        let flat = ["1796050800", "100.00", "100.00", "100.00", "100.00"];
+        for (case, files, period, live, bars, first, unplayed) in [
+            (
+                "the gex fixture",
+                vec![("chains", gex)],
+                21660,
+                vec![("chains", 18)],
+                18,
+                ["1796050800", "6000.00", "6000.00", "6000.00", "6000.00"],
+                vec![],
+            ),
+            (
+                "the scaffold's",
+                vec![("chains", scaffold)],
+                240,
+                vec![("chains", 4)],
+                4,
+                flat,
+                vec![],
+            ),
+            (
+                "the tape beside the scaffold's, its prints in the first bar",
+                vec![("chains", scaffold), ("trades", tape)],
+                240,
+                vec![("chains", 4), ("trades", 5)],
+                4,
+                ["1796050800", "100.00", "100.03", "99.97", "99.99"],
+                vec![],
+            ),
+            (
+                "a product that is not played, beside the scaffold's",
+                vec![("chains", scaffold), ("quotes", quotes)],
+                240,
+                vec![("chains", 4)],
+                4,
+                flat,
+                vec!["quotes"],
+            ),
+        ] {
+            let r = Recording::of(&set(&files)).unwrap();
+            assert_eq!(r.clock, (1796050800, period), "{case}");
+            let lines: Vec<(&str, usize)> = (r.live.iter())
+                .map(|(product, lines)| (product.as_str(), lines.len()))
+                .collect();
+            assert_eq!(lines, live, "{case}");
+            assert_eq!(r.bars.len(), bars, "{case}");
+            assert_eq!(bar(&r, 0), first, "{case}");
+            assert_eq!(r.unplayed, unplayed, "{case}");
+        }
+        let r = Recording::of(&set(&[("chains", gex)])).unwrap();
         assert_eq!(r.item, "index:$SPX");
-        assert_eq!(r.clock, (1796050800, 21660));
-        assert_eq!(r.live["chains"].len(), 18);
-        assert_eq!(r.bars.len(), 18);
-        assert_eq!(
-            bar(&r, 0),
-            ["1796050800", "6000.00", "6000.00", "6000.00", "6000.00"]
-        );
-        assert_eq!(bar(&r, 1)[1], "6000.00");
-        assert_eq!(bar(&r, 1)[4], "6002.50");
-        assert!(r.live["chains"][0]["spot"] == "6000.00");
-        assert!(r.unplayed.is_empty());
-    }
-
-    #[test]
-    fn plugin_dev_recording_of_the_scaffold_fixture_is_four_lines_and_bars() {
-        let r = Recording::of(&set(&[("chains", &repo(SCAFFOLD))])).unwrap();
-        assert_eq!(r.clock, (1796050800, 240));
-        assert_eq!(r.live["chains"].len(), 4);
-        assert_eq!(r.bars.len(), 4);
+        assert_eq!(r.live["chains"][0]["spot"], "6000.00");
+        let [_, open, _, _, close] = bar(&r, 1);
+        assert_eq!([open, close], ["6000.00", "6002.50"]);
     }
 
     #[test]
@@ -464,7 +500,7 @@ mod tests {
     /// A second's bar is drawn as a minute's: opened at the price before it,
     /// its own prints' extremes and close, their summed size.
     #[test]
-    fn plugin_dev_recording_seconds_carry_each_seconds_prints() {
+    fn plugin_dev_recording_seconds_and_minutes_carry_their_prints_and_traded_size() {
         let trades = "{\"item\":\"future:ES\"}\n\
             {\"knowable_utc\":1796050810,\"rows\":[{\"price\":\"1.5\",\"size\":\"12\"},{\"price\":\"1.75\",\"size\":\"3\"}]}\n\
             {\"knowable_utc\":1796050812,\"rows\":[{\"price\":\"1.25\",\"size\":\"5\"}]}\n";
@@ -482,14 +518,11 @@ mod tests {
         );
         assert_eq!(r.bars.len(), 1);
         assert_eq!(r.bars[0]["volume"], "20");
-    }
 
-    #[test]
-    fn plugin_dev_recording_bars_carry_the_minutes_traded_size() {
-        let trades = "{\"item\":\"future:ES\"}\n\
+        let two_minutes = "{\"item\":\"future:ES\"}\n\
             {\"knowable_utc\":1796050810,\"rows\":[{\"price\":\"1.5\",\"size\":\"12\"},{\"price\":\"1.75\",\"size\":\"3\"}]}\n\
             {\"knowable_utc\":1796050870,\"rows\":[{\"price\":\"1.5\",\"size\":\"5\"}]}\n";
-        let r = Recording::of(&set(&[("trades", trades)])).unwrap();
+        let r = Recording::of(&set(&[("trades", two_minutes)])).unwrap();
         assert_eq!(r.bars[0]["volume"], "15");
         assert_eq!(r.bars[1]["volume"], "5");
         let spot = Recording::of(&set(&[("chains", &repo(SCAFFOLD))])).unwrap();
@@ -497,57 +530,50 @@ mod tests {
     }
 
     #[test]
-    fn plugin_dev_recording_fails_a_size_that_is_not_a_decimal_naming_its_line() {
-        let trades = "{\"item\":\"future:ES\"}\n\
+    fn plugin_dev_recording_refuses_a_fixture_it_cannot_play_saying_where_and_why() {
+        let size = "{\"item\":\"future:ES\"}\n\
             {\"knowable_utc\":1796050810,\"rows\":[{\"price\":\"1.5\",\"size\":\"1\"},{\"price\":\"1.5\",\"size\":\"x\"}]}\n";
-        let why = Recording::of(&set(&[("trades", trades)])).err().unwrap();
-        assert_eq!(
-            why,
-            "fixtures/trades.jsonl batch 0 row 1: size `x` is not a decimal"
-        );
-    }
-
-    #[test]
-    fn plugin_dev_recording_of_the_tape_beside_the_scaffold_draws_prints_into_the_first_bar() {
-        let r = Recording::of(&set(&[
-            ("chains", &repo(SCAFFOLD)),
-            ("trades", &repo(TAPE)),
-        ]))
-        .unwrap();
-        assert_eq!(r.clock, (1796050800, 240));
-        assert_eq!(r.bars.len(), 4);
-        assert_eq!(
-            bar(&r, 0),
-            ["1796050800", "100.00", "100.03", "99.97", "99.99"]
-        );
-    }
-
-    #[test]
-    fn plugin_dev_recording_fails_two_items_naming_both() {
-        let other = repo(SCAFFOLD).replacen("index:$TOY", "index:$OTHER", 1);
-        let why = Recording::of(&set(&[("chains", &other), ("trades", &repo(TAPE))]))
-            .err()
-            .unwrap();
-        assert_eq!(
-            why,
-            "fixtures/chains.jsonl names index:$OTHER and fixtures/trades.jsonl names index:$TOY: plugin dev plays one item"
-        );
-    }
-
-    #[test]
-    fn plugin_dev_recording_names_an_unplayed_fixture_and_fails_none_played() {
+        let other: &str = &repo(SCAFFOLD).replacen("index:$TOY", "index:$OTHER", 1);
+        let tape: &str = &repo(TAPE);
         let quotes = "{\"item\":\"index:$TOY\"}\n{\"knowable_utc\":1,\"rows\":[]}\n";
-        let r = Recording::of(&set(&[("chains", &repo(SCAFFOLD)), ("quotes", quotes)])).unwrap();
-        assert_eq!(r.unplayed, ["quotes"]);
-        assert!(!r.live.contains_key("quotes"));
-        assert!(Recording::of(&set(&[("quotes", quotes)])).is_err());
-    }
-
-    #[test]
-    fn plugin_dev_recording_fails_no_price_for_candles_without_a_spot() {
         let no_spot = "{\"item\":\"index:$TOY\"}\n{\"knowable_utc\":60,\"rows\":[]}\n";
-        let why = Recording::of(&set(&[("chains", no_spot)])).err().unwrap();
-        assert!(why.starts_with("no price for candles"), "{why}");
+        let event = "{\"item\":\"future:ES\"}\n{\"knowable_utc\":60,\"orders\":[{\"action\":\"clear\"}],\"rows\":[]}\n";
+        let row = "{\"item\":\"index:$TOY\"}\n{\"knowable_utc\":60,\"spot\":\"1\",\"rows\":[{\"contract\":\"A\"},{\"iv\":\"1\"}]}\n";
+        for (case, files, why) in [
+            (
+                "a size that is no decimal",
+                vec![("trades", size)],
+                "fixtures/trades.jsonl batch 0 row 1: size `x` is not a decimal",
+            ),
+            (
+                "two items",
+                vec![("chains", other), ("trades", tape)],
+                "fixtures/chains.jsonl names index:$OTHER and fixtures/trades.jsonl names index:$TOY: plugin dev plays one item",
+            ),
+            (
+                "a product that is not played, alone",
+                vec![("quotes", quotes)],
+                "no fixture to play: plugin dev plays chains, trades and depth",
+            ),
+            (
+                "no price for a candle",
+                vec![("chains", no_spot)],
+                "no price for candles: add a spot to the batches of a fixture",
+            ),
+            (
+                "an order event with no instant",
+                vec![("depth", event), ("trades", PRINT)],
+                "fixtures/depth.jsonl batch 0 event 0: no ts_event",
+            ),
+            (
+                "a row with no contract",
+                vec![("chains", row)],
+                "fixtures/chains.jsonl batch 0 row 1: no contract",
+            ),
+        ] {
+            let said = Recording::of(&set(&files)).err();
+            assert_eq!(said.as_deref(), Some(why), "{case}");
+        }
     }
 
     fn laid(files: &[(&str, &str)], taji: &str) -> (tempfile::TempDir, taji_plugin::Manifest) {
@@ -574,8 +600,9 @@ mod tests {
             .collect()
     }
 
-    /// Every file under `recording/` holds only keys its `$def` declares.
-    fn lines_lie_within_their_defs(dir: &Path) {
+    /// `recording/` holds a file for each of `fixtures`' products and no
+    /// other, each only keys its `$def` declares.
+    fn lines_lie_within_their_defs(dir: &Path, fixtures: &[(&str, &str)]) {
         let index: Value = serde_json::from_str(
             &std::fs::read_to_string(dir.join("recording/index.json")).unwrap(),
         )
@@ -586,10 +613,13 @@ mod tests {
             ("depth", "DepthRow"),
             ("chains", "ChainRow"),
         ] {
-            let Ok(text) = std::fs::read_to_string(dir.join(format!("recording/{product}.jsonl")))
-            else {
+            let path = dir.join(format!("recording/{product}.jsonl"));
+            let given = fixtures.iter().any(|(name, _)| *name == product);
+            assert_eq!(path.is_file(), given, "{product}");
+            if !given {
                 continue;
-            };
+            }
+            let text = std::fs::read_to_string(path).unwrap();
             let declared = schema()["$defs"][def]["properties"].as_object().unwrap();
             for line in text.lines() {
                 let line: Value = serde_json::from_str(line).unwrap();
@@ -641,105 +671,98 @@ mod tests {
     }
 
     #[test]
-    fn plugin_dev_lay_of_the_gex_fixture_reads_bars_and_chains() {
-        let gex = repo("plugins/taji-gex/fixtures/chains.jsonl");
-        let (tmp, m) = laid(&[("chains", &gex)], ">=0.4, <0.5");
-        assert_eq!(m.taji.as_deref(), Some(">=0.4, <0.5"));
-        assert_eq!(
-            reads(&m),
-            [
-                "index bars history",
-                "index bars live 0",
-                "option chains history"
-            ]
-        );
-        let chains = (m.sources[0].reads.iter().flatten())
-            .find(|r| r.product == "chains")
-            .unwrap();
-        assert!(
-            ["bid", "ask"]
-                .iter()
-                .all(|c| chains.fills.contains(&c.to_string()))
-        );
-        assert_eq!(m.sources[0].bars.as_ref().unwrap().timeframes, ["1s", "1m"]);
-        assert!(tmp.path().join("replay.py").is_file());
-        lines_lie_within_their_defs(tmp.path());
-        let index = std::fs::read_to_string(tmp.path().join("recording/index.json")).unwrap();
-        assert_eq!(
-            index,
-            r#"{"anchor":1796050800,"item":"index:$SPX","period":21660}"#
-        );
+    fn plugin_dev_lay_reads_bars_and_each_recorded_product() {
+        let gex: &str = &repo("plugins/taji-gex/fixtures/chains.jsonl");
+        let scaffold: &str = &repo(SCAFFOLD);
+        let tape: &str = &repo(TAPE);
+        for (case, files, taji, index, read) in [
+            (
+                "the gex fixture",
+                vec![("chains", gex)],
+                ">=0.4, <0.5",
+                r#"{"anchor":1796050800,"item":"index:$SPX","period":21660}"#,
+                vec![
+                    "index bars history",
+                    "index bars live 0",
+                    "option chains history",
+                ],
+            ),
+            (
+                "the tape",
+                vec![("trades", tape)],
+                ">=0.4, <0.5",
+                r#"{"anchor":1796050800,"item":"index:$TOY","period":60}"#,
+                vec![
+                    "index bars history",
+                    "index bars live 0",
+                    "index trades live 0",
+                ],
+            ),
+            (
+                "the tape beside the scaffold",
+                vec![("chains", scaffold), ("trades", tape)],
+                ">=0.4, <0.5",
+                r#"{"anchor":1796050800,"item":"index:$TOY","period":240}"#,
+                vec![
+                    "index bars history",
+                    "index bars live 0",
+                    "index trades live 0",
+                    "option chains history",
+                ],
+            ),
+            (
+                "a depth fixture",
+                vec![("depth", BOOK), ("trades", PRINT)],
+                "*",
+                r#"{"anchor":60,"item":"future:ES","period":60}"#,
+                vec![
+                    "future bars history",
+                    "future bars live 0",
+                    "future trades live 0",
+                    "future depth now",
+                    "future depth live 0",
+                ],
+            ),
+        ] {
+            let (tmp, m) = laid(&files, taji);
+            assert_eq!(reads(&m), read, "{case}");
+            assert_eq!(m.taji.as_deref(), Some(taji), "{case}");
+            assert_eq!(
+                m.sources[0].bars.as_ref().unwrap().timeframes,
+                ["1s", "1m"],
+                "{case}"
+            );
+            assert!(tmp.path().join("replay.py").is_file(), "{case}");
+            lines_lie_within_their_defs(tmp.path(), &files);
+            let held = std::fs::read_to_string(tmp.path().join("recording/index.json")).unwrap();
+            assert_eq!(held, index, "{case}");
+        }
     }
 
     #[test]
-    fn plugin_dev_lay_of_the_tape_reads_bars_and_trades() {
-        let (tmp, m) = laid(&[("trades", &repo(TAPE))], ">=0.4, <0.5");
-        assert_eq!(
-            reads(&m),
-            [
-                "index bars history",
-                "index bars live 0",
-                "index trades live 0"
-            ]
-        );
-        lines_lie_within_their_defs(tmp.path());
-    }
-
-    #[test]
-    fn plugin_dev_lay_of_the_tape_beside_the_scaffold_reads_bars_trades_and_chains() {
-        let (tmp, m) = laid(
-            &[("chains", &repo(SCAFFOLD)), ("trades", &repo(TAPE))],
-            ">=0.4, <0.5",
-        );
-        assert_eq!(
-            reads(&m),
-            [
-                "index bars history",
-                "index bars live 0",
-                "index trades live 0",
-                "option chains history"
-            ]
-        );
-        lines_lie_within_their_defs(tmp.path());
-    }
-
-    #[test]
-    fn plugin_dev_lay_of_a_depth_fixture_reads_it_now_and_live() {
-        let depth = "{\"item\":\"future:ES\"}\n{\"knowable_utc\":60,\"rows\":[{\"side\":\"bid\",\"level\":0,\"price\":\"1.5\",\"size\":\"3\"}]}\n{\"knowable_utc\":120,\"shut\":\"gone\",\"rows\":[]}\n";
-        let tape = "{\"item\":\"future:ES\"}\n{\"knowable_utc\":61,\"rows\":[{\"price\":\"1.5\",\"size\":\"1\"}]}\n";
-        let (tmp, m) = laid(&[("depth", depth), ("trades", tape)], "*");
-        assert_eq!(
-            reads(&m),
-            [
-                "future bars history",
-                "future bars live 0",
-                "future trades live 0",
-                "future depth now",
-                "future depth live 0"
-            ]
-        );
-        lines_lie_within_their_defs(tmp.path());
-        assert!(m.sources[0].reads.iter().flatten().all(|r| !r.by_order));
+    fn plugin_dev_lay_of_a_depth_fixture_reads_it_live_by_order_where_it_holds_orders_and_lays_them()
+     {
+        let by_order = |m: &taji_plugin::Manifest| -> Vec<String> {
+            (m.sources[0].reads.iter().flatten())
+                .filter(|r| r.by_order)
+                .map(|r| format!("{} {} {}", r.class, r.product, r.span))
+                .collect()
+        };
+        let (tmp, m) = laid(&[("depth", BOOK), ("trades", PRINT)], "*");
+        assert!(by_order(&m).is_empty(), "{:?}", by_order(&m));
         let depth = std::fs::read_to_string(tmp.path().join("recording/depth.jsonl")).unwrap();
         assert!(!depth.contains("orders"), "{depth}");
-    }
 
-    #[test]
-    fn plugin_dev_lay_of_a_by_order_depth_fixture_reads_it_live_by_order_and_lays_its_orders() {
         let depth = concat!(
             "{\"item\":\"future:ES\"}\n",
             "{\"knowable_utc\":60,\"orders\":[{\"action\":\"clear\",\"ts_event\":59},{\"action\":\"add\",\"ts_event\":\"59\",\"order_id\":\"7\",\"side\":\"bid\",\"price\":\"1.5\",\"size\":\"3\",\"last\":true}],",
             "\"rows\":[{\"side\":\"bid\",\"level\":0,\"price\":\"1.5\",\"size\":\"3\"}]}\n",
             "{\"knowable_utc\":120,\"shut\":\"gone\",\"rows\":[]}\n",
         );
-        let tape = "{\"item\":\"future:ES\"}\n{\"knowable_utc\":61,\"rows\":[{\"price\":\"1.5\",\"size\":\"1\"}]}\n";
-        let (tmp, m) = laid(&[("depth", depth), ("trades", tape)], "*");
-        let by_order: Vec<String> = (m.sources[0].reads.iter().flatten())
-            .filter(|r| r.by_order)
-            .map(|r| format!("{} {} {}", r.class, r.product, r.span))
-            .collect();
-        assert_eq!(by_order, ["future depth live"]);
-        lines_lie_within_their_defs(tmp.path());
+        let files = [("depth", depth), ("trades", PRINT)];
+        let (tmp, m) = laid(&files, "*");
+        assert_eq!(by_order(&m), ["future depth live"]);
+        lines_lie_within_their_defs(tmp.path(), &files);
         let depth = std::fs::read_to_string(tmp.path().join("recording/depth.jsonl")).unwrap();
         let lines: Vec<Value> = depth
             .lines()
@@ -757,12 +780,6 @@ mod tests {
             json!([{ "side": "bid", "level": 0, "price": "1.5", "size": "3" }])
         );
         assert!(lines[1].get("orders").is_none());
-
-        let bad = "{\"item\":\"future:ES\"}\n{\"knowable_utc\":60,\"orders\":[{\"action\":\"clear\"}],\"rows\":[]}\n";
-        let why = Recording::of(&set(&[("depth", bad), ("trades", tape)]))
-            .err()
-            .unwrap();
-        assert_eq!(why, "fixtures/depth.jsonl batch 0 event 0: no ts_event");
     }
 
     /// Order flow's prints and footprint need `trades` with `size`, and the
@@ -823,9 +840,5 @@ mod tests {
             protocol_row("ChainRow", &json!({ "iv": "0.2" })),
             Err("no contract".into())
         );
-
-        let bad = "{\"item\":\"index:$TOY\"}\n{\"knowable_utc\":60,\"spot\":\"1\",\"rows\":[{\"contract\":\"A\"},{\"iv\":\"1\"}]}\n";
-        let why = Recording::of(&set(&[("chains", bad)])).err().unwrap();
-        assert_eq!(why, "fixtures/chains.jsonl batch 0 row 1: no contract");
     }
 }

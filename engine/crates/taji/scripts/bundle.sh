@@ -9,17 +9,22 @@ set -euo pipefail
 # release and cross builds) share it; set CARGO_TARGET_DIR so its program lands in <cargo's
 # output dir>. Needs bun and `pnpm install` done.
 #   bash engine/crates/taji/scripts/bundle.sh <out dir> <cargo's output dir> <cargo build command…>  (<out dir> empty or absent)
+#   bash engine/crates/taji/scripts/bundle.sh programs  (the process plugins' ids, one a line)
 
-[[ $# -ge 3 ]] || { echo "usage: bundle.sh <out dir> <cargo's output dir> <cargo build command…>" >&2; exit 1; }
+# What ships: the one list.
+PROCESS=(taji-gex taji-orderflow taji-darkpool)
+WINDOW=(taji-sectors)
+
+if [[ $# -eq 1 && $1 == programs ]]; then
+    printf '%s\n' "${PROCESS[@]}"
+    exit
+fi
+[[ $# -ge 3 ]] || { echo "usage: bundle.sh <out dir> <cargo's output dir> <cargo build command…> | bundle.sh programs" >&2; exit 1; }
 mkdir -p "$1"
 OUT=$(cd "$1" && pwd)
 [[ -z "$(ls -A "$OUT")" ]] || { echo "bundle.sh: $OUT is not empty" >&2; exit 1; }
 BUILT=$(mkdir -p "$2" && cd "$2" && pwd)
 cd "$(dirname "$0")/../../../.."
-
-# What ships: the one list.
-PROCESS=(taji-gex taji-orderflow taji-darkpool)
-WINDOW=(taji-sectors)
 
 DONE=""
 trap '[[ -n "$DONE" ]] || { rm -rf "${OUT:?}"/*; echo "bundle.sh: failed, nothing laid in $OUT" >&2; }' EXIT

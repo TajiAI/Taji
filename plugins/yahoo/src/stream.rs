@@ -380,62 +380,44 @@ mod tests {
         );
     }
 
-    /// A socket that takes the subscribe and then says nothing (a half-open
-    /// connection after sleep or a network change) is redialled.
+    /// A socket that takes the subscribe and then prints nothing is redialled,
+    /// whether it says nothing at all (a half-open connection after sleep or a
+    /// network change) or still answers with pings and pongs.
     #[tokio::test]
-    async fn a_silent_socket_is_redialled() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a port");
-        let url = format!("ws://{}", listener.local_addr().expect("an address"));
-        let stream = Stream::with_waits(&url, Duration::from_millis(300), BASE_BACKOFF);
-        let _rx = stream.subscribe("AAPL");
+    async fn a_socket_that_prints_nothing_is_redialled() {
+        for (case, pongs) in [("a silent socket", false), ("one that only pongs", true)] {
+            eprintln!("case: {case}");
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("a port");
+            let url = format!("ws://{}", listener.local_addr().expect("an address"));
+            let stream = Stream::with_waits(&url, Duration::from_millis(300), BASE_BACKOFF);
+            let _rx = stream.subscribe("AAPL");
 
-        let (socket, _) = listener.accept().await.expect("a dial");
-        let mut silent = tokio_tungstenite::accept_async(socket)
-            .await
-            .expect("a handshake");
-        silent
-            .next()
-            .await
-            .expect("the subscribe")
-            .expect("a frame");
-
-        let redial = tokio::time::timeout(HANG, listener.accept()).await;
-        assert!(redial.is_ok(), "a silent socket is redialled");
-        drop(silent);
-    }
-
-    /// A socket that answers with pings and pongs but prints nothing reads
-    /// as silent and is redialled.
-    #[tokio::test]
-    async fn a_socket_that_only_pongs_is_redialled() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a port");
-        let url = format!("ws://{}", listener.local_addr().expect("an address"));
-        let stream = Stream::with_waits(&url, Duration::from_millis(300), BASE_BACKOFF);
-        let _rx = stream.subscribe("AAPL");
-
-        let (socket, _) = listener.accept().await.expect("a dial");
-        let mut pongs = tokio_tungstenite::accept_async(socket)
-            .await
-            .expect("a handshake");
-        pongs.next().await.expect("the subscribe").expect("a frame");
-        let keepalive = tokio::spawn(async move {
-            loop {
-                if pongs.send(Message::Pong(Vec::new().into())).await.is_err()
-                    || pongs.send(Message::Ping(Vec::new().into())).await.is_err()
-                {
-                    return;
+            let (socket, _) = listener.accept().await.expect("a dial");
+            let mut ws = tokio_tungstenite::accept_async(socket)
+                .await
+                .expect("a handshake");
+            ws.next().await.expect("the subscribe").expect("a frame");
+            // Holds the socket open: a dropped one is redialled for another reason.
+            let peer = tokio::spawn(async move {
+                if !pongs {
+                    std::future::pending::<()>().await;
                 }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        });
+                loop {
+                    if ws.send(Message::Pong(Vec::new().into())).await.is_err()
+                        || ws.send(Message::Ping(Vec::new().into())).await.is_err()
+                    {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            });
 
-        let redial = tokio::time::timeout(HANG, listener.accept()).await;
-        keepalive.abort();
-        assert!(redial.is_ok(), "a socket that only pongs is redialled");
+            let redial = tokio::time::timeout(HANG, listener.accept()).await;
+            peer.abort();
+            assert!(redial.is_ok(), "{case} is redialled");
+        }
     }
 
     /// A `Stream` holding AAPL with no session running: a test drives `run` itself.
@@ -484,38 +466,37 @@ mod tests {
     }
 
     /// Each session in a row that ends on silence waits twice as long for a
-    /// data frame: the deadline it waited is the one it names.
+    /// data frame, and a data frame starts the deadline over: the deadline a
+    /// session waited is the one it names. After 20 silent sessions the first
+    /// deadline is the 300 s cap, so only a frame that zeroes the count lets
+    /// the next one end at the base.
     #[tokio::test]
-    async fn a_quiet_tape_lengthens_its_silence_deadline() {
-        let (url, server) = quiet_server(2, None).await;
-        let (stream, _rx) = held_stream(&url, Duration::from_millis(50));
-        let mut silent = 0;
-        assert_eq!(
-            silent_run(&stream, &mut silent).await,
-            "no data frame in 50ms"
-        );
-        assert_eq!(
-            silent_run(&stream, &mut silent).await,
-            "no data frame in 100ms"
-        );
-        assert_eq!(silent, 2);
-        server.abort();
-    }
-
-    /// A data frame starts the deadline over: after a long run of silent
-    /// sessions the first deadline is the 300 s cap, so only a frame that
-    /// zeroes the count lets the next one end at the base.
-    #[tokio::test]
-    async fn a_data_frame_starts_the_silence_deadline_over() {
+    async fn the_silence_deadline_doubles_each_silent_session_until_a_data_frame() {
         let aapl = r#"{"type":"pricing","message":"CgRBQVBMFQAAyUIY0Jyh6a9oKgNOTVMwCDgBRQAAAD9I0A9lAAAAP7ABKNgBBPUCAAAAP/0CAAAAPw=="}"#;
-        let (url, server) = quiet_server(1, Some(aapl)).await;
-        let (stream, _rx) = held_stream(&url, Duration::from_millis(50));
-        let mut silent = 20;
-        assert_eq!(
-            silent_run(&stream, &mut silent).await,
-            "no data frame in 50ms"
-        );
-        assert_eq!(silent, 1);
-        server.abort();
+        for (case, first, mut silent, whys, after) in [
+            (
+                "a quiet tape",
+                None,
+                0,
+                &["no data frame in 50ms", "no data frame in 100ms"][..],
+                2,
+            ),
+            (
+                "a data frame after 20 silent sessions",
+                Some(aapl),
+                20,
+                &["no data frame in 50ms"][..],
+                1,
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let (url, server) = quiet_server(whys.len(), first).await;
+            let (stream, _rx) = held_stream(&url, Duration::from_millis(50));
+            for why in whys {
+                assert_eq!(silent_run(&stream, &mut silent).await, *why, "{case}");
+            }
+            assert_eq!(silent, after, "{case}: silent sessions in a row");
+            server.abort();
+        }
     }
 }

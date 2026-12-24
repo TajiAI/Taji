@@ -1034,29 +1034,21 @@ mod tests {
     }
 
     #[test]
-    fn a_second_read_answers_the_same_report_json_and_the_list_names_it() {
+    fn a_report_reads_back_as_written_and_unsent_and_the_list_is_newest_first() {
         let state = booted();
         let at = |ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms);
-        let first = write_at(
-            state.path(),
-            at(1_000),
-            &ask("issue", "orders stuck"),
-            None,
-            &link(),
-            tree,
-        )
-        .unwrap();
-        let second = write_at(
-            state.path(),
-            at(1_001),
-            &ask("suggestion", "more hotkeys"),
-            None,
-            &link(),
-            tree,
-        )
-        .unwrap();
-        let id = first["id"].as_str().unwrap();
-        let written: Value = serde_json::from_slice(
+        // Within one second, which `at_utc` alone cannot order.
+        let written = [
+            (1_000, "issue", "orders stuck"),
+            (1_001, "suggestion", "more hotkeys"),
+            (1_002, "issue", "2"),
+            (1_003, "issue", "3"),
+        ]
+        .map(|(ms, kind, words)| {
+            write_at(state.path(), at(ms), &ask(kind, words), None, &link(), tree).unwrap()
+        });
+        let id = written[0]["id"].as_str().unwrap();
+        let mut unsent: Value = serde_json::from_slice(
             &fs::read(state.path().join("reports").join(id).join("report.json")).unwrap(),
         )
         .unwrap();
@@ -1064,7 +1056,6 @@ mod tests {
         let twice = get(state.path(), &format!("/read/reports/{id}"));
         assert_eq!(once.status, 200);
         // `report.json` with the send's two fields, null until it is sent.
-        let mut unsent = written.clone();
         unsent["sent_at"] = Value::Null;
         unsent["receipt"] = Value::Null;
         assert_eq!(body(&once), unsent);
@@ -1074,7 +1065,7 @@ mod tests {
         assert_eq!(list.status, 200);
         let rows = body(&list);
         let rows = rows.as_array().unwrap();
-        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows.len(), 4, "{rows:?}");
         for row in rows {
             let keys: Vec<&String> = row.as_object().unwrap().keys().collect();
             assert_eq!(
@@ -1082,43 +1073,22 @@ mod tests {
                 ["at_utc", "bytes", "id", "kind", "receipt", "sent_at"],
                 "{row}"
             );
+            assert_eq!(
+                (&row["sent_at"], &row["receipt"]),
+                (&Value::Null, &Value::Null),
+                "{row}"
+            );
         }
-        let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, [second["id"].as_str().unwrap(), id], "newest first");
-        assert_eq!(rows[0]["bytes"], second["bytes"]);
-        assert_eq!(rows[1]["at_utc"], 1, "written at 1.001 s");
-    }
-
-    #[test]
-    fn reports_written_within_one_second_list_newest_first() {
-        let state = booted();
-        let mut written = Vec::new();
-        for n in 0..4 {
-            let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_000 + n);
-            let answer = write_at(
-                state.path(),
-                at,
-                &ask("issue", &format!("{n}")),
-                None,
-                &link(),
-                tree,
-            )
-            .unwrap();
-            written.push(answer["id"].as_str().unwrap().to_string());
-        }
-        written.reverse();
-        let rows = body(&get(state.path(), "/read/reports"));
-        let listed: Vec<&str> = rows
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| r["id"].as_str().unwrap())
+        let listed: Vec<_> = rows.iter().map(|r| (&r["id"], &r["bytes"])).collect();
+        let newest: Vec<_> = (written.iter().rev())
+            .map(|r| (&r["id"], &r["bytes"]))
             .collect();
-        assert_eq!(listed, written);
+        assert_eq!(listed, newest, "newest first");
+        assert_eq!(rows[3]["at_utc"], 1, "written at 1.000 s");
     }
 
     #[test]
-    fn empty_or_blank_words_are_400() {
+    fn a_body_with_blank_words_or_a_kind_outside_the_two_is_400() {
         for words in ["\"\"", "\"  \\n\\t \""] {
             let body = format!(r#"{{"kind": "issue", "words": {words}}}"#);
             let refused = asked(body.as_bytes()).expect_err(&body);
@@ -1128,22 +1098,19 @@ mod tests {
                 "{body}"
             );
         }
-        assert_eq!(
-            asked(br#"{"kind": "issue", "words": null}"#)
-                .unwrap_err()
-                .status,
-            400
-        );
-        assert!(asked(br#"{"kind": "issue", "words": "it froze"}"#).is_ok());
-    }
-
-    #[test]
-    fn a_kind_outside_the_two_words_is_400() {
         for kind in ["\"bug\"", "\"Issue\"", "null", "3"] {
             let body = format!(r#"{{"kind": {kind}, "words": "it froze"}}"#);
             let refused = asked(body.as_bytes()).expect_err(&body);
             assert_eq!(refused.status, 400, "{body}");
         }
+        for body in [
+            r#"{"kind": "issue", "words": null}"#,
+            r#"{"kind": "issue", "words": "w", "desk_id": "nope"}"#,
+        ] {
+            let refused = asked(body.as_bytes()).expect_err(body);
+            assert_eq!(refused.status, 400, "{body}");
+        }
+        assert!(asked(br#"{"kind": "issue", "words": "it froze"}"#).is_ok());
         let fine = asked(br#"{"kind": "suggestion", "words": "w", "diagnosis": "d", "desk_id": "6f1c2d3e-0000-4000-8000-000000000001"}"#)
             .unwrap();
         assert_eq!(fine.kind, ReportKind::Suggestion);
@@ -1151,12 +1118,6 @@ mod tests {
         assert_eq!(
             fine.desk_id.map(|d| d.to_string()).as_deref(),
             Some("6f1c2d3e-0000-4000-8000-000000000001")
-        );
-        assert_eq!(
-            asked(br#"{"kind": "issue", "words": "w", "desk_id": "nope"}"#)
-                .unwrap_err()
-                .status,
-            400,
         );
     }
 
@@ -1241,19 +1202,35 @@ mod tests {
     }
 
     #[test]
-    fn a_log_past_2000_lines_is_cut_to_its_last_2000() {
+    fn a_report_holds_each_log_cut_to_its_last_2000_lines() {
         let state = booted();
         let log: String = (1..=5_000).map(|n| format!("line {n}\n")).collect();
         fs::write(state.path().join("taji.log"), &log).unwrap();
-        let answer = write(state.path(), &ask("issue", "x"), None, &link(), tree).unwrap();
-        let kept = fs::read_to_string(
-            state
-                .path()
-                .join("reports")
-                .join(answer["id"].as_str().unwrap())
-                .join("taji.log"),
+        let others = [
+            ("taji.log.1", "panicked at x\n"),
+            ("window.log", "electron crash\n"),
+        ];
+        for (log, text) in others {
+            fs::write(state.path().join(log), text).unwrap();
+        }
+        let answer = write(
+            state.path(),
+            &ask("issue", "it crashed"),
+            None,
+            &link(),
+            tree,
         )
         .unwrap();
+        let files = answer["files"].as_array().unwrap();
+        let dir = state
+            .path()
+            .join("reports")
+            .join(answer["id"].as_str().unwrap());
+        for (log, text) in others {
+            assert!(files.contains(&json!(log)), "{log}: {answer}");
+            assert_eq!(fs::read_to_string(dir.join(log)).unwrap(), text, "{log}");
+        }
+        let kept = fs::read_to_string(dir.join("taji.log")).unwrap();
         let lines: Vec<&str> = kept.lines().collect();
         assert_eq!(lines.len(), 2_000);
         assert_eq!(lines[0], "line 3001");
@@ -1265,54 +1242,6 @@ mod tests {
             Some("window opened\n")
         );
         assert_eq!(tail(&state.path().join("absent.log"), TAIL_LINES), None);
-    }
-
-    #[test]
-    fn the_previous_runs_log_is_collected_beside_this_ones() {
-        let state = booted();
-        fs::write(state.path().join("taji.log.1"), "panicked at x\n").unwrap();
-        let answer = write(
-            state.path(),
-            &ask("issue", "it crashed"),
-            None,
-            &link(),
-            tree,
-        )
-        .unwrap();
-        let files = answer["files"].as_array().unwrap();
-        assert!(files.contains(&json!("taji.log.1")), "{answer}");
-        let dir = state
-            .path()
-            .join("reports")
-            .join(answer["id"].as_str().unwrap());
-        assert_eq!(
-            fs::read_to_string(dir.join("taji.log.1")).unwrap(),
-            "panicked at x\n"
-        );
-    }
-
-    #[test]
-    fn window_log_is_collected_in_a_report() {
-        let state = booted();
-        fs::write(state.path().join("window.log"), "electron crash\n").unwrap();
-        let answer = write(
-            state.path(),
-            &ask("issue", "window died"),
-            None,
-            &link(),
-            tree,
-        )
-        .unwrap();
-        let files = answer["files"].as_array().unwrap();
-        assert!(files.contains(&json!("window.log")), "{answer}");
-        let dir = state
-            .path()
-            .join("reports")
-            .join(answer["id"].as_str().unwrap());
-        assert_eq!(
-            fs::read_to_string(dir.join("window.log")).unwrap(),
-            "electron crash\n"
-        );
     }
 
     #[test]
@@ -1526,25 +1455,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unsent_report_reads_sent_at_and_receipt_null() {
-        let state = booted();
-        let id = written(state.path());
-        let rows = body(&get(state.path(), "/read/reports"));
-        assert_eq!(
-            (&rows[0]["sent_at"], &rows[0]["receipt"]),
-            (&Value::Null, &Value::Null),
-            "{rows}"
-        );
-        assert!(
-            rows[0].as_object().unwrap().contains_key("receipt"),
-            "{rows}"
-        );
-        let one = body(&get(state.path(), &format!("/read/reports/{id}")));
-        assert!(one.as_object().unwrap().contains_key("sent_at"), "{one}");
-        assert_eq!(one["receipt"], Value::Null);
-    }
-
-    #[test]
     fn a_second_send_is_409_naming_its_receipt_and_posts_nothing() {
         let state = booted();
         let id = written(state.path());
@@ -1565,70 +1475,56 @@ mod tests {
     }
 
     #[test]
-    fn a_throttled_site_is_502_carrying_its_word_and_the_directory_stays() {
-        let state = booted();
-        let id = written(state.path());
-        let dir = state.path().join("reports").join(&id);
-        let before: Vec<_> = fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        let (url, heard) = site(vec![(
+    fn a_failed_send_is_502_in_the_sites_word_or_the_transports_and_the_directory_stays() {
+        let (throttled, heard) = site(vec![(
             "429 Too Many Requests",
             json!({ "error": "throttled" }).to_string(),
         )]);
-        let reply = sent(state.path(), &id, at(state.path(), &url));
-        assert_eq!(
-            reply.status,
-            502,
-            "{}",
-            String::from_utf8_lossy(&reply.body)
-        );
-        let answer = body(&reply);
-        assert_eq!(answer["error"], "send_failed", "{answer}");
-        assert_eq!(answer["reason"], "throttled", "{answer}");
-        assert_eq!(answer["status"], 429, "{answer}");
-        assert_eq!(answer["path"], dir.display().to_string(), "{answer}");
-        assert_eq!(heard.lock().unwrap().len(), 1);
-        let after: Vec<_> = fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(
-            before, after,
-            "the directory is kept as it was, no sent.json"
-        );
-        assert_eq!(
-            body(&get(state.path(), "/read/reports"))[0]["receipt"],
-            Value::Null
-        );
-    }
-
-    #[test]
-    fn a_site_that_does_not_answer_is_502_in_words_with_the_path() {
-        let state = booted();
-        let id = written(state.path());
         // Nothing listens on port 1.
-        let url = "http://127.0.0.1:1/api/report";
-        let reply = sent(state.path(), &id, at(state.path(), url));
-        assert_eq!(
-            reply.status,
-            502,
-            "{}",
-            String::from_utf8_lossy(&reply.body)
-        );
-        let answer = body(&reply);
-        assert_eq!(answer["error"], "send_failed", "{answer}");
-        assert!(!answer["reason"].as_str().unwrap().is_empty(), "{answer}");
-        assert_eq!(answer["status"], Value::Null, "{answer}");
-        assert!(
-            state
-                .path()
-                .join("reports")
-                .join(&id)
-                .join("report.json")
-                .is_file()
-        );
+        let silent = "http://127.0.0.1:1/api/report".to_string();
+        for (url, status, word) in [
+            (throttled, json!(429), Some("throttled")),
+            (silent, Value::Null, None),
+        ] {
+            let state = booted();
+            let id = written(state.path());
+            let dir = state.path().join("reports").join(&id);
+            let held = || -> Vec<_> {
+                fs::read_dir(&dir)
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name())
+                    .collect()
+            };
+            let before = held();
+            let reply = sent(state.path(), &id, at(state.path(), &url));
+            assert_eq!(
+                reply.status,
+                502,
+                "{url}: {}",
+                String::from_utf8_lossy(&reply.body)
+            );
+            let answer = body(&reply);
+            assert_eq!(answer["error"], "send_failed", "{answer}");
+            let reason = answer["reason"].as_str().unwrap();
+            match word {
+                Some(word) => assert_eq!(reason, word, "{answer}"),
+                None => assert!(!reason.is_empty(), "{answer}"),
+            }
+            assert_eq!(answer["status"], status, "{answer}");
+            assert_eq!(answer["path"], dir.display().to_string(), "{answer}");
+            assert_eq!(
+                before,
+                held(),
+                "{url}: the directory is kept as it was, no sent.json"
+            );
+            assert!(dir.join("report.json").is_file(), "{url}");
+            assert_eq!(
+                body(&get(state.path(), "/read/reports"))[0]["receipt"],
+                Value::Null,
+                "{url}"
+            );
+        }
+        assert_eq!(heard.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -1678,68 +1574,50 @@ mod tests {
     }
 
     #[test]
-    fn a_planted_wire_token_is_refused_409_naming_the_file_and_never_the_token() {
-        let state = booted();
-        fs::write(
-            state.path().join("taji.log"),
-            format!("booted\nasked with {TOKEN}\n"),
-        )
-        .unwrap();
-        let id = written(state.path());
-        let (url, heard) = site(vec![(
-            "200 OK",
-            json!({ "receipt": "0123456789ab" }).to_string(),
-        )]);
-        let reply = sent(state.path(), &id, at(state.path(), &url));
-        let text = String::from_utf8_lossy(&reply.body).into_owned();
-        assert_eq!(reply.status, 409, "{text}");
-        let answer = body(&reply);
-        assert_eq!(
-            (&answer["file"], &answer["rule"]),
-            (&json!("taji.log"), &json!("wire_token")),
-            "{answer}"
-        );
-        assert!(
-            !text.contains(TOKEN) && !text.contains(&TOKEN[..12]),
-            "{text}"
-        );
-        assert!(heard.lock().unwrap().is_empty(), "a refused report posted");
-        assert!(
-            state
-                .path()
-                .join("reports")
-                .join(&id)
-                .join("taji.log")
-                .is_file()
-        );
-    }
-
-    #[test]
-    fn a_planted_agent_token_is_refused_409_naming_the_file_and_never_the_token() {
+    fn a_planted_wire_or_agent_token_is_refused_409_naming_the_file_and_never_the_token() {
         const AGENT: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-        let state = booted();
-        fs::write(state.path().join("agent-token"), AGENT).unwrap();
-        fs::write(
-            state.path().join("taji.log"),
-            format!("booted\nasked with {AGENT}\n"),
-        )
-        .unwrap();
-        let id = written(state.path());
-        let (url, heard) = site(Vec::new());
-        let reply = sent(state.path(), &id, at(state.path(), &url));
-        let text = String::from_utf8_lossy(&reply.body).into_owned();
-        assert_eq!(reply.status, 409, "{text}");
-        let answer = body(&reply);
-        assert_eq!(
-            (&answer["file"], &answer["rule"]),
-            (&json!("taji.log"), &json!("agent_token")),
-            "{answer}"
-        );
-        assert!(
-            !text.contains(AGENT) && !text.contains(&AGENT[..12]),
-            "{text}"
-        );
-        assert!(heard.lock().unwrap().is_empty(), "a refused report posted");
+        for (rule, token) in [("wire_token", TOKEN), ("agent_token", AGENT)] {
+            let state = booted();
+            if rule == "agent_token" {
+                fs::write(state.path().join("agent-token"), AGENT).unwrap();
+            }
+            fs::write(
+                state.path().join("taji.log"),
+                format!("booted\nasked with {token}\n"),
+            )
+            .unwrap();
+            let id = written(state.path());
+            let (url, heard) = site(vec![(
+                "200 OK",
+                json!({ "receipt": "0123456789ab" }).to_string(),
+            )]);
+            let reply = sent(state.path(), &id, at(state.path(), &url));
+            let text = String::from_utf8_lossy(&reply.body).into_owned();
+            assert_eq!(reply.status, 409, "{rule}: {text}");
+            assert!(
+                heard.lock().unwrap().is_empty(),
+                "{rule}: a refused report posted"
+            );
+            assert!(
+                !text.contains(token) && !text.contains(&token[..12]),
+                "{rule}: {text}"
+            );
+            let answer = body(&reply);
+            assert_eq!(
+                (&answer["file"], &answer["rule"]),
+                (&json!("taji.log"), &json!(rule)),
+                "{answer}"
+            );
+            assert!(
+                state
+                    .path()
+                    .join("reports")
+                    .join(&id)
+                    .join("taji.log")
+                    .is_file(),
+                "{rule}"
+            );
+        }
     }
 
     #[test]
@@ -1768,7 +1646,10 @@ mod tests {
         let state = booted();
         let id = written(state.path());
         let dir = state.path().join("reports").join(&id);
-        let (url, heard) = site(Vec::new());
+        let (url, heard) = site(vec![(
+            "200 OK",
+            json!({ "receipt": "0123456789ab" }).to_string(),
+        )]);
         let refused = |file: &str, rule: &str, field: Option<&str>| {
             let reply = sent(state.path(), &id, at(state.path(), &url));
             let text = String::from_utf8_lossy(&reply.body).into_owned();
@@ -1835,10 +1716,6 @@ mod tests {
             r#"{"account": "ibkr_live_0000", "account_number": "****1234", "api_key": "", "key_count": 3}"#,
         )
         .unwrap();
-        let (url, _) = site(vec![(
-            "200 OK",
-            json!({ "receipt": "0123456789ab" }).to_string(),
-        )]);
         let reply = sent(state.path(), &id, at(state.path(), &url));
         assert_eq!(
             reply.status,
@@ -1846,13 +1723,21 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&reply.body)
         );
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1,
+            "the site hears what is sent"
+        );
     }
 
     #[test]
     fn an_unknown_or_malformed_id_is_404_or_400_and_posts_nothing() {
         let state = booted();
-        written(state.path());
-        let (url, heard) = site(Vec::new());
+        let written = written(state.path());
+        let (url, heard) = site(vec![(
+            "200 OK",
+            json!({ "receipt": "0123456789ab" }).to_string(),
+        )]);
         for id in ["20260930T000000Z-abcdef", "..", "../wire-token"] {
             assert_eq!(
                 sent(state.path(), id, at(state.path(), &url)).status,
@@ -1876,6 +1761,13 @@ mod tests {
         assert_eq!(unknown.status, 400);
         assert!(String::from_utf8_lossy(&unknown.body).contains("bad_ask"));
         assert!(heard.lock().unwrap().is_empty());
+        let reply = sent(state.path(), &written, at(state.path(), &url));
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1,
+            "the site hears what is sent"
+        );
     }
 
     /// `secret_scan.sh` and the Rust rule read one name pattern: the script's

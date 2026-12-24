@@ -427,42 +427,67 @@ mod tests {
     }
 
     #[test]
-    fn a_released_row_carries_forward_and_nothing_draws_before_the_first() {
-        let bound = Bound {
-            dataset_id: "x".to_string(),
-            available: None,
-            arrived: Vec::new(),
-            table: Table {
-                columns: vec!["high".to_string()],
-                rows: vec![(2 * HOUR, vec![10.0]), (4 * HOUR, vec![20.0])],
-            },
-            column: 0,
-            released: Arc::default(),
-            stepped: crate::series::Stepped::default(),
-        };
-        let bars: Vec<Bar> = (1..=6).map(|n| bar(n * HOUR)).collect();
-        let series = step_series("vix.high", &bound, &bars);
-        assert_eq!(series.name, "vix.high");
-        assert_eq!(
-            series
-                .points
-                .iter()
-                .map(|p| (p.time, p.value))
-                .collect::<Vec<_>>(),
-            vec![
-                (2 * HOUR, 10.0),
-                (3 * HOUR, 10.0),
-                (4 * HOUR, 20.0),
-                (5 * HOUR, 20.0),
-                (6 * HOUR, 20.0),
-            ],
-            "nothing before the first released row, and each row carries forward"
-        );
+    fn a_row_draws_from_its_release_carried_forward_and_nothing_before_the_first() {
+        for (case, name, available, columns, rows, bars, want) in [
+            (
+                "no rule: each row's stamp is its release",
+                "vix.high",
+                None,
+                vec!["high"],
+                vec![(2 * HOUR, vec![10.0]), (4 * HOUR, vec![20.0])],
+                1..=6,
+                vec![
+                    (2 * HOUR, 10.0),
+                    (3 * HOUR, 10.0),
+                    (4 * HOUR, 20.0),
+                    (5 * HOUR, 20.0),
+                    (6 * HOUR, 20.0),
+                ],
+            ),
+            (
+                "a rule: the row stamped at 1h is knowable at 3h, not before",
+                "x.high",
+                Some(Available::Column {
+                    column: "at".to_string(),
+                }),
+                vec!["high", "at"],
+                vec![(HOUR, vec![10.0, (3 * HOUR) as f64])],
+                1..=4,
+                vec![(3 * HOUR, 10.0), (4 * HOUR, 10.0)],
+            ),
+        ] {
+            let bound = Bound {
+                dataset_id: "x".to_string(),
+                available,
+                arrived: Vec::new(),
+                table: Table {
+                    columns: columns.into_iter().map(str::to_string).collect(),
+                    rows,
+                },
+                column: 0,
+                released: Arc::default(),
+                stepped: crate::series::Stepped::default(),
+            };
+            let bars: Vec<Bar> = bars.map(|n| bar(n * HOUR)).collect();
+            let series = step_series(name, &bound, &bars);
+            assert_eq!(series.name, name);
+            assert_eq!(
+                series
+                    .points
+                    .iter()
+                    .map(|p| (p.time, p.value))
+                    .collect::<Vec<_>>(),
+                want,
+                "{case}"
+            );
+        }
     }
 
+    /// A handle stands until the bars move: told by the pane's `history_rev`
+    /// and count, or, with no rev, by the bars' own handle.
     #[test]
     fn a_stepped_series_is_one_handle_until_the_bars_move() {
-        let bound = Bound {
+        let fresh = || Bound {
             dataset_id: "x".to_string(),
             available: None,
             arrived: Vec::new(),
@@ -474,6 +499,7 @@ mod tests {
             released: Arc::default(),
             stepped: Stepped::default(),
         };
+        let bound = fresh();
         let mut bars: Vec<Bar> = (1..=4).map(|n| bar(n * HOUR)).collect();
         let handle: Arc<[Bar]> = bars.clone().into();
         let (first, drawn) = stepped("vix.high", &bound, &handle, Some(7));
@@ -498,22 +524,8 @@ mod tests {
         );
         assert_eq!((later[0].points.len(), drawn), (4, 4));
         assert_eq!(later[0], step_series("vix.high", &bound, &bars));
-    }
 
-    #[test]
-    fn a_stepped_series_with_no_rev_draws_again_over_another_handle() {
-        let bound = Bound {
-            dataset_id: "x".to_string(),
-            available: None,
-            arrived: Vec::new(),
-            table: Table {
-                columns: vec!["high".to_string()],
-                rows: vec![(2 * HOUR, vec![10.0])],
-            },
-            column: 0,
-            released: Arc::default(),
-            stepped: Stepped::default(),
-        };
+        let bound = fresh();
         let gappy: Vec<Bar> = [1, 3, 4, 5].map(|n| bar(n * HOUR)).to_vec();
         let other: Vec<Bar> = [1, 2, 4, 5].map(|n| bar(n * HOUR)).to_vec();
         let gappy: Arc<[Bar]> = gappy.into();
@@ -530,32 +542,6 @@ mod tests {
         );
         assert_eq!(drawn, 3);
         assert_eq!(second[0], step_series("vix.high", &bound, &other));
-    }
-
-    #[test]
-    fn a_rule_withholds_a_row_until_its_instant_has_passed() {
-        let bound = Bound {
-            dataset_id: "x".to_string(),
-            available: Some(Available::Column {
-                column: "at".to_string(),
-            }),
-            arrived: Vec::new(),
-            table: Table {
-                columns: vec!["high".to_string(), "at".to_string()],
-                rows: vec![(HOUR, vec![10.0, (3 * HOUR) as f64])],
-            },
-            column: 0,
-            released: Arc::default(),
-            stepped: crate::series::Stepped::default(),
-        };
-        let bars: Vec<Bar> = (1..=4).map(|n| bar(n * HOUR)).collect();
-        let series = step_series("x.high", &bound, &bars);
-        assert_eq!(
-            series.points.first().map(|p| p.time),
-            Some(3 * HOUR),
-            "the row stamped at 1h is knowable at 3h, not before"
-        );
-        assert_eq!(series.points.len(), 2);
     }
 
     /// A series lists at `chart/indicators`, so the id read there removes it,

@@ -613,203 +613,211 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_is_its_instant_floored_to_ms_and_knowable_rounded_up_to_s() {
+    fn an_answers_inputs_are_its_instants_in_ms_each_with_its_newest_knowable_in_s() {
+        let charset = format!("{IPC}; charset=x");
         let dt = MS * 1_000 + 1;
-        let body = ipc(vec![("snapshot_dt", utc(vec![Some(dt), Some(dt)]))]);
-        assert_eq!(
-            inputs("chains", IPC, &body),
-            Some(vec![(MS, 1_700_000_001)])
-        );
-        let exact = ipc(vec![(
-            "snapshot_dt",
-            utc(vec![Some(1_700_000_000_000_000)]),
-        )]);
-        assert_eq!(
-            inputs("chains", &format!("{IPC}; charset=x"), &exact),
-            Some(vec![(1_700_000_000_000, 1_700_000_000)])
-        );
-    }
-
-    #[test]
-    fn an_instant_keeps_its_newest_knowable_and_pairs_ascend() {
-        let body = ipc(vec![
+        for (case, product, content_type, columns, pairs) in [
             (
-                "ts",
-                utc(vec![Some(MS * 1_000 + 7), Some(MS * 1_000 + 8), Some(0)]),
+                "a snapshot, its instant floored to ms and its knowable rounded up to s",
+                "chains",
+                IPC,
+                vec![("snapshot_dt", utc(vec![Some(dt), Some(dt)]))],
+                vec![(MS, 1_700_000_001)],
             ),
             (
-                "ts_init",
-                int(vec![
-                    Some(1_700_000_001_000_000_000),
-                    Some(1_700_000_002_100_000_000),
-                    Some(1_000_000_000),
-                ]),
+                "a snapshot on the second, its content type with a charset",
+                "chains",
+                &charset,
+                vec![("snapshot_dt", utc(vec![Some(1_700_000_000_000_000)]))],
+                vec![(1_700_000_000_000, 1_700_000_000)],
             ),
-        ]);
-        assert_eq!(
-            inputs("quotes", IPC, &body),
-            Some(vec![(0, 1), (MS, 1_700_000_003)])
-        );
-    }
-
-    #[test]
-    fn bars_and_depth_map_their_own_columns() {
-        let bars = ipc(vec![
-            ("start_dt", utc(vec![Some(1_700_000_040_000_000)])),
-            ("knowable", utc(vec![Some(1_700_000_100_000_001)])),
-        ]);
-        assert_eq!(
-            inputs("bars", IPC, &bars),
-            Some(vec![(1_700_000_040_000, 1_700_000_101)])
-        );
-        let depth = ipc(vec![
-            ("ts_event", int(vec![Some(1_700_000_000_123_456_789)])),
-            ("ts_init", int(vec![Some(1_700_000_000_223_456_789)])),
-        ]);
-        assert_eq!(
-            inputs("depth", IPC, &depth),
-            Some(vec![(1_700_000_000_123, 1_700_000_001)])
-        );
-    }
-
-    #[test]
-    fn a_null_instant_takes_its_rows_knowable_and_a_null_knowable_is_unmapped() {
-        let trades = ipc(vec![
-            ("ts_event", int(vec![None, Some(1_700_000_000_000_000_000)])),
             (
-                "ts_init",
-                int(vec![
-                    Some(1_700_000_005_900_000_000),
-                    Some(1_700_000_000_000_000_000),
-                ]),
+                "an instant twice keeps its newest knowable, and pairs ascend",
+                "quotes",
+                IPC,
+                vec![
+                    (
+                        "ts",
+                        utc(vec![Some(MS * 1_000 + 7), Some(MS * 1_000 + 8), Some(0)]),
+                    ),
+                    (
+                        "ts_init",
+                        int(vec![
+                            Some(1_700_000_001_000_000_000),
+                            Some(1_700_000_002_100_000_000),
+                            Some(1_000_000_000),
+                        ]),
+                    ),
+                ],
+                vec![(0, 1), (MS, 1_700_000_003)],
             ),
-        ]);
-        assert_eq!(
-            inputs("trades", IPC, &trades),
-            Some(vec![
-                (1_700_000_000_000, 1_700_000_000),
-                (1_700_000_005_900, 1_700_000_006)
-            ])
-        );
-        let no_knowable = ipc(vec![
-            ("ts_event", int(vec![Some(1)])),
-            ("ts_init", int(vec![None])),
-        ]);
-        assert_eq!(inputs("trades", IPC, &no_knowable), None);
-        let both = ipc(vec![("ts", utc(vec![None])), ("ts_init", int(vec![None]))]);
-        assert_eq!(inputs("quotes", IPC, &both), None);
-    }
-
-    #[test]
-    fn a_plugin_products_rows_are_epoch_seconds() {
-        let body = ipc(vec![
-            ("ts_utc", int(vec![Some(1_700_000_000), None])),
             (
-                "knowable_utc",
-                int(vec![Some(1_700_000_002), Some(1_700_000_061)]),
+                "bars, by their own columns",
+                "bars",
+                IPC,
+                vec![
+                    ("start_dt", utc(vec![Some(1_700_000_040_000_000)])),
+                    ("knowable", utc(vec![Some(1_700_000_100_000_001)])),
+                ],
+                vec![(1_700_000_040_000, 1_700_000_101)],
             ),
-            ("net", int(vec![Some(1), Some(2)])),
-        ]);
-        assert_eq!(
-            inputs("taji-gex.levels", IPC, &body),
-            Some(vec![
-                (1_700_000_000_000, 1_700_000_002),
-                (1_700_000_061_000, 1_700_000_061)
-            ])
-        );
-    }
-
-    #[test]
-    fn an_empty_mapped_answer_has_no_inputs_but_is_mapped() {
-        let body = ipc(vec![("snapshot_dt", utc(vec![]))]);
-        assert_eq!(inputs("chains", IPC, &body), Some(vec![]));
+            (
+                "depth, by its own columns",
+                "depth",
+                IPC,
+                vec![
+                    ("ts_event", int(vec![Some(1_700_000_000_123_456_789)])),
+                    ("ts_init", int(vec![Some(1_700_000_000_223_456_789)])),
+                ],
+                vec![(1_700_000_000_123, 1_700_000_001)],
+            ),
+            (
+                "a null instant takes its row's knowable",
+                "trades",
+                IPC,
+                vec![
+                    ("ts_event", int(vec![None, Some(1_700_000_000_000_000_000)])),
+                    (
+                        "ts_init",
+                        int(vec![
+                            Some(1_700_000_005_900_000_000),
+                            Some(1_700_000_000_000_000_000),
+                        ]),
+                    ),
+                ],
+                vec![
+                    (1_700_000_000_000, 1_700_000_000),
+                    (1_700_000_005_900, 1_700_000_006),
+                ],
+            ),
+            (
+                "a plugin product's rows, epoch seconds",
+                "taji-gex.levels",
+                IPC,
+                vec![
+                    ("ts_utc", int(vec![Some(1_700_000_000), None])),
+                    (
+                        "knowable_utc",
+                        int(vec![Some(1_700_000_002), Some(1_700_000_061)]),
+                    ),
+                    ("net", int(vec![Some(1), Some(2)])),
+                ],
+                vec![
+                    (1_700_000_000_000, 1_700_000_002),
+                    (1_700_000_061_000, 1_700_000_061),
+                ],
+            ),
+            (
+                "an empty answer is mapped, to none",
+                "chains",
+                IPC,
+                vec![("snapshot_dt", utc(vec![]))],
+                vec![],
+            ),
+        ] {
+            assert_eq!(
+                inputs(product, content_type, &ipc(columns)),
+                Some(pairs),
+                "{case}"
+            );
+        }
     }
 
     #[test]
     fn an_unmappable_answer_is_none() {
         let good = ipc(vec![("snapshot_dt", utc(vec![Some(1_000_000)]))]);
         assert!(inputs("chains", IPC, &good).is_some());
-        assert_eq!(inputs("statistics", IPC, &good), None, "off the table");
-        assert_eq!(
-            inputs("chains", "application/json", &good),
-            None,
-            "not Arrow"
-        );
-        assert_eq!(inputs("chains", IPC, b"{}"), None, "not an IPC stream");
-        let missing = ipc(vec![("other", utc(vec![Some(1)]))]);
-        assert_eq!(inputs("chains", IPC, &missing), None, "missing column");
-        let text = ipc(vec![(
-            "snapshot_dt",
-            (DataType::Utf8, Arc::new(StringArray::from(vec!["x"]))),
-        )]);
-        assert_eq!(inputs("chains", IPC, &text), None, "a string column");
-        let half = ipc(vec![
-            ("ts", utc(vec![])),
+        for (case, product, content_type, body) in [
+            ("off the table", "statistics", IPC, good.clone()),
+            ("not Arrow", "chains", "application/json", good),
+            ("not an IPC stream", "chains", IPC, b"{}".to_vec()),
             (
-                "ts_init",
-                (
-                    DataType::Utf8,
-                    Arc::new(StringArray::from(Vec::<&str>::new())),
-                ),
+                "missing column",
+                "chains",
+                IPC,
+                ipc(vec![("other", utc(vec![Some(1)]))]),
             ),
-        ]);
-        assert_eq!(
-            inputs("quotes", IPC, &half),
-            None,
-            "wrong type on an empty batch"
-        );
+            (
+                "a string column",
+                "chains",
+                IPC,
+                ipc(vec![(
+                    "snapshot_dt",
+                    (DataType::Utf8, Arc::new(StringArray::from(vec!["x"]))),
+                )]),
+            ),
+            (
+                "wrong type on an empty batch",
+                "quotes",
+                IPC,
+                ipc(vec![
+                    ("ts", utc(vec![])),
+                    (
+                        "ts_init",
+                        (
+                            DataType::Utf8,
+                            Arc::new(StringArray::from(Vec::<&str>::new())),
+                        ),
+                    ),
+                ]),
+            ),
+            (
+                "a null knowable",
+                "trades",
+                IPC,
+                ipc(vec![
+                    ("ts_event", int(vec![Some(1)])),
+                    ("ts_init", int(vec![None])),
+                ]),
+            ),
+            (
+                "a null instant and knowable",
+                "quotes",
+                IPC,
+                ipc(vec![("ts", utc(vec![None])), ("ts_init", int(vec![None]))]),
+            ),
+        ] {
+            assert_eq!(inputs(product, content_type, &body), None, "{case}");
+        }
     }
 
+    /// What a `get` answer's schema metadata states reaches its answer: a depth scope beside
+    /// the spot, its one item's provider, `sampled` where the kernel says so, and a delayed
+    /// chains page's `delay_s`, keyed by its one underlying.
     #[test]
-    fn decode_reads_the_depth_scope_beside_the_spot() {
-        let column = || vec![("ts_event", int(vec![Some(1)]))];
-        let scoped = ipc_with(column(), &[("scope", r#"{"levels":10,"venues":["XNAS"]}"#)]);
-        let decoded = decode(&scoped).unwrap();
-        assert_eq!(decoded.spot, None);
+    fn decode_reads_what_an_answers_metadata_states() {
+        let stated = |metadata: &[(&str, &str)]| {
+            decode(&ipc_with(vec![("ts_event", int(vec![Some(1)]))], metadata)).unwrap()
+        };
+        let scoped = stated(&[("scope", r#"{"levels":10,"venues":["XNAS"]}"#)]);
+        assert_eq!(scoped.spot, None);
         assert_eq!(
-            decoded.scope,
+            scoped.scope,
             Some(serde_json::json!({ "levels": 10, "venues": ["XNAS"] }))
         );
-        assert_eq!(decode(&ipc(column())).unwrap().scope, None, "none stated");
-    }
-
-    /// A `get` answer's one item's provider, and `sampled` where the kernel says so.
-    #[test]
-    fn decode_reads_the_provider_and_sampled() {
-        let column = || vec![("ts_event", int(vec![Some(1)]))];
-        let by_item = ipc_with(
-            column(),
-            &[("provider", r#"{"crypto:BTC-USD":"coinbase"}"#)],
-        );
-        let mut ok = serde_json::json!({});
-        decode(&by_item).unwrap().tape.stamp(&mut ok);
-        assert_eq!(ok, serde_json::json!({ "provider": "coinbase" }));
-        let sampled = ipc_with(
-            column(),
-            &[("provider", "robinhood-agentic"), ("sampled", "true")],
-        );
-        let mut ok = serde_json::json!({});
-        decode(&sampled).unwrap().tape.stamp(&mut ok);
-        assert_eq!(
-            ok,
-            serde_json::json!({ "provider": "robinhood-agentic", "sampled": true })
-        );
-        let mut ok = serde_json::json!({});
-        decode(&ipc(column())).unwrap().tape.stamp(&mut ok);
-        assert_eq!(ok, serde_json::json!({}), "none stated");
-    }
-
-    /// A delayed chains page's `delay_s`, keyed by its one underlying, reaches the answer.
-    #[test]
-    fn decode_reads_a_delayed_pages_delay() {
-        let column = || vec![("ts_event", int(vec![Some(1)]))];
-        let delayed = ipc_with(column(), &[("delay_s", r#"{"index:$SPX":900}"#)]);
-        let mut ok = serde_json::json!({});
-        decode(&delayed).unwrap().tape.stamp(&mut ok);
-        assert_eq!(ok, serde_json::json!({ "delay_s": 900 }));
-        let mut ok = serde_json::json!({});
-        decode(&ipc(column())).unwrap().tape.stamp(&mut ok);
-        assert_eq!(ok, serde_json::json!({}), "none stated");
+        assert_eq!(stated(&[]).scope, None, "none stated");
+        for (case, metadata, stamped) in [
+            (
+                "a provider keyed by its item",
+                vec![("provider", r#"{"crypto:BTC-USD":"coinbase"}"#)],
+                serde_json::json!({ "provider": "coinbase" }),
+            ),
+            (
+                "a sampled tape",
+                vec![("provider", "robinhood-agentic"), ("sampled", "true")],
+                serde_json::json!({ "provider": "robinhood-agentic", "sampled": true }),
+            ),
+            (
+                "a delayed page",
+                vec![("delay_s", r#"{"index:$SPX":900}"#)],
+                serde_json::json!({ "delay_s": 900 }),
+            ),
+            ("none stated", vec![], serde_json::json!({})),
+        ] {
+            let mut ok = serde_json::json!({});
+            stated(&metadata).tape.stamp(&mut ok);
+            assert_eq!(ok, stamped, "{case}");
+        }
     }
 
     #[test]

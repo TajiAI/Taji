@@ -79,3 +79,15 @@ taji_boot() {
   echo "== $state/taji.log"; tail -20 "$state/taji.log" 2>/dev/null
   return 1
 }
+
+# window_shows <state dir> <png>: the window of the kernel on that state dir answers a capture of its page into <png>
+# within 120 s; only an open window whose page runs answers one.
+window_shows() {
+  shown() {
+    [ -s "$1/wire-token" ] && [ "$(curl -s -m 10 -o "$2" -w '%{http_code}' -H "x-taji-token: $(cat "$1/wire-token")" "localhost:$(cat "$1/wire-port")/read/ui/capture?of=window")" = 200 ]
+  }
+  until_ 120 shown "$1" "$2" && return 0
+  echo "no window answered on $1; the last answer: $(head -c 500 "$2" 2>/dev/null)"
+  for log in window taji; do echo "== $1/$log.log"; tail -20 "$1/$log.log" 2>/dev/null; done
+  return 1
+}

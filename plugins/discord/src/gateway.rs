@@ -684,9 +684,14 @@ mod tests {
 
     /// `GET /gateway/bot` answering `gateway` and `remaining` session starts, resetting in a minute.
     async fn gateway_bot(api: &MockServer, gateway: &str, remaining: u64) {
-        let bot = json!({ "url": gateway, "shards": 1, "session_start_limit": {
+        let limit = json!({
             "total": 1000, "remaining": remaining, "reset_after": 60_000, "max_concurrency": 1,
-        } });
+        });
+        gateway_limited(api, gateway, limit).await;
+    }
+
+    async fn gateway_limited(api: &MockServer, gateway: &str, limit: Value) {
+        let bot = json!({ "url": gateway, "shards": 1, "session_start_limit": limit });
         Mock::given(method("GET"))
             .and(path("/gateway/bot"))
             .and(header("Authorization", "Bot t0k"))
@@ -729,52 +734,46 @@ mod tests {
         assert_eq!(*identifies.lock().unwrap(), 1);
     }
 
+    /// A reset Discord names is waited out by the kernel's rerun.
     #[tokio::test]
-    async fn no_session_starts_left_waits_out_reset_after_without_identifying() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let gateway = format!("ws://{}", listener.local_addr().unwrap());
-        let api = MockServer::start().await;
-        gateway_bot(&api, &gateway, 0).await;
+    async fn no_session_starts_left_says_when_it_connects_again_without_identifying() {
+        for (case, limit, says, waits) in [
+            (
+                "a reset in a minute",
+                json!({ "total": 1000, "remaining": 0, "reset_after": 60_000, "max_concurrency": 1 }),
+                "1 min",
+                true,
+            ),
+            (
+                "no reset named",
+                json!({ "total": 1000, "remaining": 0, "max_concurrency": 1 }),
+                "named no reset",
+                false,
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let gateway = format!("ws://{}", listener.local_addr().unwrap());
+            let api = MockServer::start().await;
+            gateway_limited(&api, &gateway, limit).await;
 
-        let discord = Discord::at(&api.uri());
-        let inbox = Inbox::new(|_| {});
-        let first =
-            tokio::time::timeout(Duration::from_secs(60), discord.listen("t0k", &inbox)).await;
-        match first.expect("connected instead of waiting") {
-            Failed::Unreached(why) => assert!(why.contains("1 min"), "{why}"),
-            other => panic!("{other:?}"),
+            let discord = Discord::at(&api.uri());
+            let inbox = Inbox::new(|_| {});
+            let first =
+                tokio::time::timeout(Duration::from_secs(60), discord.listen("t0k", &inbox)).await;
+            match first.expect(case) {
+                Failed::Unreached(why) => assert!(why.contains(says), "{case}: {why}"),
+                other => panic!("{case}: {other:?}"),
+            }
+            if waits {
+                let rerun =
+                    tokio::time::timeout(Duration::from_millis(500), discord.listen("t0k", &inbox))
+                        .await;
+                assert!(rerun.is_err(), "{case}: did not wait: {rerun:?}");
+            }
+            assert_eq!(api.received_requests().await.unwrap().len(), 1, "{case}");
+            let accepted = tokio::time::timeout(Duration::from_millis(50), listener.accept()).await;
+            assert!(accepted.is_err(), "{case}: connected to the gateway");
         }
-        let rerun =
-            tokio::time::timeout(Duration::from_millis(500), discord.listen("t0k", &inbox)).await;
-        assert!(rerun.is_err(), "did not wait: {rerun:?}");
-        assert_eq!(api.received_requests().await.unwrap().len(), 1);
-        let accepted = tokio::time::timeout(Duration::from_millis(50), listener.accept()).await;
-        assert!(accepted.is_err(), "connected to the gateway");
-    }
-
-    #[tokio::test]
-    async fn no_session_starts_left_and_no_reset_named_says_so_without_identifying() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let gateway = format!("ws://{}", listener.local_addr().unwrap());
-        let api = MockServer::start().await;
-        let bot = json!({ "url": gateway, "shards": 1, "session_start_limit": {
-            "total": 1000, "remaining": 0, "max_concurrency": 1,
-        } });
-        Mock::given(method("GET"))
-            .and(path("/gateway/bot"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(bot))
-            .mount(&api)
-            .await;
-
-        let failed = Discord::at(&api.uri())
-            .listen("t0k", &Inbox::new(|_| {}))
-            .await;
-        match failed {
-            Failed::Unreached(why) => assert!(why.contains("named no reset"), "{why}"),
-            other => panic!("{other:?}"),
-        }
-        let accepted = tokio::time::timeout(Duration::from_millis(50), listener.accept()).await;
-        assert!(accepted.is_err(), "connected to the gateway");
     }
 
     #[test]

@@ -1831,11 +1831,16 @@ mod tests {
 
     /// Each reported quarter takes EDGAR's revenue, Yahoo's before the 10-Q;
     /// the next report Yahoo's estimate and no actual; no surprise off two
-    /// providers; every row named Yahoo's.
+    /// providers; every row named Yahoo's. Yahoo's statements, whose ask no
+    /// spine row shapes, are read behind before the spine is asked.
     #[test]
     fn yahoo_and_edgar_fill_each_quarter_from_its_own_order() {
         let plane = keyless();
         let got = read(&plane, &ask("AAPL", None), &Policy::default());
+        let first = (plane.behind.lock().unwrap().iter())
+            .find(|(p, ask, _)| *p == taji_yahoo::provider() && ask.words.contains_key("kind"))
+            .map(|(.., before)| *before);
+        assert_eq!(first, Some(0), "Yahoo's statements beside the spine");
         assert!(got.missing.is_empty() && got.parts.len() == 1, "{got:?}");
         let rows = rows(&got);
         assert_eq!(actual(&rows, "2025-05-01"), by("91359000000", "edgar"));
@@ -1871,61 +1876,34 @@ mod tests {
 
     /// Without its full read held, EDGAR is asked for the quarters ending
     /// from the spine's first report less 95 days alone, then the full read
-    /// behind them; Yahoo, whose statements are one read, for all.
+    /// behind them; that read held (Financials') answers whole, no quarters'
+    /// read. Yahoo, whose statements are one read, is asked for all.
     #[test]
-    fn edgar_is_asked_only_the_quarters_the_spine_takes() {
-        let plane = keyless().narrow(taji_edgar::provider());
-        let got = read(&plane, &ask("AAPL", None), &Policy::default());
+    fn edgar_is_asked_only_the_quarters_the_spine_takes_unless_its_full_read_is_held() {
         let from = Some("2025-01-26".to_string());
-        assert_eq!(
-            periods(&plane, taji_edgar::provider()),
-            (vec![None, from.clone()], vec![from, None])
-        );
-        assert!(
-            periods(&plane, taji_yahoo::provider())
-                .0
-                .iter()
-                .all(Option::is_none)
-        );
-        assert_eq!(
-            actual(&rows(&got), "2025-05-01"),
-            by("91359000000", "edgar")
-        );
-    }
-
-    /// EDGAR's full read held (Financials') answers whole: no quarters' read.
-    #[test]
-    fn a_held_full_read_answers_edgar_whole() {
-        let plane = keyless();
-        let got = read(&plane, &ask("AAPL", None), &Policy::default());
-        assert_eq!(
-            periods(&plane, taji_edgar::provider()),
-            (vec![None, None], vec![None])
-        );
-        assert_eq!(
-            actual(&rows(&got), "2025-05-01"),
-            by("91359000000", "edgar")
-        );
-    }
-
-    /// Yahoo's statements, whose ask no spine row shapes, are read behind
-    /// before the spine is asked; a pinned read starts none.
-    #[test]
-    fn yahoo_statements_are_read_beside_the_spine() {
-        let plane = keyless();
-        read(&plane, &ask("AAPL", None), &Policy::default());
-        let first = (plane.behind.lock().unwrap().iter())
-            .find(|(p, ask, _)| *p == taji_yahoo::provider() && ask.words.contains_key("kind"))
-            .map(|(.., before)| *before);
-        assert_eq!(first, Some(0));
-
-        let pinned = keyless();
-        let yahoo = Policy {
-            provider: Some(taji_yahoo::provider()),
-            ..Policy::default()
-        };
-        read(&pinned, &ask("AAPL", None), &yahoo);
-        assert!(pinned.behind.lock().unwrap().is_empty());
+        for (case, plane, asked) in [
+            (
+                "not held",
+                keyless().narrow(taji_edgar::provider()),
+                (vec![None, from.clone()], vec![from, None]),
+            ),
+            ("held", keyless(), (vec![None, None], vec![None])),
+        ] {
+            let got = read(&plane, &ask("AAPL", None), &Policy::default());
+            assert_eq!(periods(&plane, taji_edgar::provider()), asked, "{case}");
+            assert!(
+                periods(&plane, taji_yahoo::provider())
+                    .0
+                    .iter()
+                    .all(Option::is_none),
+                "{case}"
+            );
+            assert_eq!(
+                actual(&rows(&got), "2025-05-01"),
+                by("91359000000", "edgar"),
+                "{case}"
+            );
+        }
     }
 
     /// Massive's quarter on the spine's report date gives both figures and
@@ -2002,60 +1980,60 @@ mod tests {
     }
 
     /// COST's 12/12/12/16-week year: the quarter ended 2026-05-10 is the
-    /// report of 2026-05-28, never 2026-03-05's.
+    /// report of 2026-05-28, never 2026-03-05's. A reported quarter no
+    /// statement states yet is null, never the quarter before; a quarter whose
+    /// first report after it is past 95 days joins none.
     #[test]
-    fn costs_third_quarter_is_its_may_report() {
-        let plane = Plane::new(vec![
-            yahoo("COST", "2026-03-05", (4.55, Some(4.58)), None),
-            yahoo("COST", "2026-05-28", (4.9, Some(4.98)), None),
-        ])
-        .serve(
-            taji_edgar::provider(),
-            DataProduct::Fundamentals,
-            statements(
+    fn a_quarters_revenue_is_its_first_report_within_95_days() {
+        let december = ("2024-12-28", 120_000_000_000, "2025-01-31", false);
+        for (case, symbol, reports, quarters, expected) in [
+            (
+                "COST's third quarter",
                 "COST",
-                &[
+                vec![
+                    yahoo("COST", "2026-03-05", (4.55, Some(4.58)), None),
+                    yahoo("COST", "2026-05-28", (4.9, Some(4.98)), None),
+                ],
+                vec![
                     ("2026-02-15", 60_000_000_000, "2026-03-11", false),
                     ("2026-05-10", 65_000_000_000, "2026-06-04", false),
                 ],
+                vec![
+                    ("2026-03-05", by("60000000000", "edgar")),
+                    ("2026-05-28", by("65000000000", "edgar")),
+                ],
             ),
-        );
-        let rows = rows(&read(&plane, &ask("COST", None), &Policy::default()));
-        assert_eq!(actual(&rows, "2026-03-05"), by("60000000000", "edgar"));
-        assert_eq!(actual(&rows, "2026-05-28"), by("65000000000", "edgar"));
-    }
-
-    /// A reported quarter no statement states yet is null, never the quarter
-    /// before; a quarter whose first report after it is past 95 days joins
-    /// none.
-    #[test]
-    fn an_unfiled_quarter_is_null_and_a_late_report_joins_none() {
-        let december = || {
-            statements(
+            (
+                "an unfiled quarter",
                 "AAPL",
-                &[("2024-12-28", 120_000_000_000, "2025-01-31", false)],
-            )
-        };
-        let plane = Plane::new(vec![
-            yahoo("AAPL", "2025-01-30", (2.35, Some(2.4)), None),
-            yahoo("AAPL", "2025-05-01", (1.62, Some(1.65)), None),
-        ])
-        .serve(
-            taji_edgar::provider(),
-            DataProduct::Fundamentals,
-            december(),
-        );
-        let got = rows(&read(&plane, &ask("AAPL", None), &Policy::default()));
-        assert_eq!(actual(&got, "2025-01-30"), by("120000000000", "edgar"));
-        assert_eq!(actual(&got, "2025-05-01"), NONE);
-
-        let late = Plane::new(vec![yahoo("AAPL", "2025-05-01", (1.62, Some(1.65)), None)]).serve(
-            taji_edgar::provider(),
-            DataProduct::Fundamentals,
-            december(),
-        );
-        let got = rows(&read(&late, &ask("AAPL", None), &Policy::default()));
-        assert_eq!(actual(&got, "2025-05-01"), NONE);
+                vec![
+                    yahoo("AAPL", "2025-01-30", (2.35, Some(2.4)), None),
+                    yahoo("AAPL", "2025-05-01", (1.62, Some(1.65)), None),
+                ],
+                vec![december],
+                vec![
+                    ("2025-01-30", by("120000000000", "edgar")),
+                    ("2025-05-01", NONE),
+                ],
+            ),
+            (
+                "a report past 95 days",
+                "AAPL",
+                vec![yahoo("AAPL", "2025-05-01", (1.62, Some(1.65)), None)],
+                vec![december],
+                vec![("2025-05-01", NONE)],
+            ),
+        ] {
+            let plane = Plane::new(reports).serve(
+                taji_edgar::provider(),
+                DataProduct::Fundamentals,
+                statements(symbol, &quarters),
+            );
+            let rows = rows(&read(&plane, &ask(symbol, None), &Policy::default()));
+            for (date, revenue) in expected {
+                assert_eq!(actual(&rows, date), revenue, "{case}: {date}");
+            }
+        }
     }
 
     /// Read at an instant before the 10-Q, the quarter's revenue is absent
@@ -2075,26 +2053,70 @@ mod tests {
     }
 
     /// A candidate the store holds nothing of while its read runs behind is
-    /// a `pending` part naming it, and the group's next provider fills; the
-    /// EPS stands.
+    /// a `pending` part naming it, one whose read behind its vendor refused
+    /// that refusal's, and the group's next provider fills; the EPS stands. An
+    /// unlinked or switched-off provider is passed over without a word.
     #[test]
-    fn a_cold_candidate_is_pending_and_the_next_provider_fills() {
-        let plane = keyless().cold(taji_edgar::provider(), Behind::Running);
-        let got = read(&plane, &ask("AAPL", None), &Policy::default());
-        assert_eq!(got.parts.len(), 2, "{got:?}");
-        let pending = &got.parts[1];
-        assert_eq!(pending.provider, Some(taji_edgar::provider()));
-        assert_eq!(pending.symbol, Some("equity:AAPL".parse().unwrap()));
-        assert!(matches!(
-            pending.error,
-            Some(ReadError::Pending { provider: p, .. }) if p == taji_edgar::provider()
-        ));
-        let rows = rows(&got);
-        assert_eq!(actual(&rows, "2025-05-01"), NONE);
-        assert_eq!(actual(&rows, "2025-07-31"), by("90000000000", "yahoo"));
-        assert_eq!(actual(&rows, "2026-01-29"), by("110000000000", "yahoo"));
-        assert_eq!(rows[&day("2025-05-01")].eps_actual, Some(d("1.65")));
-        assert!(!plane.fetched(taji_edgar::provider()));
+    fn a_candidate_pending_or_refused_is_an_error_part_and_one_switched_off_none() {
+        let edgar = taji_edgar::provider();
+        let pending = ReadError::Pending {
+            provider: edgar,
+            reason: "read behind; changed get/earnings frames when it lands".into(),
+        };
+        let refused = ReadError::Vendor {
+            tried: Vec::new(),
+            provider: edgar,
+            reason: "503".into(),
+        };
+        for (case, behind, error) in [
+            ("pending", Behind::Running, pending),
+            ("refused", Behind::Refused(refused.clone()), refused),
+        ] {
+            let plane = keyless().cold(edgar, behind);
+            let got = read(&plane, &ask("AAPL", None), &Policy::default());
+            assert!(plane.asked(edgar), "{case}");
+            assert!(!plane.fetched(edgar), "{case}");
+            assert_eq!(got.parts.len(), 2, "{case}: {got:?}");
+            let part = &got.parts[1];
+            assert_eq!(part.provider, Some(edgar), "{case}");
+            assert_eq!(part.symbol, Some("equity:AAPL".parse().unwrap()), "{case}");
+            assert_eq!(part.error, Some(error), "{case}");
+            assert_eq!(
+                part.rows.batch().map(RecordBatch::num_rows),
+                Some(0),
+                "{case}"
+            );
+            let rows = rows(&got);
+            assert_eq!(rows.len(), 5, "{case}");
+            assert_eq!(actual(&rows, "2025-05-01"), NONE, "{case}");
+            assert_eq!(
+                actual(&rows, "2025-07-31"),
+                by("90000000000", "yahoo"),
+                "{case}"
+            );
+            assert_eq!(
+                actual(&rows, "2026-01-29"),
+                by("110000000000", "yahoo"),
+                "{case}"
+            );
+            assert_eq!(
+                rows[&day("2025-05-01")].eps_actual,
+                Some(d("1.65")),
+                "{case}"
+            );
+        }
+
+        let off = keyless().serve(
+            taji_massive::provider(),
+            DataProduct::Earnings,
+            Serve::Refuse(super::super::source::off(taji_massive::provider())),
+        );
+        let got = read(&off, &ask("AAPL", None), &Policy::default());
+        assert_eq!(got.parts.len(), 1, "switched off: {got:?}");
+        assert_eq!(
+            actual(&rows(&got), "2025-05-01"),
+            by("91359000000", "edgar")
+        );
     }
 
     /// `wait` reads every candidate inline: no read behind.
@@ -2114,10 +2136,12 @@ mod tests {
         );
     }
 
-    /// A key starts once a New York date, its state held; a new date starts
-    /// it again.
+    /// A key starts once an epoch (a New York date), its state held; a new one
+    /// starts it again. Another symbol is a key of its own, and so is each of
+    /// the chart's five-year blocks of one symbol, so a second block is read
+    /// behind the same day; one span asked twice is one key.
     #[test]
-    fn the_ledger_starts_a_key_once_a_date() {
+    fn the_ledger_starts_each_symbol_and_span_once_an_epoch() {
         let ledger = super::Ledger::default();
         let key = super::key(taji_edgar::provider(), &ask("AAPL", None));
         assert_eq!(ledger.ask(&key, "2026-10-27"), None);
@@ -2127,45 +2151,17 @@ mod tests {
         assert_eq!(ledger.ask(&key, "2026-10-28"), None);
         let other = super::key(taji_edgar::provider(), &ask("COST", None));
         assert_eq!(ledger.ask(&other, "2026-10-28"), None);
-    }
 
-    /// An unlinked or switched-off provider is passed over without a word;
-    /// a vendor's own refusal rides an error part naming it, the rows still
-    /// served.
-    #[test]
-    fn a_vendor_refusal_is_an_error_part_and_an_unlinked_one_none() {
-        let off = keyless().serve(
-            taji_massive::provider(),
-            DataProduct::Earnings,
-            Serve::Refuse(super::super::source::off(taji_massive::provider())),
-        );
-        let got = read(&off, &ask("AAPL", None), &Policy::default());
-        assert_eq!(got.parts.len(), 1);
-        assert_eq!(
-            actual(&rows(&got), "2025-05-01"),
-            by("91359000000", "edgar")
-        );
-
-        let failing = keyless().cold(
-            taji_edgar::provider(),
-            Behind::Refused(ReadError::Vendor {
-                tried: Vec::new(),
-                provider: taji_edgar::provider(),
-                reason: "503".into(),
-            }),
-        );
-        let got = read(&failing, &ask("AAPL", None), &Policy::default());
-        assert!(failing.asked(taji_edgar::provider()) && !failing.fetched(taji_edgar::provider()));
-        assert_eq!(got.parts.len(), 2);
-        let error = &got.parts[1];
-        assert_eq!(error.provider, Some(taji_edgar::provider()));
-        assert_eq!(error.symbol, Some("equity:AAPL".parse().unwrap()));
-        assert!(matches!(error.error, Some(ReadError::Vendor { .. })));
-        assert_eq!(error.rows.batch().map(RecordBatch::num_rows), Some(0));
-        let rows = rows(&got);
-        assert_eq!(rows.len(), 5);
-        assert_eq!(actual(&rows, "2025-05-01"), NONE);
-        assert_eq!(actual(&rows, "2025-07-31"), by("90000000000", "yahoo"));
+        let ledger = super::Ledger::default();
+        let epoch = "2026-10-28/9";
+        let block =
+            |from: &str, to: i64| super::key(taji_yahoo::provider(), &actions_ask(from, to));
+        let first = block("2010-01-01", utc("2014-12-31"));
+        let second = block("2015-01-01", utc("2019-12-31"));
+        assert_eq!(ledger.ask(&first, epoch), None);
+        assert_eq!(ledger.ask(&second, epoch), None, "a second block");
+        assert_eq!(ledger.ask(&first, epoch), Some(Behind::Running));
+        assert_eq!(block("2010-01-01", utc("2014-12-31") + 60), first);
     }
 
     /// A statement row `(period, end, line, value, unit, fiscal year, quarter)`.
@@ -2317,21 +2313,25 @@ mod tests {
 
     /// A line EDGAR leaves out fills from Yahoo's period 20 days off and its
     /// year one day off, on EDGAR's end and fiscal quarter; a Yahoo period 40
-    /// days off fills none; EDGAR's own revenue stands.
+    /// days off fills none; EDGAR's own revenue stands. Yahoo's lines in
+    /// another currency than EDGAR's never fill.
     #[test]
-    fn a_lacking_line_fills_from_the_nearest_period() {
-        let plane = Plane::new(Vec::new())
-            .serve(
-                taji_edgar::provider(),
-                DataProduct::Fundamentals,
-                cost_edgar(),
-            )
-            .serve(
-                taji_yahoo::provider(),
-                DataProduct::Fundamentals,
-                cost_yahoo(Unit::USD),
-            );
-        let got = read(&plane, &fundamentals_ask("income"), &Policy::default());
+    fn a_lacking_line_fills_from_the_nearest_period_in_the_spines_unit() {
+        let joined = |unit| {
+            let plane = Plane::new(Vec::new())
+                .serve(
+                    taji_edgar::provider(),
+                    DataProduct::Fundamentals,
+                    cost_edgar(),
+                )
+                .serve(
+                    taji_yahoo::provider(),
+                    DataProduct::Fundamentals,
+                    cost_yahoo(unit),
+                );
+            read(&plane, &fundamentals_ask("income"), &Policy::default())
+        };
+        let got = joined(Unit::USD);
         assert_eq!(got.parts.len(), 1, "{got:?}");
         let rows = statement_rows(&got);
         let edgar = |end: &str, v: i64, q| (day(end), Decimal::from(v), "edgar".into(), q);
@@ -2351,6 +2351,11 @@ mod tests {
                 yahoo("2025-05-11", 2_216, Some(3))
             ]
         );
+
+        let jpy = Unit::Money(taji_brokerage::reference::Currency::of_code("jpy").unwrap());
+        let rows = statement_rows(&joined(jpy));
+        assert!(on(&rows, Line::OperatingIncome).is_empty(), "{rows:?}");
+        assert!(rows.iter().all(|r| r.provider.as_deref() == Some("edgar")));
     }
 
     /// 2025's four quarters of `line`, each `(quarter, value)` held.
@@ -2423,30 +2428,34 @@ mod tests {
     }
 
     /// A line Yahoo fills in all four quarters has their sum as its `ttm`,
-    /// naming Taji, which summed them.
+    /// naming Taji; EDGAR's three and Yahoo's fourth sum naming Taji, Yahoo's
+    /// quarters EDGAR states never entering it; a joined run with a quarter
+    /// missing has none: never a sum of three.
     #[test]
-    fn a_filled_line_has_the_ttm_of_its_joined_quarters() {
-        let rows = joined_ttm(&[], &[(1, 10), (2, 20), (3, 30), (4, 40)]);
-        let taji = Some("taji".to_string());
-        assert_eq!(
-            ttm_of(&rows, Line::OperatingIncome),
-            [(day("2025-12-31"), Decimal::from(100), taji)]
-        );
-    }
-
-    /// EDGAR's three quarters and Yahoo's fourth sum to a `ttm` naming Taji;
-    /// Yahoo's quarters EDGAR states never enter it.
-    #[test]
-    fn a_mixed_run_of_four_quarters_sums_naming_taji() {
-        let rows = joined_ttm(
-            &[(1, 11), (2, 12), (3, 13)],
-            &[(1, 90), (2, 90), (3, 90), (4, 14)],
-        );
-        let taji = Some("taji".to_string());
-        assert_eq!(
-            ttm_of(&rows, Line::OperatingIncome),
-            [(day("2025-12-31"), Decimal::from(50), taji)]
-        );
+    fn a_filled_lines_ttm_is_the_sum_of_its_four_joined_quarters() {
+        for (case, edgar, yahoo, ttm) in [
+            (
+                "all Yahoo's",
+                &[][..],
+                &[(1, 10), (2, 20), (3, 30), (4, 40)][..],
+                Some((100, "taji")),
+            ),
+            (
+                "a mixed run",
+                &[(1, 11), (2, 12), (3, 13)][..],
+                &[(1, 90), (2, 90), (3, 90), (4, 14)][..],
+                Some((50, "taji")),
+            ),
+            ("a gap", &[(1, 11)][..], &[(2, 20), (4, 40)][..], None),
+        ] {
+            let ttm: Vec<_> = (ttm.into_iter())
+                .map(|(sum, by): (i64, &str)| {
+                    (day("2025-12-31"), Decimal::from(sum), Some(by.to_string()))
+                })
+                .collect();
+            let rows = joined_ttm(edgar, yahoo);
+            assert_eq!(ttm_of(&rows, Line::OperatingIncome), ttm, "{case}");
+        }
     }
 
     /// `edgar`'s and `yahoo`'s income rows, joined.
@@ -2565,37 +2574,6 @@ mod tests {
         }
     }
 
-    /// A joined run with a quarter missing has no `ttm`: never a sum of three.
-    #[test]
-    fn a_gap_in_the_joined_quarters_gives_no_ttm() {
-        let rows = joined_ttm(&[(1, 11)], &[(2, 20), (4, 40)]);
-        assert!(ttm_of(&rows, Line::OperatingIncome).is_empty());
-    }
-
-    /// Yahoo's lines in another currency than EDGAR's never fill.
-    #[test]
-    fn a_unit_mismatch_never_fills() {
-        let jpy = Unit::Money(taji_brokerage::reference::Currency::of_code("jpy").unwrap());
-        let plane = Plane::new(Vec::new())
-            .serve(
-                taji_edgar::provider(),
-                DataProduct::Fundamentals,
-                cost_edgar(),
-            )
-            .serve(
-                taji_yahoo::provider(),
-                DataProduct::Fundamentals,
-                cost_yahoo(jpy),
-            );
-        let rows = statement_rows(&read(
-            &plane,
-            &fundamentals_ask("income"),
-            &Policy::default(),
-        ));
-        assert!(on(&rows, Line::OperatingIncome).is_empty());
-        assert!(rows.iter().all(|r| r.provider.as_deref() == Some("edgar")));
-    }
-
     /// `ratios` and a pinned read ask no other provider.
     #[test]
     fn ratios_and_a_pin_never_join() {
@@ -2704,7 +2682,8 @@ mod tests {
         }
     }
 
-    /// A pin answers its provider's rows alone; a `prefer` still joins.
+    /// A pin answers its provider's rows alone, nothing read behind them; a
+    /// `prefer` still joins.
     #[test]
     fn a_pin_never_joins_and_a_prefer_does() {
         let plane = keyless();
@@ -2714,6 +2693,7 @@ mod tests {
         };
         let got = rows(&read(&plane, &ask("AAPL", None), &pinned));
         assert!(!plane.asked(taji_edgar::provider()));
+        assert!(plane.behind.lock().unwrap().is_empty());
         assert!(got.values().all(|r| r.revenue_actual.is_none()));
         assert_eq!(estimate(&got, "2030-01-30"), by("140000000000", "yahoo"));
 
@@ -2724,6 +2704,7 @@ mod tests {
         };
         let got = rows(&read(&plane, &ask("AAPL", None), &prefer));
         assert!(plane.asked(taji_edgar::provider()));
+        assert!(!plane.behind.lock().unwrap().is_empty());
         assert_eq!(actual(&got, "2025-05-01"), by("91359000000", "edgar"));
     }
 
@@ -2801,203 +2782,133 @@ mod tests {
 
     /// Alpaca's corpus from 2016 the spine, Yahoo's whole history beside it:
     /// each key Alpaca lacks is added off Yahoo whole and named; a key both
-    /// state is Alpaca's alone; a Yahoo row of no ex date is dropped.
+    /// state is Alpaca's alone; a Yahoo row of no ex date is dropped. Two spine
+    /// rows on one key (a regular and a special dividend) both stand, and a
+    /// candidate's row of that key adds none.
     #[test]
     fn a_union_adds_each_absent_key_and_the_spine_wins_a_shared_one() {
         use Caev::{Dvca, Splf};
-        let plane = walking(&[taji_alpaca::provider(), taji_yahoo::provider()])
-            .serve(
-                taji_alpaca::provider(),
-                ACTIONS,
-                actions(
+        for (case, spine, candidate, expected) in [
+            (
+                "a longer history",
+                &[(Dvca, "2016-02-04", "0.52"), (Dvca, "2024-08-12", "0.25")][..],
+                &[
+                    (Dvca, "2012-08-09", "2.65"),
+                    (Splf, "2014-06-09", "7"),
+                    (Dvca, "2024-08-12", "0.2499"),
+                    (Dvca, "", "1"),
+                ][..],
+                vec![
+                    row("2012-08-09", "2.65", "yahoo"),
+                    row("2014-06-09", "7", "yahoo"),
+                    row("2016-02-04", "0.52", "alpaca"),
+                    row("2024-08-12", "0.25", "alpaca"),
+                ],
+            ),
+            (
+                "a spine tie",
+                &[(Dvca, "2012-08-09", "0.5"), (Dvca, "2012-08-09", "2")][..],
+                &[(Dvca, "2012-08-09", "2.5")][..],
+                vec![
+                    row("2012-08-09", "0.5", "alpaca"),
+                    row("2012-08-09", "2", "alpaca"),
+                ],
+            ),
+        ] {
+            let plane = walking(&[taji_alpaca::provider(), taji_yahoo::provider()])
+                .serve(
                     taji_alpaca::provider(),
-                    &[(Dvca, "2016-02-04", "0.52"), (Dvca, "2024-08-12", "0.25")],
-                ),
-            )
-            .serve(
-                taji_yahoo::provider(),
-                ACTIONS,
-                actions(
+                    ACTIONS,
+                    actions(taji_alpaca::provider(), spine),
+                )
+                .serve(
                     taji_yahoo::provider(),
-                    &[
-                        (Dvca, "2012-08-09", "2.65"),
-                        (Splf, "2014-06-09", "7"),
-                        (Dvca, "2024-08-12", "0.2499"),
-                        (Dvca, "", "1"),
-                    ],
-                ),
+                    ACTIONS,
+                    actions(taji_yahoo::provider(), candidate),
+                );
+            let got = read(
+                &plane,
+                &actions_ask("2010-01-01", 2_000_000_000),
+                &Policy::default(),
             );
-        let got = read(
-            &plane,
-            &actions_ask("2010-01-01", 2_000_000_000),
-            &Policy::default(),
-        );
-        assert_eq!(got.parts.len(), 1, "{got:?}");
-        assert_eq!(
-            told(&got),
-            [
-                row("2012-08-09", "2.65", "yahoo"),
-                row("2014-06-09", "7", "yahoo"),
-                row("2016-02-04", "0.52", "alpaca"),
-                row("2024-08-12", "0.25", "alpaca"),
-            ]
-        );
-        assert_eq!(got.parts[0].count, 4);
-    }
-
-    /// Two spine rows on one key (a regular and a special dividend) both
-    /// stand, and a candidate's row of that key adds none.
-    #[test]
-    fn a_spine_tie_adds_none() {
-        use Caev::Dvca;
-        let plane = walking(&[taji_alpaca::provider(), taji_yahoo::provider()])
-            .serve(
-                taji_alpaca::provider(),
-                ACTIONS,
-                actions(
-                    taji_alpaca::provider(),
-                    &[(Dvca, "2012-08-09", "0.5"), (Dvca, "2012-08-09", "2")],
-                ),
-            )
-            .serve(
-                taji_yahoo::provider(),
-                ACTIONS,
-                actions(taji_yahoo::provider(), &[(Dvca, "2012-08-09", "2.5")]),
-            );
-        let got = read(
-            &plane,
-            &actions_ask("2010-01-01", 2_000_000_000),
-            &Policy::default(),
-        );
-        assert_eq!(
-            told(&got),
-            [
-                row("2012-08-09", "0.5", "alpaca"),
-                row("2012-08-09", "2", "alpaca")
-            ]
-        );
+            assert_eq!(got.parts.len(), 1, "{case}: {got:?}");
+            assert_eq!(told(&got), expected, "{case}");
+            assert_eq!(got.parts[0].count, expected.len(), "{case}");
+        }
     }
 
     /// A candidate the store holds nothing of while its read runs behind is
-    /// a `pending` part of the product's schema, asked of its store only;
-    /// once landed the refetch adds its rows.
+    /// a `pending` part of the product's schema, asked of its store only and
+    /// read behind once, a market read (no symbols) whole; once landed the
+    /// refetch adds its rows.
     #[test]
-    fn a_cold_union_candidate_is_pending_then_fills() {
-        use Caev::Dvca;
-        let plane = walking(&[taji_alpaca::provider(), taji_yahoo::provider()])
-            .serve(
-                taji_alpaca::provider(),
-                ACTIONS,
-                actions(taji_alpaca::provider(), &[(Dvca, "2016-02-04", "0.52")]),
-            )
-            .serve(
-                taji_yahoo::provider(),
-                ACTIONS,
-                actions(taji_yahoo::provider(), &[(Dvca, "2012-08-09", "2.65")]),
-            )
-            .cold(taji_yahoo::provider(), Behind::Running);
-        let ask = actions_ask("2010-01-01", 2_000_000_000);
-        let got = read(&plane, &ask, &Policy::default());
-        assert_eq!(got.parts.len(), 2, "{got:?}");
-        let pending = &got.parts[1];
-        assert_eq!(
-            (pending.provider, pending.symbol.clone()),
-            (
-                Some(taji_yahoo::provider()),
-                Some("equity:AAPL".parse().unwrap())
-            )
-        );
-        assert!(matches!(
-            pending.error,
-            Some(ReadError::Pending { provider: p, .. }) if p == taji_yahoo::provider()
-        ));
-        assert_eq!(
-            pending.rows.batch().map(RecordBatch::schema),
-            Some(corporate_actions::schema())
-        );
-        assert_eq!(told(&got), [row("2016-02-04", "0.52", "alpaca")]);
-        assert!(!plane.fetched(taji_yahoo::provider()));
-
-        plane.cold.lock().unwrap().clear();
-        let got = read(&plane, &ask, &Policy::default());
-        assert_eq!(got.parts.len(), 1, "{got:?}");
-        assert_eq!(
-            told(&got),
-            [
-                row("2012-08-09", "2.65", "yahoo"),
-                row("2016-02-04", "0.52", "alpaca")
-            ]
-        );
-    }
-
-    /// The chart's five-year blocks of one symbol are keys of their own, so
-    /// a second block is read behind the same day; one span asked twice is
-    /// one key.
-    #[test]
-    fn a_second_span_the_same_day_is_read_behind() {
-        let ledger = super::Ledger::default();
-        let epoch = "2026-10-28/9";
-        let first = super::key(
-            taji_yahoo::provider(),
-            &actions_ask("2010-01-01", utc("2014-12-31")),
-        );
-        let second = super::key(
-            taji_yahoo::provider(),
-            &actions_ask("2015-01-01", utc("2019-12-31")),
-        );
-        assert_eq!(ledger.ask(&first, epoch), None);
-        assert_eq!(ledger.ask(&second, epoch), None);
-        assert_eq!(ledger.ask(&first, epoch), Some(Behind::Running));
-        let again = super::key(
-            taji_yahoo::provider(),
-            &actions_ask("2010-01-01", utc("2014-12-31") + 60),
-        );
-        assert_eq!(again, first);
-    }
-
-    /// A market read (no symbols) unions too: its candidate is read behind
-    /// once, whole, a `pending` part while it runs; once landed its rows join
-    /// the market part.
-    #[test]
-    fn a_market_read_is_read_behind() {
-        use Caev::Splf;
-        let plane = walking(&[taji_yahoo::provider(), taji_massive::provider()])
-            .serve(
-                taji_yahoo::provider(),
-                ACTIONS,
-                actions(taji_yahoo::provider(), &[(Splf, "2026-10-26", "2")]),
-            )
-            .serve(
-                taji_massive::provider(),
-                ACTIONS,
-                actions(taji_massive::provider(), &[(Splf, "2026-10-27", "3")]),
-            )
-            .cold(taji_massive::provider(), Behind::Running);
+    fn a_cold_union_candidate_of_a_symbol_or_the_market_is_pending_then_fills() {
+        use Caev::{Dvca, Splf};
         let market = Get {
             from: Some(utc("2026-10-26")),
             class: Some(InstrumentClass::Equity),
             ..Get::new(ACTIONS, Vec::new(), 2_000_000_000)
         };
-        let got = read(&plane, &market, &Policy::default());
-        assert_eq!(got.parts.len(), 2, "{got:?}");
-        assert!(matches!(
-            got.parts[1].error,
-            Some(ReadError::Pending { provider: p, .. }) if p == taji_massive::provider()
-        ));
-        let behind = plane.behind.lock().unwrap().clone();
-        assert_eq!(behind.len(), 1);
-        assert_eq!(behind[0].0, taji_massive::provider());
-        assert!(behind[0].1.symbols.is_empty());
-
-        plane.cold.lock().unwrap().clear();
-        let got = read(&plane, &market, &Policy::default());
-        assert_eq!(
-            told(&got),
-            [
+        for (case, spine, candidate, ask, held, landed) in [
+            (
+                "a symbol",
+                (taji_alpaca::provider(), (Dvca, "2016-02-04", "0.52")),
+                (taji_yahoo::provider(), (Dvca, "2012-08-09", "2.65")),
+                actions_ask("2010-01-01", 2_000_000_000),
+                row("2016-02-04", "0.52", "alpaca"),
+                row("2012-08-09", "2.65", "yahoo"),
+            ),
+            (
+                "the market",
+                (taji_yahoo::provider(), (Splf, "2026-10-26", "2")),
+                (taji_massive::provider(), (Splf, "2026-10-27", "3")),
+                market,
                 row("2026-10-26", "2", "yahoo"),
-                row("2026-10-27", "3", "massive")
-            ]
-        );
+                row("2026-10-27", "3", "massive"),
+            ),
+        ] {
+            let p = candidate.0;
+            let plane = walking(&[spine.0, p])
+                .serve(spine.0, ACTIONS, actions(spine.0, &[spine.1]))
+                .serve(p, ACTIONS, actions(p, &[candidate.1]))
+                .cold(p, Behind::Running);
+            let got = read(&plane, &ask, &Policy::default());
+            assert!(!plane.fetched(p), "{case}");
+            let behind = plane.behind.lock().unwrap().clone();
+            assert_eq!(behind.len(), 1, "{case}: {behind:?}");
+            assert_eq!(
+                (behind[0].0, &behind[0].1.symbols),
+                (p, &ask.symbols),
+                "{case}"
+            );
+            assert_eq!(got.parts.len(), 2, "{case}: {got:?}");
+            let pending = &got.parts[1];
+            assert_eq!(
+                (pending.provider, pending.symbol.as_ref()),
+                (Some(p), ask.symbols.first()),
+                "{case}"
+            );
+            assert!(
+                matches!(
+                    pending.error,
+                    Some(ReadError::Pending { provider, .. }) if provider == p
+                ),
+                "{case}: {pending:?}"
+            );
+            assert_eq!(
+                pending.rows.batch().map(RecordBatch::schema),
+                Some(corporate_actions::schema()),
+                "{case}"
+            );
+            assert_eq!(told(&got), std::slice::from_ref(&held), "{case}");
+
+            plane.cold.lock().unwrap().clear();
+            let got = read(&plane, &ask, &Policy::default());
+            assert_eq!(got.parts.len(), 1, "{case}: {got:?}");
+            let mut both = [held, landed];
+            both.sort();
+            assert_eq!(told(&got), both, "{case}");
+        }
     }
 
     /// IBKR states only the next dividend as of now: a block ending before
@@ -3104,14 +3015,33 @@ mod tests {
         got
     }
 
-    /// A market week unions Yahoo's rows on (symbol, report date): its NVDA
-    /// added whole and named, its AAPL Robinhood's, which takes Yahoo's
-    /// revenue estimate named Yahoo's. No statement provider, nor Massive
-    /// (no market calendar), is asked.
+    /// The current week while Yahoo's market read runs behind (once, of no
+    /// symbol) is Robinhood's rows and a `pending` part. Once it lands, the
+    /// week unions Yahoo's rows on (symbol, report date) off its store, no
+    /// vendor call: its NVDA added whole and named, its AAPL Robinhood's, which
+    /// takes Yahoo's revenue estimate named Yahoo's. No statement provider, nor
+    /// Massive (no market calendar), is asked.
     #[test]
-    fn a_market_week_unions_yahoo_and_fills_robinhoods_revenue() {
-        let plane = market_week();
-        let got = read(&plane, &week(DataProduct::Earnings), &Policy::default());
+    fn a_market_week_unions_yahoos_landed_rows_and_fills_robinhoods_revenue() {
+        let plane = market_week().cold(taji_yahoo::provider(), Behind::Running);
+        let ask = week(DataProduct::Earnings);
+        let got = read(&plane, &ask, &Policy::default());
+        assert_eq!(got.parts.len(), 2, "{got:?}");
+        assert!(matches!(
+            got.parts[1].error,
+            Some(ReadError::Pending { provider: p, .. }) if p == taji_yahoo::provider()
+        ));
+        assert_eq!(got.parts[1].symbol, None);
+        assert_eq!(calendar(&got).len(), 2);
+        let behind = plane.behind.lock().unwrap().clone();
+        assert_eq!(behind.len(), 1);
+        assert!(behind[0].0 == taji_yahoo::provider() && behind[0].1.symbols.is_empty());
+
+        plane.cold.lock().unwrap().clear();
+        let got = read(&plane, &ask, &Policy::default());
+        assert!(!plane.fetched(taji_yahoo::provider()));
+        assert!(!plane.asked(taji_edgar::provider()) && !plane.asked(taji_massive::provider()));
+        assert!(!plane.asked_for(taji_yahoo::provider(), DataProduct::Fundamentals));
         assert_eq!(got.parts.len(), 1, "{got:?}");
         let (rh, yahoo) = (robinhood_provider().wire().to_string(), "yahoo".to_string());
         assert_eq!(
@@ -3133,8 +3063,6 @@ mod tests {
             ]
         );
         assert_eq!(got.parts[0].count, 3);
-        assert!(!plane.asked(taji_edgar::provider()) && !plane.asked(taji_massive::provider()));
-        assert!(!plane.asked_for(taji_yahoo::provider(), DataProduct::Fundamentals));
     }
 
     /// One report two vendors date a day apart (after-close, so one stamps
@@ -3167,32 +3095,6 @@ mod tests {
             )]
         );
         assert_eq!(got.parts[0].count, 1);
-    }
-
-    /// The current week while Yahoo's market read runs behind (once, of no
-    /// symbol) is Robinhood's rows and a `pending` part; once it lands, the
-    /// week answers Yahoo's rows off its store, no vendor call.
-    #[test]
-    fn a_market_week_answers_yahoos_landed_rows_from_the_store() {
-        let plane = market_week().cold(taji_yahoo::provider(), Behind::Running);
-        let ask = week(DataProduct::Earnings);
-        let got = read(&plane, &ask, &Policy::default());
-        assert_eq!(got.parts.len(), 2, "{got:?}");
-        assert!(matches!(
-            got.parts[1].error,
-            Some(ReadError::Pending { provider: p, .. }) if p == taji_yahoo::provider()
-        ));
-        assert_eq!(got.parts[1].symbol, None);
-        assert_eq!(calendar(&got).len(), 2);
-        let behind = plane.behind.lock().unwrap().clone();
-        assert_eq!(behind.len(), 1);
-        assert!(behind[0].0 == taji_yahoo::provider() && behind[0].1.symbols.is_empty());
-
-        plane.cold.lock().unwrap().clear();
-        let got = read(&plane, &ask, &Policy::default());
-        assert_eq!(got.parts.len(), 1, "{got:?}");
-        assert_eq!(calendar(&got).len(), 3);
-        assert!(!plane.fetched(taji_yahoo::provider()));
     }
 
     /// A Massive FY row a symbol read unions into Robinhood's part keeps its
@@ -3451,13 +3353,25 @@ mod tests {
     }
 
     /// A candidate refused behind a `statistics` read rides an error part of
-    /// the statistics schema, so the answer's parts concatenate.
+    /// the statistics schema, so the answer's parts concatenate; where no
+    /// candidate answers rows either, the empty part names each candidate and
+    /// why it added nothing.
     #[test]
-    fn a_refused_statistics_candidate_is_a_statistics_error_part() {
+    fn a_refused_statistics_candidate_is_an_error_part_an_empty_union_names() {
         let order = [taji_ibkr::provider(), taji_alpaca::provider()];
-        let plane = walking(&order)
-            .serve(order[0], STATS, stats(&[("2026-11-30", Stat::Iv, "0.2")]))
-            .serve(
+        let limited = taji_brokerage::Tried {
+            provider: order[1],
+            why: "rate limited".into(),
+        };
+        for (case, spine, tried) in [
+            (
+                "a spine row",
+                &[("2026-11-30", Stat::Iv, "0.2")][..],
+                vec![],
+            ),
+            ("no spine row", &[][..], vec![limited]),
+        ] {
+            let plane = walking(&order).serve(order[0], STATS, stats(spine)).serve(
                 order[1],
                 STATS,
                 Serve::Refuse(ReadError::RateLimited {
@@ -3467,123 +3381,88 @@ mod tests {
                     reason: "rate limited".into(),
                 }),
             );
-        let g = Get {
-            from: Some(utc("2026-11-01")),
-            class: Some(InstrumentClass::Equity),
-            ..Get::new(STATS, vec!["equity:SPY".parse().unwrap()], now())
-        };
-        let got = read(&plane, &g, &Policy::default());
-        let error = (got.parts.iter())
-            .find(|part| part.error.is_some())
-            .expect("an error part");
-        assert_eq!(error.provider, Some(order[1]));
-        assert_eq!(error.rows.batch().unwrap().schema(), statistics::schema());
-        assert_eq!(super::super::get::batch(STATS, &got).num_rows(), 1);
+            let g = Get {
+                from: Some(utc("2026-11-01")),
+                class: Some(InstrumentClass::Equity),
+                ..Get::new(STATS, vec!["equity:SPY".parse().unwrap()], now())
+            };
+            let got = read(&plane, &g, &Policy::default());
+            let error = (got.parts.iter())
+                .find(|part| part.error.is_some())
+                .unwrap_or_else(|| panic!("{case}: no error part"));
+            assert_eq!(error.provider, Some(order[1]), "{case}");
+            assert_eq!(
+                error.rows.batch().unwrap().schema(),
+                statistics::schema(),
+                "{case}"
+            );
+            assert_eq!(
+                super::super::get::batch(STATS, &got).num_rows(),
+                spine.len(),
+                "{case}"
+            );
+            let part = (got.parts.iter())
+                .find(|part| part.error.is_none())
+                .unwrap_or_else(|| panic!("{case}: no spine part"));
+            assert_eq!(part.count, spine.len(), "{case}");
+            assert_eq!(part.tried, tried, "{case}");
+        }
     }
 
-    /// A union no candidate answers rows: the empty part names each candidate
-    /// and why it added nothing.
+    /// Each stat comes from the better-ranked provider holding it, its rows
+    /// alone over its whole span, every row named, each ratio off one
+    /// provider's pair: where Alpaca states the volumes and IBKR the IV, the
+    /// open interest and volumes of its own, IBKR's put/call volume goes with
+    /// its volumes. Alpaca's stated `iv_rank` beats the one IBKR derives off
+    /// its 52-week range: rank decides, not stated or derived.
     #[test]
-    fn an_empty_union_names_each_candidate_tried() {
-        let order = [taji_ibkr::provider(), taji_alpaca::provider()];
-        let plane = walking(&order).serve(order[0], STATS, stats(&[])).serve(
-            order[1],
-            STATS,
-            Serve::Refuse(ReadError::RateLimited {
-                tried: Vec::new(),
-                provider: order[1],
-                rest_after: None,
-                reason: "rate limited".into(),
-            }),
-        );
-        let g = Get {
-            from: Some(utc("2026-11-01")),
-            class: Some(InstrumentClass::Equity),
-            ..Get::new(STATS, vec!["equity:SPY".parse().unwrap()], now())
-        };
-        let got = read(&plane, &g, &Policy::default());
-        let spine = (got.parts.iter())
-            .find(|part| part.error.is_none())
-            .expect("the spine part");
-        assert_eq!(spine.count, 0);
-        assert_eq!(
-            spine.tried,
-            [taji_brokerage::Tried {
-                provider: order[1],
-                why: "rate limited".into(),
-            }]
-        );
-    }
-
-    /// Alpaca states the volumes, IBKR the IV, the open interest and volumes
-    /// of its own: each stat comes from the better-ranked provider holding
-    /// it, every row named, each ratio off one provider's pair, so IBKR's
-    /// put/call volume goes with its volumes.
-    #[test]
-    fn statistics_take_each_stat_from_the_best_ranked_holder() {
-        use Stat::{CallOi, CallVolume, Iv, PutOi, PutVolume};
-        let day = "2026-11-30";
-        let got = stats_read(&[
-            (
-                taji_alpaca::provider(),
-                stats(&[(day, CallVolume, "400"), (day, PutVolume, "500")]),
-            ),
-            (
-                taji_ibkr::provider(),
-                stats(&[
-                    (day, Iv, "0.2"),
-                    (day, CallOi, "1000"),
-                    (day, PutOi, "800"),
-                    (day, CallVolume, "999"),
-                    (day, PutVolume, "1"),
-                ]),
-            ),
-        ]);
-        assert_eq!(
-            got,
-            [
-                stat("call_oi", day, "1000", "ibkr"),
-                stat("call_volume", day, "400", "alpaca"),
-                stat("iv", day, "0.2", "ibkr"),
-                stat("put_call_oi", day, "0.8", "ibkr"),
-                stat("put_call_volume", day, "1.25", "alpaca"),
-                stat("put_oi", day, "800", "ibkr"),
-                stat("put_volume", day, "500", "alpaca"),
-            ]
-        );
-    }
-
-    /// Both state `iv`: the better-ranked one's rows alone, over its whole
-    /// span. Its stated `iv_rank` beats the one IBKR derives off its 52-week
-    /// range: rank decides, not stated or derived.
-    #[test]
-    fn a_stat_two_providers_hold_is_the_better_ranked_ones_whole() {
-        use Stat::{Iv, IvHigh52w, IvLow52w, IvRank};
+    fn statistics_take_each_stat_whole_from_the_best_ranked_holder() {
+        use Stat::{CallOi, CallVolume, Iv, IvHigh52w, IvLow52w, IvRank, PutOi, PutVolume};
         let (before, last) = ("2026-11-27", "2026-11-30");
-        let got = stats_read(&[
+        for (case, alpaca, ibkr, expected) in [
             (
-                taji_alpaca::provider(),
-                stats(&[(last, Iv, "0.2"), (last, IvRank, "12")]),
+                "each its own stats",
+                &[(last, CallVolume, "400"), (last, PutVolume, "500")][..],
+                &[
+                    (last, Iv, "0.2"),
+                    (last, CallOi, "1000"),
+                    (last, PutOi, "800"),
+                    (last, CallVolume, "999"),
+                    (last, PutVolume, "1"),
+                ][..],
+                vec![
+                    stat("call_oi", last, "1000", "ibkr"),
+                    stat("call_volume", last, "400", "alpaca"),
+                    stat("iv", last, "0.2", "ibkr"),
+                    stat("put_call_oi", last, "0.8", "ibkr"),
+                    stat("put_call_volume", last, "1.25", "alpaca"),
+                    stat("put_oi", last, "800", "ibkr"),
+                    stat("put_volume", last, "500", "alpaca"),
+                ],
             ),
             (
-                taji_ibkr::provider(),
-                stats(&[
+                "both state iv",
+                &[(last, Iv, "0.2"), (last, IvRank, "12")][..],
+                &[
                     (before, Iv, "0.18"),
                     (last, Iv, "0.21"),
                     (last, IvLow52w, "0.1"),
                     (last, IvHigh52w, "0.3"),
-                ]),
+                ][..],
+                vec![
+                    stat("iv", last, "0.2", "alpaca"),
+                    stat("iv_high_52w", last, "0.3", "ibkr"),
+                    stat("iv_low_52w", last, "0.1", "ibkr"),
+                    stat("iv_rank", last, "12", "alpaca"),
+                ],
             ),
-        ]);
-        assert_eq!(
-            got,
-            [
-                stat("iv", last, "0.2", "alpaca"),
-                stat("iv_high_52w", last, "0.3", "ibkr"),
-                stat("iv_low_52w", last, "0.1", "ibkr"),
-                stat("iv_rank", last, "12", "alpaca"),
-            ]
-        );
+        ] {
+            let got = stats_read(&[
+                (taji_alpaca::provider(), stats(alpaca)),
+                (taji_ibkr::provider(), stats(ibkr)),
+            ]);
+            assert_eq!(got, expected, "{case}");
+        }
     }
 
     const NEWS: DataProduct = DataProduct::News;
@@ -3638,137 +3517,178 @@ mod tests {
         (id.into(), provider.into())
     }
 
+    /// `ask` read unpinned, walking `served`'s providers in order.
+    fn news_read(served: &[(ProviderId, Serve)], ask: &Get) -> Answer {
+        let order: Vec<ProviderId> = served.iter().map(|(p, _)| *p).collect();
+        let plane = (served.iter()).fold(walking(&order), |plane, (p, serve)| {
+            plane.serve(*p, NEWS, serve.clone())
+        });
+        read(&plane, ask, &Policy::default())
+    }
+
     /// One story per canonical URL across ids, or per folded headline on one
     /// UTC date; the same headline a day on is a story of its own; the spine
-    /// keeps its copy whole; newest first, a tie in walk order.
+    /// keeps its copy whole; newest first, a tie in walk order. The market feed
+    /// is one too. A URL two of one provider's stories share (Benzinga's quote
+    /// page over its briefs) is no story's: another provider's brief under it
+    /// stands.
     #[test]
     fn a_story_is_one_row_by_its_url_or_its_headline_on_its_day() {
         let (d1, d2, d3) = (utc("2025-03-03"), utc("2025-03-04"), utc("2025-03-05"));
-        let plane = walking(&[
+        let (alpaca, massive, yahoo) = (
             taji_alpaca::provider(),
             taji_massive::provider(),
             taji_yahoo::provider(),
-        ])
-        .serve(
-            taji_alpaca::provider(),
-            NEWS,
-            stories(&[
-                (
-                    "a1",
-                    "https://www.benzinga.com/news/1",
-                    "Apple Beats Estimates",
-                    d1,
-                ),
-                ("a2", "", "Apple: iPhone Sales Up!", d2),
-            ]),
-        )
-        .serve(
-            taji_massive::provider(),
-            NEWS,
-            stories(&[
-                (
-                    "m1",
-                    "http://WWW.Benzinga.com/news/1/?utm=x#top",
-                    "Apple beats estimates, Benzinga says",
-                    d1,
-                ),
-                ("m2", "https://other.com/2", "Something New", d2),
-            ]),
-        )
-        .serve(
-            taji_yahoo::provider(),
-            NEWS,
-            stories(&[
-                (
-                    "y1",
-                    "https://finance.yahoo.com/a",
-                    "apple iphone sales up",
-                    d2 + 3_600,
-                ),
-                (
-                    "y2",
-                    "https://finance.yahoo.com/b",
-                    "Apple Beats Estimates",
-                    d3,
-                ),
-                ("y3", "https://finance.yahoo.com/c", "Something new.", d2),
-            ]),
         );
-        let got = read(&plane, &news_ask(false, None), &Policy::default());
-        assert_eq!(got.parts.len(), 1, "{got:?}");
-        assert_eq!(
-            headlines(&got),
-            [
-                story("y2", "yahoo"),
-                story("a2", "alpaca"),
-                story("m2", "massive"),
-                story("a1", "alpaca"),
-            ]
-        );
+        let quote = "https://www.benzinga.com/quote/AAPL";
+        for (case, market, served, expected) in [
+            (
+                "a url or a headline",
+                false,
+                vec![
+                    (
+                        alpaca,
+                        stories(&[
+                            (
+                                "a1",
+                                "https://www.benzinga.com/news/1",
+                                "Apple Beats Estimates",
+                                d1,
+                            ),
+                            ("a2", "", "Apple: iPhone Sales Up!", d2),
+                        ]),
+                    ),
+                    (
+                        massive,
+                        stories(&[
+                            (
+                                "m1",
+                                "http://WWW.Benzinga.com/news/1/?utm=x#top",
+                                "Apple beats estimates, Benzinga says",
+                                d1,
+                            ),
+                            ("m2", "https://other.com/2", "Something New", d2),
+                        ]),
+                    ),
+                    (
+                        yahoo,
+                        stories(&[
+                            (
+                                "y1",
+                                "https://finance.yahoo.com/a",
+                                "apple iphone sales up",
+                                d2 + 3_600,
+                            ),
+                            (
+                                "y2",
+                                "https://finance.yahoo.com/b",
+                                "Apple Beats Estimates",
+                                d3,
+                            ),
+                            ("y3", "https://finance.yahoo.com/c", "Something new.", d2),
+                        ]),
+                    ),
+                ],
+                vec![
+                    story("y2", "yahoo"),
+                    story("a2", "alpaca"),
+                    story("m2", "massive"),
+                    story("a1", "alpaca"),
+                ],
+            ),
+            (
+                "the market feed",
+                true,
+                vec![
+                    (alpaca, stories(&[("a1", "https://x.com/1", "One", d1)])),
+                    (
+                        massive,
+                        stories(&[
+                            ("m1", "https://x.com/1", "One, again", d1),
+                            ("m2", "https://x.com/2", "Two", d2),
+                        ]),
+                    ),
+                ],
+                vec![story("m2", "massive"), story("a1", "alpaca")],
+            ),
+            (
+                "a url two stories share",
+                false,
+                vec![
+                    (
+                        alpaca,
+                        stories(&[("a1", quote, "One", d1), ("a2", quote, "Two", d1 + 60)]),
+                    ),
+                    (massive, stories(&[("m1", quote, "Three", d1 + 120)])),
+                ],
+                vec![
+                    story("m1", "massive"),
+                    story("a2", "alpaca"),
+                    story("a1", "alpaca"),
+                ],
+            ),
+        ] {
+            let ask = news_ask(market, None);
+            let got = news_read(&served, &ask);
+            assert_eq!(headlines(&got), expected, "{case}");
+            assert_eq!(got.parts.len(), 1, "{case}: {got:?}");
+            assert_eq!(got.parts[0].symbol.as_ref(), ask.symbols.first(), "{case}");
+        }
     }
 
     /// The limit cuts the union, newest first, so a lower-ranked provider's
-    /// newer stories stand over the spine's older ones.
+    /// newer stories stand over the spine's older ones. A clamped spine page
+    /// takes only candidates inside the span it covers; cut to its limit it
+    /// keeps its oldest, as it pages, and pages on from the first it drops.
     #[test]
-    fn the_limit_cuts_the_union_newest_first() {
+    fn the_limit_cuts_the_union_newest_first_and_a_clamped_page_as_it_pages() {
         let day = |d: &str| utc(&format!("2025-03-0{d}"));
-        let plane = walking(&[taji_alpaca::provider(), taji_yahoo::provider()])
-            .serve(
-                taji_alpaca::provider(),
-                NEWS,
-                stories(&[("a1", "", "One", day("1")), ("a2", "", "Two", day("2"))]),
-            )
-            .serve(
-                taji_yahoo::provider(),
-                NEWS,
-                stories(&[("y3", "", "Three", day("3")), ("y4", "", "Four", day("4"))]),
-            );
-        let got = read(&plane, &news_ask(false, Some(3)), &Policy::default());
-        assert_eq!(
-            headlines(&got),
-            [
-                story("y4", "yahoo"),
-                story("y3", "yahoo"),
-                story("a2", "alpaca")
-            ]
-        );
-        assert_eq!(got.parts[0].count, 3);
-    }
-
-    /// A clamped spine page takes only candidates inside the span it covers;
-    /// cut to its limit it keeps its oldest, as it pages, and pages on from
-    /// the first it drops.
-    #[test]
-    fn a_clamped_page_takes_only_its_span_and_pages_on() {
         let (t1, t2) = (utc("2025-03-03"), utc("2025-03-05"));
-        let alpaca = |id: &str, at: i64| {
+        let native = |id: &str, at: i64| {
             json!({ "id": id, "headline": id, "symbols": ["AAPL"],
                 "created_at": jiff::Timestamp::from_second(at).unwrap().to_string() })
         };
-        let plane = walking(&[taji_alpaca::provider(), taji_yahoo::provider()])
-            .serve(
-                taji_alpaca::provider(),
-                NEWS,
+        for (case, limit, alpaca, yahoo, expected, clamped, through) in [
+            (
+                "a whole span",
+                3,
+                stories(&[("a1", "", "One", day("1")), ("a2", "", "Two", day("2"))]),
+                stories(&[("y3", "", "Three", day("3")), ("y4", "", "Four", day("4"))]),
+                vec![
+                    story("y4", "yahoo"),
+                    story("y3", "yahoo"),
+                    story("a2", "alpaca"),
+                ],
+                false,
+                None,
+            ),
+            (
+                "a clamped page",
+                2,
                 Serve::Body(json!({
-                    "rows": [alpaca("a1", t1), alpaca("a2", t2)],
+                    "rows": [native("a1", t1), native("a2", t2)],
                     "clamped": true, "last_utc": t2,
                 })),
-            )
-            .serve(
-                taji_yahoo::provider(),
-                NEWS,
                 stories(&[
                     ("y1", "", "Inside", t1 + 10),
                     ("y2", "", "Past the page", t2 + 100),
                 ]),
-            );
-        let got = read(&plane, &news_ask(false, Some(2)), &Policy::default());
-        assert_eq!(
-            headlines(&got),
-            [story("y1", "yahoo"), story("a1", "alpaca")]
-        );
-        assert!(got.parts[0].clamped);
-        assert_eq!(got.parts[0].through_utc, Some(t2));
+                vec![story("y1", "yahoo"), story("a1", "alpaca")],
+                true,
+                Some(t2),
+            ),
+        ] {
+            let served = [
+                (taji_alpaca::provider(), alpaca),
+                (taji_yahoo::provider(), yahoo),
+            ];
+            let got = news_read(&served, &news_ask(false, Some(limit)));
+            assert_eq!(headlines(&got), expected, "{case}");
+            let part = &got.parts[0];
+            assert_eq!(part.count, expected.len(), "{case}");
+            assert_eq!(part.clamped, clamped, "{case}");
+            assert_eq!(part.through_utc, through, "{case}");
+        }
     }
 
     /// A news candidate is read behind again each five minutes; while its
@@ -3813,60 +3733,6 @@ mod tests {
         );
         assert_eq!(plane.behind.lock().unwrap()[0].0, taji_yahoo::provider());
         assert!(!plane.fetched(taji_yahoo::provider()));
-    }
-
-    /// The market feed unions Alpaca's and Massive's stories, one per URL.
-    #[test]
-    fn the_market_feed_unions_alpaca_and_massive() {
-        let plane = walking(&[taji_alpaca::provider(), taji_massive::provider()])
-            .serve(
-                taji_alpaca::provider(),
-                NEWS,
-                stories(&[("a1", "https://x.com/1", "One", utc("2025-03-03"))]),
-            )
-            .serve(
-                taji_massive::provider(),
-                NEWS,
-                stories(&[
-                    ("m1", "https://x.com/1", "One, again", utc("2025-03-03")),
-                    ("m2", "https://x.com/2", "Two", utc("2025-03-04")),
-                ]),
-            );
-        let got = read(&plane, &news_ask(true, None), &Policy::default());
-        assert_eq!(got.parts.len(), 1, "{got:?}");
-        assert_eq!(got.parts[0].symbol, None);
-        assert_eq!(
-            headlines(&got),
-            [story("m2", "massive"), story("a1", "alpaca")]
-        );
-    }
-
-    /// A URL two of one provider's stories share (Benzinga's quote page over
-    /// its briefs) is no story's: another provider's brief under it stands.
-    #[test]
-    fn a_url_two_stories_share_names_neither() {
-        let quote = "https://www.benzinga.com/quote/AAPL";
-        let at = utc("2025-03-03");
-        let plane = walking(&[taji_alpaca::provider(), taji_massive::provider()])
-            .serve(
-                taji_alpaca::provider(),
-                NEWS,
-                stories(&[("a1", quote, "One", at), ("a2", quote, "Two", at + 60)]),
-            )
-            .serve(
-                taji_massive::provider(),
-                NEWS,
-                stories(&[("m1", quote, "Three", at + 120)]),
-            );
-        let got = read(&plane, &news_ask(false, None), &Policy::default());
-        assert_eq!(
-            headlines(&got),
-            [
-                story("m1", "massive"),
-                story("a2", "alpaca"),
-                story("a1", "alpaca")
-            ]
-        );
     }
 
     /// `provider`'s search rows, an equity each.
@@ -3932,29 +3798,33 @@ mod tests {
 
     /// A search unions on the row's class and bare symbol: Alpaca's rows lead
     /// in their order, Massive's AAPB follows, its `$aapl` a duplicate; an
-    /// added row says who charts its class as the spine's do.
+    /// added row says who charts its class as the spine's do. Its `limit`, else
+    /// its 25, holds across the union.
     #[tokio::test]
-    async fn a_search_unions_on_the_rows_class_and_symbol() {
-        assert_eq!(
-            searched(None, &["$aapl", "AAPB"]),
-            [
-                hit("AAPL", "alpaca"),
-                hit("AAPU", "alpaca"),
-                hit("AAPB", "massive")
-            ]
-        );
-    }
-
-    /// A search's `limit`, else its 25, holds across the union.
-    #[tokio::test]
-    async fn a_unioned_search_holds_its_limit() {
-        assert_eq!(
-            searched(Some(2), &["AAPB"]),
-            [hit("AAPL", "alpaca"), hit("AAPU", "alpaca")]
-        );
+    async fn a_search_unions_on_the_rows_class_and_symbol_up_to_its_limit() {
+        for (case, limit, massive, expected) in [
+            (
+                "a duplicate",
+                None,
+                &["$aapl", "AAPB"][..],
+                vec![
+                    hit("AAPL", "alpaca"),
+                    hit("AAPU", "alpaca"),
+                    hit("AAPB", "massive"),
+                ],
+            ),
+            (
+                "a limit of 2",
+                Some(2),
+                &["AAPB"][..],
+                vec![hit("AAPL", "alpaca"), hit("AAPU", "alpaca")],
+            ),
+        ] {
+            assert_eq!(searched(limit, massive), expected, "{case}");
+        }
         let many: Vec<String> = (0..30).map(|i| format!("A{i}")).collect();
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
-        assert_eq!(searched(None, &many).len(), 25);
+        assert_eq!(searched(None, &many).len(), 25, "no limit");
     }
 
     fn search_for(limit: Option<usize>) -> Get {
