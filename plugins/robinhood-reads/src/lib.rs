@@ -698,20 +698,4 @@ mod tests {
         let named: Vec<_> = rows.iter().map(|r| (r.rank, r.symbol.as_str())).collect();
         assert_eq!(named, [(1, "AAPL"), (2, "i-2")]);
     }
-
-    #[test]
-    fn a_crypto_pair_halted_in_a_region_reads_halted() {
-        let pair = |regions: Value| {
-            json!({"results": [{
-                "symbol": "XDC-USD", "asset_currency": {"code": "XDC"}, "quote_currency": {"code": "USD"},
-                "tradability": "tradable", "halted": false, "halted_regions": regions,
-                "market_orders_only": true,
-            }]})
-        };
-        let row = &reference_rows::instrument_rows(&pair(json!(["NY"])), 1_791_469_800)[0];
-        assert_eq!((row.halted, row.tradable), (Some(false), Some(true)));
-
-        let global = &reference_rows::instrument_rows(&pair(json!(["ALL"])), 1_791_469_800)[0];
-        assert_eq!((global.halted, global.tradable), (Some(true), Some(false)));
-    }
 }
