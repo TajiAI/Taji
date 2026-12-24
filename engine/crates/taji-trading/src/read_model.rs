@@ -3701,124 +3701,121 @@ mod tests {
     }
 
     #[test]
-    fn an_outside_fill_books_realized_against_the_open_it_met() {
+    fn an_outside_sell_books_against_the_open_it_met_and_alone_books_nothing() {
         let t = taji_types::clock::now();
+        let at = t.as_second();
         let events = stamped(filled("AMD", Side::Buy, 100, 10000), t);
-        let sold = [outside(Side::Sell, 100, 110, t.as_second() + 1, "x1")];
+        let sold = [outside(Side::Sell, 100, 110, at + 1, "x1")];
         let view = fold(&events, &sold, None, ACCOUNT, &BTreeMap::new());
-
-        assert_eq!(view.realized["x1"], Decimal::from(1000));
+        assert_eq!(view.realized["x1"], Decimal::from(1000), "over our buy");
         assert_eq!(view.fills[0].realized, None);
         assert_eq!(view.positions[0].basis, None, "the fold holds nothing open");
-    }
 
-    #[test]
-    fn an_outside_round_trip_books_without_the_journal() {
-        let at = taji_types::clock::now().as_second();
         let trip = [
             outside(Side::Buy, 1, 50, at, "x1"),
             outside(Side::Sell, 1, 60, at + 1, "x2"),
         ];
         let view = fold(&[], &trip, None, ACCOUNT, &BTreeMap::new());
-        assert_eq!(view.realized["x2"], Decimal::from(10));
+        assert_eq!(
+            view.realized["x2"],
+            Decimal::from(10),
+            "over an outside buy"
+        );
 
         let alone = [outside(Side::Sell, 1, 60, at, "x2")];
-        assert!(
-            fold(&[], &alone, None, ACCOUNT, &BTreeMap::new())
-                .realized
-                .is_empty()
-        );
+        let view = fold(&[], &alone, None, ACCOUNT, &BTreeMap::new());
+        assert!(view.realized.is_empty(), "over none: {:?}", view.realized);
     }
 
     /// Taji buys, the user sells outside, the break is adopted, Taji buys again:
-    /// the adoption leaves the fold at the venue's flat, not a phantom short.
+    /// the adoption leaves the fold at the venue's flat, not a phantom short, and
+    /// changes nothing where the venue's AMD 100 is anchored after the final buy.
     #[test]
-    fn an_adoption_is_the_venues_net_not_a_delta_on_the_fold() {
-        adoption_walk(false);
-    }
-
-    #[test]
-    fn an_adoption_on_an_anchored_key_changes_nothing() {
-        adoption_walk(true);
-    }
-
-    /// The adoption sequence, with the venue's AMD 100 anchored after the
-    /// final buy when `anchored`.
-    fn adoption_walk(anchored: bool) {
+    fn an_adoption_is_the_venues_net_not_a_delta_on_the_fold_anchored_or_not() {
         use stadium::discrepancy::QuietMark;
-        let t = taji_types::clock::now();
-        let a = anchor(
-            t.as_second() - 10,
-            t.as_second() + 14,
-            &[(equity("AMD"), Decimal::from(100), None)],
-        );
-        let a = anchored.then_some(&a);
-        let later = |s: i64| t + jiff::SignedDuration::from_secs(s);
-        let sold = [outside(Side::Sell, 100, 110, later(1).as_second(), "x1")];
-        let delta = Decimal::from(-100);
-        for (label, body) in [
-            (
-                "LegOffset",
-                AdjustmentBody::LegOffset {
-                    instrument_id: "AMD".to_string(),
-                    instrument: equity("AMD"),
-                    quantity_delta: delta,
-                },
-            ),
-            (
-                "VenueAdopted",
-                AdjustmentBody::VenueAdopted {
-                    instrument_id: "AMD".to_string(),
-                    instrument: equity("AMD"),
-                    quantity_delta: delta,
-                    venue_avg: None,
-                },
-            ),
-        ] {
-            let break_id = taji_types::ids::mint("break");
-            let mut events = stamped(filled("AMD", Side::Buy, 100, 10000), t);
-            events.extend(stamped(
-                vec![
-                    event(EventKind::DiscrepancyOpened {
-                        discrepancy: Discrepancy {
-                            break_id,
-                            account: ACCOUNT.to_string(),
-                            instrument: "AMD".to_string(),
-                            owner: None,
-                            kind: DiscrepancyKind::PositionMissing,
-                            expected: Decimal::from(100),
-                            actual: Decimal::ZERO,
-                            structure: vec![],
-                        },
-                        quiet: QuietMark {
-                            last_order_event: 0,
-                            venue_cum: Decimal::ZERO,
-                            in_flight: Decimal::ZERO,
-                        },
-                    }),
-                    event(EventKind::PositionAdjusted {
-                        source: stadium::event::TerminalSource::HumanReported,
-                        reason: "adopted".to_string(),
-                        adjustment_id: format!("adopt:{break_id}"),
-                        body,
-                    }),
-                ],
-                later(12),
-            ));
-            events.extend(stamped(filled("AMD", Side::Buy, 100, 12000), later(13)));
-            let view = fold(&events, &sold, a, ACCOUNT, &BTreeMap::new());
-
-            assert_eq!(view.realized["x1"], Decimal::from(1000), "{label}");
-            let amd = view
-                .positions
-                .iter()
-                .find(|p| p.instrument == equity("AMD"));
-            assert_eq!(
-                amd.and_then(|p| p.basis),
-                Some(Decimal::from(120)),
-                "{label}"
+        for anchored in [false, true] {
+            let t = taji_types::clock::now();
+            let a = anchor(
+                t.as_second() - 10,
+                t.as_second() + 14,
+                &[(equity("AMD"), Decimal::from(100), None)],
             );
-            assert_eq!(view.fills.last().unwrap().realized, None, "{label}");
+            let a = anchored.then_some(&a);
+            let later = |s: i64| t + jiff::SignedDuration::from_secs(s);
+            let sold = [outside(Side::Sell, 100, 110, later(1).as_second(), "x1")];
+            let delta = Decimal::from(-100);
+            for (label, body) in [
+                (
+                    "LegOffset",
+                    AdjustmentBody::LegOffset {
+                        instrument_id: "AMD".to_string(),
+                        instrument: equity("AMD"),
+                        quantity_delta: delta,
+                    },
+                ),
+                (
+                    "VenueAdopted",
+                    AdjustmentBody::VenueAdopted {
+                        instrument_id: "AMD".to_string(),
+                        instrument: equity("AMD"),
+                        quantity_delta: delta,
+                        venue_avg: None,
+                    },
+                ),
+            ] {
+                let break_id = taji_types::ids::mint("break");
+                let mut events = stamped(filled("AMD", Side::Buy, 100, 10000), t);
+                events.extend(stamped(
+                    vec![
+                        event(EventKind::DiscrepancyOpened {
+                            discrepancy: Discrepancy {
+                                break_id,
+                                account: ACCOUNT.to_string(),
+                                instrument: "AMD".to_string(),
+                                owner: None,
+                                kind: DiscrepancyKind::PositionMissing,
+                                expected: Decimal::from(100),
+                                actual: Decimal::ZERO,
+                                structure: vec![],
+                            },
+                            quiet: QuietMark {
+                                last_order_event: 0,
+                                venue_cum: Decimal::ZERO,
+                                in_flight: Decimal::ZERO,
+                            },
+                        }),
+                        event(EventKind::PositionAdjusted {
+                            source: stadium::event::TerminalSource::HumanReported,
+                            reason: "adopted".to_string(),
+                            adjustment_id: format!("adopt:{break_id}"),
+                            body,
+                        }),
+                    ],
+                    later(12),
+                ));
+                events.extend(stamped(filled("AMD", Side::Buy, 100, 12000), later(13)));
+                let view = fold(&events, &sold, a, ACCOUNT, &BTreeMap::new());
+
+                assert_eq!(
+                    view.realized["x1"],
+                    Decimal::from(1000),
+                    "{label}, anchored: {anchored}"
+                );
+                let amd = view
+                    .positions
+                    .iter()
+                    .find(|p| p.instrument == equity("AMD"));
+                assert_eq!(
+                    amd.and_then(|p| p.basis),
+                    Some(Decimal::from(120)),
+                    "{label}, anchored: {anchored}"
+                );
+                assert_eq!(
+                    view.fills.last().unwrap().realized,
+                    None,
+                    "{label}, anchored: {anchored}"
+                );
+            }
         }
     }
 
@@ -3866,71 +3863,52 @@ mod tests {
         ]
     }
 
-    /// C3: the coin bought and sold flat, its fee adopted after the sell or before it.
-    fn a_coin_round_trip_closes_net_of_its_fee(adopt_first: bool) {
-        let t = taji_types::clock::now();
-        let later = |s: i64| t + jiff::SignedDuration::from_secs(s);
-        let (paid, gross, net) = coin_bought();
-        let exit = Decimal::new(510_000, 1);
-        let mut events = stamped(filled_on(btc(), Side::Buy, gross, paid), t);
-        let sell = stamped(filled_on(btc(), Side::Sell, net, exit), later(2));
-        let adoption = if adopt_first {
-            stamped(coin_fee_adopted(gross, net), later(1))
-        } else {
-            stamped(coin_fee_adopted(gross - net, Decimal::ZERO), later(3))
-        };
-        events.extend(adoption.clone());
-        events.extend(sell);
-        events.sort_by_key(|e| e.ts);
-        let view = fold(&events, &[], None, ACCOUNT, &BTreeMap::new());
-
-        let (buy, sold) = (&view.fills[0], &view.fills[1]);
-        assert_eq!(buy.fee_in_kind, Some(gross - net));
-        let pnl = exit * net - paid * gross;
-        // The credited price is a non-terminating quotient held at 28 significant digits; 12
-        // places is above any venue's quantity or price scale.
-        let booked = view.realized[sold.execution_id.as_ref().unwrap()];
-        assert_eq!(booked.round_dp(12), pnl);
-        assert_eq!(sold.realized.map(|r| r.round_dp(12)), Some(pnl));
-        assert!(view.unpriced.is_empty(), "{:?}", view.unpriced);
-        assert!(
-            view.positions.iter().all(|p| p.instrument != btc()),
-            "{:?}",
-            view.positions
-        );
-        let trades = trades_of(&view);
-        assert_eq!(trades.len(), 1, "{trades:?}");
-        assert_eq!(trades[0].pnl.map(|p| p.round_dp(12)), Some(pnl));
-        assert_eq!(trades[0].entry_price, Some(paid * gross / net));
-        assert_eq!(trades[0].exit_price, Some(exit));
-        assert_eq!(trades[0].closed_at, Some(later(2).as_second()));
-    }
-
+    /// C3: the coin bought and sold flat, its fee adopted after the sell or before it. The fee
+    /// stays in the cost: the units received carry everything paid.
     #[test]
-    fn a_coins_fee_adopted_after_its_sell_closes_the_trip() {
-        a_coin_round_trip_closes_net_of_its_fee(false);
-    }
+    fn a_coins_fee_stays_in_its_cost_and_its_trip_closes_adopted_before_or_after_its_sell() {
+        for adopt_first in [false, true] {
+            eprintln!("case: adopted before the sell: {adopt_first}");
+            let t = taji_types::clock::now();
+            let later = |s: i64| t + jiff::SignedDuration::from_secs(s);
+            let (paid, gross, net) = coin_bought();
+            let exit = Decimal::new(510_000, 1);
+            let mut events = stamped(filled_on(btc(), Side::Buy, gross, paid), t);
+            if adopt_first {
+                events.extend(stamped(coin_fee_adopted(gross, net), later(1)));
+                let view = fold(&events, &[], None, ACCOUNT, &BTreeMap::new());
+                let held = view.positions.iter().find(|p| p.instrument == btc());
+                assert_eq!(held.map(|p| p.qty), Some(net));
+                assert_eq!(held.and_then(|p| p.basis), Some(paid * gross / net));
+            }
+            events.extend(stamped(filled_on(btc(), Side::Sell, net, exit), later(2)));
+            if !adopt_first {
+                let fee = coin_fee_adopted(gross - net, Decimal::ZERO);
+                events.extend(stamped(fee, later(3)));
+            }
+            let view = fold(&events, &[], None, ACCOUNT, &BTreeMap::new());
 
-    #[test]
-    fn a_coins_fee_adopted_before_its_sell_closes_the_trip() {
-        a_coin_round_trip_closes_net_of_its_fee(true);
-    }
-
-    /// The fee stays in the cost: the units received carry everything paid.
-    #[test]
-    fn a_coins_basis_is_on_the_units_received() {
-        let t = taji_types::clock::now();
-        let (paid, gross, net) = coin_bought();
-        let mut events = stamped(filled_on(btc(), Side::Buy, gross, paid), t);
-        events.extend(stamped(
-            coin_fee_adopted(gross, net),
-            t + jiff::SignedDuration::from_secs(1),
-        ));
-        let view = fold(&events, &[], None, ACCOUNT, &BTreeMap::new());
-
-        let held = view.positions.iter().find(|p| p.instrument == btc());
-        assert_eq!(held.map(|p| p.qty), Some(net));
-        assert_eq!(held.and_then(|p| p.basis), Some(paid * gross / net));
+            let (buy, sold) = (&view.fills[0], &view.fills[1]);
+            assert_eq!(buy.fee_in_kind, Some(gross - net));
+            let pnl = exit * net - paid * gross;
+            // The credited price is a non-terminating quotient held at 28 significant digits; 12
+            // places is above any venue's quantity or price scale.
+            let booked = view.realized[sold.execution_id.as_ref().unwrap()];
+            assert_eq!(booked.round_dp(12), pnl);
+            assert_eq!(sold.realized.map(|r| r.round_dp(12)), Some(pnl));
+            assert!(view.unpriced.is_empty(), "{:?}", view.unpriced);
+            assert!(
+                view.positions.iter().all(|p| p.instrument != btc()),
+                "{:?}",
+                view.positions
+            );
+            let trades = trades_of(&view);
+            assert_eq!(trades.len(), 1, "{trades:?}");
+            assert_eq!(trades[0].pnl.map(|p| p.round_dp(12)), Some(pnl));
+            assert_eq!(trades[0].entry_price, Some(paid * gross / net));
+            assert_eq!(trades[0].exit_price, Some(exit));
+            assert_eq!(trades[0].closed_at, Some(later(2).as_second()));
+        }
     }
 
     /// The anchor's window counts a measured buy at the units it credited, so the venue's net
@@ -4146,10 +4124,11 @@ mod tests {
         assert_eq!(view.orders[&intent_id].why.as_deref(), Some(words));
     }
 
-    /// A replace leaves the INTENT's price stale — the venue holds the acked
-    /// one, and the line that draws off this fold would snap back without it.
+    /// A replace leaves the INTENT's price stale: the venue holds the acked one,
+    /// and the line that draws off this fold would snap back without it. The
+    /// Activity log dates each venue event of an order, not only its receipt.
     #[test]
-    fn a_replaced_order_carries_the_price_the_venue_acked() {
+    fn an_order_carries_the_price_a_replace_acked_and_when_it_was_acked_replaced_and_ended() {
         let intent_id = taji_types::ids::mint("intent");
         let intent = OrderIntent {
             hedge_ref: None,
@@ -4174,69 +4153,7 @@ mod tests {
                 chase: None,
             },
         };
-        let acked = vec![
-            event(EventKind::IntentReceived {
-                intent: intent.clone(),
-            }),
-            event(EventKind::OrderAcked {
-                native_id: None,
-                intent_id,
-                broker: "sim".to_string(),
-                order_id: "ord-1".to_string(),
-            }),
-        ];
-        let view = fold(&acked, &[], None, ACCOUNT, &BTreeMap::new());
-        let order = &view.orders[&intent_id];
-        assert_eq!(order.limit_now, None, "nothing has been replaced");
-        assert_eq!(order.stop_now, None);
-
-        let mut replaced = acked;
-        replaced.push(event(EventKind::OrderReplaced {
-            intent_id,
-            old_order_id: "ord-1".to_string(),
-            new_order_id: "ord-2".to_string(),
-            new_ref: None,
-            basis: 0,
-            limit_price: Some(Decimal::new(20600, 2)),
-            stop_price: None,
-            broker: "sim".to_string(),
-        }));
-        let view = fold(&replaced, &[], None, ACCOUNT, &BTreeMap::new());
-        let order = &view.orders[&intent_id];
-        assert_eq!(order.limit_now, Some(Decimal::new(20600, 2)));
-        assert_eq!(
-            order.intent.kind, intent.kind,
-            "the intent is what was asked for and is never rewritten"
-        );
-    }
-
-    /// The Activity log dates each venue event of an order, not only its receipt.
-    #[test]
-    fn an_order_carries_when_it_was_acked_replaced_and_ended() {
-        let intent_id = taji_types::ids::mint("intent");
-        let intent = OrderIntent {
-            hedge_ref: None,
-            intent_id,
-            account: ACCOUNT.to_string(),
-            source: OrderSource::Human,
-            ref_price: Decimal::new(21310, 2),
-            ref_price_asof: taji_types::clock::now(),
-            kind: OrderKind::Order {
-                instrument: Instrument::Equity {
-                    symbol: "AMD".to_string(),
-                },
-                side: Side::Buy,
-                qty: Decimal::ONE,
-                entry: Some(intent::Exec::Limit(Decimal::new(20500, 2))),
-                exits: vec![],
-                tif: Tif::Day,
-                session: EquitySession::Regular,
-                notional: None,
-                effect: None,
-                constraints: None,
-                chase: None,
-            },
-        };
+        let asked = intent.kind.clone();
         let at = |second: i64, kind: EventKind| Event {
             ts: jiff::Timestamp::from_second(second).unwrap(),
             ..event(kind)
@@ -4277,6 +4194,19 @@ mod tests {
                 },
             ),
         ];
+        let view = fold(&events[..2], &[], None, ACCOUNT, &BTreeMap::new());
+        let order = &view.orders[&intent_id];
+        assert_eq!(order.limit_now, None, "nothing has been replaced");
+        assert_eq!(order.stop_now, None);
+
+        let view = fold(&events[..3], &[], None, ACCOUNT, &BTreeMap::new());
+        let order = &view.orders[&intent_id];
+        assert_eq!(order.limit_now, Some(Decimal::new(20600, 2)));
+        assert_eq!(
+            order.intent.kind, asked,
+            "the intent is what was asked for and is never rewritten"
+        );
+
         let view = fold(&events, &[], None, ACCOUNT, &BTreeMap::new());
         let order = &view.orders[&intent_id];
         assert_eq!(order.at_utc, 100);
@@ -4424,19 +4354,64 @@ mod tests {
         assert!(order.sl_now.is_empty());
     }
 
-    /// A closed round trip earlier in the day is not part of what the open
-    /// position cost. Measured on Alpaca paper 2026-09-17: a single buy read a
-    /// basis averaged with the morning's round trips.
+    /// A sell reads the same way a buy does: the net is signed. The basis is the
+    /// average of what is still open, weighted by QUANTITY: 100 at 210.00 and 300
+    /// at 214.00 is 213.00, never the 212.00 an unweighted mean would give.
     #[test]
-    fn a_closed_round_trip_leaves_the_basis_at_the_reopened_position_s_price() {
-        let mut events = filled("AAPL", Side::Buy, 1, 10000);
-        events.extend(filled("AAPL", Side::Sell, 1, 10050));
-        events.extend(filled("AAPL", Side::Buy, 1, 10100));
-        let book = model(&events, Vec::new()).book(ACCOUNT);
-
-        assert_eq!(book.len(), 1, "{book:?}");
-        assert_eq!(book[0].net, Decimal::ONE);
-        assert_eq!(book[0].basis, Some(Decimal::new(10100, 2)));
+    fn a_position_is_its_fills_net_at_the_average_price_of_what_is_still_open() {
+        for (case, symbol, fills, net, basis) in [
+            // Measured on Alpaca paper 2026-09-17: a single buy read a basis
+            // averaged with the morning's round trips.
+            (
+                "a buy after a closed round trip",
+                "AAPL",
+                vec![
+                    (Side::Buy, 1, 10000),
+                    (Side::Sell, 1, 10050),
+                    (Side::Buy, 1, 10100),
+                ],
+                Decimal::ONE,
+                Decimal::new(10100, 2),
+            ),
+            (
+                "a part sold",
+                "AMD",
+                vec![(Side::Buy, 2, 10000), (Side::Sell, 1, 12000)],
+                Decimal::ONE,
+                Decimal::new(10000, 2),
+            ),
+            (
+                "a sell through flat, its residual a new short",
+                "AMD",
+                vec![(Side::Buy, 1, 10000), (Side::Sell, 3, 9000)],
+                Decimal::new(-2, 0),
+                Decimal::new(9000, 2),
+            ),
+            (
+                "an add",
+                "AMD",
+                vec![(Side::Buy, 100, 21000), (Side::Buy, 300, 21400)],
+                Decimal::new(400, 0),
+                Decimal::new(21300, 2),
+            ),
+            (
+                "a short from flat",
+                "SMCI",
+                vec![(Side::Sell, 200, 4150)],
+                Decimal::new(-200, 0),
+                Decimal::new(4150, 2),
+            ),
+        ] {
+            let events: Vec<Event> = (fills.into_iter())
+                .flat_map(|(side, qty, price)| filled(symbol, side, qty, price))
+                .collect();
+            let book = model(&events, Vec::new()).book(ACCOUNT);
+            assert_eq!(book.len(), 1, "{case}: {book:?}");
+            assert_eq!(book[0].symbol(), symbol, "{case}");
+            assert_eq!(book[0].net, net, "{case}");
+            assert_eq!(book[0].basis, Some(basis), "{case}");
+            assert!(!book[0].venue_held, "{case}");
+        }
     }
 
     #[test]
@@ -4471,52 +4446,15 @@ mod tests {
         assert_eq!(view.fills[0].execution_id.as_deref(), Some("corrected"));
     }
 
-    /// Selling part of a position realizes P&L; it does not re-price what is
-    /// still held.
-    #[test]
-    fn reducing_a_position_leaves_the_basis_untouched() {
-        let mut events = filled("AMD", Side::Buy, 2, 10000);
-        events.extend(filled("AMD", Side::Sell, 1, 12000));
-        let book = model(&events, Vec::new()).book(ACCOUNT);
-
-        assert_eq!(book.len(), 1, "{book:?}");
-        assert_eq!(book[0].net, Decimal::ONE);
-        assert_eq!(book[0].basis, Some(Decimal::new(10000, 2)));
-    }
-
-    /// A sell through flat closes the long and opens a short: the residual is a
-    /// NEW position at that fill's price, and the long's 100.00 is gone.
-    #[test]
-    fn a_fill_through_flat_reopens_the_residual_at_its_own_price() {
-        let mut events = filled("AMD", Side::Buy, 1, 10000);
-        events.extend(filled("AMD", Side::Sell, 3, 9000));
-        let book = model(&events, Vec::new()).book(ACCOUNT);
-
-        assert_eq!(book.len(), 1, "{book:?}");
-        assert_eq!(book[0].net, Decimal::new(-2, 0));
-        assert_eq!(book[0].basis, Some(Decimal::new(9000, 2)));
-    }
-
-    /// Adding weights by QUANTITY, not by row: 100 at 210.00 and 300 at 214.00
-    /// is 213.00, never the 212.00 an unweighted mean would give.
-    #[test]
-    fn adding_to_a_position_weights_the_fill_into_the_basis() {
-        let mut events = filled("AMD", Side::Buy, 100, 21000);
-        events.extend(filled("AMD", Side::Buy, 300, 21400));
-        let book = model(&events, Vec::new()).book(ACCOUNT);
-
-        assert_eq!(book.len(), 1, "{book:?}");
-        assert_eq!(book[0].symbol(), "AMD");
-        assert_eq!(book[0].net, Decimal::new(400, 0));
-        assert_eq!(book[0].basis, Some(Decimal::new(21300, 2)));
-        assert!(!book[0].venue_held);
-    }
-
     /// An operator's adopt of a position Taji never saw fill books it at the
-    /// venue's basis, and a later fill realizes against that basis.
+    /// venue's basis. The human policy's adopt of an excess does too: 5 PFE held
+    /// at 99.80 before Taji, 2 bought at 100.50 and 7 listed at 100.20 are 7 at
+    /// the venue's average, so selling them at 100.80 realizes +4.20, not the
+    /// +2.10 of Taji's own 100.50; a venue that states no average books none, and
+    /// the close realizes no number.
     #[test]
-    fn an_adopted_position_carries_the_venue_basis() {
-        let mut events = vec![event(EventKind::PositionAdjusted {
+    fn an_adopted_position_takes_the_venues_basis_or_none_and_its_close_books_against_it() {
+        let operator = vec![event(EventKind::PositionAdjusted {
             source: stadium::event::TerminalSource::HumanReported,
             reason: "operator human: bought by hand".to_string(),
             adjustment_id: "operator:b1".to_string(),
@@ -4527,50 +4465,60 @@ mod tests {
                 venue_avg: Some(Decimal::new(4210, 2)),
             },
         })];
-        let book = model(&events, Vec::new()).book(ACCOUNT);
-        assert_eq!(book.len(), 1, "{book:?}");
-        assert_eq!(
-            (book[0].net, book[0].basis, book[0].venue_held),
-            (Decimal::new(5, 0), Some(Decimal::new(4210, 2)), false)
-        );
+        let average = Some(Decimal::new(10020, 2));
+        for (case, mut events, symbol, qty, basis, sold_at, realized) in [
+            (
+                "an operator's adopt",
+                operator,
+                "KO",
+                5,
+                Some(Decimal::new(4210, 2)),
+                4300,
+                Some(Decimal::new(45, 1)),
+            ),
+            (
+                "the policy's, at the venue's average",
+                pfe_adopted(average),
+                "PFE",
+                7,
+                average,
+                10080,
+                Some(Decimal::new(420, 2)),
+            ),
+            (
+                "the policy's, the venue stating no average",
+                pfe_adopted(None),
+                "PFE",
+                7,
+                None,
+                10080,
+                None,
+            ),
+        ] {
+            let book = model(&events, Vec::new()).book(ACCOUNT);
+            assert_eq!(book.len(), 1, "{case}: {book:?}");
+            assert_eq!(
+                (book[0].net, book[0].basis, book[0].venue_held),
+                (Decimal::from(qty), basis, false),
+                "{case}"
+            );
 
-        events.extend(filled("KO", Side::Sell, 5, 4300));
-        let view = fold(&events, &[], None, ACCOUNT, &BTreeMap::new());
-        assert_eq!(view.fills[0].realized, Some(Decimal::new(45, 1)));
-        assert!(view.positions.iter().all(|p| p.instrument != equity("KO")));
-    }
-
-    /// 5 PFE held at 99.80 before Taji, Taji bought 2 at 100.50 and
-    /// the venue lists 7 at 100.20. The human policy's adopt of the excess books
-    /// the 7 at the venue's average, so selling 7 at 100.80 realizes +4.20 (the
-    /// venue's), not the +2.10 of Taji's own 100.50.
-    #[test]
-    fn a_policy_adopt_of_shares_held_before_taji_takes_the_venues_basis() {
-        let mut events = pfe_adopted(Some(Decimal::new(10020, 2)));
-        let book = model(&events, Vec::new()).book(ACCOUNT);
-        assert_eq!(
-            (book[0].net, book[0].basis),
-            (Decimal::from(7), Some(Decimal::new(10020, 2)))
-        );
-
-        events.extend(filled("PFE", Side::Sell, 7, 10080));
-        let view = fold(&events, &[], None, ACCOUNT, &BTreeMap::new());
-        assert_eq!(view.fills[1].realized, Some(Decimal::new(420, 2)));
-    }
-
-    /// The same adopt from a venue that states no average: the 7 are booked at
-    /// no basis, never Taji's own 100.50, and the close realizes no number.
-    #[test]
-    fn a_policy_adopt_with_no_venue_average_books_no_basis() {
-        let mut events = pfe_adopted(None);
-        let book = model(&events, Vec::new()).book(ACCOUNT);
-        assert_eq!((book[0].net, book[0].basis), (Decimal::from(7), None));
-
-        events.extend(filled("PFE", Side::Sell, 7, 10080));
-        let view = fold(&events, &[], None, ACCOUNT, &BTreeMap::new());
-        assert_eq!(view.fills[1].realized, None);
-        let sold = view.fills[1].execution_id.clone().unwrap();
-        assert!(view.unpriced.contains(&sold), "{:?}", view.unpriced);
+            events.extend(filled(symbol, Side::Sell, qty, sold_at));
+            let view = fold(&events, &[], None, ACCOUNT, &BTreeMap::new());
+            let sold = view.fills.last().unwrap();
+            assert_eq!(sold.realized, realized, "{case}");
+            assert_eq!(
+                (view.unpriced).contains(sold.execution_id.as_ref().unwrap()),
+                realized.is_none(),
+                "{case}: {:?}",
+                view.unpriced
+            );
+            assert!(
+                (view.positions.iter()).all(|p| p.instrument != equity(symbol)),
+                "{case}: {:?}",
+                view.positions
+            );
+        }
     }
 
     /// A LegOffset adopt of `actual` shares of ETH over `before` (a lot of 10 at
@@ -4615,20 +4563,25 @@ mod tests {
     /// A LegOffset over a lot with no known average keeps the average unknown:
     /// a 0 basis would price a false unrealized and realized.
     #[test]
-    fn a_leg_offset_over_no_lot_keeps_the_basis_null() {
-        let events = leg_offset_adopted(None, 5, 5);
-        let book = model(&events, Vec::new()).book(ACCOUNT);
-        assert_eq!((book[0].net, book[0].basis), (Decimal::from(5), None));
-    }
-
-    #[test]
-    fn a_leg_offset_over_a_known_average_keeps_it() {
-        let events = leg_offset_adopted(Some(Decimal::from(10)), 7, -3);
-        let book = model(&events, Vec::new()).book(ACCOUNT);
-        assert_eq!(
-            (book[0].net, book[0].basis),
-            (Decimal::from(7), Some(Decimal::new(10050, 2)))
-        );
+    fn a_leg_offset_keeps_the_average_its_lot_had_or_none() {
+        for (case, before, actual, delta, basis) in [
+            ("over no lot", None, 5, 5, None),
+            (
+                "over 10 at 100.50",
+                Some(Decimal::from(10)),
+                7,
+                -3,
+                Some(Decimal::new(10050, 2)),
+            ),
+        ] {
+            let events = leg_offset_adopted(before, actual, delta);
+            let book = model(&events, Vec::new()).book(ACCOUNT);
+            assert_eq!(
+                (book[0].net, book[0].basis),
+                (Decimal::from(actual), basis),
+                "{case}"
+            );
+        }
     }
 
     /// 100 AMD at 100, a 1-for-10 reverse split adopted as its ratio, then the
@@ -4739,29 +4692,23 @@ mod tests {
         events
     }
 
-    /// A sell reads the same way a buy does — the net is signed and a position
-    /// opened from flat carries its own fill's price.
-    #[test]
-    fn a_short_is_signed_and_carries_the_same_basis_rule() {
-        let events = filled("SMCI", Side::Sell, 200, 4150);
-        let book = model(&events, Vec::new()).book(ACCOUNT);
-
-        assert_eq!(book.len(), 1, "{book:?}");
-        assert_eq!(book[0].net, Decimal::new(-200, 0));
-        assert_eq!(book[0].basis, Some(Decimal::new(4150, 2)));
-    }
-
-    /// No pass has reported, so nothing is claimed. The sim arm never leaves
-    /// this state: its broker holds only what this root put there.
-    #[test]
-    fn venue_positions_is_empty_until_a_pass_reports_one() {
-        assert!(model(&[], Vec::new()).venue_positions(ACCOUNT).is_empty());
-    }
-
     /// The book adopts what the venue holds. No row of ours explains
-    /// it, so its basis and mark are the venue's own figures.
+    /// it, so its basis and mark are the venue's own figures. The report is as old
+    /// as the last pass, so a symbol we have opened since must not appear twice.
     #[test]
-    fn a_venue_held_position_joins_the_book_marked_not_ours() {
+    fn the_book_is_our_rows_and_what_the_venue_alone_holds_marked_not_ours() {
+        // The sim arm never leaves this state: its broker holds only what this
+        // root put there.
+        let unreported = model(&[], Vec::new());
+        assert!(
+            unreported.venue_positions(ACCOUNT).is_empty(),
+            "no pass has reported, so nothing is claimed"
+        );
+        assert!(
+            unreported.book("SOMEONE-ELSE").is_empty(),
+            "an account not served has no book"
+        );
+
         let events = filled("AMD", Side::Buy, 100, 21000);
         let venue = vec![VenuePosition {
             basis: Some(Decimal::new(38705, 2)),
@@ -4783,6 +4730,11 @@ mod tests {
         assert_eq!(book[1].basis, Some(Decimal::new(38705, 2)));
         assert_eq!(book[1].mark, Some(Decimal::new(390435, 3)));
         assert_eq!(book[1].unrealized(), Some(Decimal::new(169250, 3)));
+
+        let stale = vec![held("AMD", Decimal::new(100, 0))];
+        let book = self::model(&events, stale).book(ACCOUNT);
+        assert_eq!(book.len(), 1, "{book:?}");
+        assert!(!book[0].venue_held, "AMD is ours, whatever the report says");
     }
 
     /// A row of ours is marked at the venue's current price off the last pass,
@@ -4808,25 +4760,6 @@ mod tests {
         assert_eq!(row.as_of, Some(at.as_second()));
         assert_eq!(row.liveness, Some(taji_types::LivenessState::Delayed));
         assert_eq!(row.unrealized(), Some(Decimal::new(250, 0)));
-    }
-
-    /// The report is as old as the last pass, so a symbol we have opened since
-    /// must not appear twice.
-    #[test]
-    fn a_symbol_we_now_hold_is_not_repeated_from_a_stale_report() {
-        let events = filled("AMD", Side::Buy, 100, 21000);
-        let venue = vec![held("AMD", Decimal::new(100, 0))];
-        let book = model(&events, venue).book(ACCOUNT);
-
-        assert_eq!(book.len(), 1, "{book:?}");
-        assert!(!book[0].venue_held);
-    }
-
-    /// An account this model does not serve has no book, rather than an
-    /// invented empty one that reads as flat.
-    #[test]
-    fn an_unserved_account_has_no_book() {
-        assert!(model(&[], Vec::new()).book("SOMEONE-ELSE").is_empty());
     }
 
     fn money(buying_power: &str, asof_utc: i64) -> Money {
@@ -5079,9 +5012,11 @@ mod tests {
     }
 
     /// Two seats on one account: each is answered its own positions and
-    /// working orders alone, as of every row read.
+    /// working orders alone, as of every row read. An exit Taji holds for a
+    /// seat works for that seat: it is the owner's working order, and no other
+    /// source's.
     #[tokio::test]
-    async fn facts_split_two_sources_on_one_account() {
+    async fn facts_give_each_source_its_own_positions_and_working_orders_and_its_exits() {
         let (a, b) = (seat("desk/a"), seat("desk/b"));
         let mut events = bought(&a, equity("AMD"), 3);
         events.extend(bought(&b, equity("MSFT"), 2));
@@ -5104,14 +5039,27 @@ mod tests {
             [("MSFT".to_string(), Decimal::from(2))]
         );
         assert_eq!(theirs.working, [b_rests]);
+
+        let mut events = bought(&a, equity("AMD"), 3);
+        let (exit, rest) = resting(&OrderSource::Exit(Box::new(a.clone())), equity("AMD"));
+        events.extend(rest);
+        let (_, rest) = resting(
+            &OrderSource::Exit(Box::new(OrderSource::Human)),
+            equity("AMD"),
+        );
+        events.extend(rest);
+
+        assert_eq!(facts_of(&events, &a, &["AMD"]).await.working, [exit]);
+        assert!(facts_of(&events, &b, &["AMD"]).await.working.is_empty());
     }
 
     /// On its listed underlyings a source is told another seat's claims, a
     /// spread's contracts by their underlying and a future in either year
     /// spelling, and the positions nobody owns, an option by its underlying;
-    /// never its own claim.
+    /// never its own claim, and none of them off its list, where it could not
+    /// trade.
     #[tokio::test]
-    async fn facts_name_another_owners_claim_and_an_unowned_position() {
+    async fn facts_name_anothers_claims_and_unowned_positions_on_the_sources_list_alone() {
         let (a, b) = (seat("desk/a"), seat("desk/b"));
         let es = Instrument::of_symbol("ESZ26").expect("a future");
         let mut events = bought(&a, equity("SPY"), 1);
@@ -5137,13 +5085,7 @@ mod tests {
                 (spxw_call(5900).id(), Decimal::from(2)),
             ]
         );
-    }
 
-    /// Another seat's claims and the positions nobody owns are named only
-    /// where the source could trade: off its list, none.
-    #[tokio::test]
-    async fn facts_name_no_claim_or_unowned_position_outside_the_sources_list() {
-        let (a, b) = (seat("desk/a"), seat("desk/b"));
         let mut events = bought(&b, equity("AMD"), 1);
         events.extend(spread_rests(&b));
         events.extend(bought(&OrderSource::Human, equity("MSFT"), 4));
@@ -5154,25 +5096,20 @@ mod tests {
         assert_eq!(off.unowned, []);
 
         let on = facts_of(&events, &a, &["AMD", "SPX", "MSFT"]).await;
-        assert_eq!(on.claims.len(), 3, "{:?}", on.claims);
-        assert_eq!(on.unowned.len(), 2, "{:?}", on.unowned);
-    }
-
-    /// An exit Taji holds for a seat works for that seat: it is the owner's
-    /// working order, and no other source's.
-    #[tokio::test]
-    async fn an_exits_working_order_is_its_owners() {
-        let (a, b) = (seat("desk/a"), seat("desk/b"));
-        let mut events = bought(&a, equity("AMD"), 3);
-        let (exit, rest) = resting(&OrderSource::Exit(Box::new(a.clone())), equity("AMD"));
-        events.extend(rest);
-        let (_, rest) = resting(
-            &OrderSource::Exit(Box::new(OrderSource::Human)),
-            equity("AMD"),
+        assert_eq!(
+            on.claims,
+            [
+                theirs("AMD"),
+                theirs("SPXW:2026-12-18:C:6000"),
+                theirs("SPXW:2026-12-18:C:6100"),
+            ]
         );
-        events.extend(rest);
-
-        assert_eq!(facts_of(&events, &a, &["AMD"]).await.working, [exit]);
-        assert!(facts_of(&events, &b, &["AMD"]).await.working.is_empty());
+        assert_eq!(
+            held_by(&on.unowned),
+            [
+                ("MSFT".to_string(), Decimal::from(4)),
+                (spxw_call(5900).id(), Decimal::from(2)),
+            ]
+        );
     }
 }
