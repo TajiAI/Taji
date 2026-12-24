@@ -2166,6 +2166,19 @@ impl Desk {
         opened
     }
 
+    /// See [`PaneLayout::open_popup`]; on an `Empty` desk as [`Self::popup`].
+    ///
+    /// # Errors
+    /// See [`PaneLayout::open_popup`].
+    pub fn open_popup(
+        &mut self,
+        make: impl FnOnce() -> (PaneId, Box<dyn taji_chart::Pane>),
+    ) -> Result<PaneId, PaneLayoutError> {
+        let opened = self.grid_mut().open_popup(make);
+        self.settle();
+        opened
+    }
+
     /// Window-bounds change; delegates to [`PaneLayout::on_window_resized`].
     pub fn on_window_resized(&mut self, new_bounds: Rect) -> HashMap<PaneId, DirtyReasons> {
         // `Empty` has no `PaneLayout` to cache bounds on and no panes to

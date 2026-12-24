@@ -9,14 +9,14 @@
 //! poll pass. A move's bars are a [`Window`] per symbol and interval, read off
 //! the app thread through `get/bars`. A drawing's level is computed each poll
 //! from the annotation as it now stands, a line's in the bar-index space of
-//! the span its chart loads ([`relevel`]); a drawing gone for
-//! [`ORPHAN_SECS`] takes its watches with it ([`drop_orphans`]). An
-//! indicator's plot is read off the instance store's instance for its slot
-//! ([`watched`], [`replot`]), which is the chart's own where the chart shows
-//! that indicator on that series. A product's column rides the same store's
-//! slot, a one-column pick recipe ([`crate::indicators::Reads::Product`]). A
-//! stored table's value is judged once per compute of its table
-//! ([`tool_trip`]), off the table [`crate::reach`] holds.
+//! the span its chart loads ([`relevel`]); a drawing gone for good takes its
+//! watches with it ([`drop_orphans`]). An indicator's plot is read off the
+//! instance store's instance for its slot ([`watched`], [`replot`]), which is
+//! the chart's own where the chart shows that indicator on that series. A
+//! product's column rides the same store's slot, a one-column pick recipe
+//! ([`crate::indicators::Reads::Product`]). A stored table's value is judged
+//! once per compute of its table ([`tool_trip`]), off the table
+//! [`crate::reach`] holds.
 
 use serde_json::Value;
 use taji_brokerage::EquitySession;
@@ -1932,22 +1932,28 @@ pub fn drawing_of(watch: &Watch) -> Option<(uuid::Uuid, Shape)> {
     }
 }
 
-/// How long a watch outlives its drawing: an undo brings a deleted drawing
-/// back under its own id, and its watch with it.
+/// How long a watch outlives its drawing once no request can bring that back
+/// ([`crate::requests::Requests::restorable`]): an undo brings a deleted
+/// drawing back under its own id, and its watch with it.
 pub const ORPHAN_SECS: i64 = 300;
 
-/// Every watch whose drawing `annotations` has not held for [`ORPHAN_SECS`]
-/// dropped (the clock starts at the first poll that
+/// Every watch whose drawing neither `annotations` nor `restorable` has held
+/// for [`ORPHAN_SECS`] dropped (the clock starts at the first poll that
 /// misses it, a relaunch's included); a drawing back in time clears it.
 /// Whether any was dropped.
-pub fn drop_orphans(watches: &mut Vec<Watch>, annotations: &Sets, now: i64) -> bool {
+pub fn drop_orphans(
+    watches: &mut Vec<Watch>,
+    annotations: &Sets,
+    restorable: &std::collections::BTreeSet<uuid::Uuid>,
+    now: i64,
+) -> bool {
     let before = watches.len();
     watches.retain_mut(|watch| {
         let (Trigger::Level { symbol, .. }, Some((id, _))) = (&watch.trigger, drawing_of(watch))
         else {
             return true;
         };
-        if find(annotations, symbol, id).is_some() {
+        if find(annotations, symbol, id).is_some() || restorable.contains(&id) {
             watch.missing_since = None;
             return true;
         }
@@ -5436,8 +5442,11 @@ mod tests {
             assert_eq!(relevel(&mut w, &sets, None, true, FRI_1030), None);
             assert_eq!(w.level, Some(Level::Price(100.0)));
             let mut held = vec![w.clone(), watch(When::Above, 1.0)];
-            let t = 1_000;
-            assert!(!drop_orphans(&mut held, &sets, t), "the drawing stands");
+            let (t, none) = (1_000, std::collections::BTreeSet::new());
+            assert!(
+                !drop_orphans(&mut held, &sets, &none, t),
+                "the drawing stands"
+            );
             let set = sets.get_mut(&item("equity:SPY")).expect("a set");
             let kept = set.state.remove(line.id).expect("deleted");
             assert_eq!(
@@ -5445,15 +5454,15 @@ mod tests {
                 Some(Unready::Refused("drawing removed".into()))
             );
             assert_eq!(trip(&mut held[0], 50.0, &[], 2, &ny()), None, "never fires");
-            assert!(!drop_orphans(&mut held, &sets, t));
-            assert!(!drop_orphans(&mut held, &sets, t + ORPHAN_SECS - 1));
+            assert!(!drop_orphans(&mut held, &sets, &none, t));
+            assert!(!drop_orphans(&mut held, &sets, &none, t + ORPHAN_SECS - 1));
             // ⌘Z: the drawing back under its id, the alert live again.
             sets.get_mut(&item("equity:SPY"))
                 .expect("a set")
                 .state
                 .add(kept)
                 .expect("back");
-            assert!(!drop_orphans(&mut held, &sets, t + ORPHAN_SECS));
+            assert!(!drop_orphans(&mut held, &sets, &none, t + ORPHAN_SECS));
             assert_eq!(held[0].missing_since, None);
             assert_eq!(relevel(&mut held[0], &sets, None, true, FRI_1030), None);
             // Deleted again and gone for five minutes: dropped.
@@ -5462,8 +5471,8 @@ mod tests {
                 .state
                 .remove(line.id);
             let t = t + 2 * ORPHAN_SECS;
-            assert!(!drop_orphans(&mut held, &sets, t));
-            assert!(drop_orphans(&mut held, &sets, t + ORPHAN_SECS));
+            assert!(!drop_orphans(&mut held, &sets, &none, t));
+            assert!(drop_orphans(&mut held, &sets, &none, t + ORPHAN_SECS));
             assert_eq!(held.len(), 1, "the price alert stays");
             assert!(drawing_of(&held[0]).is_none());
         }

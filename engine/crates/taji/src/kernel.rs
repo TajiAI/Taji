@@ -3398,24 +3398,30 @@ impl App {
         };
     }
 
-    /// The poll cadence, on the app thread: every unfired watch
-    /// against the newest quote its symbol's feed drained, and every listed
-    /// symbol's last and previous close. A symbol no provider streams reads
-    /// `refused` on its rows and never fires.
-    fn poll_watches(&mut self) {
+    /// Every Desk's [`crate::watches::drop_orphans`] at `now`.
+    fn drop_orphans(&mut self, now: i64) {
         let ids: Vec<DeskId> = self.desks.all().iter().map(|desk| desk.id).collect();
         for id in ids {
+            let restorable = (self.requests.borrow()).restorable(id, self.desks.all());
             if let Some(desk) = self.desks.get_mut(id)
                 && crate::watches::drop_orphans(
                     &mut desk.watches,
                     &desk.annotations,
-                    chrono::DateTime::<chrono::Utc>::from(taji_types::clock::system_now())
-                        .timestamp(),
+                    &restorable,
+                    now,
                 )
             {
                 self.changed(&format!("desk/{id}/watches"));
             }
         }
+    }
+
+    /// The poll cadence, on the app thread: every unfired watch
+    /// against the newest quote its symbol's feed drained, and every listed
+    /// symbol's last and previous close. A symbol no provider streams reads
+    /// `refused` on its rows and never fires.
+    fn poll_watches(&mut self) {
+        self.drop_orphans(now_utc_secs());
         let listed: std::collections::HashSet<Subject> = self
             .desks
             .all()
@@ -4132,8 +4138,9 @@ impl App {
                 log::warn!("undo: request {id}: {:?} would not go", step.key);
                 continue;
             }
-            if !redo
-                && !lost
+            if redo {
+                self.requests.borrow_mut().remade(id, &step);
+            } else if !lost
                 && let Some(row) = self.desks.all().iter().find(|row| row.id == step.desk)
             {
                 self.requests.borrow_mut().took(id, &step, was, row);
@@ -4301,7 +4308,7 @@ impl App {
         };
         let fits = place.and_then(|place| place.fits(row)).cloned();
         let opened = match (&pane.seat, fits) {
-            (Seat::Popup, _) => row.popup(&record.kind, || (id, built)),
+            (Seat::Popup, _) => row.open_popup(|| (id, built)),
             (_, Some(tree)) if !row.layout.is_empty() => {
                 if let Some(grid) = row.layout.as_grid_mut() {
                     grid.insert_pane_with(id, |_| built);
@@ -4313,8 +4320,7 @@ impl App {
                 row.add_pane(id, &record.kind, None, right, || split, |_| built)
             }
         };
-        // `popup` answers a pane of the kind already there, building none.
-        if !matches!(opened, Ok(at) if at == id) {
+        if opened.is_err() {
             return false;
         }
         if pane.view != taji_pane_layout::PaneView::default() {
@@ -11184,8 +11190,9 @@ impl App {
     }
 
     /// `request` answered, and what it changed filed under the request `asked`
-    /// names: what the desk its path names shows changed, else its line in
-    /// words ([`crate::wire::routes::stays`]). One answered later files its
+    /// names: what the desk its path names shows changed, and its line in
+    /// words ([`crate::wire::routes::stays`]) where that is not the whole of it.
+    /// One answered later files its
     /// line once it is, by [`crate::wire::STAYS`], and each act it makes on the
     /// way as an act of its own.
     fn answer_asked(
@@ -11225,8 +11232,8 @@ impl App {
         Some(crate::requests::Snapshot::of(row))
     }
 
-    /// What changed on `desk` since `before` filed under `asked`'s request;
-    /// `false` where nothing Undo takes back did.
+    /// What changed on `desk` since `before` filed under `asked`'s request, as
+    /// [`crate::requests::Requests::file`] answers.
     fn file_parts(
         &self,
         asked: &crate::wire::Asked,
@@ -23653,6 +23660,26 @@ mod request_tests {
             ObjectId(id.parse().expect("a UUID"))
         }
 
+        fn alert_on(&mut self, level: ObjectId, state: &str) {
+            let watch: taji_pane_layout::Watch = serde_json::from_value(json!({
+                "id": Uuid::from_u128(77),
+                "symbol": "equity:AAPL",
+                "when": "crosses",
+                "drawing": level,
+                "shape": "horizontal_line",
+                "session": "regular",
+                "added_utc": 1,
+                "state": state,
+            }))
+            .expect("an alert");
+            let desk = self.rig.app.desks.get_mut(self.desk).expect("the Desk");
+            desk.watches.push(watch);
+        }
+
+        fn popup(&self) -> Option<PaneId> {
+            self.desk().layout.as_grid().and_then(PaneLayout::popup)
+        }
+
         fn drag(&mut self, asked: Option<Uuid>, id: ObjectId, price: f64) -> (u16, Value) {
             let path = format!("/verb/desk/{}/{}", self.desk, self.on_chart("set_anchors"));
             let body = json!({ "id": id.0, "anchors": horizontal(price) });
@@ -24179,20 +24206,7 @@ mod request_tests {
         assert_eq!(rig.drag(None, moved, 151.6).0, 200);
         let patch = json!({ "id": restyled.0, "patch": { "style": style("#ff0000") } });
         rig.hand(&rig.on_chart("update_annotation"), patch);
-        let watch: taji_pane_layout::Watch = serde_json::from_value(json!({
-            "id": Uuid::from_u128(77),
-            "symbol": "equity:AAPL",
-            "when": "crosses",
-            "drawing": read,
-            "shape": "horizontal_line",
-            "session": "regular",
-            "added_utc": 1,
-            "state": "active",
-        }))
-        .expect("an alert");
-        let desk = rig.desk;
-        let row = rig.rig.app.desks.get_mut(desk).expect("the Desk");
-        row.watches.push(watch);
+        rig.alert_on(read, "active");
         rig.hand("layout/keep", json!({ "pane": kept }));
         rig.hand(&format!("chart/{added}/add_annotation"), drawing(400.0));
         let pin = json!({ "pane_id": picked, "provider": "edgar" });
@@ -24465,7 +24479,7 @@ mod request_tests {
         rig.pressed(A, false);
         rig.hand("chart/undo", json!({}));
         assert_eq!((rig.price(low), rig.price(high)), (Some(142.3), None));
-        assert_eq!(rig.counts(A), (json!(1), json!(1)));
+        assert_eq!(rig.counts(A), (json!(0), json!(1)), "taken back once");
 
         let mut rig = Rig::new();
         let [low, high] = [142.3, 151.0].map(|price| rig.level(Some(A), price));
@@ -24527,12 +24541,22 @@ mod request_tests {
         assert_eq!(step["act"], Value::Null, "{step}");
 
         let popped = pane(&rig.agent(c, "layout/popup", json!({ "kind": "notes" })));
-        let popup = |rig: &Rig| rig.desk().layout.as_grid().and_then(PaneLayout::popup);
-        assert_eq!(popup(&rig), Some(popped));
-        assert_eq!(rig.pressed(c, false), (json!(0), json!(1)));
-        assert_eq!(popup(&rig), None);
-        assert_eq!(rig.pressed(c, true), (json!(1), json!(0)));
-        assert_eq!(popup(&rig), Some(popped));
+        // Turned into a chart too, though one is docked.
+        for kind in ["notes", "chart"] {
+            let turned = json!({ "pane_id": popped, "kind": kind });
+            rig.agent(c, "layout/set_kind", turned);
+            let docked = rig.docked();
+            assert_eq!(rig.popup(), Some(popped), "{kind}");
+            assert_eq!(rig.pressed(c, false), (json!(0), json!(1)), "{kind}");
+            assert_eq!(rig.popup(), None, "{kind}");
+            assert_eq!(rig.pressed(c, true), (json!(1), json!(0)), "{kind}");
+            assert_eq!(
+                (rig.popup(), rig.docked()),
+                (Some(popped), docked),
+                "{kind}"
+            );
+            assert_eq!(rig.kind(popped), kind);
+        }
         rig.pressed(c, false);
 
         assert_eq!(rig.pressed(B, false), (json!(0), json!(1)));
@@ -24569,6 +24593,138 @@ mod request_tests {
         left.sort_unstable();
         assert_eq!(answers, left, "every place taken");
         assert_eq!(rig.desk().shown(), Some(shown));
+    }
+
+    /// An alert waits for its gone level while an Undo or a Redo can bring that
+    /// back, however late, and rides it again; once none can, five minutes.
+    #[test]
+    fn an_alert_waits_for_a_level_a_request_can_bring_back() {
+        let late = crate::watches::ORPHAN_SECS;
+        for (drawn, state) in [(None, "active"), (Some(A), "triggered")] {
+            let mut rig = Rig::new();
+            let level = rig.level(drawn, 150.0);
+            rig.alert_on(level, state);
+            let waits = |rig: &mut Rig, t| {
+                rig.rig.app.drop_orphans(t);
+                rig.desk().watches.len() == 1
+            };
+            let redo = drawn.is_some();
+            for t in [1_000, 1_000 + 3 * late] {
+                if redo {
+                    rig.pressed(A, false);
+                } else if t == 1_000 {
+                    let gone = json!({ "id": level.0 });
+                    rig.agent(A, &rig.on_chart("delete_object"), gone);
+                } else {
+                    rig.pressed(A, true);
+                }
+                assert_eq!(rig.price(level), None);
+                assert!(waits(&mut rig, t) && waits(&mut rig, t + late), "{state}");
+                rig.pressed(A, redo);
+                assert_eq!(rig.price(level), Some(150.0));
+                assert!(waits(&mut rig, t + late), "{state}");
+            }
+            rig.pressed(A, !redo);
+            let kept = u128::try_from(crate::requests::KEPT).expect("a few");
+            for n in 2..=kept + 1 {
+                rig.level(Some(Uuid::from_u128(n)), 160.0);
+            }
+            assert_eq!(rig.press(A, redo).0, 404, "no longer kept");
+            let t = 10_000;
+            assert!(waits(&mut rig, t) && waits(&mut rig, t + late - 1));
+            assert!(!waits(&mut rig, t + late), "{state}");
+        }
+    }
+
+    /// Redo opens a pane, docked or popped up, in the layout it was in alone:
+    /// with another shown it waits, with that one deleted it is not offered,
+    /// nor in a new one under its id. An answer is in no layout.
+    #[test]
+    fn request_redo_waits_for_the_layout_its_pane_was_in() {
+        let mut rig = Rig::new();
+        let shown = |rig: &Rig| rig.desk().active_layout().expect("a layout");
+        let pick = |rig: &mut Rig, id: u32| {
+            rig.hand("layouts/pick", json!({ "id": id }));
+        };
+        let first = shown(&rig);
+        rig.hand("layouts/add", json!({}));
+        let own = shown(&rig);
+        let added = pane(&rig.agent(A, "layout/add_pane", json!({ "kind": "book" })));
+        let popped = pane(&rig.agent(A, "layout/popup", json!({ "kind": "notes" })));
+        let answer = pane(&rig.agent(A, "layout/add_pane", view("Vol")));
+        let left = rig.docked();
+        assert_eq!(rig.pressed(A, false), (json!(0), json!(3)));
+
+        pick(&mut rig, first);
+        let states = |rig: &mut Rig| {
+            let row = rig.row(A);
+            let told = told(&row).into_iter();
+            told.map(|(_, state, why)| format!("{state} {why}"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(states(&mut rig), ["stays layout", "stays layout", "back "]);
+        assert_eq!(rig.pressed(A, true), (json!(1), json!(0)));
+        assert_eq!((rig.docked(), rig.popup()), (vec![rig.chart], None));
+        assert_eq!(rig.answers(), [answer]);
+        rig.nothing_left(A, true);
+        pick(&mut rig, own);
+        assert_eq!(rig.pressed(A, true), (json!(3), json!(0)));
+        assert_eq!((rig.docked(), rig.popup()), (left, Some(popped)));
+        assert!(rig.docked().contains(&added));
+
+        rig.pressed(A, false);
+        pick(&mut rig, first);
+        rig.hand("layouts/remove", json!({ "id": own }));
+        assert_eq!(
+            states(&mut rig),
+            ["stays changed", "stays changed", "back "]
+        );
+        rig.hand("layouts/add", json!({}));
+        assert_eq!(shown(&rig), own, "its id again");
+        assert_eq!(rig.counts(A), (json!(0), json!(1)));
+        assert_eq!(rig.pressed(A, true), (json!(1), json!(0)));
+        assert!(!rig.docked().contains(&added));
+    }
+
+    /// An act that also moved panes that were there says so beside its parts,
+    /// where taking those back would not put them back; one whose Undo does
+    /// says nothing.
+    #[test]
+    fn request_lines_name_a_layout_its_undo_leaves_rearranged() {
+        let places = |rig: &Rig| {
+            let tree = crate::requests::tree(rig.desk()).expect("panes");
+            taji_pane_layout::tree::rects(tree).panes
+        };
+        let quad = json!({ "preset": "quad_grid" });
+        let turned =
+            json!({ "preset": "three_col", "panes": [{ "slot": 0, "symbol": "equity:NVDA" }] });
+        for (held, own, body, parts, moved) in [
+            (3, false, &quad, 1, true),
+            (3, false, &turned, 1, true),
+            (1, false, &quad, 3, false),
+            (1, true, &quad, 3, false),
+        ] {
+            let case = format!("{body} over {held} panes, one the request's own: {own}");
+            let mut rig = Rig::new();
+            for _ in 1..held {
+                rig.hand("layout/add_pane", json!({ "kind": "chart" }));
+            }
+            let was = places(&rig);
+            if own {
+                rig.agent(A, "layout/add_pane", json!({ "kind": "chart" }));
+            }
+            rig.agent(A, "layout/set_layout", body.clone());
+            let row = rig.row(A);
+            assert_eq!(told(&row).len(), parts, "{case}: {row}");
+            let lines: &[&str] = if moved {
+                &["Rearranged the layout"]
+            } else {
+                &[]
+            };
+            assert_eq!(stays(&row), lines, "{case}");
+            assert_eq!(rig.pressed(A, false), (json!(0), json!(parts)), "{case}");
+            assert_eq!(places(&rig) != was, moved, "{case}");
+        }
     }
 }
 

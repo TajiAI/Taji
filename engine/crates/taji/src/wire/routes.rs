@@ -591,7 +591,7 @@ pub enum Leaves {
     Part,
     /// No change the trader sees.
     Nothing,
-    /// What Undo leaves alone, in words, where the act moved no part.
+    /// What Undo leaves alone, in words, where the act's parts are not the whole of it.
     Line(&'static str),
     /// A [`Self::Line`] worded by the act, `None` where this one changed nothing.
     Says(fn(&Deed<'_>) -> Option<String>),
@@ -1082,7 +1082,7 @@ fn plugin(deed: &Deed<'_>, did: &str) -> Option<String> {
 }
 
 /// The line an agent's 2xx `POST` to `target` (its path past `/verb/`) leaves
-/// under Stays where it moved no part: "Asked for" where `reply` says it waits
+/// under Stays where its parts are not the whole of it: "Asked for" where `reply` says it waits
 /// for the user, else [`LEAVES`]'s, else the plugin's whose verb it is.
 #[must_use]
 pub fn stays(

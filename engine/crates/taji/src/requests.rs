@@ -3,10 +3,10 @@
 //! a [`Snapshot`] of a desk before a write and one after, [`Requests::file`]
 //! keeps the difference as parts, each with its value before the request's
 //! first touch and after its last, and a part goes back only while it still
-//! holds the latter. A view's props go back by the parts the request changed
-//! ([`crate::stock_panes::made`]), and what a hand sets in one, a slider or a
-//! sort, keeps none from it. The last [`KEPT`] requests are held, in memory
-//! alone.
+//! holds the latter, once until it is made again. A view's props go back by
+//! the parts the request changed ([`crate::stock_panes::made`]), and what a
+//! hand sets in one, a slider or a sort, keeps none from it. The last [`KEPT`]
+//! requests are held, in memory alone.
 //!
 //! Pure: the desks are read by reference, and [`Requests::plan`] answers what
 //! Undo or Redo does as data the kernel applies.
@@ -21,6 +21,7 @@ use taji_chart_objects::{
     AnnotationStore, ChartCommand, ChartObjectSource, ClearableLabel, ObjectId, ObjectOwner,
 };
 use taji_pane_layout::persist::capture_panes;
+use taji_pane_layout::tree::{rects, take};
 use taji_pane_layout::{
     Desk, IndicatorRecord, Lease, PaneKindRecord, PaneLayout, PaneRecord, PaneView,
     State as AlertState, Tree, Watch, annotation_shows_on_pane, price_words,
@@ -281,6 +282,8 @@ pub struct Snapshot {
     desk: DeskId,
     /// The layout shown.
     layout: Option<u32>,
+    /// As [`tree`] has it.
+    tree: Option<Tree>,
     shelved: BTreeSet<u32>,
     drawings: BTreeMap<(Subject, ObjectId), Annotation>,
     /// As [`alerts`] has them.
@@ -301,6 +304,7 @@ impl Snapshot {
         Self {
             desk: desk.id,
             layout: desk.active_layout(),
+            tree: tree(desk).cloned(),
             shelved: shelved(desk),
             drawings,
             alerts: alerts(desk).collect(),
@@ -521,10 +525,11 @@ fn now_words(after: Option<&Held>, now: Option<&Held>) -> Option<String> {
     }
 }
 
-/// The split tree on either side of an Undo's step, which tells its Redo where
-/// the pane was.
+/// The layout shown at an Undo's step and its split tree on either side of it,
+/// which tell its Redo where the pane was.
 #[derive(Clone, Debug)]
 pub struct Place {
+    layout: Option<u32>,
     was: Option<Tree>,
     left: Option<Tree>,
 }
@@ -541,6 +546,13 @@ impl Place {
     }
 }
 
+/// What an Undo took back.
+struct Taken {
+    place: Place,
+    /// No hand has moved it since, so a Redo can make it again.
+    redo: bool,
+}
+
 struct Part {
     desk: DeskId,
     key: Key,
@@ -550,8 +562,9 @@ struct Part {
     after: Option<Held>,
     /// Another hand came between two touches: it stays for good.
     mixed: bool,
-    /// Set while an Undo of this request is what put `before` back.
-    taken: Option<Place>,
+    /// Set by an Undo of this request until its Redo, or the request, makes
+    /// the change again.
+    taken: Option<Taken>,
     /// When the request first touched it: an added pane's, the desk's drawings;
     /// a drawing's, the alerts that read it.
     seen: BTreeSet<Uuid>,
@@ -634,6 +647,17 @@ impl Part {
         {
             return Stand::Stays(Why::Layout);
         }
+        if let (Some(now), Some(taken), Some(Held::Pane(pane))) = (now, &self.taken, &self.after)
+            && !matches!(pane.seat, Seat::Answer { .. })
+            && now.desk.active_layout() != taken.place.layout
+        {
+            let mut layouts = now.desk.layouts.iter();
+            let waits = taken.redo && layouts.any(|one| Some(one.id) == taken.place.layout);
+            return Stand::Stays(match waits {
+                true => Why::Layout,
+                false => Why::Changed,
+            });
+        }
         // An indicator, props or a chart whose pane is closed has nowhere to go back to.
         let homeless = match (now, &self.key, on) {
             (None, ..) => true,
@@ -646,14 +670,14 @@ impl Part {
         let alerted = now.is_some_and(|now| self.alerted(now));
         if !ours && self.back(held.as_ref()) {
             return Stand::Back {
-                redo: self.taken.is_some()
+                redo: self.taken.as_ref().is_some_and(|taken| taken.redo)
                     && !homeless
                     && !alerted
                     && (matches!(self.key, Key::Props { .. })
                         || same(held.as_ref(), self.before.as_ref())),
             };
         }
-        if homeless || !ours {
+        if homeless || !ours || self.taken.is_some() {
             return Stand::Stays(Why::Changed);
         }
         if alerted {
@@ -721,7 +745,7 @@ impl Part {
             },
             (Key::Pane { .. }, Some(Held::Pane(pane))) => Act::Open {
                 pane: pane.clone(),
-                place: self.taken.clone(),
+                place: self.taken.as_ref().map(|taken| taken.place.clone()),
             },
             (Key::Pane { pane }, _) => Act::Close { pane: *pane },
             _ => unreachable!("a part of a pane that was there holds a value on both sides"),
@@ -888,7 +912,7 @@ pub enum Why {
     Drawn,
     /// An alert reads the drawing.
     Alert,
-    /// Its pane is in a layout not shown.
+    /// Its pane is in a layout not shown, or was as Undo closed it.
     Layout,
 }
 
@@ -964,6 +988,23 @@ impl Entry {
         }
     }
 
+    /// Whether the write moved panes that were there to where closing the
+    /// request's own leaves them.
+    fn rearranged(&self, before: &Snapshot, after: &Snapshot) -> bool {
+        let places = |shot: &Snapshot, other: &Snapshot| {
+            let panes = |shot: &Snapshot| shot.tree.as_ref().map_or_else(Vec::new, Tree::panes);
+            let others = panes(other);
+            let gone = panes(shot).into_iter().filter(|pane| {
+                !others.contains(pane) || self.at(after.desk, &Key::Pane { pane: *pane }).is_some()
+            });
+            let left = gone.fold(shot.tree.clone(), |tree, pane| {
+                take(&tree?, pane).expect("a pane of the tree")
+            });
+            left.map(|tree| rects(&tree).panes)
+        };
+        before.layout == after.layout && places(before, after) != places(after, before)
+    }
+
     /// [`Requests::file`] on the request's own entry.
     fn file(&mut self, before: &Snapshot, after: &Snapshot, titles: &Titles<'_>) -> bool {
         let mut filed = false;
@@ -1024,7 +1065,7 @@ impl Entry {
                 filed = true;
             }
         }
-        filed
+        filed && !self.rearranged(before, after)
     }
 
     fn row(&self, desks: &[Now<'_>]) -> Request {
@@ -1112,7 +1153,8 @@ impl Requests {
 
     /// File what request `id` of chat `session` changed in one write, one desk
     /// `before` it and `after`. `false` where the write moved nothing kept
-    /// here, whose line under Stays is then the caller's ([`Self::stay`]).
+    /// here, or panes that an Undo of what is leaves moved: its line under
+    /// Stays is then the caller's ([`Self::stay`]).
     pub fn file(
         &mut self,
         session: &str,
@@ -1149,13 +1191,13 @@ impl Requests {
         let now = Now::of(desks);
         for part in self.entries.iter_mut().flat_map(|entry| &mut entry.parts) {
             // A layout put away hides its parts and moves none of them.
-            if part.taken.is_some()
+            let moved = part.taken.is_some()
                 && !matches!(
                     part.stand(on(&now, part.desk)),
                     Stand::Back { .. } | Stand::Stays(Why::Layout)
-                )
-            {
-                part.taken = None;
+                );
+            if let Some(taken) = part.taken.as_mut().filter(|_| moved) {
+                taken.redo = false;
             }
         }
         let rows = self.entries.iter().map(|entry| entry.row(&now)).collect();
@@ -1192,23 +1234,55 @@ impl Requests {
         Some(steps.collect())
     }
 
+    /// The drawings of `desk` an Undo or a Redo would leave there now.
+    #[must_use]
+    pub fn restorable(&self, desk: DeskId, desks: &[Desk]) -> BTreeSet<Uuid> {
+        let now = Now::of(desks);
+        let parts = self.entries.iter().flat_map(|entry| &entry.parts);
+        (parts.filter(|part| part.desk == desk))
+            .filter_map(|part| {
+                let Key::Drawing { id, .. } = &part.key else {
+                    return None;
+                };
+                let to = match part.stand(on(&now, desk)) {
+                    Stand::Ours => &part.before,
+                    Stand::Back { redo: true } => &part.after,
+                    _ => return None,
+                };
+                to.as_ref().map(|_| id.0)
+            })
+            .collect()
+    }
+
+    fn part(&mut self, id: Uuid, step: &Step) -> Option<&mut Part> {
+        let entry = self.entries.iter_mut().find(|entry| entry.id == id)?;
+        (entry.parts.iter_mut()).find(|part| part.desk == step.desk && part.key == step.key)
+    }
+
+    /// `step` of request `id`'s Redo is done.
+    pub fn remade(&mut self, id: Uuid, step: &Step) {
+        if let Some(part) = self.part(id, step) {
+            part.taken = None;
+        }
+    }
+
     /// `step` of request `id`'s Undo is done and a Redo may put it back: `was`
     /// is [`tree`] before the step, `desk` as the step left it. Not called for
     /// a step no Redo can follow.
     pub fn took(&mut self, id: Uuid, step: &Step, was: Option<Tree>, desk: &Desk) {
-        let entry = self.entries.iter_mut().find(|entry| entry.id == id);
-        let part = entry.and_then(|entry| {
-            (entry.parts.iter_mut()).find(|part| part.desk == step.desk && part.key == step.key)
-        });
-        if let Some(part) = part {
+        if let Some(part) = self.part(id, step) {
             // Its Redo puts back what this took, a slider the trader moved included.
             part.before = part
                 .turned(step.held.as_ref(), false)
                 .or(part.before.take());
             part.after.clone_from(&step.held);
-            part.taken = Some(Place {
-                was,
-                left: tree(desk).cloned(),
+            part.taken = Some(Taken {
+                place: Place {
+                    layout: desk.active_layout(),
+                    was,
+                    left: tree(desk).cloned(),
+                },
+                redo: true,
             });
         }
     }
@@ -1470,7 +1544,9 @@ mod tests {
                     Act::Close { pane } => self.close(*pane),
                     Act::Open { pane, place } => self.open(pane, place.as_ref()),
                 }
-                if !redo {
+                if redo {
+                    self.log.remade(id, step);
+                } else {
                     let desk = self.desks.active().expect("the desk");
                     self.log.took(id, step, was, desk);
                 }
@@ -2122,10 +2198,25 @@ mod tests {
         again.id = id;
         rig.edit(&ChartCommand::AddAnnotation { annotation: again });
         rig.log.moved(rig.desks.all());
-        assert_eq!(rig.counts(B), (1, 0), "as an undo by key leaves it");
-        rig.edit(&ChartCommand::Delete { id });
-        rig.log.moved(rig.desks.all());
-        assert_eq!(rig.counts(B), (0, 0), "and then the trader deleted it");
+        let since = [("Level at 200.00", Stays, Some(Why::Changed), None)];
+        assert_eq!(told(&rig.row(B)), since, "an undo by key put it there");
+        assert_eq!(rig.counts(B), (0, 0));
+        rig.asks(B, |rig| rig.drag(id, 210.0));
+        assert_eq!(rig.counts(B), (1, 0), "the request's own again");
+        rig.press(B, false);
+        assert_eq!(rig.price(id), None);
+
+        // One drew it, a later one deleted it, and both are taken back.
+        let [drew, deleted] = [7, 8].map(Uuid::from_u128);
+        let (id, _) = rig.asks(drew, |rig| rig.draw(150.0, ObjectOwner::Agent));
+        rig.asks(deleted, |rig| rig.edit(&ChartCommand::Delete { id }));
+        rig.press(deleted, false);
+        rig.press(drew, false);
+        assert_eq!((rig.price(id), rig.counts(drew)), (None, (0, 1)));
+        assert_eq!(rig.counts(deleted), (0, 0), "taken back already");
+        rig.press(drew, true);
+        assert_eq!((rig.price(id), rig.counts(drew)), (Some(150.0), (1, 0)));
+        assert_eq!(rig.counts(deleted), (0, 0));
 
         // A step [`Requests::took`] was not told of, a draft's, has no Redo.
         let (pane, _) = rig.asks(C, |rig| rig.answer("Draft"));

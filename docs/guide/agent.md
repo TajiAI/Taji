@@ -53,7 +53,7 @@ An answer that is clearer drawn than written comes as a view: figures, tables, s
 
 Ask for a change to a view ("start the slider at 10%", "add a column for volume") and your agent changes that part alone; what you moved stays where you put it.
 
-Under an answer that changed your desks is a line, `Changed 5 things`. Click it to see each one. **Undo 3** takes back the three nothing has touched since, and **Redo** puts them back. In a view it takes back the parts your agent changed, and a slider you moved stays where you put it. The rest is listed under **Stays**: what you changed after your agent did, with what it is now, and what Undo never takes back, such as an alert, a watchlist row, a layout move, a closed pane or a setting. Orders are never undone here: cancel them in [Trade](trading.md). Taji keeps the last 20 requests, until it restarts.
+Under an answer that changed your desks is a line, `Changed 5 things`. Click it to see each one. **Undo 3** takes back the three nothing has touched since, and **Redo** puts them back, a pane once you show the layout it was in. A drawing your agent deleted comes back with its alert. In a view Undo takes back the parts your agent changed, and a slider you moved stays where you put it. The rest is listed under **Stays**: what you changed after your agent did, with what it is now, and what Undo never takes back, such as an alert, a watchlist row, a layout move, a closed pane or a setting. Orders are never undone here: cancel them in [Trade](trading.md). Taji keeps the last 20 requests, until it restarts.
 
 A chat opens in Auto: the client asks nothing, and only Taji's own holds apply ([below](#bound-your-agent)). In a mode that asks, such as Claude Code's Manual, you allow each call. An order asks once, in Taji's approval card.
 
@@ -61,7 +61,7 @@ Each chat starts in an empty directory, without your settings, MCP servers or pl
 
 ## Bound your agent
 
-- **It can** read data and the desk, drive the window (desks, layouts, panes, charts, indicators, alerts, watchlists, notes and most settings), place and cancel orders, and stage one in your ticket when you ask. Removing a drawing an alert rides disarms that alert.
+- **It can** read data and the desk, drive the window (desks, layouts, panes, charts, indicators, alerts, watchlists, notes and most settings), place and cancel orders, and stage one in your ticket when you ask. Removing a drawing an alert rides disarms that alert until Undo brings the drawing back.
 - **It waits for you** to approve an order while its account's Agent approvals is on, as a live account's is until you turn it off ([Trade](trading.md)). A cancel or disarm that strips an exit over held shares waits too.
 - **These always wait**, whatever the account:
   - linking, unlinking, renaming or preferring an account or provider, and the vault's timer and lock (`link/…`);
