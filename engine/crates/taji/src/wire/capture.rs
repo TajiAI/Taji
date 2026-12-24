@@ -289,29 +289,36 @@ fn no_window() -> Reply {
 
 #[cfg(test)]
 mod tests {
+    use taji_types::testing::{HANG, until};
+
     use super::*;
 
-    /// A held read of `query` against a page that answers with `answer`: the read's reply, the frame it heard and the post's reply.
+    /// A held read of `query` against a page that posts each of `posts` under
+    /// its id in turn: the read's reply, the frame it heard and each post's
+    /// status.
     fn asked(
         query: &'static str,
-        answer: impl FnOnce(&serde_json::Value) -> serde_json::Value,
-    ) -> (Reply, serde_json::Value, Reply) {
-        let capture = std::sync::Arc::new(Capture::new(Duration::from_secs(5)));
+        posts: &[&serde_json::Value],
+    ) -> (Reply, serde_json::Value, Vec<u16>) {
+        let capture = std::sync::Arc::new(Capture::new(HANG));
         let mut page = capture.page();
         let held = std::thread::spawn({
             let capture = capture.clone();
             move || capture.read(query)
         });
-        let until = std::time::Instant::now() + Duration::from_secs(5);
-        let ask = loop {
-            match page.try_recv() {
-                Ok(ask) => break ask,
-                Err(_) if std::time::Instant::now() > until => panic!("no ask was framed"),
-                Err(_) => std::thread::yield_now(),
-            }
-        };
+        let mut ask = None;
+        until("an ask framed", || {
+            ask = page.try_recv().ok();
+            ask.is_some()
+        });
         let frame = serde_json::to_value(&ask).expect("a frame");
-        let posted = capture.captured(answer(&frame["record"]).to_string().as_bytes());
+        let posted = (posts.iter())
+            .map(|post| {
+                let mut post = (*post).clone();
+                post["id"] = frame["record"]["id"].clone();
+                capture.captured(post.to_string().as_bytes()).status
+            })
+            .collect();
         (held.join().expect("the read answers"), frame, posted)
     }
 
@@ -322,7 +329,7 @@ mod tests {
     /// An ask frames its pane and its kind. A text ask is answered by the
     /// rendered post, up to 64 KiB of it; an answer of the other kind is no
     /// window; a post with both answers, or past 64 KiB, is refused and leaves
-    /// the read waiting, here until its time is up.
+    /// the read waiting, here for the next post.
     #[test]
     fn an_ask_is_answered_by_one_post_of_the_kind_it_frames_and_at_most_64_kib() {
         let rendered = |text: String| {
@@ -339,8 +346,8 @@ mod tests {
         let both = serde_json::json!({ "png": "", "rendered": rendered(String::new()) });
         let pane = "pane=p1&as=text";
         let refused = Some("no_window");
-        let late = Some("capture");
         let bytes = |bytes: usize| text("a".repeat(bytes));
+        let next = text("the next".into());
         for (case, query, post, kind, statuses, error) in [
             ("a plugin's text", pane, written, "text", (204, 200), None),
             (
@@ -372,16 +379,16 @@ mod tests {
                 "as=text",
                 both,
                 "text",
-                (400, 504),
-                late,
+                (400, 200),
+                None,
             ),
             (
                 "64 KiB and one byte",
                 "as=text",
                 bytes(64 * 1024 + 1),
                 "text",
-                (400, 504),
-                late,
+                (400, 200),
+                None,
             ),
             (
                 "64 KiB",
@@ -392,19 +399,22 @@ mod tests {
                 None,
             ),
         ] {
-            let (read, frame, posted) = asked(query, |record| {
-                let mut post = post.clone();
-                post["id"] = record["id"].clone();
-                post
-            });
+            let refused = statuses.0 == 400;
+            let answer = if refused { &next } else { &post };
+            let posts = if refused {
+                vec![&post, &next]
+            } else {
+                vec![&post]
+            };
+            let (read, frame, posted) = asked(query, &posts);
             assert_eq!(frame["record"]["as"], kind, "{case}");
             let pane = query.contains("pane=p1").then_some("p1");
             assert_eq!(frame["record"]["pane"], serde_json::json!(pane), "{case}");
-            assert_eq!((posted.status, read.status), statuses, "{case}");
+            assert_eq!((posted[0], read.status), statuses, "{case}");
             assert_eq!(read.content_type, "application/json", "{case}");
             match error {
                 Some(error) => assert_eq!(json(&read)["error"], error, "{case}"),
-                None => assert_eq!(json(&read), post["rendered"], "{case}"),
+                None => assert_eq!(json(&read), answer["rendered"], "{case}"),
             }
         }
     }
@@ -422,7 +432,7 @@ mod tests {
 
     #[test]
     fn a_no_window_waits_for_every_page_that_heard_the_ask() {
-        let capture = std::sync::Arc::new(Capture::new(Duration::from_secs(5)));
+        let capture = std::sync::Arc::new(Capture::new(HANG));
         let (mut window, mut plain) = (capture.page(), capture.page());
         let held = std::thread::spawn({
             let capture = capture.clone();

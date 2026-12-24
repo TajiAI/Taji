@@ -461,7 +461,7 @@ mod tests {
     }
 
     fn session(server: &MockServer) -> McpSession {
-        session_primed(server.uri(), Duration::from_secs(5))
+        session_primed(server.uri(), crate::mcp::session::tests::HANG)
     }
 
     #[tokio::test]
@@ -563,7 +563,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_busy_lane_leaves_the_write_unapplied_without_waiting() {
         // Nothing listens: a call sent would be a transport error, not `Busy`.
-        let s = session_primed("http://127.0.0.1:9".into(), Duration::from_secs(5));
+        let s = session_primed(
+            "http://127.0.0.1:9".into(),
+            crate::mcp::session::tests::HANG,
+        );
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("lists"), "list-1\n-\n").unwrap();
         let mut lists = Lists::load(dir.path());

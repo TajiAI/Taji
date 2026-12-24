@@ -230,13 +230,44 @@ async fn sync(
 mod tests {
     use super::*;
     use crate::session::tests::session_on;
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::advance;
     use wiremock::MockServer;
 
     /// A wait ends on an event; this only ends a hang.
     const HANG: Duration = Duration::from_secs(60);
+    const MS: Duration = Duration::from_millis(1);
 
-    /// One scripted connection: the handshake, then `events`, then a drop.
+    /// Holds tokio's clock still but for `advance`, so no timer races a socket's I/O: a running blocking task keeps a
+    /// paused clock from jumping to the next timer. It runs until the sender drops, [`HANG`] at most.
+    fn hold_clock() -> std::sync::mpsc::Sender<()> {
+        let (holding, held) = std::sync::mpsc::channel();
+        tokio::time::pause();
+        tokio::task::spawn_blocking(move || held.recv_timeout(HANG));
+        holding
+    }
+
+    /// Lets every task that can run without I/O run.
+    async fn settle() {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// The client, asleep since its last connection, dials once `wait` is out on the held clock and no sooner: a
+    /// connection made a millisecond before is the next one accepted.
+    async fn dials_after(wait: Duration, listener: &TcpListener) {
+        advance(wait - MS).await;
+        settle().await;
+        let marker = TcpStream::connect(listener.local_addr().unwrap());
+        let marker = marker.await.unwrap().local_addr().unwrap();
+        let (_, first) = listener.accept().await.unwrap();
+        assert_eq!(first, marker, "dialled before {wait:?} were out");
+        // A timer lands on the millisecond after its deadline.
+        advance(2 * MS).await;
+    }
+
+    /// One scripted connection: the handshake, then `events`, then a drop the client has taken.
     async fn serve_once(listener: &TcpListener, events: &[&str]) {
         let (tcp, _) = listener.accept().await.unwrap();
         let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
@@ -254,6 +285,12 @@ mod tests {
             ws.send(Message::text(*event)).await.unwrap();
         }
         ws.close(None).await.unwrap();
+        hung_up(&mut ws).await;
+    }
+
+    /// Until the client has let the connection go, asleep before its next.
+    async fn hung_up(ws: &mut tokio_tungstenite::WebSocketStream<TcpStream>) {
+        while let Some(Ok(_)) = ws.next().await {}
     }
 
     /// The sync request for account 41, carrying `ticket` where one is given.
@@ -301,23 +338,26 @@ mod tests {
         let session = session_on(&rest, "t1").await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/v1/websocket", listener.local_addr().unwrap());
-        let (deadline, floor) = (Duration::from_millis(300), Duration::from_millis(10));
-        let mut woke = wake_within(session, url, 41, deadline, floor);
+        let _still = hold_clock();
+        // No floor, so the redial waits for the deadline alone.
+        let mut woke = wake_within(session, url, 41, READ_DEADLINE, Duration::ZERO);
 
         let ws = synced_socket(&listener).await;
-        let last_frame = std::time::Instant::now();
         tokio::time::timeout(HANG, woke.recv())
             .await
             .expect("the sync wakes")
             .unwrap();
+        let began = tokio::time::Instant::now();
+        // The floor of nothing is a timer too, due a millisecond after the deadline.
+        advance(READ_DEADLINE - 2 * MS).await;
+        settle().await;
+        dials_after(2 * MS, &listener).await;
+        settle().await;
+        advance(MS).await;
         tokio::time::timeout(HANG, serve_once(&listener, &[]))
             .await
             .expect("the silent socket is redialled");
-        assert!(
-            last_frame.elapsed() >= deadline,
-            "{:?}",
-            last_frame.elapsed()
-        );
+        assert_eq!(began.elapsed(), READ_DEADLINE + 2 * MS, "at the deadline");
         tokio::time::timeout(HANG, woke.recv())
             .await
             .expect("the redial wakes")
@@ -431,6 +471,7 @@ mod tests {
         let session = session_on(&rest, "t1").await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/v1/websocket", listener.local_addr().unwrap());
+        let _still = hold_clock();
         let _woke = wake(session, url, 41);
         let (tcp, _) = listener.accept().await.unwrap();
         let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
@@ -445,13 +486,9 @@ mod tests {
         ))
         .await
         .unwrap();
-        let penalised = std::time::Instant::now();
+        hung_up(&mut ws).await;
+        dials_after(Duration::from_secs(3), &listener).await;
         let (tcp, _) = listener.accept().await.unwrap();
-        assert!(
-            penalised.elapsed() >= Duration::from_secs(3),
-            "{:?}",
-            penalised.elapsed()
-        );
         let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
         ws.send(Message::text("o")).await.unwrap();
         read(&mut ws).await;
@@ -468,13 +505,11 @@ mod tests {
         let session = session_on(&rest, "t1").await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/v1/websocket", listener.local_addr().unwrap());
-        // Past `BACKOFF_MIN`, so a redial that skipped the floor is seen.
-        let floor = BACKOFF_MIN * 2;
-        let _woke = wake_within(session, url, 41, READ_DEADLINE, floor);
+        let _still = hold_clock();
+        let _woke = wake(session, url, 41);
         serve_once(&listener, &[]).await;
-        let dropped = std::time::Instant::now();
+        dials_after(SYNC_FLOOR, &listener).await;
         listener.accept().await.unwrap();
-        assert!(dropped.elapsed() >= floor, "{:?}", dropped.elapsed());
     }
 
     #[tokio::test]

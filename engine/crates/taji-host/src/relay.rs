@@ -1015,7 +1015,7 @@ mod tests {
             let config = WebSocketConfig::default();
             let (addrs, accept) = (
                 [addr],
-                tokio::time::timeout(Duration::from_secs(5), listener.accept()),
+                tokio::time::timeout(taji_types::testing::HANG, listener.accept()),
             );
             let (dialled, accepted) =
                 tokio::join!(dial(&ctx, &route, &addrs, &login, req, config), accept);

@@ -1,14 +1,16 @@
 //! Scripted tests for `taji-gemini` against a local `tokio-tungstenite` server
 //! replaying Gemini Live `BidiGenerateContent` message sequences.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use taji_gemini::{Gemini, MODEL};
-use taji_plugin::voice::{Failed, Format, Input, Output, Secret, Setup, Tool, Voice};
+use taji_plugin::voice::{
+    Failed, Format, Input, Output, RECONNECT_WAITS, Secret, Setup, Tool, Voice,
+};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
@@ -25,6 +27,36 @@ type ServerWs = WebSocketStream<TcpStream>;
 
 /// A wait ends on an event; this only ends a hang.
 const HANG: Duration = Duration::from_secs(60);
+
+/// Holds tokio's clock still but for `advance`, so no timer races a socket's I/O: a running blocking task keeps a paused
+/// clock from jumping to the next timer. It runs until the sender drops, [`HANG`] at most.
+fn hold_clock() -> std::sync::mpsc::Sender<()> {
+    let (holding, held) = std::sync::mpsc::channel();
+    tokio::time::pause();
+    tokio::task::spawn_blocking(move || held.recv_timeout(HANG));
+    holding
+}
+
+/// The client has made no connection the test has not accepted: one made now is the next accepted.
+async fn not_dialled(listener: &TcpListener, why: &str) {
+    // Every task that can run without I/O runs, a woken client to its connect.
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    let marker = TcpStream::connect(listener.local_addr().unwrap());
+    let marker = marker.await.unwrap().local_addr().unwrap();
+    let (_, first) = listener.accept().await.unwrap();
+    assert_eq!(first, marker, "{why}");
+}
+
+/// The client, already waiting, dials once `wait` is out on the held clock and no sooner.
+async fn dials_after(wait: Duration, listener: &TcpListener) {
+    const MS: Duration = Duration::from_millis(1);
+    tokio::time::advance(wait - MS).await;
+    not_dialled(listener, &format!("dialled before {wait:?} were out")).await;
+    // A timer lands on the millisecond after its deadline.
+    tokio::time::advance(2 * MS).await;
+}
 
 const TEST_KEY: &str = "AIza-test-secret-key";
 const LIVE_PATH: &str =
@@ -914,20 +946,16 @@ async fn a_go_away_during_input_transcription_keeps_the_old_socket_serving() {
 /// With no turn running a swap is unseen, and comes no sooner than its row's wait.
 #[tokio::test]
 async fn a_go_away_swaps_unseen_with_nothing_heard_or_once_quiet_or_its_time_nearly_spent() {
+    let _still = hold_clock();
+    let quiet = Gemini::default().quiet;
     for (case, heard, quiet, time_left, wait) in [
-        (
-            "nothing heard",
-            None,
-            Gemini::default().quiet,
-            "10s",
-            Duration::ZERO,
-        ),
+        ("nothing heard", None, quiet, "10s", Duration::ZERO),
         (
             "`quiet` after the last input",
             Some("buy"),
-            Duration::from_millis(200),
+            quiet,
             "3600s",
-            Duration::from_millis(200),
+            quiet,
         ),
         // 5 s of `timeLeft` remain after half a second.
         (
@@ -947,11 +975,16 @@ async fn a_go_away_swaps_unseen_with_nothing_heard_or_once_quiet_or_its_time_nea
             if let Some(text) = heard {
                 say(&mut first, input_heard(text)).await;
             }
-            let sent = Instant::now();
             say(&mut first, json!({ "goAway": { "timeLeft": time_left } })).await;
+            if !wait.is_zero() {
+                // Answered only once the client has weighed the `goAway` before it.
+                first.send(Message::Ping("read".into())).await.unwrap();
+                let pong = first.next().await.unwrap().unwrap();
+                assert_eq!(pong, Message::Pong("read".into()), "{case}");
+                dials_after(wait, &listener).await;
+            }
 
             let mut second = accept(&listener).await;
-            assert!(sent.elapsed() >= wait, "{case}: swapped too soon");
             handshake(&mut second).await;
             hear_close(&mut first).await;
             say(&mut second, input_heard("after")).await;
@@ -1018,74 +1051,57 @@ async fn a_go_away_during_a_turn_waits_for_its_done_and_then_swaps_unseen() {
     finish(server).await;
 }
 
+/// `ws` closes, and the client resumes on a connection it dials once `wait` is out and no sooner.
+async fn resumed_after(
+    wait: Duration,
+    mut ws: ServerWs,
+    listener: &TcpListener,
+    rx: &mut mpsc::Receiver<Output>,
+) -> ServerWs {
+    ws.close(None).await.unwrap();
+    assert_eq!(recv_output(rx).await, Output::Reconnecting);
+    dials_after(wait, listener).await;
+    let mut ws = tokio::time::timeout(HANG, accept(listener))
+        .await
+        .expect("redialled");
+    handshake(&mut ws).await;
+    assert_eq!(recv_output(rx).await, Output::Reconnected);
+    ws
+}
+
 #[tokio::test]
 async fn an_open_that_succeeds_and_closes_again_walks_the_reconnect_waits() {
+    let _still = hold_clock();
     let (listener, arm) = listen().await;
-    let server = tokio::spawn(async move {
-        let mut first = accept(&listener).await;
-        handshake(&mut first).await;
-        say(&mut first, handle_update("h1")).await;
-        first.close(None).await.unwrap();
-        let closed_first = Instant::now();
-
-        let mut second = accept(&listener).await;
-        let opened_second = Instant::now();
-        handshake(&mut second).await;
-        second.close(None).await.unwrap();
-        let closed_second = Instant::now();
-
-        let mut third = accept(&listener).await;
-        let opened_third = Instant::now();
-        handshake(&mut third).await;
-        hear_close(&mut third).await;
-        (opened_second - closed_first, opened_third - closed_second)
-    });
-
     let (tx, mut rx, run) = start(arm);
-    for _ in 0..2 {
-        assert_eq!(recv_output(&mut rx).await, Output::Reconnecting);
-        assert_eq!(recv_output(&mut rx).await, Output::Reconnected);
+    let mut ws = accept(&listener).await;
+    handshake(&mut ws).await;
+    say(&mut ws, handle_update("h1")).await;
+    for wait in &RECONNECT_WAITS[..2] {
+        ws = resumed_after(*wait, ws, &listener, &mut rx).await;
     }
     drop(tx);
+    hear_close(&mut ws).await;
     run.await.unwrap().expect("run returns Ok(())");
-    let (first_gap, second_gap) = tokio::time::timeout(HANG, server)
-        .await
-        .expect("server script finished")
-        .unwrap();
-    assert!(first_gap >= Duration::from_millis(500), "{first_gap:?}");
-    assert!(second_gap >= Duration::from_secs(1), "{second_gap:?}");
 }
 
 /// One more drop than `RECONNECT_WAITS` has waits: ends the run unless each long-lived connection restarts them.
 #[tokio::test]
 async fn a_connection_that_stays_up_restarts_the_reconnect_waits() {
-    const DROPS: usize = 6;
-    let (listener, mut arm) = listen().await;
-    arm.reconnect.steady = Duration::from_millis(20);
-    let server = tokio::spawn(async move {
-        for drop in 0..DROPS {
-            let mut ws = accept(&listener).await;
-            handshake(&mut ws).await;
-            if drop == 0 {
-                say(&mut ws, handle_update("h1")).await;
-            } else {
-                tokio::time::sleep(Duration::from_millis(40)).await;
-            }
-            ws.close(None).await.unwrap();
-        }
-        let mut last = accept(&listener).await;
-        handshake(&mut last).await;
-        hear_close(&mut last).await;
-    });
-
+    let _still = hold_clock();
+    let (listener, arm) = listen().await;
+    let steady = arm.reconnect.steady;
     let (tx, mut rx, run) = start(arm);
-    for _ in 0..DROPS {
-        assert_eq!(recv_output(&mut rx).await, Output::Reconnecting);
-        assert_eq!(recv_output(&mut rx).await, Output::Reconnected);
+    let mut ws = accept(&listener).await;
+    handshake(&mut ws).await;
+    say(&mut ws, handle_update("h1")).await;
+    for _ in 0..=RECONNECT_WAITS.len() {
+        tokio::time::advance(steady).await;
+        ws = resumed_after(RECONNECT_WAITS[0], ws, &listener, &mut rx).await;
     }
     drop(tx);
+    hear_close(&mut ws).await;
     run.await.unwrap().expect("run returns Ok(())");
-    finish(server).await;
 }
 
 #[tokio::test]

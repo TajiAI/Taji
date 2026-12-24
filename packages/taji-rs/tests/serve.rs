@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -179,7 +179,8 @@ impl Row for Level {
 /// `toy/many` nine times at once; `toy/child` asks for a child and answers
 /// the first line its socket `s` says, and the node `ended` is the last
 /// child's end; `levels` answers history with one row at `from` priced at
-/// `dte`, and streams `$LOOP` until ended, `$ONCE` once, refuses `$BAD`.
+/// `dte`, and streams `$LOOP` until ended, `$ONCE` once, refuses `$BAD`;
+/// `$LOOP` and `$FEED` say `changed` `toy/ended` once their sub left the set.
 fn toy(p: &mut Plugin) {
     let said = Arc::new(Mutex::new(None::<String>));
     let set = said.clone();
@@ -305,8 +306,8 @@ fn toy(p: &mut Plugin) {
             .word("dte", "45")
             .credit(2);
         let mut scan = cx.scan(&ask)?;
-        if let Some(ms) = call.args.get("settle_ms").and_then(Value::as_u64) {
-            std::thread::sleep(Duration::from_millis(ms));
+        if call.args.get("wait") == Some(&Value::Bool(true)) {
+            let _ = cx.held("chains", ["equity:SPY"]);
         }
         let (mut frames, mut missing) = (Vec::new(), Vec::new());
         for scanned in &mut scan {
@@ -419,6 +420,7 @@ fn toy(p: &mut Plugin) {
                     while sub.push(row()).is_ok() {
                         std::thread::sleep(Duration::from_millis(20));
                     }
+                    cx.changed("toy/ended");
                     Ok(())
                 }
                 "$SHUT" => {
@@ -444,6 +446,9 @@ fn toy(p: &mut Plugin) {
                         {
                             break;
                         }
+                    }
+                    if feed.ended().is_none() {
+                        cx.changed("toy/ended");
                     }
                     Ok(())
                 }
@@ -558,7 +563,7 @@ struct Kernel {
     next_id: u64,
 }
 
-const WAIT: Duration = Duration::from_secs(10);
+const HANG: Duration = Duration::from_secs(60);
 
 impl Kernel {
     fn spawn(mode: &str) -> Self {
@@ -637,7 +642,7 @@ impl Kernel {
     fn next(&self) -> Value {
         let line = self
             .lines
-            .recv_timeout(WAIT)
+            .recv_timeout(HANG)
             .expect("a line from the plugin");
         assert!(
             line.get("not_json").is_none(),
@@ -646,13 +651,10 @@ impl Kernel {
         line
     }
 
-    /// The next line, or `None` after `ms` of silence.
-    fn quiet(&self, ms: u64) -> Option<Value> {
-        match self.lines.recv_timeout(Duration::from_millis(ms)) {
-            Ok(line) => Some(line),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => panic!("the plugin closed stdout"),
-        }
+    /// The next line is the answer to a verb called now, so nothing else was on its way.
+    fn no_more(&mut self, why: &str) {
+        let id = self.call("verb", json!({ "route": "toy/desks", "args": {} }));
+        assert_eq!(self.next(), json!({ "id": id, "ok": [] }), "{why}");
     }
 
     /// Closes stdin and returns the exit and stderr.
@@ -686,7 +688,19 @@ fn a_verb_answers_and_its_node_is_set_after() {
         json!({ "route": "toy/say", "args": { "text": "hi" } }),
     );
     assert_eq!(k.next(), json!({ "id": id, "ok": { "said": "hi" } }));
-    assert_eq!(k.quiet(300), None, "an unmoved node is not sent again");
+    // Desk calls run one at a time, each sending the moved nodes after its answer.
+    k.call("desk", json!({ "made": "D1" }));
+    let second = k.call("desk", json!({ "made": "D2" }));
+    loop {
+        let line = k.next();
+        if line["id"] == second {
+            break;
+        }
+        assert_ne!(
+            line["set"]["node"], "said",
+            "an unmoved node is not sent again"
+        );
+    }
     let (status, err) = k.finish();
     assert!(status.success());
     assert!(err.contains("printed hi"), "println! reaches stderr: {err}");
@@ -792,10 +806,14 @@ fn subs_push_lapse_refuse_and_leave_by_the_set() {
         );
     }
     // A push that passed its check before the set moved may still land.
-    while let Some(line) = k.quiet(200) {
+    loop {
+        let line = k.next();
+        if line["changed"]["path"] == "toy/ended" {
+            break;
+        }
         assert_eq!(line["push"]["sub"], 1, "an ended sub sends no end: {line}");
     }
-    assert_eq!(k.quiet(300), None, "an ended sub pushes no more");
+    k.no_more("an ended sub sends no end and pushes no more");
     assert!(k.finish().0.success());
 }
 
@@ -849,7 +867,7 @@ fn at_most_eight_asks_wait() {
     for _ in 0..8 {
         asked.push(k.next()["ask"].clone());
     }
-    assert_eq!(k.quiet(300), None, "a ninth ask waits for a place");
+    k.no_more("a ninth ask waits for a place");
     k.send(&answer(&asked[0]));
     let ninth = k.next()["ask"].clone();
     for n in asked[1..].iter().chain([&ninth]) {
@@ -948,7 +966,7 @@ fn stream_delivers_batches_gap_and_end_refusal() {
             }
         })
     );
-    assert_eq!(k.quiet(200), None, "kernel-ended feed sends no unsubscribe");
+    k.no_more("kernel-ended feed sends no unsubscribe");
     assert!(k.finish().0.success());
 }
 
@@ -1055,8 +1073,8 @@ fn sub_ending_stops_a_live_feed_and_unsubscribes() {
     // End the sub while the feed is blocked waiting for the next frame.
     let drop_sub = k.call("subscribe", json!({ "subs": [] }));
     let mut unsub = None;
-    let mut acked = false;
-    while unsub.is_none() || !acked {
+    let (mut acked, mut ended) = (false, false);
+    while unsub.is_none() || !acked || !ended {
         let line = k.next();
         if line["id"] == drop_sub {
             assert_eq!(line["ok"], json!({}));
@@ -1064,16 +1082,14 @@ fn sub_ending_stops_a_live_feed_and_unsubscribes() {
         } else if line.get("unsubscribe").is_some() {
             assert_eq!(line["unsubscribe"], json!({ "feed": 11 }));
             unsub = line["ask"].as_u64();
+        } else if line["changed"]["path"] == "toy/ended" {
+            ended = true;
         } else {
             panic!("unexpected {line}");
         }
     }
     k.send(&json!({ "ask": unsub.unwrap(), "ok": {} }));
-    assert_eq!(
-        k.quiet(200),
-        None,
-        "ended sub sends no end and no more pushes"
-    );
+    k.no_more("ended sub sends no end and no more pushes");
     assert!(k.finish().0.success());
 }
 
@@ -1222,7 +1238,6 @@ fn a_scan_round_trips_through_handle() {
     assert_eq!(k.next(), json!({ "more": { "scan": 0, "credit": 1 } }));
     k.send(&frame(2, &["C3"]));
     assert_eq!(k.next(), json!({ "more": { "scan": 0, "credit": 1 } }));
-    assert_eq!(k.quiet(300), None, "no credit past the frames taken");
     k.send(&frame(3, &["C4"]));
     assert_eq!(k.next(), json!({ "more": { "scan": 0, "credit": 1 } }));
     let missing = json!({ "product": "chains", "symbol": "equity:QQQ", "timeframe": null, "status": 409,
@@ -1278,10 +1293,15 @@ fn a_scan_whose_end_waits_behind_its_frames_sends_no_more() {
     let mut k = Kernel::started("toy");
     let id = k.call(
         "verb",
-        json!({ "route": "toy/scan", "args": { "settle_ms": 300 } }),
+        json!({ "route": "toy/scan", "args": { "wait": true } }),
     );
     assert_eq!(k.next()["ask"], 0);
     k.send(&json!({ "ask": 0, "ok": { "scan": 0 } }));
+    assert_eq!(
+        k.next()["ask"],
+        1,
+        "it reads no frame until this is answered"
+    );
     for (seq, contract) in [(1, "C1"), (2, "C2")] {
         k.send(
             &json!({ "scan": 0, "seq": seq, "symbol": "equity:SPY", "knowable_utc": 1,
@@ -1289,6 +1309,7 @@ fn a_scan_whose_end_waits_behind_its_frames_sends_no_more() {
         );
     }
     k.send(&json!({ "scan": 0, "end": null, "missing": [] }));
+    k.send(&json!({ "ask": 1, "ok": [] }));
     let answer = k.next();
     assert_eq!(answer["id"], id, "{answer}");
     assert_eq!(answer["ok"]["frames"].as_array().map(Vec::len), Some(2));

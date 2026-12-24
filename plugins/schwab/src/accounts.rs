@@ -2243,15 +2243,16 @@ mod tests {
         assert_eq!(preview.warnings, ["warn: outside the day's range"]);
     }
 
-    /// Whether an orders read asks the window a place reads around its POST:
-    /// entered since a minute before it, up to now, 3000 rows.
-    fn the_window(request: &wiremock::Request) -> bool {
+    /// Whether an orders read asks the window a place, begun after `mounted`, reads
+    /// around its POST: entered since a minute before it, up to now, 3000 rows.
+    fn the_window(request: &wiremock::Request, mounted: jiff::Timestamp) -> bool {
         let query: std::collections::HashMap<_, _> = request.url.query_pairs().collect();
         let from = query
             .get("fromEnteredTime")
             .and_then(|from| from.parse::<jiff::Timestamp>().ok());
         from.is_some_and(|from| {
-            (59..=65).contains(&taji_plugin::clock::now().duration_since(from).as_secs())
+            (mounted.as_second()..=taji_plugin::clock::now().as_second())
+                .contains(&(from.as_second() + 60))
         }) && query.contains_key("toEnteredTime")
             && query.get("maxResults").is_some_and(|max| max == "3000")
     }
@@ -2261,10 +2262,11 @@ mod tests {
     /// closes its connection, so a POST after it opens its own.
     async fn listed(server: &MockServer, reads: Vec<Value>) {
         let last = reads.len() - 1;
+        let mounted = taji_plugin::clock::now();
         for (i, rows) in reads.into_iter().enumerate() {
             let mock = Mock::given(method("GET"))
                 .and(path("/trader/v1/accounts/HASH-A/orders"))
-                .and(the_window)
+                .and(move |request: &wiremock::Request| the_window(request, mounted))
                 .respond_with(
                     ResponseTemplate::new(200)
                         .insert_header("Connection", "close")
@@ -2381,51 +2383,39 @@ mod tests {
         let no =
             |status: u16| ResponseTemplate::new(status).set_body_json(json!({"message": "no"}));
         let never = ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60));
-        let bound = crate::http::WRITE_TIMEOUT;
-        for (case, answer, bound, rows, want) in [
+        for (case, answer, rows, want) in [
             (
                 "a 429, the order listed",
                 ResponseTemplate::new(429),
-                bound,
                 json!([working(1003, 120.0)]),
                 "1003",
             ),
             (
                 "a 429, none listed",
                 ResponseTemplate::new(429),
-                bound,
                 json!([]),
                 "unconfirmed",
             ),
             (
                 "a 201 with no Location, the order filled",
                 ResponseTemplate::new(201),
-                bound,
                 json!([filled]),
                 "1005",
             ),
             (
                 "a 503, the order filled",
                 ResponseTemplate::new(503),
-                bound,
                 json!([filled]),
                 "1005",
             ),
             (
                 "no answer inside the write bound, the order listed",
                 never,
-                std::time::Duration::from_millis(100),
                 json!([working(1003, 120.0)]),
                 "1003",
             ),
-            (
-                "a 500, none listed",
-                no(500),
-                bound,
-                json!([]),
-                "unconfirmed",
-            ),
-            ("a 422", no(422), bound, json!([]), "refused 422"),
+            ("a 500, none listed", no(500), json!([]), "unconfirmed"),
+            ("a 422", no(422), json!([]), "refused 422"),
         ] {
             let server = MockServer::start().await;
             listing(&server, "HASH-A", 1).await;
@@ -2437,15 +2427,35 @@ mod tests {
                 .mount(&server)
                 .await;
             listed(&server, vec![json!([]), rows]).await;
-            let mut client = client(&server);
-            client.write_timeout = bound;
-            let account = SchwabAccount::bind(client, |number| number == "00001234")
+            let account = SchwabAccount::bind(client(&server), |number| number == "00001234")
                 .await
                 .expect("listed")
                 .expect("bound");
-            let placed = SchwabBroker::new(Arc::new(account))
-                .place_order("", &limit_buy("AAPL", 1, Decimal::new(120, 0)))
-                .await;
+            let broker = SchwabBroker::new(Arc::new(account));
+            let intent = limit_buy("AAPL", 1, Decimal::new(120, 0));
+            let began = tokio::time::Instant::now();
+            // The write bound runs out at once, the venue having the POST.
+            let run_out = async {
+                if case.starts_with("no answer") {
+                    while !(server.received_requests().await.unwrap().iter())
+                        .any(|r| r.method.as_str() == "POST")
+                    {
+                        tokio::task::yield_now().await;
+                    }
+                    tokio::time::pause();
+                    tokio::time::advance(crate::http::WRITE_TIMEOUT).await;
+                    tokio::time::resume();
+                }
+                std::future::pending().await
+            };
+            let placed = tokio::select! {
+                never = run_out => never,
+                placed = broker.place_order("", &intent) => placed,
+            };
+            assert!(
+                began.elapsed() < std::time::Duration::from_secs(60),
+                "{case}: waited it out"
+            );
             let outcome = match placed {
                 Ok(placed) => placed.order_id,
                 Err(BrokerageError::AckedUnconfirmed(_)) => "unconfirmed".to_string(),
@@ -3383,7 +3393,6 @@ mod tests {
     /// token refresh failed before its POST was built.
     #[tokio::test]
     async fn a_place_that_never_left_is_not_sent() {
-        use tokio::io::AsyncReadExt;
         let closed = taji_brokerage::egress::harness::REFUSED;
         let tokens =
             crate::TokenStore::unlisted(crate::auth::tests::login(Some("test-access")), closed)
@@ -3403,12 +3412,7 @@ mod tests {
         tokio::spawn(async move {
             while let Ok((mut tcp, _)) = token_listener.accept().await {
                 tokio::spawn(async move {
-                    let mut buf = [0u8; 4096];
-                    let _ = tokio::time::timeout(
-                        std::time::Duration::from_millis(200),
-                        tcp.read(&mut buf),
-                    )
-                    .await;
+                    crate::http::tests::whole_request(&mut tcp).await;
                 });
             }
         });

@@ -270,8 +270,9 @@ mod tests {
 
     #[test]
     fn took_is_zero_frozen_and_the_elapsed_time_otherwise() {
-        let since = Instant::now();
-        std::thread::sleep(Duration::from_millis(20));
+        let since = Instant::now()
+            .checked_sub(Duration::from_millis(20))
+            .unwrap();
         assert_eq!(
             took_under(parse_pin(Some(PIN)).as_ref(), since),
             Duration::ZERO

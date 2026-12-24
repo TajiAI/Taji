@@ -27,6 +27,36 @@ type ServerWs = WebSocketStream<TcpStream>;
 /// A wait ends on an event; this only ends a hang.
 const HANG: Duration = Duration::from_secs(60);
 
+/// Holds tokio's clock still but for `advance`, so no timer races a socket's I/O: a running blocking task keeps a paused
+/// clock from jumping to the next timer. It runs until the sender drops, [`HANG`] at most.
+fn hold_clock() -> std::sync::mpsc::Sender<()> {
+    let (holding, held) = std::sync::mpsc::channel();
+    tokio::time::pause();
+    tokio::task::spawn_blocking(move || held.recv_timeout(HANG));
+    holding
+}
+
+/// The client has made no connection the test has not accepted: one made now is the next accepted.
+async fn not_dialled(listener: &TcpListener, why: &str) {
+    // Every task that can run without I/O runs, a woken client to its connect.
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    let marker = TcpStream::connect(listener.local_addr().unwrap());
+    let marker = marker.await.unwrap().local_addr().unwrap();
+    let (_, first) = listener.accept().await.unwrap();
+    assert_eq!(first, marker, "{why}");
+}
+
+/// The client, already waiting, dials once `wait` is out on the held clock and no sooner.
+async fn dials_after(wait: Duration, listener: &TcpListener) {
+    const MS: Duration = Duration::from_millis(1);
+    tokio::time::advance(wait - MS).await;
+    not_dialled(listener, &format!("dialled before {wait:?} were out")).await;
+    // A timer lands on the millisecond after its deadline.
+    tokio::time::advance(2 * MS).await;
+}
+
 const TEST_KEY: &str = "sk-test-secret-key";
 /// 40 ms of 24 kHz PCM16 mono, the page's chunk.
 const CHUNK_LEN: usize = 1_920;
@@ -332,6 +362,7 @@ async fn the_open_frame_turns_on_semantic_vad_and_audio_is_always_appended() {
 async fn a_hang_up_waits_for_the_servers_close() {
     let (listener, url) = listen().await;
     let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+    let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(async move {
         let mut ws = accept_with_auth(&listener).await;
@@ -341,6 +372,7 @@ async fn a_hang_up_waits_for_the_servers_close() {
             Some(Ok(Message::Close(_))) => {}
             other => panic!("expected the session's Close, got {other:?}"),
         }
+        closed_tx.send(()).unwrap();
         reply_rx.await.unwrap();
         let _ = ws.close(None).await;
     });
@@ -353,11 +385,9 @@ async fn a_hang_up_waits_for_the_servers_close() {
         setup(),
     );
     seen_rx.await.unwrap();
-    // Virtual time from here: the clock moves only once both ends idle, so a
-    // session that let go would have finished by the sleep's end.
-    tokio::time::pause();
     drop(hears);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // A session that let go ended as it sent the Close the server has now read.
+    closed_rx.await.unwrap();
     assert!(
         !handle.is_finished(),
         "the session let go before the server's Close"
@@ -1239,43 +1269,29 @@ async fn a_request_committed_but_unanswered_is_replayed_and_left_out_of_the_rese
 
 #[tokio::test]
 async fn sessions_that_open_then_drop_walk_the_reconnect_waits_then_end() {
+    let _still = hold_clock();
     let (listener, url) = listen().await;
-
-    let server = tokio::spawn(async move {
-        let mut ws = accept_with_auth(&listener).await;
-        handshake(&mut ws).await;
-        drop(ws);
-        let mut gaps = Vec::new();
-        for _ in 0..RECONNECT_WAITS.len() {
-            let dropped = tokio::time::Instant::now();
-            let mut ws = accept_with_auth(&listener).await;
-            gaps.push(dropped.elapsed());
-            handshake(&mut ws).await;
-            drop(ws);
-        }
-        // Each reconnect waits the next of `RECONNECT_WAITS`.
-        for (gap, wait) in gaps.iter().zip(&RECONNECT_WAITS) {
-            assert!(*gap >= *wait, "gaps {gaps:?}");
-        }
-        listener
-    });
-
     let (_hears, mut says, handle) = start(url);
+    let mut ws = accept_with_auth(&listener).await;
+    handshake(&mut ws).await;
+    for wait in RECONNECT_WAITS {
+        drop(ws);
+        assert_eq!(recv_output(&mut says).await, Output::Reconnecting);
+        dials_after(wait, &listener).await;
+        ws = tokio::time::timeout(HANG, accept_with_auth(&listener))
+            .await
+            .expect("redialled");
+        handshake(&mut ws).await;
+        assert_eq!(recv_output(&mut says).await, Output::Reconnected);
+    }
+    drop(ws);
     match handle.await.unwrap() {
         Err(Failed::Unreached(_)) => {}
         other => panic!("expected Unreached, got {other:?}"),
     }
-    for _ in 0..RECONNECT_WAITS.len() {
-        assert_eq!(says.recv().await, Some(Output::Reconnecting));
-        assert_eq!(says.recv().await, Some(Output::Reconnected));
-    }
     assert_eq!(says.recv().await, Some(Output::Reconnecting));
     assert_eq!(says.recv().await, None);
-    let listener = server.await.unwrap();
-    assert!(
-        listener.accept().now_or_never().is_none(),
-        "no connection after the last wait"
-    );
+    not_dialled(&listener, "a connection after the last wait").await;
 }
 
 #[tokio::test]

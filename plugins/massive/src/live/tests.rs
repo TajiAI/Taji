@@ -9,7 +9,7 @@ use taji_types::Timeframe;
 use tokio::sync::{Notify, broadcast, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Channel, Cluster, HANDSHAKE, MassiveStream};
+use super::{AM_GRACE, Channel, Cluster, HANDSHAKE, MassiveStream, READ_DEADLINE};
 use crate::tests::HANG;
 use taji_brokerage::egress::harness::fixed;
 
@@ -173,6 +173,19 @@ fn over(hosts: (String, String)) -> MassiveStream {
     MassiveStream::new(login, hosts)
 }
 
+/// AAPL's minutes off `fake`, a late `AM` waited for up to `grace`.
+async fn minutes(fake: &Fake, grace: Duration) -> (MassiveStream, broadcast::Receiver<BarEvent>) {
+    let (_, login) = fixed("massive", &["key"], &[("key", KEY)]);
+    let hosts = (fake.host.clone(), fake.host.clone());
+    let live = MassiveStream::with_waits(login, hosts, READ_DEADLINE, HANDSHAKE, grace);
+    let bars = live
+        .subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
+        .await
+        .expect("subscribed");
+    settle(fake, "the subscribe", || subscribed(fake, "AM.AAPL,A.AAPL")).await;
+    (live, bars)
+}
+
 fn stream(realtime: &Fake, delayed: &Fake) -> MassiveStream {
     over((realtime.host.clone(), delayed.host.clone()))
 }
@@ -257,20 +270,11 @@ async fn a_redial_waits_the_whole_backoff_once_full_and_starts_over_once_stable(
 #[tokio::test]
 async fn seconds_fold_into_one_forming_minute_and_the_minute_closes_it() {
     let fake = Fake::new("auth_success").await;
-    let live = stream(&fake, &fake);
-    let aapl = it("equity:AAPL");
+    let (live, mut bars) = minutes(&fake, HANG).await;
     let refused = live
-        .subscribe_bars(&aapl, Timeframe::FiveMinute, None)
+        .subscribe_bars(&it("equity:AAPL"), Timeframe::FiveMinute, None)
         .await;
     assert!(refused.is_err());
-    let mut bars = live
-        .subscribe_bars(&aapl, Timeframe::OneMinute, None)
-        .await
-        .expect("subscribed");
-    settle(&fake, "the subscribe", || {
-        subscribed(&fake, "AM.AAPL,A.AAPL")
-    })
-    .await;
     let ms = MINUTE * 1000;
     for (case, elements, want) in [
         (
@@ -322,8 +326,7 @@ async fn seconds_fold_into_one_forming_minute_and_the_minute_closes_it() {
         bar(next(&mut bars).await.expect("the fold")),
         (MINUTE + 120, [1.0, 2.0, 0.5, 1.5, 11.0], false)
     );
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(bars.try_recv().is_err(), "the next minute waits for AM");
+    // The minute's own bar comes next, so nothing went out before its `AM`.
     fake.elements(
         0,
         json!([{"ev": "AM", "sym": "AAPL", "o": 0.9, "h": 2.2, "l": 0.4, "c": 1.6, "v": 40, "vw": 1.3, "s": ms + 120_000, "e": ms + 180_000}]),
@@ -342,15 +345,19 @@ async fn seconds_fold_into_one_forming_minute_and_the_minute_closes_it() {
         (MINUTE + 180, [2.5, 2.5, 2.5, 2.5, 1.0], false)
     );
 
-    // The fourth minute's `AM` never comes.
-    fake.elements(
-        0,
-        json!([{"ev": "A", "sym": "AAPL", "o": 2.5, "h": 2.5, "l": 2.5, "c": 2.5, "v": 1, "s": ms + 240_000}]),
-    );
-    assert_eq!(
-        bar(next(&mut bars).await.expect("released")),
-        (MINUTE + 240, [2.5, 2.5, 2.5, 2.5, 1.0], false)
-    );
+    // A minute's `AM` never comes.
+    let fake = Fake::new("auth_success").await;
+    let (_live, mut bars) = minutes(&fake, Duration::from_millis(50)).await;
+    for minute in [0, 60] {
+        fake.elements(
+            0,
+            json!([{"ev": "A", "sym": "AAPL", "o": 2.5, "h": 2.5, "l": 2.5, "c": 2.5, "v": 1, "s": ms + minute * 1000}]),
+        );
+        assert_eq!(
+            bar(next(&mut bars).await.expect("released")),
+            (MINUTE + minute, [2.5, 2.5, 2.5, 2.5, 1.0], false)
+        );
+    }
 }
 
 /// A 1s subscription takes each `A` frame as a closed 1 s bar, shares the
@@ -779,6 +786,7 @@ async fn a_silent_socket_is_redialled() {
         (host.clone(), host),
         Duration::from_millis(300),
         HANDSHAKE,
+        AM_GRACE,
     );
     let _trades = live
         .subscribe_ticks(Channel::Trade, &it("equity:AAPL"))

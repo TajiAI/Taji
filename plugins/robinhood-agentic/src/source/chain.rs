@@ -196,7 +196,7 @@ mod tests {
             refresh: false,
         };
 
-        let session = session_primed(server.uri(), Duration::from_secs(5));
+        let session = session_primed(server.uri(), crate::mcp::session::tests::HANG);
         let calls = AgenticChain(&session);
         let _raw = taji_robinhood_reads::chain::chains_raw(&cx, &ask, &calls)
             .await

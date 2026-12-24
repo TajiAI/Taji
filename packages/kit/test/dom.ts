@@ -2,6 +2,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { afterEach } from "bun:test";
 import type { ReactNode } from "react";
 import type { Root } from "react-dom/client";
+import { holdTimers } from "./clock";
 
 /** The settings write answers 200 instead of reaching a network a test has none of. */
 export function answerSettings(): void {
@@ -38,7 +39,7 @@ let registered: Motion = "reduce";
 
 /** A DOM for a test that mounts a React root: call it before React is imported (`await import("react")`). Roots `mountIn` made unmount after each test.
  * It prefers reduced motion unless `settings` says otherwise: an animation's real timers land after the test's last `act`
- * on a slow runner. A test asserting motion calls `reduceMotion(false)`. */
+ * on a slow runner. A test asserting motion calls `reduceMotion(false)`, and plays it with `played`. Delayed timers are held (`holdTimers`). */
 export function registerDom(url?: string, settings?: Settings): void {
   if (GlobalRegistrator.isRegistered)
     throw new Error("Happy DOM is already registered: test files are sharing one global. Run the package's `pnpm test`, or `bun test --isolate`.");
@@ -47,6 +48,7 @@ export function registerDom(url?: string, settings?: Settings): void {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, WebSocket: HeldSocket });
   // happy-dom has no `FontFaceSet`: every font reads as loaded and none loads later.
   Object.assign(document, { fonts: Object.assign(new EventTarget(), { check: () => true }) });
+  holdTimers();
   answerSettings();
   if (!hooked)
     afterEach(async () => {
@@ -73,6 +75,18 @@ export async function until(done: () => boolean): Promise<void> {
   const { act } = await import("react");
   do await act(() => new Promise((turn) => setTimeout(turn, 0)));
   while (!done());
+}
+
+/** `until`, each turn a 16 ms frame later on the clock an animation reads, held everywhere else. */
+export async function played(done: () => boolean): Promise<void> {
+  const held = performance.now;
+  let at = held();
+  performance.now = () => at;
+  try {
+    await until(() => ((at += 16), done()));
+  } finally {
+    performance.now = held;
+  }
 }
 
 /** `until`'s turns, until `state()` reads the same for `turns` of them in a row. */

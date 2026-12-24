@@ -7449,7 +7449,7 @@ pub(crate) mod tests {
 
     /// A row set again with a later expiry: its resting entry still works
     /// past the old instant, and is cancelled at the new one.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(start_paused = true)]
     async fn a_row_reset_with_a_later_expiry_is_not_cancelled_at_the_old_one() {
         let dir = tempfile::tempdir().unwrap();
         let clock = Arc::new(stadium::clock::VirtualClock::new(expiry_start()));
@@ -7466,13 +7466,14 @@ pub(crate) mod tests {
         let id = breakout_rests(&root, resting(&root, "AMD", Side::Buy)).await;
         (root.set_rows(vec![breakout_expiring(120)]).await).expect("rows set");
         clock.advance(60 * 60);
-        // A timer left on the old instant fires as soon as the clock reaches it.
-        let early = tokio::time::timeout(
-            std::time::Duration::from_millis(500),
-            until_canceled(&root, id),
-        )
-        .await;
-        assert!(early.is_err(), "cancelled at the old expiry");
+        // A timer left on the old instant fires as soon as the clock reaches it;
+        // on the paused clock a sleep ends once every task is parked.
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        assert_eq!(
+            terminal_of(&root, id).await,
+            None,
+            "cancelled at the old expiry"
+        );
         clock.advance(60 * 60);
         until_canceled(&root, id).await;
     }
@@ -7959,9 +7960,7 @@ pub(crate) mod tests {
                 && !model.positions("taji_sim").is_empty()
         };
         while model.refolded("taji_sim").await.is_none() || !booked() {
-            // A hang guard, far inside the cadence.
-            let appended =
-                tokio::time::timeout(std::time::Duration::from_secs(60), appends.recv()).await;
+            let appended = tokio::time::timeout(taji_types::testing::HANG, appends.recv()).await;
             assert!(
                 appended.is_ok_and(|a| !matches!(a, Err(broadcast::error::RecvError::Closed))),
                 "no fill on the Book off the bar"

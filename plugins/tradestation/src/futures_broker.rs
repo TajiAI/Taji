@@ -3669,6 +3669,7 @@ mod tests {
             .await;
         mount_open_orders(&server, serde_json::json!([readback_candidate_json()])).await;
         let b = broker_at(&server);
+        let began = tokio::time::Instant::now();
         let snap = b
             .place_order("token", &future_intent(1, Exec::Market, Tif::Ioc))
             .await
@@ -3678,41 +3679,34 @@ mod tests {
             .place_order("token", &future_intent(1, Exec::Market, Tif::Ioc))
             .await
             .unwrap_err();
-        // Less the read-back's grace.
-        assert!(
-            matches!(err, BrokerageError::RateLimited { retry_after_ms } if retry_after_ms > 25_000),
-            "{err:?}"
-        );
+        let BrokerageError::RateLimited { retry_after_ms } = err else {
+            panic!("{err:?}");
+        };
+        let frees = began.elapsed() + Duration::from_millis(retry_after_ms + 1);
+        assert!(frees >= Duration::from_secs(30), "{retry_after_ms}");
     }
 
     // ------------------------------------------------ two independent budgets --
     //
-    // Both tests below use `place_future_order_with_budgets` -- the private
-    // test seam `place_future_order` calls with the real production
-    // [`PLACE_PHASE_BUDGET`] constant -- with small
-    // millisecond-scale budgets, so the "two independent clocks" property is
-    // exercised deterministically and fast rather than waiting on the real
-    // (many-second) production values.
+    // Both tests below run the budgets out with `crate::budgets_out`, never by
+    // waiting on the real (many-second) values.
 
     /// A SUBMIT-budget expiry after the POST left
     /// the process must fall through to the read-back on phase 2's own budget,
     /// not return `Err` with no recovery attempted.
     ///
-    /// The POST is delayed past `submit_budget`, so `place_submit` never
+    /// The POST is never answered, so `place_submit` never
     /// returns and the progress marker is at `PostSent`. The order-listing
     /// mocks below are the proof: if the read-back never ran, zero GETs reach
     /// the server.
     #[tokio::test]
     async fn a_submit_budget_expiry_after_the_post_still_runs_the_read_back() {
         let server = MockServer::start().await;
-        let submit_budget = Duration::from_millis(100);
-        let resolve_budget = Duration::from_secs(10);
-
         Mock::given(method("POST"))
             .and(path("/v3/orderexecution/orders"))
             .respond_with(
                 ResponseTemplate::new(200)
-                    .set_delay(Duration::from_millis(600))
+                    .set_delay(crate::HANG)
                     .set_body_json(serde_json::json!({"Orders": [{"OrderID": "00003", "Route": "Intelligent"}]})),
             )
             .mount(&server)
@@ -3742,9 +3736,8 @@ mod tests {
 
         let b = broker_at(&server);
         let intent = future_intent(1, Exec::Market, Tif::Ioc);
-        let out = b
-            .place_future_order_with_budgets(intent, submit_budget, resolve_budget)
-            .await;
+        let place = b.place_future_order_with_budgets(intent, PLACE_PHASE_BUDGET, crate::HANG);
+        let out = crate::budgets_out(&server, &[("POST", PLACE_PHASE_BUDGET)], place).await;
 
         let gets = server
             .received_requests()
@@ -3783,7 +3776,7 @@ mod tests {
             .and(path("/v3/orderexecution/orders"))
             .respond_with(
                 ResponseTemplate::new(200)
-                    .set_delay(Duration::from_secs(2))
+                    .set_delay(crate::HANG)
                     .set_body_json(serde_json::json!({"Orders": [{"OrderID": "1"}]})),
             )
             .mount(&server)
@@ -3791,19 +3784,19 @@ mod tests {
         Mock::given(method("GET"))
             .respond_with(
                 ResponseTemplate::new(200)
-                    .set_delay(Duration::from_secs(2))
+                    .set_delay(crate::HANG)
                     .set_body_json(serde_json::json!({"Errors": [], "Orders": []})),
             )
             .mount(&server)
             .await;
-        let err = broker_at(&server)
-            .place_future_order_with_budgets(
-                future_intent(1, Exec::Market, Tif::Ioc),
-                Duration::from_millis(100),
-                Duration::from_millis(200),
-            )
-            .await
-            .unwrap_err();
+        let broker = broker_at(&server);
+        let place = broker.place_future_order_with_budgets(
+            future_intent(1, Exec::Market, Tif::Ioc),
+            PLACE_PHASE_BUDGET,
+            PLACE_PHASE_BUDGET,
+        );
+        let budgets = ["POST", "GET"].map(|asked| (asked, PLACE_PHASE_BUDGET));
+        let err = (crate::budgets_out(&server, &budgets, place).await).unwrap_err();
         assert!(
             matches!(err, BrokerageError::AckedUnconfirmed(_)),
             "{err:?}"
@@ -3849,18 +3842,22 @@ mod tests {
         mount_empty_open_orders(&server).await;
         mount_historical_orders(&server, serde_json::json!([])).await;
         let b = broker_at(&server);
+        let floor = || {
+            taji_plugin::clock::now()
+                .saturating_sub(CLAMPED_LOOKBACK)
+                .unwrap()
+                .as_second()
+        };
+        let before = floor();
         b.orders_since("token", ACCOUNT, epoch).await.unwrap();
 
         let sent = since_params_sent(&server).await;
         assert_eq!(sent.len(), 1, "exactly one historicalorders GET: {sent:?}");
         let sent: jiff::Timestamp = sent[0].parse().unwrap();
         assert_ne!(sent, epoch, "the epoch must never reach the query string");
-        let floor = taji_plugin::clock::now()
-            .saturating_sub(CLAMPED_LOOKBACK)
-            .unwrap();
         assert!(
-            sent.duration_since(floor).abs() < jiff::SignedDuration::from_secs(60),
-            "clamped to ~729 days back, got {sent} against an expected {floor}"
+            (before..=floor()).contains(&sent.as_second()),
+            "clamped to 729 days back, got {sent} against an expected {before}"
         );
         // And still inside the vendor's measured 730-day cap, from the other side.
         let vendor_edge = taji_plugin::clock::now()

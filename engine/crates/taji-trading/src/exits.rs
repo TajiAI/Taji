@@ -5369,7 +5369,7 @@ mod tests {
     async fn hold_in(root: &Arc<TradingRoot>, account: &str, symbol: &str, qty: i64) {
         let model = crate::model::TradingModel::boot(root, account);
         let (price, qty) = (Decimal::new(100, 0), Decimal::new(qty, 0));
-        model.mark(symbol, price, taji_types::clock::now());
+        model.mark(symbol, price, root.now());
         let item = crate::hub::untyped_item(symbol).expect("a symbol");
         if item.class() == Some(InstrumentClass::Option) {
             settle("the boot's pass seated the venue", || {
@@ -7213,7 +7213,7 @@ mod tests {
 
     /// One wake ends a held activation at its time in force, with no print:
     /// the clock alone moves it.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_activation_expires_from_the_wake() {
         let dir = tempfile::tempdir().unwrap();
         let vendor = FakeStream::new();
@@ -7229,26 +7229,21 @@ mod tests {
         let id = intent.intent_id;
         let answer = equity_print("SPX", 5_001.0, now());
         let hold = root.exits().activate(intent, Track::Ack);
+        // On the paused clock each sleep ends once every task is parked. The
+        // wake sleeps the whole seconds the wall clock has left to `end` when
+        // it arms, which is between these two readings of both clocks.
+        let clocks = || (taji_types::clock::now(), tokio::time::Instant::now());
+        let before = clocks();
         (probed(&root, &spx_key(), answer, hold).await).expect("held");
         let mut heard = root.exits().subscribe();
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let after = clocks();
         assert!(root.exits().holds_activation("SIM", id));
 
-        // The wake is due once the clock reaches `end` (up to a second later:
-        // it sleeps whole seconds), and the paused clock stopped at a wall
-        // instant between these two readings, however long the hold took.
-        let before = taji_types::clock::now();
-        tokio::time::pause();
-        let after = taji_types::clock::now();
         let to_end = |from: jiff::Timestamp| Duration::try_from(end.duration_since(from)).unwrap();
-        let short = to_end(after) - Duration::from_secs(1);
-        tokio::time::advance(short).await;
-        tokio::task::yield_now().await;
+        tokio::time::sleep_until(before.1 + to_end(after.0) - Duration::from_secs(1)).await;
         assert!(root.exits().holds_activation("SIM", id), "ended early");
-        tokio::time::advance(to_end(before) + Duration::from_secs(1) - short).await;
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
+        tokio::time::sleep_until(after.1 + to_end(before.0) + Duration::from_secs(1)).await;
         assert!(!root.exits().holds_activation("SIM", id), "still held");
         let said = failures(&mut heard);
         assert!(
@@ -8953,6 +8948,81 @@ mod tests {
             vec![&key],
             "the exit keeps the stream"
         );
+    }
+
+    /// A step the walk has decided on lands before a reprice or not at all.
+    /// The walk is held inside its cross, past its last await, while the
+    /// reprice ends it and reaches the mailbox as `replace_as` does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_chase_step_in_flight_never_lands_after_a_reprice() {
+        use futures_util::FutureExt;
+        use stadium::actor::{CancelOutcome, ReplaceOutcome};
+        let dir = tempfile::tempdir().unwrap();
+        let nets = Arc::new(Nets::default());
+        // The exit on the same legs keeps their stream open and quoted.
+        let (root, _) = credit_vertical(
+            dir.path(),
+            &nets,
+            &journal(),
+            vec![tranche(None, 240)],
+            Clock::Virtual(open_clock()),
+        )
+        .await;
+        let exits = root.exits();
+        let handle = root.handle("SIM").expect("the sim account");
+        // Submitted past the chase's start, then resumed at its cap, its cross due.
+        let intent = crossing_vertical().compose().intent().clone();
+        let (id, kind) = (intent.intent_id, intent.kind.clone());
+        let placed = handle.submit_working(intent).await.expect("submits");
+        assert!(
+            matches!(placed, SubmitOutcome::Accepted { .. }),
+            "{placed:?}"
+        );
+        drained(&root, "SIM").await;
+        let cap = Decimal::new(125, 2);
+        let due = crate::chase::ChaseState {
+            price: cap,
+            steps: 1,
+            cap,
+            next_at: Some(taji_types::clock::now()),
+            state: crate::chase::ChaseStage::AtCap,
+            note: None,
+        };
+        let to = Decimal::new(130, 2);
+        let req = crate::commands::replace_request(&kind, None, to).unwrap();
+        let mut reprice = {
+            let _held = exits.streams();
+            root.resume_chases(crate::config::Chased(vec![(id, "SIM".into(), due)]));
+            taji_types::testing::until("the walk is in its cross", || {
+                exits.crossing().contains_key(&id)
+            });
+            root.chases().end(id, "repriced");
+            let sent = handle.replace_and_resolve(id, req, "reprice");
+            let mut reprice = Box::pin(futures_util::future::maybe_done(sent));
+            let _ = reprice.as_mut().now_or_never();
+            reprice
+        };
+        reprice.as_mut().await;
+        assert!(matches!(
+            reprice.as_mut().take_output(),
+            Some(Ok(ReplaceOutcome::Replaced { .. }))
+        ));
+        settle("the walk's task ended", || {
+            !exits.crossing().contains_key(&id)
+        })
+        .await;
+        // Behind any step in the mailbox, which would have filled it.
+        let cancelled = root
+            .cancel_as(&OrderSource::Human, "SIM", id, "cancel")
+            .await;
+        assert!(
+            matches!(cancelled, Ok(CancelOutcome::Canceled)),
+            "{cancelled:?}"
+        );
+        drained(&root, "SIM").await;
+        let order = root.read_model().order("SIM", id).expect("the order");
+        assert_eq!(order.limit_now, Some(-to), "a credit is signed");
+        assert_eq!(root.chases().get(id).unwrap().steps, 1, "the walk stopped");
     }
 
     /// A leg's quotes lapse the spread's: no net, the row says why, nothing judged
@@ -12840,7 +12910,14 @@ mod tests {
         ] {
             eprintln!("case: {future} at {at}");
             let dir = tempfile::tempdir().unwrap();
-            let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
+            let (hub, slot) = crate::hub::tests::hub_serving_ticks(taji_tradestation::provider());
+            // Still, so the hold's mark never ages past what fills it.
+            let root = TradingRoot::boot_on(
+                &config(dir.path(), &["SIM"], hub),
+                Clock::Virtual(open_clock()),
+            )
+            .await
+            .expect("the sim arms");
             hold_in(&root, "SIM", future, 1).await;
             *slot.lock().unwrap() = None;
             (root.exits())

@@ -19,6 +19,23 @@ use crate::http::tests::client;
 /// Past this a wait is a hang, not a slow machine.
 const HANG: Duration = Duration::from_secs(60);
 
+/// Virtual time that moves only by [`advance`] until the guard drops: a blocking task holds tokio's auto-advance,
+/// which would run timers past loopback IO still on its way.
+fn hold_clock() -> std::sync::mpsc::Sender<()> {
+    tokio::time::pause();
+    let (hold, held) = std::sync::mpsc::channel();
+    tokio::task::spawn_blocking(move || held.recv_timeout(HANG));
+    hold
+}
+
+/// The held clock moved on `by`, and what that wakes run until it waits again.
+async fn advance(by: Duration) {
+    tokio::time::advance(by).await;
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+}
+
 fn it(text: &str) -> Subject {
     text.parse().expect("an item")
 }
@@ -168,7 +185,7 @@ async fn login_presents_the_token_and_a_chart_frame_is_a_closed_bar() {
         &json!({"seq": 0, "key": "AAPL", "1": 779, "2": 100.5, "3": 101.0, "4": 100.5,
                 "5": 100.75, "6": 26.0, "7": 1_715_903_940_000_i64, "8": 19859}),
     ));
-    let event = tokio::time::timeout(Duration::from_secs(10), bars.recv())
+    let event = tokio::time::timeout(HANG, bars.recv())
         .await
         .expect("a bar in time")
         .expect("open");
@@ -277,7 +294,7 @@ async fn a_lost_socket_reconnects_resubscribes_and_wakes_account_activity() {
         .expect("subscribed");
     let mut activity = stream.account_activity();
     let heard = async |activity: &mut broadcast::Receiver<Value>| {
-        let row = tokio::time::timeout(Duration::from_secs(10), activity.recv())
+        let row = tokio::time::timeout(HANG, activity.recv())
             .await
             .expect("a wake")
             .expect("a row");
@@ -309,7 +326,7 @@ async fn a_lost_socket_reconnects_resubscribes_and_wakes_account_activity() {
         "LEVELONE_EQUITIES",
         &json!({"key": "AAPL", "3": 190.5}),
     ));
-    let row = tokio::time::timeout(Duration::from_secs(10), quotes.recv())
+    let row = tokio::time::timeout(HANG, quotes.recv())
         .await
         .expect("a row in time")
         .expect("open");
@@ -323,22 +340,29 @@ async fn a_lost_socket_reconnects_resubscribes_and_wakes_account_activity() {
 #[tokio::test]
 async fn a_session_another_login_ends_at_each_connect_reconnects_and_backs_off() {
     let (server, mut conns) = streamer().await;
+    let _held = hold_clock();
     let stream = SchwabStream::of(client(&server));
     let _quotes = stream
         .subscribe(Service::LevelOneEquities, &it("equity:AAPL"))
         .expect("subscribed");
     let mut conn = next(&mut conns).await;
-    let mut gaps = Vec::new();
-    for _ in 0..2 {
+    for wait in [1, 2].map(Duration::from_secs) {
         conn.logged_in().await;
         conn.request("LEVELONE_EQUITIES", "SUBS").await;
+        let msft = stream
+            .subscribe(Service::LevelOneEquities, &it("equity:MSFT"))
+            .expect("subscribed");
         conn.send(&json!({"notify": [{"service": "ADMIN", "timestamp": 0,
             "content": {"code": 12, "msg": "Connection closed: another login"}}]}));
-        let ended = std::time::Instant::now();
+        while conn.got.recv().await.is_some() {}
+        // The client hung up and waits; its redial starts by letting go of what nobody holds.
+        drop(msft);
+        advance(wait - Duration::from_millis(1)).await;
+        assert_eq!(stream.spend().used, 2, "redialled inside {wait:?}");
+        advance(Duration::from_millis(2)).await;
+        assert_eq!(stream.spend().used, 1, "still waiting past {wait:?}");
         conn = next(&mut conns).await;
-        gaps.push(ended.elapsed());
     }
-    assert!(gaps[1] >= Duration::from_millis(1900), "{gaps:?}");
 }
 
 /// A SUBS or ADD the streamer refuses lapses that request's consumers with
@@ -365,7 +389,7 @@ async fn a_refused_subscription_lapses_its_consumers() {
     };
     conn.send(&answer(&subs, 0, "SUBS command succeeded"));
     conn.send(&answer(&added, 19, "Reached symbol limit"));
-    let row = tokio::time::timeout(Duration::from_secs(10), msft.recv())
+    let row = tokio::time::timeout(HANG, msft.recv())
         .await
         .expect("a lapse in time")
         .expect("open");
@@ -380,7 +404,7 @@ async fn a_refused_subscription_lapses_its_consumers() {
         "LEVELONE_EQUITIES",
         &json!({"key": "AAPL", "3": 190.5}),
     ));
-    let row = tokio::time::timeout(Duration::from_secs(10), aapl.recv())
+    let row = tokio::time::timeout(HANG, aapl.recv())
         .await
         .expect("a row in time")
         .expect("open");
@@ -425,14 +449,21 @@ async fn heartbeats_hold_the_socket_past_the_read_deadline() {
 #[tokio::test]
 async fn a_silent_socket_is_redialled_at_the_read_deadline() {
     let (server, mut conns) = streamer().await;
-    let stream = SchwabStream::within(client(&server), Duration::from_millis(400));
+    let _held = hold_clock();
+    let stream = SchwabStream::of(client(&server));
     let _quotes = stream
         .subscribe(Service::LevelOneEquities, &it("equity:AAPL"))
         .expect("subscribed");
     let mut first = next(&mut conns).await;
     first.logged_in().await;
     first.request("LEVELONE_EQUITIES", "SUBS").await;
+    let (began, ms) = (tokio::time::Instant::now(), Duration::from_millis(1));
+    advance(READ_DEADLINE + ms).await;
+    while first.got.recv().await.is_some() {}
+    advance(BASE_BACKOFF + ms).await;
     let mut second = next(&mut conns).await;
+    let waited = READ_DEADLINE + BASE_BACKOFF + 2 * ms;
+    assert_eq!(began.elapsed(), waited, "not at the deadline");
     second.logged_in().await;
     second.request("LEVELONE_EQUITIES", "SUBS").await;
 }
@@ -492,7 +523,7 @@ async fn a_screener_subscribes_on_its_key_and_its_rows_are_named() {
         &json!({"key": "$SPX_VOLUME_60", "1": 1_715_908_546_000_i64, "2": "VOLUME", "3": 60,
                 "4": [{"symbol": "AAPL", "volume": 1000}]}),
     ));
-    let row = tokio::time::timeout(Duration::from_secs(10), rows.recv())
+    let row = tokio::time::timeout(HANG, rows.recv())
         .await
         .expect("a row in time")
         .expect("open");
@@ -576,7 +607,7 @@ fn chart_row(key: &str, minute: i64, ohlcv: [f64; 5]) -> Value {
 async fn snapshot(
     bars: &mut broadcast::Receiver<BarEvent>,
 ) -> taji_plugin::vendor::types::BarSnapshot {
-    let event = tokio::time::timeout(Duration::from_secs(10), bars.recv())
+    let event = tokio::time::timeout(HANG, bars.recv())
         .await
         .expect("a bar in time")
         .expect("open");
@@ -760,13 +791,9 @@ async fn a_connects_first_row_only_sets_the_baseline_and_the_minute_starts_over(
 /// but its own, and the minute forming goes on from where it was.
 #[tokio::test]
 async fn the_next_minute_forms_before_the_last_ones_chart_row_however_late_that_lands() {
-    for (case, grace, wait) in [
-        ("within the grace", CHART_GRACE, Duration::ZERO),
-        (
-            "past the grace",
-            Duration::from_millis(50),
-            Duration::from_millis(200),
-        ),
+    for (case, grace) in [
+        ("within the grace", CHART_GRACE),
+        ("past the grace", Duration::ZERO),
     ] {
         eprintln!("case: {case}");
         let (_server, _stream, conn, mut bars) = charted_within("AAPL", grace).await;
@@ -781,7 +808,6 @@ async fn the_next_minute_forms_before_the_last_ones_chart_row_however_late_that_
             ["100.5", "100.5", "100.5", "100.5", "10"],
             "{case}"
         );
-        tokio::time::sleep(wait).await;
         conn.send(&trade("AAPL", 100.75, 62, 1020));
         let second = snapshot(&mut bars).await;
         assert!(!second.is_closed, "{case}: still sent");
@@ -797,7 +823,6 @@ async fn the_next_minute_forms_before_the_last_ones_chart_row_however_late_that_
             closed.bar.time, T0,
             "{case}: the late close, after T0+60's frames"
         );
-        quiet(&mut bars, Duration::from_millis(300)).await;
         conn.send(&trade("AAPL", 100.25, 63, 1030));
         let on = snapshot(&mut bars).await;
         assert!(!on.is_closed, "{case}");
@@ -875,13 +900,6 @@ async fn a_chart_unsubscribed_lets_go_of_its_trades_unless_quotes_hold_them() {
     assert!(conns.try_recv().is_err(), "one stream session");
 }
 
-/// No events in `wait`.
-async fn quiet(bars: &mut broadcast::Receiver<BarEvent>, wait: Duration) {
-    if let Ok(event) = tokio::time::timeout(wait, bars.recv()).await {
-        panic!("nothing was due, got {event:?}");
-    }
-}
-
 /// Only an advancing trade time is a trade: overnight, yesterday's last
 /// trade and a volume reset send nothing, nor a trade a minute behind the
 /// clock or a volume that moves alone.
@@ -910,7 +928,6 @@ async fn only_a_trade_time_advancing_near_the_clock_forms_the_minute() {
             &[("TOTAL_VOLUME", json!(20)), ("LAST_PRICE", json!(99.2))],
         ),
     ));
-    quiet(&mut bars, Duration::from_millis(300)).await;
     conn.send(&trade("AAPL", 100.0, 5, 30));
     let first = snapshot(&mut bars).await;
     assert_eq!(first.bar.time, T0);

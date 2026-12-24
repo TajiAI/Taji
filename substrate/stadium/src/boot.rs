@@ -976,6 +976,7 @@ pub fn spawn_actors<J: Journal + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::VirtualClock;
 
     /// Pins the property by SHAPE rather than by behaviour, which is the only way to test
     /// "this mismatch is unrepresentable": `spawn_actors` reads its account set and its
@@ -1163,8 +1164,9 @@ mod tests {
         let accounts = BTreeMap::from([("A".to_string(), "sim".to_string())]);
         let sources = AccountSources::from_pairs([("A".to_string(), "human".to_string())]);
         let mut label = "";
+        let clock = Arc::new(VirtualClock::new(Clock::Wall.now()));
         for _ in 0..2 {
-            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            clock.advance(1);
             let prepared = fold_and_reconcile(
                 &accounts,
                 &sources,
@@ -1173,7 +1175,7 @@ mod tests {
                 &BTreeMap::new(),
                 &BTreeMap::new(),
                 "tok",
-                &Clock::Wall,
+                &Clock::Virtual(clock.clone()),
                 halt,
                 &mut None,
             )
@@ -1370,9 +1372,10 @@ mod tests {
             ("A".to_string(), "seat:x".to_string()),
         ]);
         let scope = HaltScope::Source("seat:x".into());
+        let clock = VirtualClock::new(Clock::Wall.now());
         let pass = || async {
-            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-            let report = listed_pass("A", &journal, &ops, None, "tok", Clock::Wall.now(), &*halt)
+            clock.advance(1);
+            let report = listed_pass("A", &journal, &ops, None, "tok", clock.now(), &*halt)
                 .await
                 .unwrap();
             let projections =

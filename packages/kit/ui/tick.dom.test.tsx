@@ -1,6 +1,6 @@
 // The tick cue's direction, its fade, and reduced motion's held ink.
 import { afterEach, expect, test } from "bun:test";
-import { registerDom, until } from "../test/dom";
+import { played, registerDom } from "../test/dom";
 
 registerDom();
 const { act } = await import("react");
@@ -44,7 +44,7 @@ test("a first value and an unmoved one cue nothing; a rise cues up, a fall down"
 test("the ink fades back to the figure's own colour", async () => {
   const span = await ticked([10, 11], "never");
   expect(span.dataset.tick).toBe("up");
-  await until(() => span.style.getPropertyValue("--tick-k") === "0");
+  await played(() => span.style.getPropertyValue("--tick-k") === "0");
 });
 
 test("under reduced motion the ink holds, unfaded, until the next move", async () => {
@@ -52,7 +52,7 @@ test("under reduced motion the ink holds, unfaded, until the next move", async (
   spare.push(root);
   // A fade started after the held one's would have ended first: its end is the marker.
   const fading = await ticked([10, 11], "never");
-  await until(() => fading.style.getPropertyValue("--tick-k") === "0");
+  await played(() => fading.style.getPropertyValue("--tick-k") === "0");
   expect([span.dataset.tick, span.style.getPropertyValue("--tick-k")]).toEqual(["up", "1"]);
 });
 

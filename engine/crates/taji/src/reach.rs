@@ -676,12 +676,10 @@ pub(crate) mod tests {
     /// `cells`' running pass landed whole in `reach`; the symbols it moved.
     pub(crate) fn landed(cells: &mut Cells, reach: &Reach) -> HashSet<Subject> {
         let mut moved = HashSet::new();
-        let until = Instant::now() + Duration::from_secs(10);
-        while cells.landing.is_some() {
-            assert!(Instant::now() < until, "the pass never ended");
+        taji_types::testing::until("the pass ended", || {
             moved.extend(cells.land(reach));
-            std::thread::yield_now();
-        }
+            cells.landing.is_none()
+        });
         moved
     }
 

@@ -291,7 +291,7 @@ fn run(
     *ready = Some(pid);
     say(&format!("ready {}", dev.join("dev.json").display()));
 
-    if !headless && let Err(why) = open(port, &state, &[], UI_WAIT) {
+    if !headless && let Err(why) = open(port, &state, &[], UI_WAIT, UI_WAIT) {
         say(&format!("no window: {why}"));
     }
 
@@ -345,7 +345,7 @@ fn stop_previous(dev: &Path) {
     if !ours {
         return;
     }
-    match stop(port, &token, QUIT_WAIT, false) {
+    match stop(port, &token, QUIT_WAIT, QUIT_WAIT, false) {
         Ok(said) => say(&said),
         Err(why) => say(&format!("the previous kernel did not stop: {why}")),
     }
@@ -536,7 +536,7 @@ fn halt(held: &Held) {
     if let Some(port) = kernel.port
         && token.exists()
     {
-        match stop(port, &token, QUIT_WAIT, false) {
+        match stop(port, &token, QUIT_WAIT, QUIT_WAIT, false) {
             Ok(_) => grace = QUIT_WAIT,
             Err(why) => say(&format!("the kernel did not stop: {why}")),
         }

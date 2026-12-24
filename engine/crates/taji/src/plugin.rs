@@ -6571,9 +6571,7 @@ done
                 registry.unseat("nobody");
                 let _ = wrote.send(());
             });
-            let free = written
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .is_ok();
+            let free = written.recv_timeout(taji_types::testing::HANG).is_ok();
             self.ran.lock().unwrap().push((at, free));
         }
     }

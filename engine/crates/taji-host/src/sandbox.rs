@@ -1448,7 +1448,8 @@ mod tests {
     #[tokio::test]
     async fn heavy_a_gate_waits_for_no_program_left_holding_its_canarys_pipes() {
         let dir = tempfile::tempdir().unwrap();
-        let canary = ["/bin/sh", "-c", "sleep 20 & echo '{}'"].map(String::from);
+        let holder = "while [ -d \"$HOME\" ]; do sleep 0.1; done & echo '{}'";
+        let canary = ["/bin/sh", "-c", holder].map(String::from);
         let (root, sentinel) = (dir.path().join("canary"), dir.path().join("sentinel"));
         let run = super::run(
             Backend::Unsandboxed,
@@ -1459,7 +1460,7 @@ mod tests {
             &sentinel,
             false,
         );
-        let held = tokio::time::timeout(std::time::Duration::from_secs(10), run).await;
+        let held = tokio::time::timeout(taji_types::testing::HANG, run).await;
         let why = held.expect("decided while its pipes are held").unwrap_err();
         assert!(why.starts_with("was not refused "), "{why}");
     }

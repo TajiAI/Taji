@@ -245,10 +245,26 @@ pub(crate) fn wire_with(
         small,
         plugins,
         Arc::new(taji_types::clock::now),
+        PATIENT,
     )
 }
 
-/// [`wire_with`] judging an act's `expires_ms`, and stamping the agent's mark, against `clock`.
+/// Reads no request here is cut by.
+pub(crate) const PATIENT: super::Reads = super::Reads {
+    remote: HANG,
+    local: HANG,
+    auth: HANG,
+};
+
+/// Reads that cut whatever has not come whole at once.
+const HASTY: super::Reads = super::Reads {
+    remote: Duration::from_millis(10),
+    local: Duration::from_millis(10),
+    auth: Duration::from_millis(10),
+};
+
+/// [`wire_with`] judging an act's `expires_ms`, and stamping the agent's mark,
+/// against `clock`, and waiting `reads` on each request.
 #[allow(clippy::too_many_arguments)]
 fn wire_clocked(
     state: std::path::PathBuf,
@@ -259,6 +275,7 @@ fn wire_clocked(
     small: super::ws::Carried,
     plugins: Arc<crate::plugin::Registry>,
     clock: Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,
+    reads: super::Reads,
 ) -> (SocketAddr, Arc<super::Wire>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
     let addr = listener.local_addr().expect("the port it took");
@@ -288,6 +305,7 @@ fn wire_clocked(
         ),
         runtime(),
         clock,
+        reads,
     );
     (addr, wire)
 }
@@ -752,21 +770,46 @@ fn get(addr: SocketAddr, path: &str) -> (u16, String) {
     (status, body)
 }
 
+/// [`wire`] answering `{}`, waiting `reads` on each request.
+fn wire_reading(reads: super::Reads) -> (SocketAddr, Arc<super::Wire>) {
+    let state = std::path::PathBuf::from("/nonexistent/taji-wire-tests");
+    let agents = Arc::new(super::agents::Agents::boot(&state));
+    wire_clocked(
+        state,
+        agents,
+        || false,
+        |_| Reply::json(200, &json!({})),
+        Stamper::booted(),
+        Default::default(),
+        Arc::default(),
+        Arc::new(taji_types::clock::now),
+        reads,
+    )
+}
+
 /// A connection that never ends its head holds no thread past a bound: a
-/// silent one is closed unanswered at the read timeout, and a head past
-/// [`super::MAX_HEAD`] is refused 431 at the cap, not read on.
+/// silent one is waited on, and closed unanswered at the read timeout, and a
+/// head past [`super::MAX_HEAD`] is refused 431 at the cap, not read on.
 #[test]
 fn a_head_that_never_ends_is_closed_at_the_read_timeout_or_refused_at_its_cap() {
-    let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
-    let mut stream = TcpStream::connect(addr).unwrap();
+    let mut stream = TcpStream::connect(wire_reading(HASTY).0).unwrap();
     stream.set_read_timeout(Some(HANG)).unwrap();
-    let opened = std::time::Instant::now();
     let mut raw = String::new();
     stream
         .read_to_string(&mut raw)
         .expect("closed, not timed out");
     assert_eq!(raw, "", "silent");
-    assert!(opened.elapsed() >= super::LOCAL_READ, "closed at once");
+
+    let (addr, wire) = wire_reading(PATIENT);
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream.set_read_timeout(Some(HANG)).unwrap();
+    taji_types::testing::until("the silent one waited on", || {
+        Arc::strong_count(&wire.reading) == 2
+    });
+    let head =
+        format!("GET /read/desks HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\n\r\n");
+    stream.write_all(head.as_bytes()).unwrap();
+    assert_eq!(read_reply(&mut stream).0, 200, "closed at once");
 
     let line = "GET /read/desks HTTP/1.1\r\nx-pad: ";
     let head = format!("{line}{}", "a".repeat(super::MAX_HEAD - line.len()));
@@ -778,38 +821,26 @@ fn a_head_that_never_ends_is_closed_at_the_read_timeout_or_refused_at_its_cap() 
 type Taken = std::sync::mpsc::Receiver<Box<dyn FnOnce() + Send>>;
 
 /// A local door whose every connection waits, holding its slot, until
-/// [`turned_away`] runs them; from then on each runs as it comes.
-fn held_door() -> (SocketAddr, Arc<super::Wire>, Taken) {
-    let state = std::path::PathBuf::from("/nonexistent/taji-wire-tests");
-    let agents = Arc::new(super::agents::Agents::boot(&state));
-    let answer = |_| Reply::json(200, &json!({}));
-    let (changes, small) = (Stamper::booted(), Default::default());
-    let wire = wire_with(
-        state,
-        agents,
-        || false,
-        answer,
-        changes,
-        small,
-        Arc::default(),
-    )
-    .1;
+/// [`turned_away`] runs them; from then on each runs as it comes. It waits
+/// `reads` on each and shares its slots with `beside`'s own door.
+fn held_door(reads: super::Reads, beside: &Arc<super::Wire>) -> (SocketAddr, Taken) {
+    let wire = wire_reading(reads).1;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let (take, taken) = std::sync::mpsc::channel();
-    let served = wire.clone();
+    let beside = beside.clone();
     std::thread::spawn(move || {
         let shut = std::sync::atomic::AtomicBool::new(false);
         super::accept(
             &listener,
-            &served,
+            &wire,
             &super::Door::Local,
             &shut,
-            &served.reading,
+            &beside.reading,
             |run| take.send(run).or_else(|back| super::thread(back.0)),
         );
     });
-    (addr, wire, taken)
+    (addr, taken)
 }
 
 /// Each of `past`, connected after [`super::CONNECTIONS`] that hold every
@@ -832,43 +863,52 @@ fn turned_away(past: Vec<TcpStream>, taken: Taken) {
 /// A door reads [`super::CONNECTIONS`] at once: a further one is closed
 /// unanswered, and as those held end the door answers again. Heads dribbled a
 /// byte at a time and never ended hold no local connection past
-/// [`super::LOCAL_READ`] in all, so sockets over the cap cannot keep an authed
+/// [`super::Reads::local`] in all, so sockets over the cap cannot keep an authed
 /// read unanswered.
 #[test]
 fn a_door_reads_a_bounded_count_of_connections_at_once() {
-    for (case, past, dribbled) in [("closed", 1, false), ("dribbled", 8, true)] {
+    for (case, past, reads) in [("closed", 1, PATIENT), ("dribbled", 8, HASTY)] {
         eprintln!("case: {case}");
-        let (addr, wire, taken) = held_door();
+        let (beside, wire) = wire_reading(PATIENT);
+        let (addr, taken) = held_door(reads, &wire);
         let mut held: Vec<TcpStream> = (0..super::CONNECTIONS + past)
             .map(|_| TcpStream::connect(addr).unwrap())
             .collect();
         turned_away(held.split_off(super::CONNECTIONS), taken);
-        if dribbled {
-            // Dribbles until the door has freed every slot, the pace under
-            // `LOCAL_READ` so a per-read timeout alone would never free one.
-            let began = std::time::Instant::now();
-            while Arc::strong_count(&wire.reading) > 1 {
-                assert!(began.elapsed() < HANG, "slots still held");
+        let dribbled = case == "dribbled";
+        if !dribbled {
+            held.clear();
+        }
+        // Under the cap, which ends a head too.
+        let mut bytes = 0..super::MAX_HEAD / 2;
+        taji_types::testing::until("every slot freed", || {
+            if bytes.next().is_some() {
                 for stream in &mut held {
                     let _ = stream.write_all(b"x");
                 }
-                std::thread::sleep(super::LOCAL_READ / 4);
             }
-        } else {
-            drop(held);
-            // The door frees each slot as it reads its closed connection.
-            taji_types::testing::until("every slot freed", || {
-                Arc::strong_count(&wire.reading) == 1
-            });
-        }
+            Arc::strong_count(&wire.reading) == 1
+        });
+        // The hasty door would cut an ask that came late too.
         let (status, body) = http(
-            addr,
+            if dribbled { beside } else { addr },
             &format!(
                 "GET /read/desks HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\n\r\n"
             ),
         );
         assert_eq!(status, 200, "{case}: {body}");
     }
+
+    // Past its end a read takes none of the bytes that wait.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    client.write_all(b"x").unwrap();
+    let mut ended = super::Until {
+        stream: &listener.accept().unwrap().0,
+        until: Some(std::time::Instant::now()),
+    };
+    let read = ended.read(&mut [0u8; 1]).map_err(|e| e.kind());
+    assert_eq!(read, Err(std::io::ErrorKind::TimedOut));
 }
 
 /// A connection the OS has no thread for is closed, and its door accepts on.
@@ -2283,6 +2323,7 @@ fn the_first_mcp_request_sets_agent_until_forget() {
         Default::default(),
         Arc::default(),
         Arc::new(move || jiff::Timestamp::from_second(held.load(Ordering::SeqCst)).unwrap()),
+        PATIENT,
     )
     .0;
     let agent = || json(&get(addr, "/read/agent").1)["first_at"].clone();
@@ -2413,12 +2454,15 @@ pub(crate) fn unbudgeted_wire(
 #[test]
 fn the_agents_reads_past_its_budget_are_refused_naming_the_release() {
     let state = std::path::Path::new("/nonexistent/taji-wire-tests");
-    let addr = agents_wire(super::agents::Agents::boot(state));
+    let start = tokio::time::Instant::now();
+    let addr = agents_wire(super::agents::Agents::boot(state).clocked(move || start));
     for n in 0..600 {
         assert_eq!(get_as(addr, AGENT, "/").0, 200, "read {n}");
     }
-    let asked = chrono::DateTime::<chrono::Utc>::from(taji_types::clock::system_now()).timestamp();
+    let utc = || chrono::DateTime::<chrono::Utc>::from(taji_types::clock::system_now()).timestamp();
+    let asked = utc();
     let (status, body) = get_as(addr, AGENT, "/");
+    let answered = utc();
     assert_eq!(status, 429, "{body}");
     let body = json(&body);
     assert_eq!(
@@ -2429,11 +2473,10 @@ fn the_agents_reads_past_its_budget_are_refused_naming_the_release() {
     let rest = body["rest_after"]
         .as_i64()
         .expect("rest_after is UTC seconds");
-    assert!(rest > asked && rest <= asked + 61, "{body}");
-    let reason = body["reason"].as_str().unwrap_or_default();
-    assert!(
-        reason.starts_with("600 of the agent's reads in the last minute; the next is admitted in "),
-        "{reason}"
+    assert!((asked + 60..=answered + 61).contains(&rest), "{body}");
+    assert_eq!(
+        body["reason"],
+        "600 of the agent's reads in the last minute; the next is admitted in 60 s"
     );
 }
 
@@ -3494,8 +3537,10 @@ fn landed(addr: SocketAddr, events: &mut Events) -> (String, Option<String>) {
 #[tokio::test(flavor = "multi_thread")]
 async fn orders_place_every_kind_the_sim_declares() {
     let (_dir, model) = sim_model().await;
-    model.mark("RKLB", Decimal::new(1260, 2), taji_types::clock::now());
-    model.mark("SOFI", Decimal::new(1260, 2), taji_types::clock::now());
+    // An auction order is priced only off a mark 5 s old at most: dated ahead, a slow run keeps it so.
+    let at = taji_types::clock::now() + HANG;
+    model.mark("RKLB", Decimal::new(1260, 2), at);
+    model.mark("SOFI", Decimal::new(1260, 2), at);
     let id = desk_id();
     let changes = Stamper::booted();
     let addr = linked_wire(
@@ -25828,6 +25873,7 @@ async fn approvals_wire_at(
         Default::default(),
         Arc::default(),
         clock,
+        PATIENT,
     )
     .0;
     SPAWNING
@@ -27960,28 +28006,34 @@ async fn journaled(root: &taji_trading::TradingRoot, account: &str) -> Vec<uuid:
 /// place answers only once its own intent is journaled; it answered at once,
 /// so a crash then lost an order its sender was told was placed. The second is
 /// on another instrument: past the venue call's 10 s bound the first ends
-/// unconfirmed, which refuses a second opening order on its instrument.
+/// unconfirmed, which refuses a second opening order on its instrument, and
+/// lets the second be journaled.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_place_answers_once_its_intent_is_journaled() {
     let (_dir, gate, root, addr) = held_rows().await;
     let (status, first) = post(addr, DOOR_PLACE, &keyed_limit("RKLB", "12.40", None));
     assert_eq!(status, 202, "{first}");
-    let second = std::thread::spawn(move || {
-        let market = r#"{"symbol":"equity:AMD","side":"buy","qty":"1"}"#;
-        post(
-            addr,
-            &format!("/verb/trading/{ACCOUNT}/account/market"),
-            market,
-        )
-    });
-    let release = gate.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        release.add_permits(2);
-    });
-    let (status, said) = tokio::task::block_in_place(|| second.join()).expect("the second place");
+    let id = taji_types::ids::mint("intent");
+    let (said, answers) = std::sync::mpsc::channel();
+    for _ in 0..2 {
+        let said = said.clone();
+        std::thread::spawn(move || {
+            let market =
+                json!({"symbol": "equity:AMD", "side": "buy", "qty": "1", "intent_id": id});
+            let door = format!("/verb/trading/{ACCOUNT}/account/market");
+            let _ = said.send(post(addr, &door, &market.to_string()));
+        });
+    }
+    let answer =
+        || tokio::task::block_in_place(|| answers.recv_timeout(HANG)).expect("the second place");
+    let (mut status, mut said) = answer();
+    // The repeat's, while the place waits behind the first: only then is the first let go.
+    if status == 409 {
+        assert_eq!(json(&said)["error"], "in_flight", "{said}");
+        gate.add_permits(2);
+        (status, said) = answer();
+    }
     assert_eq!(status, 202, "{said}");
-    let id: uuid::Uuid = serde_json::from_value(json(&said)["intent_id"].clone()).expect("an id");
     assert!(
         journaled(&root, ACCOUNT).await.contains(&id),
         "answered before its intent was journaled: {said}; first {first}; orders {}",
@@ -28848,11 +28900,19 @@ pub(crate) mod remote {
 
     /// [`phone`] over `plugins`.
     fn phone_over(plugins: Arc<crate::plugin::Registry>) -> Phone {
-        phone_on(TcpListener::bind("127.0.0.1:0").unwrap(), plugins)
+        phone_on(
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            plugins,
+            super::PATIENT,
+        )
     }
 
-    /// [`phone_over`] with its door on `listener`.
-    fn phone_on(listener: TcpListener, plugins: Arc<crate::plugin::Registry>) -> Phone {
+    /// [`phone_over`] with its door on `listener`, waiting `reads` on each request.
+    fn phone_on(
+        listener: TcpListener,
+        plugins: Arc<crate::plugin::Registry>,
+        reads: super::super::Reads,
+    ) -> Phone {
         let heard = Arc::new(Mutex::new(0usize));
         let app = heard.clone();
         let state = std::path::PathBuf::from("/nonexistent/taji-wire-tests");
@@ -28866,7 +28926,7 @@ pub(crate) mod remote {
                 &json!({ "scope": request.scope.to_string(), "hand": request.hand }),
             )
         };
-        let (local, wire) = wire_with(
+        let (local, wire) = super::wire_clocked(
             state,
             agents,
             || false,
@@ -28874,6 +28934,8 @@ pub(crate) mod remote {
             Stamper::booted(),
             Default::default(),
             plugins,
+            Arc::new(taji_types::clock::now),
+            reads,
         );
         let door = listener.local_addr().unwrap();
         let remote = Arc::new(Mutex::new(
@@ -29087,7 +29149,6 @@ pub(crate) mod remote {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         stream.set_read_timeout(Some(HANG)).unwrap();
-        // Sent before the door opens, so its read never waits on this thread.
         stream
             .write_all(
                 format!(
@@ -29096,10 +29157,10 @@ pub(crate) mod remote {
                 .as_bytes(),
             )
             .unwrap();
-        let _phone = phone_on(listener, Arc::default());
+        let _phone = phone_on(listener, Arc::default(), super::PATIENT);
         let mut raw = String::new();
         stream.read_to_string(&mut raw).unwrap();
-        // A door that waited for the body would cut it unanswered at `REMOTE_READ`.
+        // A door that waited for the body would cut it unanswered.
         assert!(raw.starts_with("HTTP/1.1 401 "), "{raw:?}");
     }
 
@@ -29138,28 +29199,53 @@ pub(crate) mod remote {
         assert_eq!(read(phone.door, token).0, 200);
     }
 
+    /// A request that stops partway is waited on, and closed unanswered at
+    /// the read timeout, 30 s.
     #[test]
     fn a_slow_body_is_cut_at_30s() {
+        assert_eq!(
+            super::super::Reads::default().remote,
+            Duration::from_secs(30)
+        );
         let _env = crate::wire::app::Env::hold();
-        let phone = phone();
-        for request in [
-            format!(
-                "POST /verb/remote/challenge HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 10\r\n\r\n{{}}"
+        let (hasty, patient) = [super::HASTY, super::PATIENT]
+            .map(|reads| {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                phone_on(listener, Arc::default(), reads)
+            })
+            .into();
+        for (request, rest) in [
+            (
+                format!(
+                    "POST /verb/remote/challenge HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 10\r\n\r\n{{}}"
+                ),
+                "        ",
             ),
-            format!("GET /app/ HTTP/1.1\r\nHost: {HOST}\r\n"),
+            (format!("GET /app/ HTTP/1.1\r\nHost: {HOST}\r\n"), "\r\n"),
         ] {
-            let mut stream = TcpStream::connect(phone.door).unwrap();
-            stream.set_read_timeout(Some(HANG)).unwrap();
-            let sent = Instant::now();
-            stream.write_all(request.as_bytes()).unwrap();
+            let send = |phone: &Phone| {
+                let mut stream = TcpStream::connect(phone.door).unwrap();
+                stream.set_read_timeout(Some(HANG)).unwrap();
+                stream.write_all(request.as_bytes()).unwrap();
+                stream
+            };
             let mut raw = String::new();
-            stream
+            send(&hasty)
                 .read_to_string(&mut raw)
                 .expect("closed, not timed out");
             assert_eq!(raw, "", "{request:?}");
+
+            let mut stream = send(&patient);
+            taji_types::testing::until("the door took it", || {
+                let open = patient._open.open.lock().unwrap();
+                open.iter().any(|conn| conn.strong_count() > 0)
+            });
+            stream.write_all(rest.as_bytes()).unwrap();
+            let mut raw = String::new();
+            stream.read_to_string(&mut raw).unwrap();
             assert!(
-                sent.elapsed() >= super::super::REMOTE_READ,
-                "{request:?}: closed at once"
+                raw.starts_with("HTTP/1.1 "),
+                "{request:?}: closed at once: {raw:?}"
             );
         }
     }
@@ -29456,7 +29542,15 @@ pub(crate) mod remote {
                 "{origin:?}"
             );
         }
-        let mut silent = dial(phone.door, Some(&page)).unwrap();
+        let hasty = phone_on(
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            Arc::default(),
+            super::super::Reads {
+                auth: super::HASTY.auth,
+                ..super::PATIENT
+            },
+        );
+        let mut silent = dial(hasty.door, Some(&page)).unwrap();
         assert_eq!(closed(&mut silent), (4401, "unauthorized".into()));
 
         let mut local = dial(phone.door, Some(&page)).unwrap();
@@ -30780,28 +30874,27 @@ pub(crate) mod remote {
         assert_eq!(status, 200, "{stepped}");
         let stepped: Minted = serde_json::from_value(stepped).unwrap();
 
-        // Past a sweep, a new token never presented has closed nothing.
-        socket
-            .get_ref()
-            .set_read_timeout(Some(Duration::from_millis(1500)))
-            .unwrap();
+        // Past a sweep, which another device's lapsed token shows by its socket's end,
+        // a new token never presented has closed nothing.
+        let theirs = pair(&phone, &mut SoftPasskey::new(true));
+        let mut swept = live_on(phone.door, &theirs.token);
+        {
+            let mut remote = phone.remote.lock().unwrap();
+            let device = remote.devices().last().expect("the other").id.clone();
+            remote.forget(&device).unwrap();
+        }
+        ends(&mut swept);
+        let ping = tungstenite::Message::Ping(Default::default());
+        socket.send(ping).unwrap();
         loop {
             match socket.read() {
-                Ok(tungstenite::Message::Binary(_)) => {}
-                Err(tungstenite::Error::Io(e))
-                    if matches!(
-                        e.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    break;
-                }
+                Ok(tungstenite::Message::Pong(_)) => break,
+                Ok(tungstenite::Message::Binary(_) | tungstenite::Message::Ping(_)) => {}
                 other => panic!("the old token's socket ended: {other:?}"),
             }
         }
         assert_eq!(read(phone.door, &paired.token).0, 200);
 
-        socket.get_ref().set_read_timeout(Some(HANG)).unwrap();
         assert_eq!(read(phone.door, &stepped.token).0, 200);
         ends(&mut socket);
         let (status, answer) = read(phone.door, &paired.token);
@@ -31085,6 +31178,7 @@ fn heavy_desk_versions_seat_moves_a_bare_binding_and_the_catalog_row() {
 
     let host = app.lock().expect("the app").indicators.clone();
     let mut store = Store::new(host);
+    store.set_script_budget(Duration::MAX);
     store.set_desk(Some(DeskId(
         uuid::Uuid::parse_str(&desk).expect("a desk id"),
     )));

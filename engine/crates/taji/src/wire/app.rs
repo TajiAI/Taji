@@ -54,7 +54,7 @@ const LOGO_URL: &str = "https://logos.taji.is";
 /// A fetched logo larger than this is refused.
 const LOGO_BYTES: usize = 256 * 1024;
 
-const LOGO_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const LOGO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Long enough for Chrome to start and load the page, short enough that a URL
 /// left in a shell's history is worthless. Single use on top of that.
@@ -357,8 +357,14 @@ pub fn logo_url() -> String {
 /// `GET /app/logo/<category>/<symbol>`: the service's PNG at `base` and its
 /// `Cache-Control`, else 404 (with the service's `Cache-Control` where it said
 /// 404 itself); `None` where `path` is not a logo's. Blocks the
-/// connection thread on `runtime` for the fetch; an empty `base` asks nothing.
-pub fn logo(path: &str, base: &str, runtime: &Handle) -> Option<(Reply, Option<String>)> {
+/// connection thread on `runtime` for the fetch, `within` at most; an empty
+/// `base` asks nothing.
+pub fn logo(
+    path: &str,
+    base: &str,
+    runtime: &Handle,
+    within: Duration,
+) -> Option<(Reply, Option<String>)> {
     let key = asked(path)?.strip_prefix(LOGO)?.to_string();
     if !logo_key(&key) {
         return Some((super::no_route(), None));
@@ -367,7 +373,7 @@ pub fn logo(path: &str, base: &str, runtime: &Handle) -> Option<(Reply, Option<S
         return Some((super::no_route(), None));
     }
     let url = format!("{base}/{key}.png");
-    Some(match runtime.block_on(fetch_logo(&url)) {
+    Some(match runtime.block_on(fetch_logo(&url, within)) {
         Ok((Some(body), cache)) => (image(body), cache),
         Ok((None, cache)) => (super::no_route(), cache),
         Err(e) => {
@@ -412,10 +418,13 @@ fn image(body: Vec<u8>) -> Reply {
 /// The body and `Cache-Control` of a 200 PNG of at most [`LOGO_BYTES`]; the
 /// service's own 404 is no body and its `Cache-Control`, so a miss is not asked
 /// again within its life; any other status and any transport failure are `Err`.
-async fn fetch_logo(url: &str) -> Result<(Option<Vec<u8>>, Option<String>), String> {
+async fn fetch_logo(
+    url: &str,
+    within: Duration,
+) -> Result<(Option<Vec<u8>>, Option<String>), String> {
     let words = |e: reqwest::Error| e.to_string();
     let mut answer = reqwest::Client::builder()
-        .timeout(LOGO_TIMEOUT)
+        .timeout(within)
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(words)?
@@ -565,6 +574,8 @@ fn put(key: &str, value: Option<&std::ffi::OsStr>) {
 mod tests {
     use std::cell::Cell;
     use std::sync::Arc;
+
+    use taji_types::testing::HANG;
 
     use super::*;
 
@@ -800,7 +811,7 @@ mod tests {
             ("200 OK", "text/html", b"<html>"),
         ]);
         let (hit, kept) =
-            logo("logo/stocks/BRK.B", &base, runtime.handle()).expect("a logo's path");
+            logo("logo/stocks/BRK.B", &base, runtime.handle(), HANG).expect("a logo's path");
         assert_eq!(
             (hit.status, hit.content_type, hit.body.as_slice()),
             (200, "image/png", PNG)
@@ -813,7 +824,7 @@ mod tests {
             ("stocks/HTML", None),
         ] {
             let (reply, cache) =
-                logo(&format!("logo/{key}"), &base, runtime.handle()).expect("a logo's path");
+                logo(&format!("logo/{key}"), &base, runtime.handle(), HANG).expect("a logo's path");
             assert_eq!((reply.status, cache), (404, kept), "{key}");
         }
         assert_eq!(
@@ -837,7 +848,7 @@ mod tests {
         assert_eq!(logo_url(), "");
         // A fetch blocks on the runtime, which panics from inside it.
         let (off, _) = runtime
-            .block_on(async { logo("logo/stocks/AAPL", &logo_url(), runtime.handle()) })
+            .block_on(async { logo("logo/stocks/AAPL", &logo_url(), runtime.handle(), HANG) })
             .expect("a logo's path");
         assert_eq!(off.status, 404);
         env.unset("TAJI_LOGO_URL");
@@ -852,7 +863,7 @@ mod tests {
             "logo/stocks/aapl",
             "logo/stocks/A%23B",
         ] {
-            let status = logo(escape, &base, runtime.handle())
+            let status = logo(escape, &base, runtime.handle(), HANG)
                 .map_or_else(|| page(escape).status, |(reply, _)| reply.status);
             assert_eq!(status, 404, "{escape}");
         }

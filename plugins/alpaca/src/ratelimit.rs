@@ -422,11 +422,16 @@ mod tests {
     #[tokio::test]
     async fn a_429_holds_its_scope_until_the_reset_header() {
         let limits = RateLimits::new();
+        let began = tokio::time::Instant::now();
         let held = limits
             .reply(Scope::Trading, 429, &headers(200, 0, 30))
             .expect("a 429 is a hold");
         assert_eq!(held.budget, "alpaca-trading");
-        assert!(held.retry_after_ms() > 28_000, "{held:?}");
+        // The header is a whole second, up to one short of 30 s from `began`.
+        assert!(
+            held.until >= began + std::time::Duration::from_secs(29),
+            "{held:?}"
+        );
         assert!(
             limits.admit(Kind::Write, Scope::Trading).is_err(),
             "a hold refuses writes"

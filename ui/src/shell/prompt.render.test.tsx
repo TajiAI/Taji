@@ -3,7 +3,7 @@
 // composer is not drawn, and it comes back hidden. ⌘K and a pane head's Ask show and focus the composer drawn; a press on
 // the placed conversation focuses its pane.
 import { quiet, registerDom } from "@taji/kit/test/dom";
-import { expect, mock, test } from "bun:test";
+import { expect, jest, mock, test } from "bun:test";
 import type { LayoutNode } from "@taji/kit/shell/layout";
 import { mockModule } from "@taji/kit/test/mockModule";
 
@@ -610,8 +610,14 @@ test("Hiding on, a click out of the composer hides it again though it holds a dr
     await settle();
     await act(async () => ask(1).click());
     expect(prompt()!.inert).toBe(false);
-    await act(async () => void (document.activeElement as HTMLElement | null)?.blur());
-    while (!prompt()!.inert) await settle();
+    jest.useFakeTimers();
+    try {
+      await act(async () => void (document.activeElement as HTMLElement | null)?.blur());
+      await act(async () => void jest.advanceTimersByTime(300));
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(prompt()!.inert).toBe(true);
     expect(chips()).toEqual(["Chart · AAPL"]);
   });
 });

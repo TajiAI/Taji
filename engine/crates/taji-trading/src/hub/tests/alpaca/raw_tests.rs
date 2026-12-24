@@ -15,7 +15,7 @@ use crate::hub::products::{self, Unit};
 use crate::hub::raw;
 use crate::hub::store::{self, Store};
 use crate::hub::tests::rebuilt::{Chain, Seat};
-use crate::hub::tests::{FakeStream, alpaca, alpaca_over, store as a_store};
+use crate::hub::tests::{FakeStream, alpaca, alpaca_over, answering, store as a_store};
 
 const KEY: &str = "PKCHAINKEY";
 const SECRET: &str = "CHAINSECRET";
@@ -295,13 +295,12 @@ async fn the_feed_and_a_refused_expiry_replay() {
     assert_eq!(replay, live);
 }
 
-/// A slow vendor: the stamp and every held row's `knowable_us` are past the answer's
-/// arrival, and a body that does not state the instant is refused, never stamped.
+/// The stamp and every held row's `knowable_us` are no earlier than the vendor's
+/// answer, and a body that does not state the instant is refused, never stamped.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chain_is_not_knowable_before_it_answered() {
     let now = taji_types::clock::now().as_second();
     let call = occ(now, 14, 'C', 270);
-    let delay = std::time::Duration::from_millis(1_200);
     let server = MockServer::start().await;
     let get = |at: &str| Mock::given(method("GET")).and(path(at.to_string()));
     let ok = |body: Value| ResponseTemplate::new(200).set_body_json(body);
@@ -313,11 +312,11 @@ async fn a_chain_is_not_knowable_before_it_answered() {
         .respond_with(ok(json!({"latestTrade": {"p": 270.5}})))
         .mount(&server)
         .await;
+    let (quotes, answered) = answering(ok(
+        json!({"snapshots": {&call: {"latestQuote": {"bp": 1.0, "ap": 1.2}}}}),
+    ));
     get("/v1beta1/options/snapshots/AAPL")
-        .respond_with(
-            ok(json!({"snapshots": {&call: {"latestQuote": {"bp": 1.0, "ap": 1.2}}}}))
-                .set_delay(delay),
-        )
+        .respond_with(quotes)
         .mount(&server)
         .await;
     let (_tmp, store) = a_store();
@@ -332,7 +331,8 @@ async fn a_chain_is_not_knowable_before_it_answered() {
         .await
         .expect("a read");
     store.settled().expect("landed");
-    let answered = asked + i64::try_from(delay.as_micros()).unwrap();
+    let answered = answered.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(answered >= asked, "the vendor was asked");
     let day = jiff::Timestamp::from_microsecond(answered)
         .expect("a time")
         .in_tz("America/New_York")

@@ -443,7 +443,7 @@ fn ui(args: &[String], _: UiArgs) -> Result<(), String> {
     }
     let state = taji_persist::state_dir();
     let port = up(&state)?;
-    open(port, &state, args, UI_WAIT)
+    open(port, &state, args, UI_WAIT, UI_WAIT)
 }
 
 /// The port of the kernel on this state dir. When nothing listens there, this
@@ -531,8 +531,15 @@ fn unanswered(state: &Path) -> String {
 
 /// `ui/window` with `args` to the kernel on `port`; done at once where a
 /// window was already open or `args` ask for none (`--background`), else once
-/// `ui/clients` rises, else a failure after `wait` naming the window's log.
-pub(crate) fn open(port: u16, state: &Path, args: &[String], wait: Duration) -> Result<(), String> {
+/// `ui/clients` rises, else a failure after `load` naming the window's log.
+/// The kernel has `wait` for each answer.
+pub(crate) fn open(
+    port: u16,
+    state: &Path,
+    args: &[String],
+    wait: Duration,
+    load: Duration,
+) -> Result<(), String> {
     let before = clients(port, state, wait)?;
     let body = serde_json::json!({ "args": args }).to_string();
     let (status, answer) = call(port, state, "POST /verb/ui/window", &body, wait)?;
@@ -548,7 +555,7 @@ pub(crate) fn open(port: u16, state: &Path, args: &[String], wait: Duration) -> 
     if answer["open"] == true || args.iter().any(|arg| arg == BACKGROUND) {
         return Ok(());
     }
-    let deadline = Instant::now() + wait;
+    let deadline = Instant::now() + load;
     while Instant::now() < deadline {
         std::thread::sleep(POLL);
         if clients(port, state, wait)? > before {
@@ -556,7 +563,7 @@ pub(crate) fn open(port: u16, state: &Path, args: &[String], wait: Duration) -> 
         }
     }
     Err(format!(
-        "no window loaded within {wait:?}: see {}",
+        "no window loaded within {load:?}: see {}",
         state.join("window.log").display()
     ))
 }
@@ -614,6 +621,7 @@ fn quit(yes: bool) -> Result<(), String> {
         port,
         &taji_persist::state_dir().join("wire-token"),
         QUIT_WAIT,
+        QUIT_WAIT,
         yes,
     )?;
     println!("taji quit: {said}");
@@ -624,11 +632,17 @@ fn quit(yes: bool) -> Result<(), String> {
 const QUIT_ANYWAY: &str = "Run `taji quit --yes` to stop them and quit";
 
 /// `ui/quit` to the kernel on `port` under the token in `token`, with
-/// `stop_exits` when `yes`, then up to `wait` for its listener to close;
+/// `stop_exits` when `yes`, then up to `close` for its listener to close;
 /// answers what happened. No token file, or no listener, is nothing to stop
 /// and no failure; a refusal (for held exits, the kernel's words, then
-/// [`QUIT_ANYWAY`]), or a listener still open at `wait`, is one.
-pub(crate) fn stop(port: u16, token: &Path, wait: Duration, yes: bool) -> Result<String, String> {
+/// [`QUIT_ANYWAY`]), or a listener still open at `close`, is one. The kernel has `wait` to answer.
+pub(crate) fn stop(
+    port: u16,
+    token: &Path,
+    wait: Duration,
+    close: Duration,
+    yes: bool,
+) -> Result<String, String> {
     let Ok(held) = std::fs::read_to_string(token) else {
         return Ok(format!("nothing to stop: {} is absent", token.display()));
     };
@@ -659,13 +673,13 @@ pub(crate) fn stop(port: u16, token: &Path, wait: Duration, yes: bool) -> Result
             answer.lines().next().unwrap_or_default().trim()
         ));
     }
-    let deadline = Instant::now() + wait;
+    let deadline = Instant::now() + close;
     loop {
         match connect(port, POLL) {
             Err(e) if unheard(&e) => return Ok(format!("stopped Taji on 127.0.0.1:{port}")),
             _ if Instant::now() > deadline => {
                 return Err(format!(
-                    "Taji still listens on 127.0.0.1:{port} {wait:?} after ui/quit"
+                    "Taji still listens on 127.0.0.1:{port} {close:?} after ui/quit"
                 ));
             }
             _ => std::thread::sleep(POLL),
@@ -1233,8 +1247,9 @@ mod tests {
     fn quit_and_ui_give_up_on_a_kernel_that_never_answers() {
         const WAIT: Duration = Duration::from_millis(300);
         type Ask = fn(u16, &Path) -> Result<(), String>;
-        let quit: Ask = |port, state| stop(port, &state.join("wire-token"), WAIT, false).map(drop);
-        let ui: Ask = |port, state| open(port, state, &[], WAIT);
+        let quit: Ask =
+            |port, state| stop(port, &state.join("wire-token"), WAIT, WAIT, false).map(drop);
+        let ui: Ask = |port, state| open(port, state, &[], WAIT, WAIT);
         for (case, ask) in [("quit", quit), ("ui", ui)] {
             let dir = tempfile::tempdir().unwrap();
             token_in(dir.path());
@@ -1410,7 +1425,7 @@ mod tests {
                 polled.recv_timeout(HANG).expect("stop polled the listener");
                 drop(hold);
             });
-            let said = stop(port, &token_in(tmp.path()), HANG, yes);
+            let said = stop(port, &token_in(tmp.path()), HANG, HANG, yes);
             closer.join().unwrap();
             let request = served.join().unwrap();
             assert!(said.is_ok(), "yes {yes}: {said:?}");
@@ -1434,7 +1449,7 @@ mod tests {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let said = stop(port, &tmp.path().join("wire-token"), HANG, false);
+        let said = stop(port, &tmp.path().join("wire-token"), HANG, HANG, false);
         assert!(said.is_ok(), "{said:?}");
         assert!(
             listener
@@ -1442,7 +1457,7 @@ mod tests {
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
         );
         // A token and no listener, as on port 1: the kernel that wrote it is gone.
-        let said = stop(1, &token_in(tmp.path()), HANG, false);
+        let said = stop(1, &token_in(tmp.path()), HANG, HANG, false);
         assert!(said.is_ok(), "{said:?}");
     }
 
@@ -1517,7 +1532,7 @@ mod tests {
                 ("200 OK", r#"{"keyed":true,"open":false}"#.into())
             }
         });
-        assert_eq!(open(port, tmp.path(), &args, HANG), Ok(()));
+        assert_eq!(open(port, tmp.path(), &args, HANG, HANG), Ok(()));
         drop(hold);
         let asked = served.join().unwrap();
         assert!(loaded.load(std::sync::atomic::Ordering::SeqCst));
@@ -1533,7 +1548,7 @@ mod tests {
             "GET /read/ui/clients HTTP/1.1" => ("200 OK", r#"{"clients":1}"#.into()),
             _ => ("200 OK", r#"{"keyed":true,"open":true}"#.into()),
         });
-        assert_eq!(open(port, tmp.path(), &args, HANG), Ok(()));
+        assert_eq!(open(port, tmp.path(), &args, HANG, HANG), Ok(()));
         drop(hold);
         assert_eq!(served.join().unwrap().len(), 2);
 
@@ -1543,7 +1558,7 @@ mod tests {
             _ => ("200 OK", r#"{"keyed":true,"open":false}"#.into()),
         });
         let login = words(&["--background"]);
-        let said = open(port, tmp.path(), &login, Duration::from_millis(600));
+        let said = open(port, tmp.path(), &login, HANG, POLL);
         drop(hold);
         assert_eq!(said, Ok(()));
         assert_eq!(served.join().unwrap().len(), 2);
@@ -1553,7 +1568,7 @@ mod tests {
             "GET /read/ui/clients HTTP/1.1" => ("200 OK", r#"{"clients":0}"#.into()),
             _ => ("200 OK", r#"{"keyed":true,"open":false}"#.into()),
         });
-        let said = open(port, tmp.path(), &args, Duration::from_millis(600));
+        let said = open(port, tmp.path(), &args, HANG, POLL);
         drop(hold);
         served.join().unwrap();
         assert!(
@@ -1569,7 +1584,7 @@ mod tests {
                 r#"{"error":"no_window","reason":"no Electron under w: run make setup"}"#.into(),
             ),
         });
-        let said = open(port, tmp.path(), &args, HANG);
+        let said = open(port, tmp.path(), &args, HANG, HANG);
         drop(hold);
         served.join().unwrap();
         assert_eq!(said, Err("no Electron under w: run make setup".into()));
@@ -1587,7 +1602,7 @@ mod tests {
             let body = serde_json::json!({"error": "holds_exits", "reason": reason, "held": ["AMD stop 95 on taji_sim"]});
             ("409 Conflict", body.to_string())
         });
-        let said = stop(port, &token_in(tmp.path()), HANG, false);
+        let said = stop(port, &token_in(tmp.path()), HANG, HANG, false);
         drop(hold);
         assert_eq!(served.join().unwrap(), ["POST /verb/ui/quit HTTP/1.1 {}"]);
         assert_eq!(
@@ -1597,13 +1612,10 @@ mod tests {
             ))
         );
 
-        for (status, wait, why) in [
-            ("401 Unauthorized", HANG, "401"),
-            ("200 OK", Duration::from_millis(600), "still listens"),
-        ] {
+        for (status, why) in [("401 Unauthorized", "401"), ("200 OK", "still listens")] {
             eprintln!("case: {status}");
             let (port, hold, _, served) = kernel(status);
-            let said = stop(port, &token_in(tmp.path()), wait, false);
+            let said = stop(port, &token_in(tmp.path()), HANG, POLL, false);
             drop(hold);
             served.join().unwrap();
             assert!(

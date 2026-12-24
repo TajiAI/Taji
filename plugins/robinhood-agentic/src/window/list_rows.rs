@@ -484,7 +484,10 @@ mod tests {
             stream: WindowStream::window(end()),
             refusals: Refusals::default(),
             // Nothing listens: a window write sends nothing.
-            session: session_primed("http://127.0.0.1:9".into(), Duration::from_secs(5)),
+            session: session_primed(
+                "http://127.0.0.1:9".into(),
+                crate::mcp::session::tests::HANG,
+            ),
             fronts: BTreeMap::new(),
             page: FakePage::default(),
             dir: tempfile::tempdir().unwrap(),
@@ -894,7 +897,7 @@ mod tests {
         answer(&server, "get_watchlists", listing(&[("theirs", "Picks")])).await;
         answer(&server, "create_watchlist", json!({})).await;
         answer(&server, "get_watchlists", listing(&[("list-f", NAME)])).await;
-        let s = session_primed(server.uri(), Duration::from_secs(5));
+        let s = session_primed(server.uri(), crate::mcp::session::tests::HANG);
         let dir = tempfile::tempdir().unwrap();
         let mut list = FutureList::load(dir.path());
         assert_eq!(list.make(&s).await, Ok(false), "made");

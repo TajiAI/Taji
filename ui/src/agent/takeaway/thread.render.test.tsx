@@ -1,6 +1,6 @@
 // The working card and the turn it draws: `Thread`'s head and rows, and `useTurn` following a desk's busy hand's chat by
 // subscription with the float closed, through its hush, with no `agent/start`.
-import { mountIn, registerDom, until } from "@taji/kit/test/dom";
+import { mountIn, played, registerDom, until } from "@taji/kit/test/dom";
 import { beforeEach, expect, jest, mock, test } from "bun:test";
 import type { Hand } from "../../link/flows";
 
@@ -138,10 +138,11 @@ test("the card counts as on screen until it has faded out, not from the render i
   };
   await mountIn(<Held />);
   expect(working()).toBe(true);
+  await played(() => section().style.opacity === "1");
   await act(async () => set({ ...live, row: null }));
   expect(section()).not.toBeNull();
   expect(working()).toBe(true);
-  await until(() => document.querySelector('[data-eid="agent.thread"]') === null);
+  await played(() => document.querySelector('[data-eid="agent.thread"]') === null);
   expect(working()).toBe(false);
 });
 
