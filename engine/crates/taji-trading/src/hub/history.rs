@@ -940,7 +940,7 @@ mod tests {
             ..ask_of(
                 DataProduct::Bars,
                 &["equity:AAPL"],
-                (MONDAY_OPEN, MONDAY_OPEN + 2 * DAY + SESSION),
+                (MONDAY_OPEN, MONDAY_OPEN + 2 * DAY + SESSION - 1),
                 None,
             )
         });

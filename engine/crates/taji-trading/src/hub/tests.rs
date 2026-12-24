@@ -13040,7 +13040,7 @@ fn schwabs_reads_refuse_unseated_and_under_a_vault_locked_in_place() {
     let heard = rt.block_on(server.received_requests()).expect("recorded");
     assert!(heard.is_empty(), "the vendor heard {}", heard.len());
 
-    hub.unlocked(Some(&pass));
+    hub.reseat(p);
     let seated = hub.seated_stream(p).expect("seated");
     assert!(hub.bars_client(p).is_ok(), "bars read");
     let (ticks, mut heard) = crate::hub::tick_channel(4);
