@@ -118,7 +118,7 @@ A process plugin is code you did not write running on your trading machine, so t
 - Serve a core product other than `index_daily` (history), `bars` (history and live), `quotes` and `depth` (now and live), `chains` (history), `trades` (live) and `earnings` (history, `equity`).
 - Declare a plan, a cost, limits or a rank. A new source lands last; you reorder sources with `POST /verb/link/prefer`.
 - Take a first-party provider's id, or a source id other than its plugin's id or `<id>-<word>`.
-- Run on a kernel outside its manifest's `taji` range, or unconfined on a release kernel: only a debug build under `TAJI_UNSANDBOXED=1` skips the sandbox. Before a process starts, the kernel runs its own binary under a plugin's sandbox as a canary, with a proxy for a plugin granted the network and with no network for one that is not, and starts none of that kind if the sandbox lets the canary through.
+- Run on a kernel outside its manifest's `taji` range (one your agent wrote is asked at its write alone), or unconfined on a release kernel: only a debug build under `TAJI_UNSANDBOXED=1` skips the sandbox. Before a process starts, the kernel runs its own binary under a plugin's sandbox as a canary, with a proxy for a plugin granted the network and with no network for one that is not, and starts none of that kind if the sandbox lets the canary through.
 
 ## Which kinds can you build outside a Taji checkout?
 

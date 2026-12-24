@@ -63,15 +63,36 @@ A person applies these rules; the two tests above hold only that each file is cu
 
 No rules exist yet for 1.0.
 
+## What you made in Taji
+
+A view, a pane or a Python or TypeScript backend your agent wrote, an indicator, a playbook and a desk recipe made with one release, from 0.6.0 on, open in every later one. So what they are written in only gains optional parts, whatever the versions above say: a view's schema, a written plugin's manifest and messages, and the names a written pane, a backend or an indicator imports.
+
+Each release leaves such a set of tools in `engine/crates/taji/tests/fixtures/made/<version>/`, frozen, and every later build must open them all:
+
+| Tool | Held by |
+|---|---|
+| A view | `every_releases_view_opens` (`engine/crates/taji/src/stock_panes.rs`) |
+| A desk recipe, a playbook, an indicator | `heavy_every_releases_desk_playbook_and_indicator_open` (`engine/crates/taji/src/recipe.rs`) |
+| A backend | `heavy_every_releases_typescript_backend_answers` and `every_releases_python_backend_answers` (`engine/crates/taji/src/plugin_check.rs`) |
+| A pane | `plugins/stock/ui/eject.test.ts` type-checks its source; `packages/plugin/frame/kit.runtime.test.tsx` mounts the bundle its release made |
+| A backend's and a pane's manifest | `every_releases_manifest_is_admitted` (`engine/crates/taji/src/written.rs`) |
+
+`no_released_tool_was_edited` (`engine/crates/taji/src/made.rs`) refuses an edit of a frozen one. The next release's set, `made/next/`, uses every part of a view (`the_next_view_uses_every_part`) and every name a written pane may import (`packages/plugin/entries.test.ts`); nothing holds it to every name of a backend's or an indicator's SDK. The tests hold that a tool opens, not that it draws the figures it drew.
+
+A tool also states what it was written for:
+
+- **A view's `v`**, the version it is written for, is optional, and absent means 1, the one this release reads. A pane whose view states a later one is kept as it is and drawn unread: `this view is written for a later Taji (version 2; this one reads 1)`.
+- **A written plugin's `taji` range** is asked when your agent writes it, and never of a version already stored, so no later plugin contract stops it. A plugin installed from a file, a folder or a registry is asked at each launch.
+
 ## The SDKs
 
-`@taji/plugin` (`private`) and the `taji-plugin` crate (`publish = false`) are not published; with the Python module `taji` (`packages/taji-py`) they come from this repository. While `taji.json`'s version is 0.x, a name in an SDK can be renamed or removed in any release with no version change; only the two files under `schema/` are held to the rules above. `packages/plugin/entries.test.ts` lists the names an installed pane's frame imports, so a change to them shows in review.
+`@taji/plugin` (`private`) and the `taji-plugin` crate (`publish = false`) are not published; with the Python module `taji` (`packages/taji-py`) they come from this repository. What a written pane (`packages/plugin/pane/`) or a written backend (`packages/taji-ts`, `packages/taji-py`) imports only gains ([What you made in Taji](#what-you-made-in-taji)). While `taji.json`'s version is 0.x, any other name in an SDK can be renamed or removed in any release with no version change. `packages/plugin/entries.test.ts` lists the names an installed pane's frame imports, so a change to them shows in review.
 
 ## Indicators
 
 A [custom indicator](../indicators/README.md) is stored as its Rust source, and the running release compiles it with the indicator SDK that release ships. An update therefore recompiles every stored version, and no build an earlier release made is used.
 
-Before 1.0 the SDK can change in any release, with no version change. A stored version can then stop compiling, or compile and read a value differently (a unit, or what stands for an unknown). Taji never rewrites it:
+The SDK only gains names ([What you made in Taji](#what-you-made-in-taji)), but before 1.0 a stored version can read a value differently after an update (a unit, or what stands for an unknown), and one written before 0.6.0 can stop compiling. Taji never rewrites it:
 
 - A version that no longer compiles is still held as `name@N`. The boot's log names it with the compiler's first line, its row in the Desk's versions says `"runs": false`, and a binding on it draws nothing and carries a `compile` fault at the compiler's line as `meta.fault` in `GET /get/indicators`. Writing the corrected source makes the next version.
 - `Bar` can gain a field, so a script reads the bars it is given and builds none: `Bar { … }` is refused by the compiler.

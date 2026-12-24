@@ -192,6 +192,8 @@ taji-openai = { workspace = true }
 taji-gemini = { workspace = true }
 # `testing`: the hang guard and its polls.
 taji-types = { workspace = true, features = ["testing"] }
+# `calc.rs`: no text panics it.
+proptest = "1"
 # `oauth.rs`'s Schwab exchange golden runs over its `Upstream`.
 taji-brokerage = { workspace = true, features = ["egress-harness"] }
 tempfile = "3"

@@ -14,6 +14,7 @@
 //! names a product's column, and [`view_readiness`] judges each node.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::path::Path;
 
 use json_patch::jsonptr::{Pointer, PointerBuf};
@@ -40,6 +41,8 @@ pub const PROFILE: &str = "taji.profile";
 pub const LEVELS: &str = "taji.levels";
 /// The view's kind.
 pub const VIEW: &str = "taji.view";
+/// The version of [`ViewProps`] this Taji reads.
+const VIEW_V: u64 = 1;
 /// The core calendar's kind.
 pub const CALENDAR: &str = "calendar";
 
@@ -384,6 +387,9 @@ pub struct IndicatorCard {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ViewProps {
+    /// The version of this shape; 1 when unset.
+    #[serde(default)]
+    pub v: Option<NonZeroU32>,
     /// The head's words; the kind's label when unset.
     #[serde(default)]
     pub title: Option<String>,
@@ -1421,14 +1427,26 @@ pub fn check(kind: &str, props: &Value) -> Result<(), Refused> {
                 Ok(())
             }
         }),
-        (VIEW, _) => ViewProps::deserialize(props)
-            .map_err(|why| {
-                let node = props.get("root").and_then(|root| misfit("root", root));
-                node.unwrap_or_else(|| why.to_string())
-            })
+        (VIEW, _) => view_of(props)
             .and_then(|view| view.sound())
             .map_err(Refused::Bad),
         _ => Err(Refused::NoProps),
+    }
+}
+
+/// `props` as a view, a later version's refused before what it adds is.
+///
+/// # Errors
+/// The sentence naming the version, or the innermost node that does not fit and why.
+fn view_of(props: &Value) -> Result<ViewProps, String> {
+    match props.get("v").and_then(Value::as_u64) {
+        Some(v) if v > VIEW_V => Err(format!(
+            "this view is written for a later Taji (version {v}; this one reads {VIEW_V})"
+        )),
+        _ => ViewProps::deserialize(props).map_err(|why| {
+            let node = props.get("root").and_then(|root| misfit("root", root));
+            node.unwrap_or_else(|| why.to_string())
+        }),
     }
 }
 
@@ -1456,8 +1474,7 @@ fn misfit(id: &str, node: &Value) -> Option<String> {
 /// # Errors
 /// [`Refused::Bad`]: the part's node and why.
 pub fn answerable(kind: &str, props: &Value, held: &Value) -> Result<(), Refused> {
-    let never =
-        |props| ViewProps::deserialize(props).map_or_else(|_| Vec::new(), |view| view.never());
+    let never = |props| view_of(props).map_or_else(|_| Vec::new(), |view| view.never());
     if kind != VIEW {
         return Ok(());
     }
@@ -1739,13 +1756,16 @@ pub fn tell(known: &mut Value, held: &Value, place: &Pointer) -> (String, Value)
     }
 }
 
-/// Why this Taji cannot read `props`, stored on a `kind` pane; `None` where it
-/// can ([`check`]).
+/// Why this Taji cannot read `props`, stored on a `kind` pane, and who may have
+/// written a part it has no name for; `None` where it can ([`check`]).
 #[must_use]
 pub fn unread(kind: &PaneKindRecord, props: &Value) -> Option<String> {
     let word = word(kind);
     match check(&word, props).err()? {
         Refused::NoProps => Some(format!("{word} panes hold no props")),
+        Refused::Bad(why) if why.contains("unknown field") || why.contains("unknown variant") => {
+            Some(format!("{why}; a newer Taji may have made it"))
+        }
         Refused::Bad(why) => Some(why),
     }
 }
@@ -1762,7 +1782,7 @@ pub fn word(kind: &PaneKindRecord) -> String {
 /// The view a `kind` pane holding `props` draws; `None` for another kind, or one not yet configured.
 #[must_use]
 pub fn view(kind: &PaneKindRecord, props: &Value) -> Option<ViewProps> {
-    (word(kind) == VIEW).then(|| ViewProps::deserialize(props).ok())?
+    (word(kind) == VIEW).then(|| view_of(props).ok())?
 }
 
 /// `kind`'s props schema; `None` for a kind that holds none.
@@ -1949,7 +1969,7 @@ pub fn title(
                 TableSource::Table(stored) => words(Named::Table(&stored.table)),
             })
         }
-        VIEW => ViewProps::deserialize(props).ok()?.title,
+        VIEW => view_of(props).ok()?.title,
         CALENDAR => CalendarProps::deserialize(props).ok()?.title,
         CARD => match CardProps::deserialize(props).ok()? {
             CardProps::Study(card) => {
@@ -2240,6 +2260,81 @@ mod tests {
         assert!(month.expect("why").contains("unknown variant `month`"));
         let why = unread(&newer, &json!({"most": 1}));
         assert_eq!(why.as_deref(), Some("taji.gauge panes hold no props"));
+    }
+
+    #[test]
+    fn a_view_with_an_unknown_field_says_a_newer_taji_may_have_made_it() {
+        let kind = PaneKindRecord::Plugin(VIEW.into());
+        for part in [
+            json!({"type": "stack", "children": [], "gap": 4}),
+            json!({"type": "gauge"}),
+        ] {
+            let props = json!({"root": {"type": "stack", "children": [part]}});
+            let why = unread(&kind, &props).expect("unread");
+            assert!(why.starts_with("root.children[0]: unknown "), "{why}");
+            assert!(why.ends_with("; a newer Taji may have made it"), "{why}");
+            // A write is refused in the schema's words alone.
+            assert!(!bad(VIEW, props).contains("newer Taji"));
+        }
+        let old = json!({"root": {"type": "grid", "columns": 0, "children": []}});
+        assert_eq!(
+            unread(&kind, &old).as_deref(),
+            Some("root: columns names none")
+        );
+    }
+
+    fn made_view(dir: &Path) -> Value {
+        let text = std::fs::read_to_string(dir.join("view.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn every_releases_view_opens() {
+        let kind = PaneKindRecord::Plugin(VIEW.into());
+        for (release, dir) in crate::made::releases() {
+            let view = made_view(&dir);
+            assert_eq!(unread(&kind, &view), None, "made/{release}/view.json");
+            assert_eq!(
+                answerable(VIEW, &view, &Value::Null),
+                Ok(()),
+                "made/{release}/view.json"
+            );
+        }
+    }
+
+    /// A part `next/` leaves out is one no later release is held to.
+    #[test]
+    fn the_next_view_uses_every_part() {
+        let (_, dir) = (crate::made::releases().into_iter())
+            .find(|(release, _)| release == "next")
+            .unwrap();
+        let view = serde_json::to_value(view_of(&made_view(&dir)).unwrap()).unwrap();
+        let schema = schemars::schema_for!(ViewProps).to_value();
+        assert_eq!(
+            crate::made::unused(&schema, &view),
+            Vec::<String>::new(),
+            "add each to made/next/view.json"
+        );
+    }
+
+    /// Its parts, which this Taji has no name for, are not what is said of it.
+    #[test]
+    fn a_view_of_a_later_version_is_unread_and_says_which() {
+        let kind = PaneKindRecord::Plugin(VIEW.into());
+        let of =
+            |v: Value| json!({"v": v, "title": "Mine", "root": {"type": "stack", "children": []}});
+        let later = "this view is written for a later Taji (version 2; this one reads 1)";
+        let mut parts = of(json!(2));
+        parts["root"] = json!({"type": "gauge"});
+        parts["lang"] = json!("en");
+        for props in [of(json!(2)), parts] {
+            assert_eq!(unread(&kind, &props).as_deref(), Some(later), "{props}");
+            assert_eq!(super::view(&kind, &props), None, "{props}");
+        }
+        for v in [json!(1), Value::Null] {
+            assert_eq!(unread(&kind, &of(v)), None);
+        }
+        assert!(bad(VIEW, of(json!(0))).contains("expected a nonzero u32"));
     }
 
     /// A table or card over a product names it, titled or not; a stored

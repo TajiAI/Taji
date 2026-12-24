@@ -840,12 +840,11 @@ fn needed(m: &Manifest) -> Result<(), String> {
     }
 }
 
-/// What a process plugin's manifest must hold beyond a compiled-in one's.
+/// What a process plugin's manifest must hold beyond a compiled-in one's and its `taji` range.
 pub(crate) fn process_admits(m: &Manifest) -> Result<(), String> {
     taken_source(m)?;
     granted(m)?;
     needed(m)?;
-    m.runs_on(taji_plugin::API)?;
     if first_party(&m.id) {
         return Err("its id is a first-party record's name".into());
     }
@@ -1163,7 +1162,6 @@ fn framed(m: &Manifest, code: Option<&Path>) -> Result<Option<PluginUi>, String>
             false => Err("a compiled-in plugin's [ui] holds pane kinds alone, `kind` and `label`: the rest is compiled into the window".into()),
         };
     };
-    m.runs_on(taji_plugin::API)?;
     layers(m, ui, code)?;
     if ui.panes.is_empty() && ui.items.is_empty() {
         return Ok(None);
@@ -1273,6 +1271,11 @@ fn register(
     code: Option<&Path>,
     entry: Entry<'_>,
 ) -> Result<Option<taji_host::Process>, String> {
+    let ranged = manifest.process.is_some() || (manifest.ui.is_some() && code.is_some());
+    // A written plugin's write asked: no later API stops a version it stored.
+    if ranged && row.source != PluginSource::Written {
+        manifest.runs_on(taji_plugin::API)?;
+    }
     let ui = framed(&manifest, code)?;
     let package = code;
     let code = (manifest.ui.is_some() || manifest.details.is_some())
@@ -1799,8 +1802,8 @@ impl Registry {
     }
 
     /// Every check [`Self::seat`] makes of `m` before its `build`, against
-    /// the registry without the plugin `seat` put under `m.id`: a process
-    /// plugin's own rules, its `taji` range among them, core overlap, claims,
+    /// the registry without the plugin `seat` put under `m.id`, its `taji`
+    /// range aside: a process plugin's own rules, core overlap, claims,
     /// forms, an id `add`, `admit` or `host` holds.
     ///
     /// # Errors
@@ -2182,7 +2185,7 @@ impl Registry {
                 self.switchable.insert(m.id.clone(), Some(code.clone()));
                 if self.off.contains(&m.id) {
                     let mark = taji_host::mark(code, &m).map(|bytes| bytes.map(Cow::Owned));
-                    let ui = framed(&m, Some(code));
+                    let ui = (m.runs_on(taji_plugin::API)).and_then(|()| framed(&m, Some(code)));
                     let (mark, ui) = match (mark, ui) {
                         (Ok(mark), Ok(ui)) => (mark, ui),
                         // Its switch turned on reads the package again and refuses it there.

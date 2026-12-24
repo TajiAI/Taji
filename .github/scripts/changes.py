@@ -68,13 +68,16 @@ SCRIPTS_TESTED_ELSEWHERE = tuple(SCRIPTS + name for name in (
 ))
 # Lays `.python`, which every Python test needs.
 PYTHON_SH = SCRIPTS + "python.sh"
+# The tools each release left (src/made.rs).
+MADE = "engine/crates/taji/tests/fixtures/made/"
 # Read, not imported, by a TypeScript test, so `bun test --changed` misses them: `window/test/packaging.test.ts` reads
-# stage.sh and package.sh; `agent/src/mcp/skill.test.ts` the skill and the SDK sources its references are held to; and
-# `make test` runs bundle.test.ts, in no package `--changed` reaches.
+# stage.sh and package.sh; `agent/src/mcp/skill.test.ts` the skill and the SDK sources its references are held to;
+# `eject.test.ts`, `entries.test.ts` and `kit.runtime.test.tsx` the pane each release left; and `make test` runs
+# bundle.test.ts, in no package `--changed` reaches.
 TS_READS = (
     SCRIPTS + "stage.sh", SCRIPTS + "package.sh", SCRIPTS + "bundle.ts", SCRIPTS + "bundle.test.ts", "agent/skills/*",
     "substrate/taji-sdk/src/*", "packages/taji-ts/index.ts", "packages/taji-py/src/taji/__init__.py",
-    "packages/taji-py/src/taji/net.py",
+    "packages/taji-py/src/taji/net.py", MADE + "*",
 )
 # The sidecars example: its own workspace, which sidecar_gate.sh builds and boots.
 SIDECARS_EXAMPLE = "docs/plugins/examples/sidecars/sidecars/*"
@@ -84,7 +87,7 @@ STRATEGY_TESTS = "(binary_id(taji-open::heavy_headless) & test(/^strategies::/))
 # What python_gate.sh, desk_gate.sh, register_gate.sh and sidecar_gate.sh run beyond a plugin's Python and the scripts' own `.py`.
 GATES = tuple(SCRIPTS + name for name in ("boot.sh", "python_gate.sh", "desk_gate.sh", "register_gate.sh", "sidecar_gate.sh")) + (
     "plugins/*/scripts/python_gate.sh", "engine/crates/taji/src/plugin_dev/replay.py", "engine/crates/taji/src/plugin_dev/replay_test.py",
-    "agent/src/register.ts", "agent/src/mcp/*", "agent/skills/*", "packages/taji-py/now_test.py", SIDECARS_EXAMPLE,
+    "agent/src/register.ts", "agent/src/mcp/*", "agent/skills/*", "packages/taji-py/now_test.py", SIDECARS_EXAMPLE, MADE + "*/python/*",
 )
 # Their own Cargo workspaces and lockfiles, which no root run reaches: the `workspaces` job's (ci.yml lists the same).
 WORKSPACES = ("packages/taji-rs/*", "plugins/taji-gex/*", "plugins/taji-darkpool/*", "plugins/taji-orderflow/*", SIDECARS_EXAMPLE, STRATEGY_EXAMPLE)

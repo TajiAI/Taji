@@ -18,7 +18,7 @@ Use any agent, but what you send is yours: you ran it, understand it, and can an
 
 ## API changes
 
-Taji's API is `schema/wire.json` (the wire, OpenAPI 3.1, generated from the kernel's routes and answer types) and `schema/taji.json` (the plugin contract). `git log -p -- schema/` lists every change; `docs/reference/compatibility.md` says which break a client. A change is never a side effect of other work. An issue asking for one names the route, word or member, its platform product or interface, and a second provider to fill it. A new route's answer and body are types in `engine/crates/taji/src/wire/answers.rs`. Changes are held to the decisions in `docs/decisions/`.
+Taji's API is `schema/wire.json` (the wire, OpenAPI 3.1, generated from the kernel's routes and answer types) and `schema/taji.json` (the plugin contract). `git log -p -- schema/` lists every change; `docs/reference/compatibility.md` says which break a client. A change is never a side effect of other work. An issue asking for one names the route, word or member, its platform product or interface, and a second provider to fill it. A new route's answer and body are types in `engine/crates/taji/src/wire/answers.rs`. Changes are held to the decisions in `docs/decisions/`. A change that stops a tool an earlier release left (`engine/crates/taji/tests/fixtures/made/<version>/`) is fixed in the kernel or the SDK: never edit a frozen tool to pass.
 
 ## Dependencies
 
@@ -34,6 +34,6 @@ Plugin authors: `docs/plugins/README.md`. A vendor that objects to a plugin writ
 
 ## Releases
 
-A release is a tag `vX.Y.Z` on `main`, signed with a key in `.github/allowed_signers`, and a GitHub release whose notes are that version's `CHANGELOG.md` section. `engine/crates/taji/scripts/tag.sh` cuts one and prints its publishing steps; its header has the checks. While at 0.x any release may break a client; `docs/reference/compatibility.md` says how the wire and the plugin contract are versioned. The name and icon: `TRADEMARK.md`.
+A release is a tag `vX.Y.Z` on `main`, signed with a key in `.github/allowed_signers`, and a GitHub release whose notes are that version's `CHANGELOG.md` section. `engine/crates/taji/scripts/tag.sh` cuts one and prints its publishing steps; its header has the checks. The commit that sets the version also runs `cargo test -p taji --lib made::write_this_releases_tools -- --ignored` and adds the folder it writes. While at 0.x any release may break a client; `docs/reference/compatibility.md` says how the wire and the plugin contract are versioned. The name and icon: `TRADEMARK.md`.
 
 A bad release is not edited: delete the draft, or, once published, cut the next patch with a `CHANGELOG.md` section saying it supersedes it. To rotate the signing key, give `.github/allowed_signers` the new key's line with `valid-after="YYYYMMDD"` and the old line `valid-before` of that date, in a commit the old key signs; a leaked key is rotated the same day. Checking an older release then needs its date, `ssh-keygen -Y verify ... -Overify-time=YYYYMMDD`, else its signature fails; `git tag -v` applies the tag's own date.

@@ -2,7 +2,7 @@
 // view ejected to TSX and bundled as the kernel does it. Every read, draft and question the parts make reaches the host over the
 // frame's port, so their hooks are the frame's: the page's own `fetch` and `WebSocket` are never touched.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { press, registerDom, until } from "@taji/kit/test/dom";
@@ -25,14 +25,26 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(() => rmSync(out, { recursive: true, force: true }));
 
-/** `tsx` through the kernel's bundler, its served names as the kernel's import map points them. */
-async function bundled(tsx: string): Promise<string> {
+/** `code`, a bundle, its served names as the kernel's import map points them. */
+const mapped = (code: string) => code.replace(/(from\s*)"([^"]+)"/g, (_, from: string, name: string) => `${from}"./${SERVED[name]}.js"`);
+
+/** `files`, each by its path in a version, through the kernel's bundler. */
+async function bundled(files: Record<string, string>): Promise<string> {
   const helper = readFileSync(join(REPO, "engine/crates/taji-host/src/pane.js"), "utf8");
-  const stdin = JSON.stringify({ files: { "ui/plugin.tsx": tsx }, env: null, runtime: Object.keys(SERVED) });
+  const stdin = JSON.stringify({ files, env: null, runtime: Object.keys(SERVED) });
   const run = Bun.spawn([process.execPath, "-e", helper], { stdin: Buffer.from(stdin), stdout: "pipe" });
   const { bundle, errors } = (await new Response(run.stdout).json()) as { bundle: { code: string }; errors: unknown[] };
   expect(errors).toEqual([]);
-  return bundle.code.replace(/(from\s*)"([^"]+)"/g, (_, from: string, name: string) => `${from}"./${SERVED[name]}.js"`);
+  return mapped(bundle.code);
+}
+
+const MADE = join(REPO, "engine/crates/taji/tests/fixtures/made");
+const RELEASES = readdirSync(MADE);
+/** A release's pane: as that release bundled it, `next`'s bundled now. */
+async function left(release: string): Promise<string> {
+  const pane = join(MADE, release, "pane");
+  if (release !== "next") return mapped(readFileSync(join(pane, ".pane/plugin.js"), "utf8"));
+  return bundled(Object.fromEntries(readdirSync(join(pane, "ui")).map((file) => [`ui/${file}`, readFileSync(join(pane, "ui", file), "utf8")])));
 }
 
 const QRV = { symbols: "equity:QRV" };
@@ -56,7 +68,14 @@ const ROWS: Record<string, Record<string, unknown>[]> = {
   "acme.bars": [{ price: [99, 100, 101], puts: [3, 2, 1], calls: [1, 2, 3] }],
 };
 
-test("an ejected view's parts read, draft and ask through the frame's port in the runtime a frame is served", async () => {
+const READS: Record<string, unknown> = {
+  ui: { stage: "paper", display_tz: "America/New_York" },
+  "options/payoff": fixture("wire/options-payoff.json"),
+  "options/surface": fixture("wire/options-surface.json"),
+  "data/coverage/equity": { rows: [] },
+};
+
+test("an ejected view's parts read, draft and ask through the frame's port in the runtime a frame is served, and every release's pane mounts there", async () => {
   const strays: string[] = [];
   Object.assign(globalThis, {
     fetch: async (input: unknown) => (strays.push(String(input)), Response.json({})),
@@ -67,7 +86,12 @@ test("an ejected view's parts read, draft and ask through the frame's port in th
     },
   });
   const module = join(dir, "pane.js");
-  writeFileSync(module, await bundled(ejectViewToTsx(VIEW, "view-test")));
+  writeFileSync(join(dir, "view.js"), await bundled({ "ui/plugin.tsx": ejectViewToTsx(VIEW, "view-test") }));
+  for (const release of RELEASES) writeFileSync(join(dir, `made-${release}.js`), await left(release));
+  writeFileSync(module, `import view from "./view.js";
+${RELEASES.map((release, i) => `import made${i} from "./made-${release}.js";`).join("\n")}
+export default { ...view, panes: [...view.panes, ${RELEASES.map((release, i) => `{ ...made${i}.panes[0], kind: "made.${release}" }`).join(", ")}] };
+`);
 
   const calls: unknown[][] = [];
   const heard = (name: string) => calls.filter(([one]) => one === name).map(([, ...args]) => args);
@@ -79,7 +103,7 @@ test("an ejected view's parts read, draft and ask through the frame's port in th
     state: () => null,
     overlay: () => {},
     pointer: () => {},
-    read: (path: string) => (calls.push(["read", path]), path === "ui" ? { stage: "paper", display_tz: "America/New_York" } : path.startsWith("options/payoff") ? fixture("wire/options-payoff.json") : {}),
+    read: (path: string) => (calls.push(["read", path]), READS[path.split("?")[0]!] ?? {}),
     verb: (path: string, body: unknown) => (calls.push(["verb", path, body]), { status: 200, body: {} }),
     openSocket(path: string, on: { opened(): void; frame(header: unknown, arrow: null): void }) {
       if (path === "/ws/market") on.opened();
@@ -87,7 +111,7 @@ test("an ejected view's parts read, draft and ask through the frame's port in th
         send(ask: { type: string; id: string; product: string }) {
           if (ask.type !== "get") return;
           calls.push(["get", ask.product]);
-          on.frame({ type: "json", id: ask.id, body: { rows: ROWS[ask.product] ?? [], provider: "acme", lapsed: null, lost: 0 } }, null);
+          on.frame({ type: "json", id: ask.id, body: { rows: ROWS[ask.product] ?? [], ...(ask.product === "chains" && { expiries: [] }), provider: "acme", lapsed: null, lost: 0 } }, null);
         },
         close() {},
       };
@@ -102,11 +126,14 @@ test("an ejected view's parts read, draft and ask through the frame's port in th
   await import(join(dir, "boot.js"));
   dispatchEvent(new MessageEvent("message", { source: window, ports: [port1] }));
   await until(() => calls.length > 0 || faults.length > 0);
-  let mounted = false;
-  const mounting = host.call("mount", "panes", "view-test.pane", {}).then(() => void (mounted = true));
-  await until(() => mounted || faults.length > 0);
-  expect(faults).toEqual([]);
-  await mounting;
+  const mount = async (kind: string) => {
+    let mounted = false;
+    const mounting = host.call("mount", "panes", kind, {}).then(() => void (mounted = true));
+    await until(() => mounted || faults.length > 0);
+    expect([kind, faults]).toEqual([kind, []]);
+    await mounting;
+  };
+  await mount("view-test.pane");
 
   expect([...new Set(heard("get").flat())].sort()).toEqual(["acme.bars", "acme.levels", "movers", "quotes"]);
   expect(heard("read").flat()).toContain("options/payoff?symbols=equity%3AQRV");
@@ -122,6 +149,10 @@ test("an ejected view's parts read, draft and ask through the frame's port in th
   expect(heard("ask")).toEqual([[{ text: "Why?" }]]);
   expect(heard("verb")).toMatchObject([["trading/sim_1/draft/stage", { symbol: "equity:QRV", side: "buy", qty: "5", price: "12.5", live: false }]]);
   expect(heard("say")).toEqual([["QRV is in your ticket, not sent"]]);
+  for (const release of RELEASES) {
+    await mount(`made.${release}`);
+    expect(root.textContent).toContain("Made");
+  }
   expect([faults, strays]).toEqual([[], []]);
 
   const sheet = readFileSync(join(dir, "runtime.css"), "utf8");

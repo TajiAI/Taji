@@ -1,0 +1,150 @@
+{
+  "layouts": [
+    {
+      "name": "Main",
+      "tree": {
+        "split": {
+          "dir": "row",
+          "at": 16,
+          "a": {
+            "stack": {
+              "panes": [
+                {
+                  "kind": "chart",
+                  "symbol": "equity:SIMA",
+                  "timeframe": "D",
+                  "link": "rhomb",
+                  "from": "Made",
+                  "indicators": [
+                    { "definition": "sma", "params": { "period": 20 } },
+                    { "definition": "made" },
+                    { "definition": "vwap", "visible": false }
+                  ]
+                }
+              ]
+            }
+          },
+          "b": {
+            "stack": {
+              "active": 1,
+              "panes": [
+                { "kind": "ladder" },
+                { "kind": "book" },
+                { "kind": "watchlist" },
+                { "kind": "details" },
+                { "kind": "alerts" },
+                { "kind": "notes" },
+                { "kind": "chain" },
+                { "kind": "ticket" },
+                { "kind": "table" },
+                { "kind": "news" },
+                { "kind": "financials" },
+                { "kind": "filings" },
+                {
+                  "kind": "calendar",
+                  "props": {
+                    "view": "today",
+                    "symbols": ["equity:SIMA"],
+                    "regime": { "product": "taji.sessions", "words": { "symbols": "equity:SIMA" }, "column": "gap_pct" },
+                    "title": "Today"
+                  }
+                },
+                { "kind": "screener" },
+                { "kind": "agent" }
+              ]
+            }
+          }
+        }
+      },
+      "sync": { "symbol": true, "interval": true, "crosshair": true, "time": true, "date_range": true }
+    },
+    {
+      "name": "Stock",
+      "tree": {
+        "split": {
+          "dir": "col",
+          "at": 12,
+          "a": { "stack": { "panes": [{ "kind": "chart", "indicators": [{ "definition": "sma" }] }] } },
+          "b": {
+            "stack": {
+              "panes": [
+                { "kind": "taji.table", "props": { "source": { "table": "t" } } },
+                {
+                  "kind": "taji.table",
+                  "props": {
+                    "source": { "product": "taji.sessions", "words": { "symbols": "equity:SIMA" } },
+                    "columns": [{ "column": "gap_pct", "label": "Gap", "format": "percent" }],
+                    "sort": { "column": "gap_pct", "dir": "desc" },
+                    "line": { "product": "taji.sessions", "words": { "symbols": "equity:SIMA" }, "column": "gap_pct" },
+                    "title": "Sessions"
+                  }
+                },
+                { "kind": "taji.card", "props": { "study": "record", "table": "t", "part": "head" } },
+                { "kind": "taji.card", "props": { "product": "taji.sessions", "words": { "symbols": "equity:SIMA" }, "columns": ["prior_close"] } },
+                { "kind": "taji.card", "props": { "indicator": "made@1", "title": "Made" } },
+                {
+                  "kind": "taji.profile",
+                  "props": {
+                    "source": { "product": "made.strikes", "words": { "symbols": "equity:SIMA" } },
+                    "columns": ["puts", "calls"],
+                    "marks": {
+                      "product": "made.walls",
+                      "words": { "symbols": "equity:SIMA" },
+                      "columns": [{ "column": "flip", "label": "Flip", "format": "price" }],
+                      "foot": { "column": "net", "format": "dollars" },
+                      "aside": { "column": "ratio", "format": "ratio" }
+                    },
+                    "line": { "product": "made.curve", "words": { "symbols": "equity:SIMA" }, "column": "gamma" },
+                    "title": "Strikes"
+                  }
+                },
+                {
+                  "kind": "taji.levels",
+                  "props": {
+                    "chart": 1,
+                    "levels": [
+                      { "label": "Prior close", "tone": "accent", "product": "taji.sessions", "column": "prior_close" },
+                      { "label": "Average", "tone": "muted", "indicator": "sma", "output": "sma" }
+                    ],
+                    "title": "Levels"
+                  }
+                },
+                {
+                  "kind": "taji.view",
+                  "props": {
+                    "root": { "type": "stat", "label": "Gap", "value": { "product": "taji.sessions", "words": { "symbols": "equity:SIMA" }, "column": "gap_pct" } }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "active": 0,
+  "tools": [
+    {
+      "table": {
+        "as": "t",
+        "universe": { "list": ["equity:SIMA", "equity:SIMB"] },
+        "columns": ["last", { "plot": "roc", "params": { "length": 5 }, "as": "momentum" }]
+      }
+    },
+    { "rank": { "of": "t", "weights": { "momentum": 1 } } },
+    { "study": { "as": "record", "events": { "rank": "t", "top": 2, "each": "week" }, "measure": "forward", "horizons": [5], "from_utc": 1577836800 } }
+  ],
+  "alerts": [
+    { "symbol": "equity:SIMA", "when": "above", "price": 5 },
+    { "symbol": "equity:SIMA", "when": "below", "of": { "tool": { "table": "t", "column": "momentum" } }, "price": 1 }
+  ],
+  "watchlist": [{ "symbol": "###Made" }, { "symbol": "equity:SIMA" }, { "symbol": "equity:SIMB" }],
+  "watchlists": {
+    "name": "Made",
+    "shelved": [{ "name": "Other", "rows": [{ "symbol": "equity:SIMB" }] }],
+    "columns": ["last", { "product": { "name": "quotes", "column": "bid" } }, { "tool": { "table": "t", "column": "momentum" } }],
+    "logo": true,
+    "show": "name",
+    "flags": { "equity:SIMA": "red" }
+  }
+}

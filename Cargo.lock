@@ -6685,6 +6685,7 @@ dependencies = [
  "naga",
  "percent-encoding",
  "polars",
+ "proptest",
  "rand 0.10.5",
  "rcgen",
  "reqwest 0.13.5",
