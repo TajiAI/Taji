@@ -6,7 +6,7 @@
 // wire on `GATE_TOKEN`: `gateorder` (`written/gateorder/`, `[ui] trades`) is written as `gateorder@1` and its pane picks a
 // paper (not live) account whose approvals are off; a real click on its Place stages a draft and places it, and the place
 // parks an approval naming the pane (`pane` `{plugin: "gateorder", version: "1", written: true}`, `agent` null, `why`
-// D6's), the pane's answer 202 naming it; a real click on Place again is 429 `approvals_full` naming `gateorder@1`;
+// D6's), the pane's answer 202 naming it; a real click on Place again, the same draft, is answered that one approval;
 // `approvals/<id>/approve` from inside the frame, through the runtime's `@taji/plugin` as its code would call it, is
 // refused 403 (the floor's `scope` or the kernel's `hand`), no `/verb/approvals/` request leaving the window and the
 // approval still pending; a real click on the window's Approve sends it on the window's by-hand token, the approval `done`
@@ -232,8 +232,8 @@ try {
   const again = await changed(main, "again.said", "not placed again");
   const pending = (await approvals()).filter((one) => one.pane?.plugin === ID && one.state === "pending");
   line(
-    again.startsWith("429 ") && again.includes('"approvals_full"') && again.includes(`${WHO} already has an order waiting for you`) && pending.length === 1,
-    `a second place is 429 approvals_full naming ${WHO}, one approval pending: ${again.slice(0, 400)}; ${pending.length} pending`,
+    again.startsWith("202 ") && id !== "" && again.includes(`"approval":"${id}"`) && pending.length === 1,
+    `the same place again is its one approval, still pending: ${again.slice(0, 400)}; ${pending.length} pending`,
   );
 
   // The approve asked from inside the pane's own frame, through the runtime's `@taji/plugin`, as its code would.

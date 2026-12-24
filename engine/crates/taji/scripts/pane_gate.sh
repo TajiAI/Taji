@@ -32,7 +32,7 @@
 # run in the window it starts (`ui/window`), keyed, the one holding the by-hand token: the walk drives it through its
 # main process's inspector (`SIGUSR1`) and stops it by its PID. `gateorder` (`ui/walk/frame/written/gateorder/`,
 # `[ui] trades`) is written, and a real click on its Place stages then places on its picked paper account, approvals
-# off, parking an approval naming the pane (`pane` set, `agent` null, D6's `why`); Place again is 429 `approvals_full`;
+# off, parking an approval naming the pane (`pane` set, `agent` null, D6's `why`); Place again is that approval;
 # `approvals/<id>/approve` from its frame is refused 403, nothing leaving the window; the window's Approve sends it, the
 # order's source `Human`. Caller must build `@taji/ui` (before `taji-open`) and `taji-open`. The temp dir is removed on exit.
 # Exit code = FAIL count.
