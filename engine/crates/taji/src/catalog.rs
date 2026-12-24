@@ -1376,8 +1376,9 @@ mod tests {
     }
 
     /// A plugin's script's row takes its `[[kernel.indicators]]` row's category and
-    /// description, and the plugin's id without them. It answers at its bare name and at
-    /// its plugin's version, which reaches it on a Desk whose own custom has its name too.
+    /// description, and the plugin's id without them or with its plugin off, whose manifest
+    /// is read no more. It answers at its bare name and at its plugin's version, which
+    /// reaches it on a Desk whose own custom has its name too.
     #[test]
     fn a_plugin_scripts_row_takes_its_declared_words_and_is_reached_past_a_custom_of_its_name() {
         let host = taji_indicators_host::IndicatorHost::default();
@@ -1395,13 +1396,17 @@ mod tests {
             held: None,
         }
         };
-        let owner = || taji_indicators_host::Owner {
-            plugin: "toy".into(),
+        let owner = |plugin: &str| taji_indicators_host::Owner {
+            plugin: plugin.into(),
             version: "0.1.0".into(),
             enabled: std::sync::Arc::new(|| Ok(())),
         };
         host.replug(
-            vec![(script("rank"), owner()), (script("bare"), owner())],
+            vec![
+                (script("rank"), owner("toy")),
+                (script("bare"), owner("toy")),
+                (script("off"), owner("gone")),
+            ],
             Vec::new(),
         );
         let desk = taji_types::DeskId::new();
@@ -1428,15 +1433,20 @@ mod tests {
         };
         assert_eq!(of("rank"), ("Volatility", "Where it sits."));
         assert_eq!(of("bare"), ("toy", ""));
+        assert_eq!(of("off"), ("gone", ""));
 
         assert!(matches!(
             host.resolve(Some(desk), "rank@0.1.0"),
             Ok(taji_indicators_host::Found::Script(None, _))
         ));
         // An alert's pin, and a binding added at it, reads the same row.
-        for definition in ["rank", "rank@0.1.0"] {
+        for (definition, id) in [
+            ("rank", "rank"),
+            ("rank@0.1.0", "rank"),
+            ("off@0.1.0", "off"),
+        ] {
             let one = parts.one(Kind::Indicator, definition).map(|r| r.id);
-            assert_eq!(one.as_deref(), Some("rank"), "{definition}");
+            assert_eq!(one.as_deref(), Some(id), "{definition}");
         }
         assert!(parts.one(Kind::Indicator, "rank@0.2.0").is_none());
     }

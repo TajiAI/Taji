@@ -4140,7 +4140,7 @@ fn a_nets_legs_are_quoted_in_one_request_and_no_chain_is_read() {
     let spot = "GET /v2/stocks/snapshots?symbols=SPY&feed=sip HTTP/1.1";
     assert_eq!(asked.iter().filter(|l| *l == spot).count(), 1, "{asked:?}");
     let asked: Vec<&String> = asked.iter().filter(|l| *l != spot).collect();
-    assert!(!asked.is_empty(), "{asked:?}");
+    assert_eq!(asked.len(), 1, "{asked:?}");
     for line in &asked {
         let symbols = line
             .strip_prefix("GET /v1beta1/options/snapshots?symbols=")
@@ -13769,13 +13769,14 @@ fn a_checked_key_is_the_login_its_link_seats_and_leaves_the_table_unlinked() {
     drop(record);
     assert!(checking().is_none(), "seated");
 
+    // The refused key last: the read below fails on any login that took it.
     for (case, key, verdict) in [
+        ("accepted, its seal failed", UNSEALED, KeyVerdict::Accepted),
         (
             "refused",
             "ms-FAKE-2222",
             KeyVerdict::Refused("403: Unknown API Key".into()),
         ),
-        ("accepted, its seal failed", UNSEALED, KeyVerdict::Accepted),
     ] {
         let (found, _, record) = check(key);
         assert_eq!(found, verdict, "{case}");
@@ -15489,6 +15490,7 @@ fn news_corporate_actions_and_screener_answer_typed_rows_off_one_pull_each() {
     ));
     assert_eq!(actions.schema(), corporate_actions::schema());
     assert_eq!(text_column(&actions, "caev"), [Some("DVCA".into())]);
+    assert_eq!(pulls("corporate_actions").len(), 1);
 
     let movers = get(reference_get(
         DataProduct::Screener,
@@ -19430,7 +19432,7 @@ fn a_free_get_fetches_only_the_gap() {
 /// `at` refuses a `to` past it before any vendor is asked, and answers no row
 /// that ends after it: an equity's split-spinoff read is the provider's
 /// adjusted rows knowable by then, on the basis asked, from the store alone
-/// where it holds them, and off the vendor cut alike where it does not.
+/// where it holds them.
 #[test]
 fn at_refuses_lookahead_and_cuts_at_knowable() {
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
@@ -19442,12 +19444,13 @@ fn at_refuses_lookahead_and_cuts_at_knowable() {
     let hub = stored_hub(&runtime, &store);
     let vendor = Arc::new(FakeHistory::new());
     hub.seat(taji_alpaca::provider(), vendor.clone());
-    let past = Get {
+    let unheld_past = Get {
+        symbols: vec![item("MSFT")],
         at: Some(D0 + 5 * DAY),
         ..daily_get(D0, D0 + 10 * DAY)
     };
     assert!(matches!(
-        hub.got(&past, &alpaca()).block(),
+        hub.got(&unheld_past, &alpaca()).block(),
         Err(ReadError::Lookahead { .. })
     ));
     let refused = ReadError::Lookahead {

@@ -166,6 +166,15 @@ mod tests {
         .expect("add applies");
         assert!(annotations[&key].state.objects.contains_key(&id));
         let undo_before = annotations[&key].state.undo_stack.len();
+        let ann_json = |state: &ChartObjectState| -> serde_json::Value {
+            let obj = state.objects.get(&id).expect("present");
+            let a = obj
+                .as_any()
+                .downcast_ref::<Annotation>()
+                .expect("annotation");
+            serde_json::to_value(a).expect("serialize")
+        };
+        let before = ann_json(&annotations[&key].state);
 
         apply_annotation_command_core(
             &mut annotations,
@@ -202,16 +211,12 @@ mod tests {
             set.state.undo(None).expect("undo restores");
         };
         undo(&mut annotations);
+        assert_eq!(
+            ann_json(&annotations[&key].state),
+            before,
+            "a delete undone"
+        );
 
-        let ann_json = |state: &ChartObjectState| -> serde_json::Value {
-            let obj = state.objects.get(&id).expect("present");
-            let a = obj
-                .as_any()
-                .downcast_ref::<Annotation>()
-                .expect("annotation");
-            serde_json::to_value(a).expect("serialize")
-        };
-        let before = ann_json(&annotations[&key].state);
         apply_annotation_command_core(
             &mut annotations,
             &key,
@@ -224,6 +229,11 @@ mod tests {
             source(),
         )
         .expect("set_anchors applies");
+        assert_eq!(
+            annotations[&key].state.undo_stack.len(),
+            undo_before + 1,
+            "the delete undone gave its place to the move's one entry"
+        );
         let last = annotations[&key]
             .state
             .undo_stack
