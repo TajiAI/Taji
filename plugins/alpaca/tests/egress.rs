@@ -200,43 +200,17 @@ async fn a_data_redirect_is_not_followed() {
     );
 }
 
-/// A key that is not a header value sends nothing: the read and the place are
-/// both the login's refusal, and nothing arrives.
+/// A login that refuses, for a key that is not a header value or for a host it
+/// is not granted (only the paper trading host), sends nothing: the read and the
+/// place are both its refusal, the place `NotSent`, and nothing arrives.
 #[tokio::test]
-async fn a_key_that_is_not_a_header_value_sends_nothing() {
-    let up = Upstream::start().await;
+async fn a_login_that_refuses_the_key_or_the_host_sends_nothing() {
     let bent = fixed(
         "alpaca",
         &["key"],
         &[("key", "PK-TEST\n"), ("secret", SECRET)],
     )
     .1;
-    let http =
-        AlpacaHttpClient::new(up.http(), bent, 30, Arc::new(RateLimits::new())).expect("a client");
-    let read = http
-        .get_account()
-        .await
-        .map(|_| ())
-        .map_err(|e| e.to_string());
-    assert_eq!(
-        read,
-        Err("not sent: GET /v2/account: refused: alpaca: a secret that is not a header value, for 127.0.0.1".into())
-    );
-    let placed = http
-        .submit_order(&json!({"symbol": "AAPL", "client_order_id": "coid-TEST"}))
-        .await;
-    assert!(
-        matches!(placed, Err(SubmitError::NotSent { .. })),
-        "{placed:?}"
-    );
-    assert!(up.sent().await.is_empty());
-}
-
-/// A login granted only the paper trading host places nothing at another:
-/// the place is `NotSent`, and nothing arrives.
-#[tokio::test]
-async fn a_place_to_an_ungranted_host_is_not_sent() {
-    let up = Upstream::start().await;
     let paper = Egress::new().admit(Grant {
         plugin: "alpaca",
         record: "alpaca",
@@ -248,14 +222,31 @@ async fn a_place_to_an_ungranted_host_is_not_sent() {
         hosts: &["paper-api.alpaca.markets"],
         reveal: &[],
     });
-    let http =
-        AlpacaHttpClient::new(up.http(), paper, 30, Arc::new(RateLimits::new())).expect("a client");
-    let placed = http
-        .submit_order(&json!({"symbol": "AAPL", "client_order_id": "coid-TEST"}))
-        .await;
-    assert!(
-        matches!(placed, Err(SubmitError::NotSent { .. })),
-        "{placed:?}"
-    );
-    assert!(up.sent().await.is_empty());
+    let order = json!({"symbol": "AAPL", "client_order_id": "coid-TEST"});
+    for (login, why) in [
+        (
+            bent,
+            "not sent: GET /v2/account: refused: alpaca: a secret that is not a header value, for 127.0.0.1",
+        ),
+        (
+            paper,
+            "not sent: GET /v2/account: refused: alpaca: a secret for 127.0.0.1, a host it is not granted",
+        ),
+    ] {
+        let up = Upstream::start().await;
+        let http = AlpacaHttpClient::new(up.http(), login, 30, Arc::new(RateLimits::new()))
+            .expect("a client");
+        let read = http.get_account().await;
+        let placed = http.submit_order(&order).await;
+        assert!(up.sent().await.is_empty(), "sent, not refused: {why}");
+        assert!(
+            matches!(placed, Err(SubmitError::NotSent { .. })),
+            "{why}: {placed:?}"
+        );
+        assert_eq!(read.map(|_| ()).map_err(|e| e.to_string()), Err(why.into()));
+
+        up.answer(403, "{}").await;
+        let _ = http_client(&up).submit_order(&order).await;
+        assert_eq!(up.sent().await.len(), 1, "a login granted the host sends");
+    }
 }
