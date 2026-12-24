@@ -3967,7 +3967,7 @@ fn rklb_book() -> taji_brokerage::QuoteTick {
         ask_price: Some(Decimal::new(1260, 2)),
         bid_size: None,
         ask_size: None,
-        ts_event: None,
+        ts_event: Some(taji_types::clock::now().as_nanosecond() as i64),
         ts_init: taji_types::clock::now().as_nanosecond() as i64,
         delayed: Some(false),
         halted: None,
@@ -26822,7 +26822,7 @@ async fn a_sell_that_would_now_open_a_short_is_refused_at_approval() {
         intent_id: id,
         shown: taji_trading::Shown {
             reduces: vec!["SPY271217C00505000".into()],
-            limited: false,
+            covered: false,
         },
     };
     let by = super::actor(super::Scope::Agent, None);

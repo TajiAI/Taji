@@ -24,7 +24,7 @@ enum Going {
     New(Uuid, Box<OrderKind>),
     /// What stands in for orders on these symbols a close withdraws whichever
     /// their side, or is several orders: barred by any close, and waited on until
-    /// it is answered. With the one order it places, where it places one.
+    /// it is answered. With the one order it places, where that replaces none.
     InStead(Vec<String>, Option<(Uuid, Box<OrderKind>)>),
 }
 
@@ -62,7 +62,7 @@ impl Clearances {
     }
 
     /// What stands in for orders resting or held on `symbols` may go out,
-    /// `order` the one order it places.
+    /// `order` the one order it places anew.
     ///
     /// # Errors
     /// `Refused` while a close of one of them is out.
@@ -162,9 +162,9 @@ impl Clearance {
         Self(None)
     }
 
-    /// Each order cleared before this one on its account and still going out,
-    /// new or in another's stead, once an id: two at once never each miss the
-    /// other.
+    /// Each order cleared before this one on its account and still going out, once
+    /// an id: two at once never each miss the other. None that replaces a working
+    /// order, which counts until it is gone.
     pub(crate) fn before(&self) -> Vec<(Uuid, OrderKind)> {
         let Some((clearances, number)) = &self.0 else {
             return Vec::new();
@@ -289,7 +289,7 @@ mod tests {
         assert_eq!(
             second.before(),
             [(id(1), sell.clone()), (id(4), sell.clone())],
-            "one that stands in for another is an order too"
+            "a bracket is an order too"
         );
         drop((first, again, one));
         assert_eq!(second.before(), []);

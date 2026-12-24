@@ -124,7 +124,7 @@ impl Stands {
     pub fn shown(&self, kind: &OrderKind) -> Shown {
         Shown {
             reduces: self.reduces(kind),
-            limited: self.naked != Some(true),
+            covered: sells_calls(kind) && self.naked == Some(false),
         }
     }
 }
@@ -241,13 +241,13 @@ fn resting(exec: &Exec, at: impl Fn(Decimal) -> String) -> String {
         }
         Exec::Moc => "at the close".into(),
         Exec::Moo => "at the open".into(),
-        Exec::TrailingStop(trail) => format!("on a trailing stop of {}", trailing(trail, at)),
+        Exec::TrailingStop(trail) => format!("on a trailing stop of {}", trailing(trail)),
         Exec::TrailingStopLimit {
             trail,
             limit_offset,
         } => format!(
             "on a trailing stop of {}, limit {} from it",
-            trailing(trail, &at),
+            trailing(trail),
             at(limit_offset)
         ),
         Exec::Vol { .. } => "on a volatility order".into(),
@@ -257,9 +257,10 @@ fn resting(exec: &Exec, at: impl Fn(Decimal) -> String) -> String {
 }
 
 /// How far a trailing stop trails: `1.50`, `2%`, `8 ticks`.
-fn trailing(trail: Trail, at: impl Fn(Decimal) -> String) -> String {
+fn trailing(trail: Trail) -> String {
     match trail {
-        Trail::Amount(by) => at(by),
+        // A distance, on no price's tick.
+        Trail::Amount(by) => exact(by),
         Trail::Percent(by) => pct(by),
         Trail::Ticks(by) => format!("{} ticks", shares(by)),
     }
@@ -305,14 +306,13 @@ fn moving(moved: &Moved, on: &str, sized: bool) -> Option<String> {
     let (held, after) = (moved.held, moved.after());
     let adds = held.is_sign_negative() == (moved.side == Side::Sell);
     let opens = || {
-        let way = if after < Decimal::ZERO {
-            "short"
-        } else {
-            "long"
+        let way = match moved.side {
+            Side::Buy => "long",
+            Side::Sell => "short",
         };
-        match after.is_zero() {
-            true => "opens a short".into(),
-            false => format!("opens a {way} of {}", shares(after.abs())),
+        match sized {
+            false => format!("opens a {way}"),
+            true => format!("opens a {way} of {}", shares(after.abs())),
         }
     };
     let does = if held.is_zero() {
@@ -406,9 +406,14 @@ fn hours(kind: &OrderKind, now: jiff::Timestamp) -> Option<String> {
         EquitySession::H24 if equity => calendar::h24(date),
         _ => None,
     };
+    let ny = jiff::tz::TimeZone::get("America/New_York").ok()?;
+    let at = |t: jiff::Timestamp| t.to_zoned_datetime(ny.clone());
     let name = match kind.session() {
         EquitySession::Regular => {
-            return waits_for_open(kind, calendar::equity_session(now))
+            // An option may trade on past the stocks' close.
+            let trades = calendar::us_session(kind.class(), &symbol, at(now).date())
+                .is_some_and(|day| day.open <= now && now < day.close);
+            return (!trades && waits_for_open(kind, calendar::equity_session(now)))
                 .then(|| format!("Regular hours, from {}", next_open_words(now)));
         }
         EquitySession::Extended => "Extended hours",
@@ -416,8 +421,6 @@ fn hours(kind: &OrderKind, now: jiff::Timestamp) -> Option<String> {
         EquitySession::Pre => "Pre-market",
         EquitySession::Post => "After hours",
     };
-    let ny = jiff::tz::TimeZone::get("America/New_York").ok()?;
-    let at = |t: jiff::Timestamp| t.to_zoned_datetime(ny.clone());
     let next = (at(now).date().series(jiff::ToSpan::days(1)))
         .take(10)
         .find_map(|date| window(date).filter(|(_, close)| *close > now));
@@ -522,22 +525,11 @@ fn held_leg(label: &str, alone: bool) -> String {
     }
 }
 
-/// Whether the order is itself a stop: it protects, and needs none.
 /// `price` as it is, to two decimals at least: a net, or what an option's strike and
 /// premium come to, is on no contract's tick.
 fn exact(price: Decimal) -> String {
     let price = price.normalize();
     format!("{price:.0$}", price.scale().max(2) as usize)
-}
-
-const fn stops_itself(exec: &Exec) -> bool {
-    matches!(
-        exec,
-        Exec::Stop(_)
-            | Exec::StopLimit { .. }
-            | Exec::TrailingStop(_)
-            | Exec::TrailingStopLimit { .. }
-    )
 }
 
 fn decimal(value: &Value) -> Option<Decimal> {
@@ -605,10 +597,18 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
     let moves = stands.moves.as_deref().unwrap_or_default();
     let moved = moves.first().filter(|_| !spread);
     let reduces = moved.is_some_and(Moved::reduces);
-    let protective = entry.is_some_and(stops_itself) || entry.is_none();
+    // A stop protects, and needs none.
+    let protective = entry.is_none_or(Exec::is_stop);
     let opens = !spread && !reduces && !protective;
+    let effect = match kind {
+        OrderKind::Order { effect, .. } => *effect,
+        OrderKind::Spread { .. } => None,
+    };
     // A sale of what may be held already: neither an opening order nor a closing one.
-    let unsure = opens && side == Side::Sell && stands.moves.is_none();
+    let unsure = opens
+        && side == Side::Sell
+        && stands.moves.is_none()
+        && effect != Some(PositionIntentEffect::Open);
     let spends = !reduces && !protective && !unsure;
     let buying_power_pct = notional.filter(|_| spends).and_then(|n| {
         let power = buying_power_of(inputs.money, class?)?;
@@ -630,12 +630,10 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
         })
         .flatten();
     let payoff = &preview["payoff"];
-    let unstopped = spread && stops.is_empty();
-    // A stop bounds no loss: one with no bound is said beside the risk to the stop.
-    let max_loss = (spread && payoff.is_object())
-        .then(|| decimal(&payoff["max_loss"]))
-        .filter(|loss| unstopped || loss.is_none());
-    let unstated = unstopped && payoff.is_null() && class == Some(InstrumentClass::Option);
+    // A stop bounds no loss: what can be lost is said beside the risk to the stop.
+    let max_loss = (spread && payoff.is_object()).then(|| decimal(&payoff["max_loss"]));
+    let unstated =
+        spread && stops.is_empty() && payoff.is_null() && class == Some(InstrumentClass::Option);
     let risk = stop_risk.or(max_loss.flatten()).map(|r| r.round_dp(2));
     let fee = decimal(&preview["fee"]);
     // A net moves by its own tick, not a leg's.
@@ -671,12 +669,8 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
                 Some(n) => format!("{} of {on}", usd(n)),
                 None => format!("{} {on}", shares(qty)),
             };
-            let effect = match kind {
-                OrderKind::Order { effect, .. } => to(*effect),
-                OrderKind::Spread { .. } => "",
-            };
             let rests = entry.map_or("on its exits".into(), |exec| resting(exec, at));
-            format!("{} {what}{effect} {rests}", side_case(side))
+            format!("{} {what}{} {rests}", side_case(side), to(effect))
         }
     };
     clauses.push(match on_account(inputs.account) {
@@ -698,14 +692,12 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
     }
     if spread {
         match max_loss {
-            Some(Some(_)) => clauses.extend(risk.map(|r| format!("max loss {stood}{}", money(r)))),
-            Some(None) => {
-                clauses.push("max loss unbounded".into());
-                clauses.extend(risk.map(|r| format!("risk {stood}{}", money(r))));
-            }
+            Some(Some(loss)) => clauses.push(format!("max loss {stood}{}", money(loss))),
+            Some(None) => clauses.push("max loss unbounded".into()),
             None if unstated => clauses.push("max loss not known".into()),
-            None => clauses.extend(risk.map(|r| format!("risk {stood}{}", money(r)))),
+            None => {}
         }
+        clauses.extend(stop_risk.map(|r| format!("risk {stood}{}", money(r))));
     } else if opens {
         match stops.as_slice() {
             [] if unsure => {}
@@ -767,12 +759,12 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
         Some(Exec::StopLimit { limit, .. } | Exec::Lit { limit, .. }) => {
             details.push(row("Limit", at(*limit)));
         }
-        Some(Exec::TrailingStop(trail)) => details.push(row("Trail", trailing(*trail, at))),
+        Some(Exec::TrailingStop(trail)) => details.push(row("Trail", trailing(*trail))),
         Some(Exec::TrailingStopLimit {
             trail,
             limit_offset,
         }) => {
-            details.push(row("Trail", trailing(*trail, at)));
+            details.push(row("Trail", trailing(*trail)));
             details.push(row("Limit", format!("{} from the stop", at(*limit_offset))));
         }
         Some(vol @ Exec::Vol { .. }) => {
@@ -827,20 +819,18 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
         details.push(warned("Stop", "None"));
     }
     match max_loss {
-        Some(None) => {
-            details.push(warned("Max loss", "Unbounded"));
-            details.extend(risk.map(|r| row("Risk to stop", as_stood(r))));
-        }
-        Some(Some(_)) => details.extend(risk.map(|r| row("Max loss", as_stood(r)))),
+        Some(None) => details.push(warned("Max loss", "Unbounded")),
+        Some(Some(loss)) => details.push(row("Max loss", as_stood(loss))),
         None if unstated => details.push(warned(
             "Max loss",
             &refused.map_or_else(|| "Not known".into(), unknown),
         )),
-        None => match risk {
-            Some(r) => details.push(row("Risk to stop", as_stood(r))),
-            None if stops.is_empty() => {}
-            None => details.extend(unpriced.map(|why| row("Risk to stop", why))),
-        },
+        None => {}
+    }
+    match stop_risk {
+        Some(r) => details.push(row("Risk to stop", as_stood(r))),
+        None if stops.is_empty() => {}
+        None => details.extend(unpriced.map(|why| row("Risk to stop", why))),
     }
     if stands.naked.is_none() && sells_calls(kind) {
         let why = unknown("what the account holds to cover it");
@@ -1749,6 +1739,11 @@ mod tests {
                 ("Session", "Regular hours, from Mon 09:30 ET", false),
             ),
             (
+                call(),
+                at("2026-11-20T21:20:00Z"),
+                ("Session", "Regular hours, from Mon 09:30 ET", false),
+            ),
+            (
                 session("extended"),
                 at(NOON),
                 ("Session", "Extended hours, 04:00 to 20:00 ET", false),
@@ -1854,12 +1849,19 @@ mod tests {
                 "no {want:?} in {stakes:?}"
             );
         }
+        // Options on SPY trade a quarter hour past the stocks' close, half days too.
+        for now in ["2026-11-20T21:05:00Z", "2026-12-24T18:05:00Z"] {
+            let stakes = card(&call(), at(now));
+            let session = (labelled(&stakes).into_iter()).find(|(label, ..)| *label == "Session");
+            assert_eq!(session, None, "{now}: it trades now");
+        }
     }
 
     /// A card's prices and its worst case are the order's own: a spread's exits and a
-    /// chase's step at the net's tick, not a leg's; a loss with no bound said over
-    /// whatever stop; a naked call's break-even to the cent; a sale in dollars of what
-    /// is held no opening order, and one of what is not known to be held neither.
+    /// chase's step at the net's tick, not a leg's, and a trail as it is sent; the most
+    /// a spread can lose said over whatever stop; a naked call's break-even to the cent;
+    /// a sale in dollars of what is held no opening order, of no size it opens, and one
+    /// of what is not known to be held neither, unless it says it opens.
     #[test]
     fn a_card_rounds_no_net_and_hides_no_unbounded_loss() {
         let spread = |root: &str, right: &str, (first, second): (u32, u32), ratio: u32, exits| {
@@ -1888,12 +1890,12 @@ mod tests {
         let exits = json!({ "qty": "2", "take": "0.60", "stop": { "price": "2.50" } });
         let ratio = spread("SPY", "C", (5000, 5100), 2, exits);
         for (max_loss, said, row) in [
+            (Value::Null, "max loss unbounded · risk $70.00", "Unbounded"),
             (
-                Value::Null,
-                "max loss unbounded · risk $70.00",
-                Some("Unbounded"),
+                json!("1000"),
+                "max loss $1,000.00 · risk $70.00",
+                "$1,000.00",
             ),
-            (json!("1000"), "risk $70.00", None),
         ] {
             let preview =
                 json!({ "contract": { "multiplier": "100" }, "payoff": { "max_loss": max_loss } });
@@ -1903,7 +1905,7 @@ mod tests {
             let worst = rows.iter().find(|(label, ..)| *label == "Max loss");
             assert_eq!(
                 worst.map(|(_, value, warn)| (*value, *warn)),
-                row.map(|row| (row, true))
+                Some((row, max_loss.is_null()))
             );
             assert!(
                 rows.contains(&("Risk to stop", "$70.00", false)),
@@ -1931,20 +1933,27 @@ mod tests {
             assert!(said.contains(&format!("unlimited above {above}")), "{said}");
         }
 
-        for (held, does) in [
+        for (held, working, does) in [
             (
                 "100",
+                &[][..],
                 "Sell $500.00 of AAPL at market · reduces your position · $500.00",
             ),
             (
                 "0",
+                &[],
                 "Sell $500.00 of AAPL at market · opens a short · $500.00",
+            ),
+            (
+                "0",
+                &["5"],
+                "Sell $500.00 of AAPL at market · opens a short; a sell of 5 is already working · $500.00",
             ),
         ] {
             let dollars = kind(json!({ "Order": {
                 "instrument": { "Equity": { "symbol": "AAPL" } }, "side": "Sell", "qty": "0",
                 "notional": "500", "entry": "Market", "tif": "Day" } }));
-            let stands = moves(held, Side::Sell, "0", &[]);
+            let stands = moves(held, Side::Sell, "0", working);
             let said = card(
                 &dollars,
                 Beside {
@@ -1974,6 +1983,21 @@ mod tests {
             true,
         );
         assert!(labelled(&unheard).contains(&row), "{unheard:?}");
+
+        let option = |right: &str, entry: Value| {
+            kind(json!({ "Order": {
+                "instrument": { "Option": { "root": "SPXW", "expiry": "2026-12-18",
+                    "strike": "6900", "right": right } }, "side": "Sell", "qty": "1",
+                "entry": entry, "effect": "Open", "tif": "Day" } }))
+        };
+        let put = card(
+            &option("Put", json!({ "Limit": "3.05" })),
+            Beside::default(),
+        );
+        assert!(labelled(&put).contains(&("Stop", "None", true)), "{put:?}");
+        let trail = json!({ "TrailingStop": { "Amount": "3.05" } });
+        let trail = card(&option("Call", trail), Beside::default()).sentence;
+        assert!(trail.contains("on a trailing stop of 3.05"), "{trail}");
     }
 
     /// Every member an order can differ in, down to a stop's limit and each

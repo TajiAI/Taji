@@ -4504,11 +4504,7 @@ fn ended_by<'a>(steps: &'a [Step], symbol: &'a str, bound: Bound) -> Option<&'a 
 /// What an order placed outside Taji still trades on `side` of `symbol`, as
 /// the venue lists it: its quantity where it trades that side or a take or
 /// stop of its group does, less what its legs executed on that side.
-pub(crate) fn outside_working(
-    order: &taji_brokerage::OrderSnapshot,
-    symbol: &str,
-    side: Side,
-) -> Decimal {
+fn outside_working(order: &taji_brokerage::OrderSnapshot, symbol: &str, side: Side) -> Decimal {
     let Some(asked) = order
         .asked
         .as_ref()

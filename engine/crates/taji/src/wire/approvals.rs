@@ -58,29 +58,20 @@ impl Ends {
 
     /// The first end after `now` of the session `kind` is for, its soonest
     /// leg's: `None` for a pair or a currency, which has none, and for an order that
-    /// waits for its price past the session.
+    /// may wait past the session for its price or a rule.
     fn session(kind: &OrderKind, now: i64) -> Option<Self> {
         let auction = matches!(
             kind.entry(),
             Some(Exec::Moo | Exec::Loo(_) | Exec::Auction(_) | Exec::Moc | Exec::Loc(_))
         );
-        let priced = matches!(
-            kind.entry(),
-            None | Some(
-                Exec::Limit(_)
-                    | Exec::Stop(_)
-                    | Exec::StopLimit { .. }
-                    | Exec::TrailingStop(_)
-                    | Exec::TrailingStopLimit { .. }
-                    | Exec::Mit(_)
-                    | Exec::Lit { .. }
-            )
-        );
+        let ruled = (kind.constraints())
+            .is_some_and(|rules| !rules.activate.is_empty() || rules.activate_at.is_some());
+        let waits = ruled || !matches!(kind.entry(), Some(Exec::Market | Exec::Mtl));
         let rests = matches!(
             kind.tif(),
             Tif::Gtc | Tif::Gtd(_) | Tif::EndOfWeek | Tif::EndOfMonth | Tif::NextEndOfMonth
         );
-        if priced && rests && !auction {
+        if waits && rests && !auction {
             return None;
         }
         let now = jiff::Timestamp::from_second(now).ok()?;
@@ -573,6 +564,16 @@ impl Approvals {
         again(&self.lock(now), route, ask, window)
     }
 
+    /// What asking for a staged draft no longer there is answered where an approval
+    /// sent it: that order.
+    pub fn sent(&self, route: &str, ask: &Ask, now: i64) -> Option<Reply> {
+        let held = self.lock(now);
+        let same = |a: &&Approval| {
+            a.route == route && (a.ask.as_ref()).is_some_and(|held| held.asked == ask.asked)
+        };
+        held.iter().filter(same).find_map(Approval::order_sent)
+    }
+
     /// 202 [`Awaiting`]; [`again`]'s answer where its order was asked for
     /// already; 409 `busy` while an act on its strategy key is pending, or 429
     /// `approvals_full` while its account holds [`PENDING_MAX`] pending, or a
@@ -870,9 +871,11 @@ fn shown(route: &str, body: &Value) -> Value {
 
 /// What asking again for the order `ask` names on `route` is answered: the
 /// approval under its `intent_id`, else the one its staged draft waits on, is
-/// being sent by or was sent by, as it stands: a retry never undoes a no, nor
-/// asks for a second order. A no ends that ask and not the draft, which parks
-/// anew under a new `intent_id`.
+/// being sent by or may have gone out by, as it stands: a retry never undoes a
+/// no, nor asks for a second order. A no ends that ask and not the draft, and so
+/// does a sent order its venue refused: a draft still there parks anew under a new
+/// `intent_id`, and one gone is answered by [`Approvals::sent`]. An arm answered is
+/// over, for its plan is armed or it is not.
 fn again(held: &[Approval], route: &str, ask: &Ask, window: bool) -> Option<Reply> {
     let named = |a: &&Approval| {
         let id = a.ask.as_ref().and_then(|held| held.intent_id);
@@ -881,7 +884,11 @@ fn again(held: &[Approval], route: &str, ask: &Ask, window: bool) -> Option<Repl
     let same = |a: &&Approval| {
         a.route == route && (a.ask.as_ref()).is_some_and(|held| held.asked == ask.asked)
     };
-    let stands = |a: &&Approval| a.state == State::Pending || !a.unsent();
+    let stands = |a: &&Approval| match (a.state, &a.result) {
+        (State::Pending | State::Approved, _) => true,
+        (State::Done, Some(sent)) => ask.intent_id.is_some() && sent.status >= 400 && !a.unsent(),
+        _ => false,
+    };
     let staged = || (held.iter()).find(|a| ask.staged && stands(a) && same(a));
     let found = held.iter().find(named).or_else(staged)?;
     let id = found.id;
@@ -905,11 +912,7 @@ fn again(held: &[Approval], route: &str, ask: &Ask, window: bool) -> Option<Repl
         (State::Done, Some(sent)) if sent.status >= 400 && !found.unsent() => {
             Some(Reply::of(sent.status, &sent.body))
         }
-        (State::Done, Some(sent)) if sent.status < 400 => {
-            let order = sent.body["intent_id"].as_str()?.parse().ok()?;
-            let account = found.account.clone()?;
-            Some(super::known(order, Known::Placed { account }))
-        }
+        (State::Done, Some(sent)) if sent.status < 400 => found.order_sent(),
         (State::Done, _) => ended("was refused"),
         (State::Declined, _) => ended("was declined"),
         (State::Expired, _) => ended("expired"),
@@ -917,6 +920,14 @@ fn again(held: &[Approval], route: &str, ask: &Ask, window: bool) -> Option<Repl
 }
 
 impl Approval {
+    /// The answer that names the order it sent; `None` where it sent none.
+    fn order_sent(&self) -> Option<Reply> {
+        let sent = self.result.as_ref().filter(|sent| sent.status < 400)?;
+        let order = sent.body["intent_id"].as_str()?.parse().ok()?;
+        let account = self.account.clone()?;
+        Some(super::known(order, Known::Placed { account }))
+    }
+
     /// Whether its order is on its way to the ticket.
     fn moving(&self) -> bool {
         matches!(self.order, Some(OrderAt::Moving))
@@ -1237,7 +1248,8 @@ mod tests {
                     422,
                     json!({ "error": "intent_id_reused", "reason": reason }),
                 );
-                let ended = ["refused", "declined", "expired"].contains(&became);
+                // Asked for by a draft still there, a sent order is one its venue refused.
+                let ended = ["sent", "refused", "declined", "expired"].contains(&became);
                 let by_rev = (staged && !ended).then_some(&stands);
                 let again = |now: i64| {
                     for (what, route, asked, want) in [
@@ -1247,14 +1259,21 @@ mod tests {
                         ("another account", ELSEWHERE, asks(1, 2), Some(&reused)),
                         ("another order", ELSEWHERE, asks(1, 3), None),
                     ] {
-                        let what = format!("{became}, staged {staged}: {what}");
+                        let case = format!("{became}, staged {staged}: {what}");
                         let said = |reply: &Reply| (reply.status, body(reply));
                         let ask = Ask::of(&asked).expect("an ask");
                         let answered = approvals.again(route, &ask, false, now);
-                        assert_eq!(answered.as_ref().map(said).as_ref(), want, "{what}");
+                        assert_eq!(answered.as_ref().map(said).as_ref(), want, "{case}");
+                        let sent = approvals.sent(route, &ask, now);
+                        let theirs = became == "sent" && route == HOME && what != "other terms";
+                        assert_eq!(
+                            sent.as_ref().map(said).as_ref(),
+                            theirs.then_some(&stands),
+                            "{case}, once its draft is gone"
+                        );
                         if let Some(want) = want {
                             let parks = approvals.park(parking(route, asked), false, now);
-                            assert_eq!(&said(&parks), want, "{what}, as it parks");
+                            assert_eq!(&said(&parks), want, "{case}, as it parks");
                         }
                     }
                 };
@@ -1310,6 +1329,11 @@ mod tests {
         let first = arms(1);
         assert_eq!(arms(1), first, "the plan as it was");
         assert_ne!(arms(2), first, "the plan revised");
+        let held = first.as_str().expect("an id");
+        approvals.approve(held, Scope::Page, t0, |_, _, _| {
+            Reply::refusal(Code::NoAnswer, "the work answered nothing")
+        });
+        assert_ne!(arms(1), first, "its answer lost: armed or not, it is over");
     }
 
     /// `editable` is what an edit would answer: an order waiting, declined, expired or refused goes
@@ -1750,6 +1774,29 @@ mod tests {
                 "2026-12-16T15:40",
                 "2026-12-16T16:00",
                 regular,
+            ),
+            (
+                "a GTC market order once SPY is under 600",
+                Some(order(json!({ "Order": {
+                    "instrument": rklb, "side": "Buy", "qty": "1", "entry": "Market",
+                    "session": "regular", "tif": "Gtc", "constraints": { "activate": [
+                        { "symbol": "SPY", "predicate": "Lte", "price": "600", "judge": "tick" }
+                    ] } } }))),
+                "2026-12-16T15:55",
+                "2026-12-16T16:55",
+                hour,
+            ),
+            (
+                "a GTC volatility order",
+                of(
+                    single,
+                    json!({ "Vol": { "volatility": "0.25", "per": "annual" } }),
+                    "regular",
+                    "Gtc",
+                ),
+                "2026-12-16T15:55",
+                "2026-12-16T16:55",
+                hour,
             ),
             (
                 "at the open",
