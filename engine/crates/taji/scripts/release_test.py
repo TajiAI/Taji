@@ -229,6 +229,7 @@ class Release(unittest.TestCase):
                         self.assertEqual(part_of(platforms[need]), part_of(job), f"{name} waits on {need}, of another part")
         self.assertEqual({part_of(job) for job in platforms.values()}, set(PARTS))
         self.assertRegex(platforms["test-macos"], r"(?m)^    needs: \[macos-due, package-macos\]$", "a run asks for two macOS runners at once")
+        self.assertRegex(platforms["package-macos"], r"(?m)^    needs: macos-due$", "the nightly asks for a Mac while a release runs")
 
     def test_check_requires_every_part(self):
         parts = [(10 + n, f"platforms ({part})") for n, part in enumerate(PARTS)]
@@ -288,7 +289,9 @@ class Release(unittest.TestCase):
         self.assertIn('[ -n "$PR" ] || { everything; exit 0; }', commands(ci["changes"]))
         for name, job in ci.items():
             self.assertNotRegex(job, r"event_name != 'push'|EVENT_NAME\" != push|outputs\.warm", f"{name} leaves something out on a push")
-        self.assertRegex(ci["windows"], r"(?m)^    if: github\.event_name == 'push'$")
+        # changes.py sets `code` for everything, and for any `.rs`.
+        self.assertRegex(ci["windows"], r"(?m)^    if: needs\.changes\.outputs\.code == 'true'$")
+        self.assertNotRegex(read("platforms.yml")["clippy-windows"], "event_name")
 
     def test_ci_pass_names_each_job_and_fails_on_any_that_neither_passed_nor_was_skipped(self):
         script = textwrap.dedent(steps(read("ci.yml")["ci-pass"])[0].split("run: |\n", 1)[1])

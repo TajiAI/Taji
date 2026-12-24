@@ -1,6 +1,7 @@
-"""Whether a dispatched platforms.yml must run test-macos, as a `due=true|false` line for $GITHUB_OUTPUT.
+"""When platforms.yml may ask for a Mac. Dispatched: whether it must run test-macos, as a `due=true|false` line for
+$GITHUB_OUTPUT. Nightly: ends once no release is running.
 
-It need not when its last run on the commit passed, or on an ancestor since which only the version and CHANGELOG.md
+A dispatch need not when its last run on the commit passed, or on an ancestor since which only the version and CHANGELOG.md
 changed: GitHub's Macs are scarce and the job is a release's longest. GH_TOKEN and REPO name what `gh` reads.
 """
 
@@ -9,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 VERSIONED = ("Cargo.toml", "Cargo.lock", "package.json", "agent/package.json")
 
@@ -59,7 +61,21 @@ def test_macos(commit):
                     return job["conclusion"] == "success"
 
 
+def releasing():
+    return any(run["status"] != "completed" for run in gh("workflows/release.yml/runs?per_page=20")["workflow_runs"])
+
+
+def wait_out(releasing, pause):
+    """Ends at the second look in a row that finds no release: retry.yml restarts one that got no Mac seconds after it ended."""
+    idle = 0
+    while (idle := 0 if releasing() else idle + 1) < 2:
+        pause()
+
+
 if __name__ == "__main__":
+    if os.environ["GITHUB_EVENT_NAME"] == "schedule":
+        wait_out(releasing, lambda: time.sleep(60))
+        sys.exit()
     commit = tested(test_macos)
     print(f"test-macos passed on {commit}" if commit else "no pass of test-macos stands for this commit", file=sys.stderr)
     print(f"due={'false' if commit else 'true'}")

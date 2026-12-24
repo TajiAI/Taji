@@ -78,6 +78,14 @@ class Due(unittest.TestCase):
             with self.subTest(said=said):
                 self.assertIs(macos_due.test_macos("a"), verdict)
 
+    def test_the_nightly_waits_for_a_release_and_the_retry_that_follows_it(self):
+        looks = iter(({"in_progress"}, {"completed", "queued"}, {"completed"}, {"waiting"}, {"completed"}, {"completed"}))
+        self.addCleanup(setattr, macos_due, "gh", macos_due.gh)
+        macos_due.gh = lambda path: {"workflow_runs": [{"status": status} for status in next(looks)]}
+        pauses = []
+        macos_due.wait_out(macos_due.releasing, lambda: pauses.append(1))
+        self.assertEqual((list(looks), len(pauses)), ([], 5))
+
     def test_any_other_change_since_is_due(self):
         for change in (
             {"lib__rs": "fn main() {}\n"},

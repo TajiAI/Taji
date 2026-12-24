@@ -5,6 +5,7 @@ Four events start Taji's CI, and each runs a different slice of the suite: a pul
 ```mermaid
 flowchart LR
     pr[Pull request] --> ci[ci.yml: what the change can break]
+    pr -->|any Rust| winp[platforms.yml: Windows clippy]
     push[Push to main] --> ciMain[ci.yml: everything, and the caches saved]
     push --> winq[platforms.yml: Windows clippy and TypeScript]
     cron[Nightly] --> plat[platforms.yml: macOS, Windows, the packages]
@@ -14,7 +15,7 @@ flowchart LR
     rel --> draft[Draft release]
 ```
 
-A pull request and a push to `main` run `ci.yml` on Linux. `platforms.yml` runs on its own schedule, on dispatch, and on a push to `main` (`windows` job: `clippy-windows` and `ts-windows` alone). `release.yml` builds nothing: it signs the packages `platforms.yml` built on the same commit, once every part of it and `ci.yml` passed there.
+A pull request and a push to `main` run `ci.yml`, on Linux but for its `windows` job. `platforms.yml` runs on its own schedule, on dispatch, on a push to `main` (`windows` job: `clippy-windows` and `ts-windows` alone), and on a pull request that changes Rust (`clippy-windows` alone). `release.yml` builds nothing: it signs the packages `platforms.yml` built on the same commit, once every part of it and `ci.yml` passed there.
 
 ## What runs on a pull request?
 
@@ -50,7 +51,7 @@ What a narrowed run cannot catch, and `main`'s full run then does, macOS aside (
 
 - A break that shows only under the whole workspace's Cargo feature unification. A job unifies features over the crates it builds, so that break shows in `lint` on `main`, whose clippy takes the whole workspace, and in `test-macos`.
 - A dependency Cargo does not record. `changes.py` follows `path` dependencies between members, a source's `include_str!` and the reads its `READERS` names; any other test that runs another crate's binary or reads another crate's files, with no Cargo edge, is not followed.
-- macOS, and Windows tests. A break there shows in the nightly or at release; `main` runs only Windows clippy and TypeScript, so a break those catch shows with its commit.
+- macOS, and Windows tests. A break there shows in the nightly or at release. Windows clippy runs on the pull request when it changes Rust, and Windows TypeScript on `main`, so a break that one catches shows with its commit.
 
 `changes_test.py` holds the rules above, and the `workflows` job runs it. A newer push to a pull request cancels its earlier run.
 
@@ -85,7 +86,8 @@ flowchart LR
     gates[gates-linux]
     scenes[scenes, eiddump]
     pmac[package-macos] --> testmac[test-macos]
-    due[macos-due] --> testmac
+    due[macos-due] --> pmac
+    due --> testmac
     plin[package-linux]
     pwin[package-windows] --> gwin[gates-windows]
     build[build-windows: nextest archive] --> shards[test-windows: 3 shards]
@@ -96,7 +98,7 @@ flowchart LR
 
 GitHub's macOS runners are scarce, so a run asks for one at a time, the package's, then the tests', and whatever Linux can decide runs there. A dispatch takes a `part`, which the run's name carries: `macos-tests` (`macos-due` and `test-macos`), `macos-package` (`package-macos`), `rest` (every other job), or `all`, the default and what the nightly runs. A second run of a commit's part waits for the first:
 
-- `macos-due` runs on a dispatch alone, and leaves `test-macos` out when its last run on this commit passed, or on an ancestor since which only the version and `CHANGELOG.md` changed (`.github/scripts/macos_due.py`).
+- `macos-due` holds the nightly's macOS jobs until no release is running: GitHub gave the nightly of 24 December 2026 its Macs while 0.5.4's test install waited 84 minutes for one. On a dispatch it leaves `test-macos` out when its last run on this commit passed, or on an ancestor since which only the version and `CHANGELOG.md` changed (`.github/scripts/macos_due.py`).
 - `test-macos` runs the root workspace's nextest suite (`unit`, then `heavy`), `substrate/`'s, clippy for the macOS-only code, the TypeScript tests that read the OS (`agent/`, `window/` and the scripts'), then what needs Seatbelt, a person's agent configs, WebGPU or the window server: `python_gate.sh`, `desk_gate.sh`, `register_gate.sh`, `taji plugin check` of `taji-gex`, whose layer is shaded, and `frame_gate.sh`. Each step runs whatever an earlier one said, so one run names every failure.
 - `gates-linux` runs `plugin_gate.sh` (which runs `process_gate.sh`), `plugin_install_gate.sh`, `ui_gate.sh` and `outsider_gate.sh` against a built kernel.
 - `scenes` runs a sample of the window's scenes in Chrome, then every scene in WebKit, the phone's engine; `eiddump`, in six shards, plays and settles every scene in the production build.
