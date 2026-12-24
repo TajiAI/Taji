@@ -54,7 +54,7 @@ pub type UtcSeconds = f64;
     chart space. Choose the variant by `kind`: `time_price` (a point at a time \
     AND a price), `price_only` (a price level, any time), `time_only` (a moment \
     in time, any price), or `time_range` (a time interval). `time` values are \
-    UTC seconds; `price` values are in the symbol's quote currency.")]
+    UTC seconds; `price` values are as the symbol is quoted.")]
 pub enum Anchor {
     /// Anchored to both a time and a price (e.g. a trendline endpoint).
     TimePrice {
@@ -66,10 +66,10 @@ pub enum Anchor {
                 blocks `f64` overflow, not a data-availability claim."
         )]
         time: UtcSeconds,
-        /// Price in the symbol's quote currency (see field range note).
+        /// Price as the symbol is quoted (see field range note).
         #[schemars(
             range(min = 0.0, max = 1e12),
-            description = "Price component, in the symbol's quote currency. \
+            description = "Price component, as the symbol is quoted. \
                 Bounded to [0, 1e12]; strictly-positive enforcement is applied \
                 by the ingest gate."
         )]
@@ -88,10 +88,10 @@ pub enum Anchor {
     /// Anchored to a price only (e.g. a horizontal price line spanning the
     /// full visible time range).
     PriceOnly {
-        /// Price in the symbol's quote currency (see field range note).
+        /// Price as the symbol is quoted (see field range note).
         #[schemars(
             range(min = 0.0, max = 1e12),
-            description = "Price, in the symbol's quote currency. Bounded to \
+            description = "Price, as the symbol is quoted. Bounded to \
                 [0, 1e12]; strictly-positive enforcement is applied by the \
                 ingest gate."
         )]

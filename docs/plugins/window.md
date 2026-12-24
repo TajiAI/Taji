@@ -101,7 +101,7 @@ One `MessagePort` joins the frame and the window. The window posts it on load wi
 
 | Ask | Fields | Refused when |
 |---|---|---|
-| `get` | `id`, `product`, `query` | The product is neither the plugin's own `[[products]]` nor in `[grants] reads` (`grant`); it is `positions` without `[ui] trades` (with it, `positions` needs no listing), or another chart's `indicators`, or the ask carries `refresh` (`scope`) |
+| `get` | `id`, `product`, `query` | The product is neither the plugin's own `[[products]]` nor in `[grants] reads` (`grant`); it is `positions` without `[ui] trades` (with it, `positions` needs no listing), or another chart's `indicators`, or the ask carries `refresh` (`scope`); or its `calc` reads a product not granted, which the kernel refuses (`scope`) |
 | `stream` | `id`, `product`, and the product's words | The same |
 | `unsubscribe` | `id` | Never |
 
@@ -133,7 +133,7 @@ Three more entries are a frame's: `@taji/plugin/chart` (`Chart`, `treemap`, `ste
 
 `@taji/plugin/kit` (`packages/plugin/kit/index.ts`) is Taji's own parts: `Table`, `Dropdown`, `Float`, `Said`, `Switch`, `Segmented`, `TabBar` and their helpers, the layout and trading parts a `taji.view` is drawn with (`Stack`, `Card`, `Stat`, `Slider`, `Listing`, `Payoff` and the rest of [`view-kit.md`](../../agent/skills/taji/references/view-kit.md)), Base UI's `Dialog`, `Menu`, `Popover` and `Tabs`, and a set of lucide icons. The frame runtime serves the window's one copy of each, so a kit part and a pane's own Base UI part share one dismiss and focus context. A written pane's checker types it by `packages/plugin/pane/kit.d.ts`, whose props are the subset Taji's option pane passes.
 
-A pane adds nothing up itself. A part whose `words` hold `calc` draws a sum the kernel worked out ([Sums](../reference/wire.md#sums)): its figure, or its column's head, says the formula on hover, on focus and to a screen reader, its source line reads `Worked out by Taji` before the providers, and it is read again as a quote the sum read moves. A hook takes the word in its `query`, and `details` asked with one, or for several symbols, answers a `RowsBody`, never its one flat row.
+A pane adds nothing up itself. A part whose `words` hold `calc` draws a sum the kernel worked out ([Sums](../reference/wire.md#sums)): its figure, or its column's head, says the formula on hover, on focus and to a screen reader, its source line reads `Worked out by Taji` before the providers, and it is read again as a quote the sum read moves. A hook takes the word in its `query`, and `details` asked with one, or for several symbols, answers a `RowsBody`, never its one flat row. `[grants] reads` lists every product a sum reads beside the one it is asked on, `calc` among them where that is the product; a sum over another is refused (`scope`).
 
 The rest (`act`, `setSymbol`, `setView`, the display-zone helpers) are Taji's own acts and types; the complete list is `INDEX` in `packages/plugin/entries.test.ts`.
 

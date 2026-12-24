@@ -3152,6 +3152,19 @@ fn no_other_token_is_budgeted() {
     }
 }
 
+/// A2: a get with sums is charged a read for each it makes, refused whole
+/// where they do not all fit.
+#[test]
+fn a_sums_reads_are_each_charged_to_the_agents_budget() {
+    let addr = budgeted_wire(4, 1, Duration::from_secs(60));
+    // `details`, `quotes` and `bars`: `quotes` is named twice and made once.
+    let three = "/get/details?symbols=equity:SPY&calc=x%3Dquotes.last%2Fbars%5Bsymbols%3Dequity%3ASPY%5D.close%3By%3Dquotes.last";
+    assert_ne!(get_as(addr, AGENT, three).0, 429);
+    assert_eq!(get_as(addr, AGENT, three).0, 429, "one read is left");
+    assert_ne!(get_as(addr, AGENT, "/get/calc?calc=x%3D1").0, 429);
+    assert_eq!(get_as(addr, AGENT, "/get/calc?calc=x%3D1").0, 429);
+}
+
 /// A spent budget admits the next request once its oldest charge leaves the window.
 #[test]
 fn a_spent_budget_admits_again_once_its_window_slides() {
@@ -30941,8 +30954,7 @@ async fn an_agents_read_of_a_written_product_is_listed_on_its_next_order() {
         origin
     };
     // The rows are Arrow: the answer's head alone is read as text.
-    let origin = |token: &str, plugin: &str| {
-        let path = format!("/get/{plugin}.levels?symbols=equity:RKLB");
+    let reads = |token: &str, path: &str| {
         let mut stream = TcpStream::connect(addr).expect("the wire accepts");
         stream.set_read_timeout(Some(HANG)).expect("a bounded read");
         let ask =
@@ -30955,6 +30967,14 @@ async fn an_agents_read_of_a_written_product_is_listed_on_its_next_order() {
         let read = String::from_utf8_lossy(&raw);
         assert!(read.starts_with("HTTP/1.1 200"), "{path}: {read}");
         parked()
+    };
+    let origin = |token: &str, plugin: &str| {
+        reads(token, &format!("/get/{plugin}.levels?symbols=equity:RKLB"))
+    };
+    // A3: a sum over it is a read of it.
+    let under = |token: &str, plugin: &str| {
+        let sum = format!("x%3D{plugin}.levels%5Bsymbols%3Dequity%3ARKLB%5D.v");
+        reads(token, &format!("/get/calc?calc={sum}"))
     };
     let lead = "Read origin-mine@2, written on this machine: ";
     let reach = "Reaches a.example.com, b.example.com. New in origin-mine@2: b.example.com.";
@@ -30970,6 +30990,9 @@ async fn an_agents_read_of_a_written_product_is_listed_on_its_next_order() {
         }])
     );
     assert_eq!(parked(), json!([]), "the order before took it");
+    assert_eq!(under(AGENT, "origin-mine")[0]["name"], "origin-mine@2");
+    assert_eq!(under(AGENT, "origin-built"), json!([]));
+    assert_eq!(under("test-page", "origin-mine"), json!([]));
     assert_eq!(origin(AGENT, "origin-built"), json!([]));
     assert_eq!(origin("test-page", "origin-mine"), json!([]));
 }

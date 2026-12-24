@@ -2911,6 +2911,7 @@ mod tests {
             "/get/economic",
             "/get/ipos",
             "/get/series",
+            "/get/calc",
             "/get/indicators",
         ] {
             let parameters = paths[route]["get"]["parameters"]

@@ -151,7 +151,7 @@ def main():
         definitions.append(
             dbn.InstrumentDefMsg(
                 publisher_id=PUBLISHER, instrument_id=iid, ts_event=MIDNIGHT * 10**9 + 1, ts_recv=MIDNIGHT * 10**9 + 2,
-                min_price_increment=TICK, display_factor=10**9, raw_symbol=osi, asset="SPY", security_type="OOS",
+                min_price_increment=TICK, min_price_increment_amount=100 * TICK, display_factor=10**9, raw_symbol=osi, asset="SPY", security_type="OOS",
                 instrument_class=dbn.InstrumentClass.CALL if call else dbn.InstrumentClass.PUT,
                 security_update_action=dbn.SecurityUpdateAction.ADD, expiration=expiration,
                 unit_of_measure_qty=UNDEF if k == UNDEF_MULTIPLIER else 100 * 10**9,

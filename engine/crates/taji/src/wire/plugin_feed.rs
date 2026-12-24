@@ -183,6 +183,9 @@ pub(crate) fn refusal(product: &str, query: &str, every: Option<Duration>) -> Op
 /// ending before its `from`, where a walk back over fixtures ends, is judged as
 /// a second's.
 pub(crate) fn get_refusal(product: &str, query: &str, newest: i64) -> Option<Refusal> {
+    if let Err(refused) = taji_host::sums_nothing(product, query) {
+        return Some(refused);
+    }
     let asked = asked_product(product)?;
     let words = Words::new(query);
     let [from, to, at] = ["from", "to", "at"].map(|key| words.seconds(key).ok().flatten());

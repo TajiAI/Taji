@@ -51,8 +51,8 @@ export type PaneSource = { deskId: string; paneId: number; product: string | nul
 export const PaneSource = createContext<PaneSource | null>(null);
 
 /** The provider `product`'s reads are pinned to in the pane `at`; null on Auto, for any other product and outside a pane. A plugin's own
- *  product (`<id>.<name>`) is its plugin's alone to serve, so a pane of `any` leaves it. */
-export const pinOn = (at: PaneSource | null, product: string): string | null => (at && (at.product === "any" ? !product.includes(".") : at.product === product) ? at.provider : null);
+ *  product (`<id>.<name>`) is its plugin's alone to serve and `calc` is of no provider, so a pane of `any` leaves both. */
+export const pinOn = (at: PaneSource | null, product: string): string | null => (at && (at.product === "any" ? product !== "calc" && !product.includes(".") : at.product === product) ? at.provider : null);
 
 /** `query` with the pin, unless it names a provider of its own. */
 const pinned = (query: string, pin: string | null) => (pin === null || new URLSearchParams(query).has("provider") ? query : `${query}${query && "&"}provider=${encodeURIComponent(pin)}`);

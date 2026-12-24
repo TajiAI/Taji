@@ -109,7 +109,7 @@ pub(crate) const DATED: [DataProduct; 4] = [
 ];
 
 /// The one refusal for a word a read cannot run without.
-fn needs(read: &str, word: &str) -> Reply {
+pub(super) fn needs(read: &str, word: &str) -> Reply {
     bad_ask(format!("get/{read} needs {word}"))
 }
 
@@ -151,6 +151,11 @@ impl<'a> Words<'a> {
     /// The words of a read of `product`.
     fn of(product: DataProduct, query: &'a str) -> Self {
         Self(Self::new(query).0, DATED.contains(&product))
+    }
+
+    /// Each word and its value, as they are written.
+    pub(super) fn pairs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().map(|(word, value)| (*word, value.as_str()))
     }
 
     pub(super) fn field(&self, key: &str) -> Option<&str> {
@@ -1543,15 +1548,12 @@ fn page_metadata(
 }
 
 /// `rows` with `metadata` over its schema's.
-fn with_metadata(
-    rows: RecordBatch,
+pub(super) fn with_metadata(
+    mut rows: RecordBatch,
     metadata: std::collections::HashMap<String, String>,
 ) -> RecordBatch {
-    let mut merged = rows.schema().metadata().clone();
-    merged.extend(metadata);
-    let schema = rows.schema().as_ref().clone().with_metadata(merged);
-    rows.with_schema(std::sync::Arc::new(schema))
-        .expect("the same columns")
+    rows.schema_metadata_mut().extend(metadata);
+    rows
 }
 
 /// Whose words `reply`, a `get/` of `product`, carries: a plugin product's
@@ -1627,7 +1629,7 @@ pub(super) fn origin(product: DataProduct, reply: &Reply) -> Option<super::DataO
 }
 
 /// `rows` as a 200 Arrow IPC stream.
-fn ipc_reply(rows: &RecordBatch) -> Reply {
+pub(super) fn ipc_reply(rows: &RecordBatch) -> Reply {
     Reply {
         status: 200,
         content_type: ARROW,
@@ -2122,44 +2124,58 @@ fn misasked(read: impl FnOnce(&dyn HistoryPlane) -> Reply + Send) -> Option<Repl
 
 /// Why a view's part can never draw `columns` of `read` with `words`, whoever is
 /// linked: what `GET /get/<read>`, or an `options/` read's own `GET /read/`,
-/// refuses 400, else the first column it answers none of. `provider` is not
-/// judged: one may be linked later.
+/// refuses 400, a sum or a read under one that it refuses
+/// ([`super::sums::never`]), else the first column it answers none of.
+/// `provider` is not judged: one may be linked later; nor is a plugin's product
+/// but in a sum: it is the plugin's to hold, which may not be here yet.
 pub(crate) fn never(
     read: &str,
     words: &BTreeMap<String, String>,
     columns: &[&str],
 ) -> Option<String> {
-    let query = (words.iter())
-        .filter(|(word, _)| *word != "provider")
-        .map(|(word, value)| format!("{word}={}", utf8_percent_encode(value, NON_ALPHANUMERIC)))
-        .collect::<Vec<_>>()
-        .join("&");
-    let now = taji_types::clock::now().as_second();
-    let refused = if read.starts_with("options/") {
-        let path = format!("/read/{read}?{query}");
-        let ask = super::in_process("GET", path, Vec::new(), taji_plugin::Scope::Agent);
-        misasked(|hub| super::options::intercept(&ask, hub, now).expect("an options route"))
-    } else {
-        let Some(asked) = asked_product(read) else {
-            return Some(not_a_product(read));
-        };
-        let refused = refusal(asked, &query, now);
-        if refused.is_none() {
-            return unanswered_column(asked, &query, columns);
-        }
-        refused
+    let query = |sums: bool| {
+        (words.iter())
+            .filter(|(word, _)| *word != "provider" && (sums || *word != super::sums::CALC))
+            .map(|(word, value)| format!("{word}={}", utf8_percent_encode(value, NON_ALPHANUMERIC)))
+            .collect::<Vec<_>>()
+            .join("&")
     };
-    let body: Value = serde_json::from_slice(&refused?.body).unwrap_or_default();
-    body["reason"].as_str().map(str::to_owned)
+    let now = taji_types::clock::now().as_second();
+    let said = |refused: Reply| {
+        let body: Value = serde_json::from_slice(&refused.body).unwrap_or_default();
+        body["reason"].as_str().map(str::to_owned)
+    };
+    if read.starts_with("options/") {
+        let path = format!("/read/{read}?{}", query(true));
+        let ask = super::in_process("GET", path, Vec::new(), taji_plugin::Scope::Agent);
+        return misasked(|hub| {
+            super::options::intercept(&ask, hub, now).expect("an options route")
+        })
+        .and_then(said);
+    }
+    let asked = asked_product(read);
+    let core = asked.filter(|_| !read.contains('.'));
+    if core.is_none() && !read.contains('.') && read != super::sums::CALC {
+        return Some(not_a_product(read));
+    }
+    if let Some(refused) = core.and_then(|asked| refusal(asked, &query(false), now)) {
+        return said(refused);
+    }
+    if read != super::sums::CALC && !words.get(super::sums::CALC).is_some_and(|w| !w.is_empty()) {
+        return unanswered_column(core?, &query(false), columns);
+    }
+    match super::sums::never(read, &query(true), now) {
+        Err(why) => Some(why),
+        Ok(schema) => no_column(read, &[schema.filter(|_| !read.contains('.'))?], columns),
+    }
 }
 
-/// The first of `columns` no answer of `product`'s holds, beside those it has.
+/// [`no_column`] of a `product` read with no sum.
 fn unanswered_column(product: DataProduct, query: &str, columns: &[&str]) -> Option<String> {
     // A listing answers JSON, its rows on no schema.
     if product == DataProduct::Search && Words::new(query).field("search").is_none() {
         return None;
     }
-    let own = taji_trading::hub::answer_schema(product)?;
     // What a word or an item answers in instead: a spread's legs, a taped second, a chart style's bricks.
     let other = match product {
         DataProduct::Quotes => Some(taji_brokerage::read::legs_schema()),
@@ -2167,22 +2183,61 @@ fn unanswered_column(product: DataProduct, query: &str, columns: &[&str]) -> Opt
         DataProduct::Bars => Some(super::ws::bricks_schema()),
         _ => None,
     };
-    let column = (columns.iter()).find(|column| {
-        (std::iter::once(&own).chain(&other))
-            .all(|schema| schema.column_with_name(column).is_none())
-    })?;
-    let names: Vec<&str> = (own.fields().iter())
+    let held = std::iter::once(taji_trading::hub::answer_schema(product)?).chain(other);
+    no_column(product.wire(), &held.collect::<Vec<_>>(), columns)
+}
+
+/// The first of `columns` none of `held`, what `get/<read>` may answer in, has,
+/// beside those of its first.
+fn no_column(read: &str, held: &[arrow::datatypes::SchemaRef], columns: &[&str]) -> Option<String> {
+    let column = (columns.iter())
+        .find(|column| (held.iter()).all(|schema| schema.column_with_name(column).is_none()))?;
+    let names: Vec<&str> = (held.first()?.fields().iter())
         .map(|field| field.name().as_str())
         .collect();
     Some(format!(
-        "get/{} has no column {column}: it has {}",
-        product.wire(),
+        "get/{read} has no column {column}: it has {}",
         names.join(", ")
     ))
 }
 
+/// The columns `product` answers `words` in: a spread's legs, a taped second's
+/// or a chart style's bricks where they ask one, else its own, a fold's rows
+/// saying besides whether they are `forming`.
+pub(super) fn answered_schema(
+    product: DataProduct,
+    words: &Words,
+) -> Option<arrow::datatypes::SchemaRef> {
+    use arrow::datatypes::{DataType, Field, Schema};
+    let own = taji_trading::hub::answer_schema(product)?;
+    let word = |name: &str| words.field(name);
+    let spread = || {
+        let items = word("symbols").and_then(|raw| parse_symbols(raw).ok());
+        matches!(items.as_deref(), Some([Subject::Spread(_)]))
+    };
+    let bricks = || {
+        let kind = ChartType::of_words(|name| word(name).map(str::to_string));
+        matches!(kind, Ok(Some(kind)) if kind != ChartType::Heikin)
+    };
+    Some(match product {
+        DataProduct::Quotes if spread() => taji_brokerage::read::legs_schema(),
+        DataProduct::Trades if word("tape") == Some("1s") => {
+            taji_brokerage::read::trades_tape_schema()
+        }
+        DataProduct::Bars if bricks() => super::ws::bricks_schema(),
+        DataProduct::Registered(_)
+            if matches!(step_of(product.wire(), &word, false), Ok(Some(_))) =>
+        {
+            let forming = Field::new("forming", DataType::Boolean, false);
+            let fields = own.fields().iter().cloned().chain([forming.into()]);
+            Schema::new(fields.collect::<Vec<_>>()).into()
+        }
+        _ => own,
+    })
+}
+
 /// `get/<word>` of a word that is none of the products'.
-fn not_a_product(word: &str) -> String {
+pub(super) fn not_a_product(word: &str) -> String {
     format!("get/{word}: not a data product")
 }
 
@@ -5410,7 +5465,7 @@ pub fn hub_line(rows: &[Upstream]) -> String {
 /// The written plugin seated as the server of a product, `<id>.<name>`: its
 /// `<id>@N`, hosts and the hosts its seat added
 /// ([`crate::plugin::Registry::written`]).
-pub type WrittenOf<'a> = &'a dyn Fn(&str) -> Option<(String, Vec<String>, Vec<String>)>;
+pub type WrittenOf<'a> = &'a (dyn Fn(&str) -> Option<(String, Vec<String>, Vec<String>)> + Sync);
 
 /// `reply`, a 2xx read of product `word`, names the written version that
 /// serves it ([`Reply::served`]) where `written` names one.
@@ -5489,14 +5544,17 @@ pub fn intercept(
         if word == "indicators" {
             return None;
         }
-        let Some(asked) = asked_product(word) else {
-            return Some(Reply::refusal(Code::NoProduct, not_a_product(word)));
+        let one = |word: &str, query: &str| {
+            let Some(asked) = asked_product(word) else {
+                return Reply::refusal(Code::NoProduct, not_a_product(word));
+            };
+            let state = written(word).map(|_| taji_persist::state_dir());
+            let mut reply = product(asked, query, hub, now, state.as_deref());
+            mark_written(&mut reply, word, written);
+            reply.stamp(origin(asked, &reply));
+            reply
         };
-        let state = written(word).map(|_| taji_persist::state_dir());
-        let mut reply = product(asked, query, hub, now, state.as_deref());
-        mark_written(&mut reply, word, written);
-        reply.stamp(origin(asked, &reply));
-        return Some(reply);
+        return Some(super::sums::read(word, query, &one).unwrap_or_else(|| one(word, query)));
     }
     let read = route.strip_prefix("/read/data/")?;
     Some(match read {
@@ -7277,7 +7335,6 @@ pub(super) mod tests {
             let shares = [
                 "shares_outstanding",
                 "float",
-                "avg_volume_10d",
                 "avg_volume_30d",
                 "avg_volume_2w",
                 "avg_volume_3m",

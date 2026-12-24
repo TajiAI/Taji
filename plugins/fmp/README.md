@@ -98,7 +98,7 @@ FMP's shapes here are off its docs, for Basic has no WebSocket.
 
 Measured 2026-12-22 on 89 days, 7,159 rows.
 
-- `economic-calendar` needs a paid plan. Times are UTC. A figure's `unit` is `%`, `K`, `M`, `B` or `T`, or none on an index; Taji states a count in ones, and a headline US event's figure in that event's own unit (payrolls in `thousands`).
+- `economic-calendar` needs a paid plan. Times are UTC. A figure's `unit` is `%`, `K`, `M`, `B` or `T`, or none on an index; FMP does not say whether a scaled figure is a count or money, so Taji states it in ones with no unit, and a headline US event's in that event's own unit (payrolls in `thousands`).
 - A name ends in its period: `Unemployment Rate (Feb)`. The one US row without one that shares a dated row's name and time is U-6, which Taji drops.
 - FMP writes `UK`; Taji's `country` is ISO's `GB`.
 - **A zero print comes as a blank**, and so does a figure not out yet. Taji cannot tell them apart and leaves both empty. With a FRED key, the headline US figures come from FRED, zeros included.

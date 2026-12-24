@@ -987,8 +987,8 @@ pub(crate) fn counted(product: &str, column: Field) -> Field {
         | ("constituents", "weight" | "change_pct") => "percent",
         (
             "details",
-            "shares_outstanding" | "float" | "avg_volume_10d" | "avg_volume_30d" | "avg_volume_2w"
-            | "avg_volume_3m" | "avg_volume_1y",
+            "shares_outstanding" | "float" | "avg_volume_30d" | "avg_volume_2w" | "avg_volume_3m"
+            | "avg_volume_1y",
         )
         | ("ownership_stakes" | "ipos", "shares")
         | ("imbalance", "paired_qty" | "imbalance_qty") => "shares",
@@ -1291,7 +1291,7 @@ product! {
     /// the calendar's. `verdict` is beat|miss|inline of `actual` against
     /// `estimate` by the event's direction, null where either is missing or the
     /// event has none. `unit` is percent|thousands|count|usd_millions, null
-    /// where the provider does not say; on a release-dated row `transform`
+    /// where the provider does not say which; on a release-dated row `transform`
     /// lin|chg|pch|pc1 is what `actual` and `prior` are of `series`.
     economic keys[event, knowable_utc] {
         event: String, knowable_utc: i64, release: S, release_id: T, name: S, title: String,
@@ -2229,9 +2229,10 @@ mod tests {
         const ORDINAL: &str = "names a year, a quarter or a place in an order";
         const DELAY: &str = "seconds";
         const SIDE: &str = "a sign, 1 or -1";
-        const BY_CLASS: &str = "shares, contracts or coins by the row's class";
+        const BY_CLASS: &str = "shares, contracts or coins by the row's class, a currency pair's as its provider counts";
         const BY_ROW: &str = "the row's own `unit` or `stat` says";
         const MULTIPLIER: &str = "dollars per 1.0 of price per contract";
+        const LADDER: &str = "prices inside a list, each rung's `from` and `increment`";
         const GREEK: &str =
             "price per day, per point of volatility or rate, or per price: no unit's word";
         const ISSUERS: &str = "the issuer's reporting currency, which the row does not name";
@@ -2253,6 +2254,7 @@ mod tests {
             ),
             (MULTIPLIER, "multiplier"),
             (GREEK, "gamma theta vega rho"),
+            (LADDER, "ticks spread_ticks"),
         ];
         let with = |own: &[(&'static str, &'static str)]| [&chain[..], own].concat();
         let bars = vec![
@@ -2328,6 +2330,7 @@ mod tests {
                 instrument::schema(),
                 vec![
                     ("price", "tick_size strike"),
+                    (LADDER, "tick_schedule"),
                     (MULTIPLIER, "multiplier"),
                     (BY_CLASS, "quantity_step min_quantity"),
                     (INSTANT, "knowable_utc last_trade_utc"),
@@ -2345,11 +2348,9 @@ mod tests {
                     ("usd", "market_cap"),
                     ("ratio", "pe pb beta"),
                     ("percent", "dividend_yield"),
-                    (
-                        "shares",
-                        "shares_outstanding float avg_volume_10d avg_volume_30d",
-                    ),
+                    ("shares", "shares_outstanding float avg_volume_30d"),
                     ("shares", "avg_volume_2w avg_volume_3m avg_volume_1y"),
+                    (BY_CLASS, "avg_volume_10d"),
                     (FACT, "employees founded_year"),
                     (NOT_A_FIGURE, "price_decimals price_fraction"),
                     (INSTANT, "knowable_utc"),
@@ -2582,6 +2583,14 @@ mod tests {
             "percent",
             "count",
         ];
+        /// Whether a column holds numbers, alone or within a list.
+        fn numbers(held: &DataType) -> bool {
+            match held {
+                DataType::List(item) => numbers(item.data_type()),
+                DataType::Struct(fields) => fields.iter().any(|f| numbers(f.data_type())),
+                held => held.is_numeric(),
+            }
+        }
         for (product, schema, says) in &listed {
             let mut want: Vec<(&str, Option<&str>)> = says
                 .iter()
@@ -2592,7 +2601,7 @@ mod tests {
                 .collect();
             let mut states: Vec<(&str, Option<&str>)> = (schema.fields().iter())
                 .map(|f| (f, f.metadata().get("unit").map(String::as_str)))
-                .filter(|(f, unit)| f.data_type().is_numeric() || unit.is_some())
+                .filter(|(f, unit)| numbers(f.data_type()) || unit.is_some())
                 .map(|(f, unit)| (f.name().as_str(), unit))
                 .collect();
             want.sort_unstable();

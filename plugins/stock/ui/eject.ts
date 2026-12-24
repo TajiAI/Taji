@@ -217,11 +217,34 @@ const drafts = (node: ViewNode) => "action" in node && node.action?.type === "st
 /** Whether the ejected pane needs `[ui] trades`: an act of it drafts an order. */
 export const tradesOf = ({ root }: ViewProps): boolean => nodesOf(root).some(drafts);
 
-/** Whether the sum a read asks (`calc`) names a quote: `quotes.last`, `quotes[symbols=…].last`. */
-const sumsQuotes = (calc = "") => /(?<![\w.])quotes\s*[.[]/.test(calc);
+/** The products a read's sums (`calc`) read, those of a sum in a bracket too: `quotes.last`, `bars[symbols=equity:SPY&calc=…].r`. */
+function summed(calc = ""): string[] {
+  const out: string[] = [];
+  // A number, else a column or a product's column; a plugin's id may hold a `-` where a name and a column follow it.
+  const word = /\d[\w.]*|([a-z_](?:[\w-]*(?=\.\w+[.[])|\w*)(?:\.\w+)*)(\[)?/gi;
+  for (let found = word.exec(calc); found; found = word.exec(calc)) {
+    const [, path = "", bracket] = found;
+    if (!bracket) {
+      if (path.includes(".")) out.push(path.slice(0, path.lastIndexOf(".")));
+      continue;
+    }
+    let [at, from, deep] = [word.lastIndex, word.lastIndex, 1];
+    out.push(path);
+    for (; at < calc.length && deep > 0; at++) {
+      if (calc[at] === "[") deep++;
+      if (calc[at] === "]") deep--;
+      if (deep > 1 || (deep === 1 && calc[at] !== "&")) continue;
+      if (calc.startsWith("calc=", from)) out.push(...summed(calc.slice(from + 5, at)));
+      from = at + 1;
+    }
+    // Past `].column`, whose name a minus may follow.
+    word.lastIndex = at + calc.slice(at).match(/^\.?\w*/)![0].length;
+  }
+  return out;
+}
 
-/** The products the ejected pane asks for, `[grants] reads`; a `/read/` route (`options/payoff`) needs none. A part that follows a symbol's price,
- *  or a sum's quotes, streams them. */
+/** The products the ejected pane asks for, `[grants] reads`; a `/read/` route (`options/payoff`) needs none. A part that follows a symbol's price
+ *  streams its quote. */
 export function readsOf({ root }: ViewProps): string[] {
   const products = nodesOf(root).flatMap((node) => {
     const reads = [
@@ -231,8 +254,8 @@ export function readsOf({ root }: ViewProps): string[] {
       ...(node.type === "profile" ? [node.marks, node.line] : []),
       ...(node.type === "levels" ? [node.price, ...node.levels.map((level) => level.value)] : []),
     ];
-    const follows = reads.some((read) => sumsQuotes(read?.words?.calc) || (read?.words?.symbols && (read.product?.includes("/") || moves(read))));
-    return [...reads.map((read) => read?.product), ...(follows || drafts(node) ? ["quotes"] : [])];
+    const follows = reads.some((read) => read?.words?.symbols && (read.product?.includes("/") || moves(read)));
+    return [...reads.flatMap((read) => [read?.product, ...summed(read?.words?.calc)]), ...(follows || drafts(node) ? ["quotes"] : [])];
   });
   return [...new Set(products)].filter((product) => product != null && !product.includes("/")).sort() as string[];
 }
