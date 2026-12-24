@@ -116,7 +116,7 @@ class Hooks(unittest.TestCase):
             await k.done()
 
         sent = play(p, scene)
-        self.assertTrue(p.records)
+        self.assertEqual((p.records, p.replay), (True, False))
         self.assertEqual(told, [("made", "D2", ["D1", "D2"]), ("deleted", "D1", ["D2"])])
         self.assertEqual(sent[:2], [{"id": 1, "ok": None}, {"id": 2, "ok": None}])
         self.assertEqual(sent[2]["refusal"]["error"], "bad_ask")
@@ -534,18 +534,18 @@ class Automations(unittest.TestCase):
 
 
 class Booted(unittest.TestCase):
-    def test_the_hellos_desks_and_records_are_the_plugins(self):
+    def test_the_hellos_desks_records_and_replay_are_the_plugins(self):
         d = os.path.dirname(manifest(VERB))
         main = os.path.join(d, "main.py")
         with open(main, "w") as f:
             f.write(
                 "import taji\np = taji.plugin()\n\n"
-                "@p.verb('acme/go')\ndef go(args, bindings):\n    return {'desks': p.desks, 'records': p.records}\n\n"
+                "@p.verb('acme/go')\ndef go(args, bindings):\n    return {'desks': p.desks, 'records': p.records, 'replay': p.replay}\n\n"
                 "p.on_desk(lambda kind, desk: print('told', kind, desk))\n"
                 "p.run()\n"
             )
         lines = [
-            {"hello": taji.PROTOCOL, "taji": "0.4.0", "desks": ["D2", "D1"], "records": True},
+            {"hello": taji.PROTOCOL, "taji": "0.4.0", "desks": ["D2", "D1"], "records": True, "replay": True},
             {"id": 1, "desk": {"made": "D3"}},
             verb(2),
         ]
@@ -577,7 +577,7 @@ class Booted(unittest.TestCase):
             child.wait()
         self.assertEqual(sent[0], {"hello": taji.PROTOCOL, "id": "acme", "version": "0.1.0"})
         self.assertIn({"id": 1, "ok": None}, sent)
-        self.assertIn({"id": 2, "ok": {"desks": ["D1", "D2", "D3"], "records": True}}, sent)
+        self.assertIn({"id": 2, "ok": {"desks": ["D1", "D2", "D3"], "records": True, "replay": True}}, sent)
         self.assertIn("told made D3", stderr)
 
 

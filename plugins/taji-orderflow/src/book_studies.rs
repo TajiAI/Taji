@@ -1,6 +1,8 @@
 //! The book studies: figures read from the resting book, a row each second stamped at its start. A stale or lost frame still yields its second's row, every figure null.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
 use taji_sdk::hub::{Depth as Books, Trades};
 use taji_sdk::{Batch, Decimal};
@@ -451,6 +453,21 @@ impl Strength {
             Some(ask.map_or(0.0, |b| b.2)),
         );
         row
+    }
+}
+
+/// The study once the tape has passed `b`'s instant. The two feeds race, so a frame waits for its second's prints; a
+/// quiet tape holds it `grace` at most, or with none until the tape passes or ends.
+pub fn caught_up<'a>(
+    (strength, heard): &'a (Mutex<Strength>, Condvar),
+    b: &Batch<Books>,
+    grace: Option<Duration>,
+) -> MutexGuard<'a, Strength> {
+    let held = strength.lock().unwrap();
+    let behind = |s: &mut Strength| !s.ready(b);
+    match grace {
+        Some(grace) => heard.wait_timeout_while(held, grace, behind).unwrap().0,
+        None => heard.wait_while(held, behind).unwrap(),
     }
 }
 
@@ -936,5 +953,19 @@ mod tests {
         let mut quiet = strength(1.0, 2.0);
         quiet.tape_over();
         assert!(quiet.ready(&f));
+    }
+
+    #[test]
+    fn a_live_frame_waits_out_its_grace_and_a_played_one_waits_for_its_tape() {
+        let f = frame(7_000, &[(99, 10.0)], &[], None);
+        let joint = (Mutex::new(strength(1.0, 2.0)), Condvar::new());
+        assert!(!caught_up(&joint, &f, Some(Duration::ZERO)).ready(&f));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                joint.0.lock().unwrap().tape_over();
+                joint.1.notify_all();
+            });
+            assert!(caught_up(&joint, &f, None).ready(&f));
+        });
     }
 }
