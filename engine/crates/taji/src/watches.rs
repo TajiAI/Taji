@@ -4719,18 +4719,56 @@ mod tests {
         }
 
         #[test]
-        fn a_trend_lines_level_runs_in_bar_index_space_across_a_session_gap() {
+        fn a_lines_level_runs_over_bar_indexes_and_past_an_end_only_where_it_extends() {
             // 100 at Thursday's bar, 101 at Friday's: a bar a dollar. Tuesday
             // is three bars on, five days on.
-            let trend = line(tp(open(2, 29), 100.0), tp(open(3, 1), 101.0), false, true);
-            let sets = spy(&[&trend]);
-            let mut w = on(&trend, json!({"when": "crosses_up"}), &sets, FRI_1030).expect("binds");
-            assert_eq!(level(&mut w, &sets, &days()), Ok(Level::Price(103.0)));
+            let ray = line(tp(open(2, 29), 100.0), tp(open(3, 1), 101.0), false, true);
+            let sets = spy(&[&ray]);
+            let mut w = on(&ray, json!({"when": "crosses_up"}), &sets, FRI_1030).expect("binds");
+            assert_eq!(
+                level(&mut w, &sets, &days()),
+                Ok(Level::Price(103.0)),
+                "a ray across the weekend"
+            );
             assert_eq!(w.message(), "SPY, 1D Crossing Up ray");
             assert_eq!(trip(&mut w, 102.0, &[], 1, &ny()), None, "seeds below");
             assert!(
                 trip(&mut w, 103.5, &[], 2, &ny()).is_some(),
                 "up through 103"
+            );
+
+            let anchors = (tp(open(3, 1), 101.0), tp(open(3, 4), 102.0));
+            let extended = line(anchors.0, anchors.1, true, true);
+            let trend = line(anchors.0, anchors.1, false, false);
+            let sets = spy(&[&extended, &trend]);
+            let mut ext = on(&extended, json!({"when": "above"}), &sets, FRI_1030).expect("binds");
+            assert_eq!(
+                level(
+                    &mut ext,
+                    &sets,
+                    &[open(2, 28), open(2, 29), open(3, 1), open(3, 4), open(3, 5)]
+                ),
+                Ok(Level::Price(103.0)),
+                "extended, past b"
+            );
+            assert_eq!(
+                level(&mut ext, &sets, &[open(2, 28), open(2, 29), open(3, 1)]),
+                Ok(Level::Price(101.0)),
+                "extended, at a"
+            );
+            let mut seg = on(&trend, json!({"when": "crosses"}), &sets, FRI_1030).expect("binds");
+            assert_eq!(seg.message(), "SPY, 1D Crossing trendline");
+            assert_eq!(
+                level(&mut seg, &sets, &days()),
+                Err(Unready::Waiting(
+                    "the forming bar is past the trendline's end".into()
+                ))
+            );
+            assert_eq!(seg.level, None, "a trend line past b");
+            assert_eq!(
+                trip(&mut seg, 1e9, &[], 1, &ny()),
+                None,
+                "no level, no fire"
             );
         }
 
@@ -5060,19 +5098,6 @@ mod tests {
         }
 
         #[test]
-        fn a_move_beside_a_drawing_is_refused() {
-            let line = flat(100.0);
-            assert_eq!(
-                adding(
-                    &json!({"symbol": "equity:SPY", "drawing": line.id.0, "when": "crosses", "and": [{"when": "moving_up", "value": 1, "bars": 1}]}),
-                    1
-                )
-                .map(|_| ()),
-                Err("and: a drawing's alert takes a price condition beside it, not a move".into())
-            );
-        }
-
-        #[test]
         fn daily_bars_after_a_long_sleep_judge_nothing_but_keep_the_side() {
             let days: Bars = (0..30).map(|d| oc(open(2, 1) + d * 86_400, 1.0)).collect();
             let at = days[29].time + 86_400 - 600;
@@ -5109,31 +5134,6 @@ mod tests {
         }
 
         #[test]
-        fn a_brick_chart_takes_no_drawing_alert() {
-            let ray = line(tp(open(2, 29), 100.0), tp(open(3, 1), 101.0), false, true);
-            let sets = spy(&[&ray]);
-            let (mut trigger, alert) = adding(
-                &json!({"symbol": "equity:SPY", "drawing": ray.id.0, "when": "crosses"}),
-                1,
-            )
-            .expect("parses");
-            assert_eq!(
-                bind(
-                    &mut trigger,
-                    &alert,
-                    &sets,
-                    false,
-                    1,
-                    &IndicatorHost::of(defs::DEFS),
-                    DeskId::new(),
-                    BarSession::Regular,
-                    false
-                ),
-                Err("an alert on a drawing needs a time-based chart".into())
-            );
-        }
-
-        #[test]
         fn a_drag_across_the_price_re_seeds_rather_than_fires() {
             let line = flat(100.0);
             let mut sets = spy(&[&line]);
@@ -5159,44 +5159,7 @@ mod tests {
         }
 
         #[test]
-        fn an_extended_line_runs_past_its_anchors_and_a_trend_line_stops_at_its_end() {
-            let anchors = (tp(open(3, 1), 101.0), tp(open(3, 4), 102.0));
-            let extended = line(anchors.0, anchors.1, true, true);
-            let trend = line(anchors.0, anchors.1, false, false);
-            let sets = spy(&[&extended, &trend]);
-            let mut ext = on(&extended, json!({"when": "above"}), &sets, FRI_1030).expect("binds");
-            assert_eq!(
-                level(
-                    &mut ext,
-                    &sets,
-                    &[open(2, 28), open(2, 29), open(3, 1), open(3, 4), open(3, 5)]
-                ),
-                Ok(Level::Price(103.0)),
-                "past b"
-            );
-            assert_eq!(
-                level(&mut ext, &sets, &[open(2, 28), open(2, 29), open(3, 1)]),
-                Ok(Level::Price(101.0)),
-                "at a"
-            );
-            let mut seg = on(&trend, json!({"when": "crosses"}), &sets, FRI_1030).expect("binds");
-            assert_eq!(seg.message(), "SPY, 1D Crossing trendline");
-            assert_eq!(
-                level(&mut seg, &sets, &days()),
-                Err(Unready::Waiting(
-                    "the forming bar is past the trendline's end".into()
-                ))
-            );
-            assert_eq!(seg.level, None);
-            assert_eq!(
-                trip(&mut seg, 1e9, &[], 1, &ny()),
-                None,
-                "no level, no fire"
-            );
-        }
-
-        #[test]
-        fn a_lines_kind_follows_its_extend_flags() {
+        fn an_edited_line_is_re_levelled_and_re_named_on_the_next_poll() {
             let trend = line(tp(open(2, 29), 100.0), tp(open(3, 1), 101.0), false, false);
             let mut sets = spy(&[&trend]);
             let mut w = on(&trend, json!({"when": "crosses"}), &sets, FRI_1030).expect("binds");
@@ -5205,9 +5168,38 @@ mod tests {
                     line.extend_right = true;
                 }
             });
-            assert_eq!(level(&mut w, &sets, &days()), Ok(Level::Price(103.0)));
+            assert_eq!(
+                level(&mut w, &sets, &days()),
+                Ok(Level::Price(103.0)),
+                "extended"
+            );
             assert_eq!(drawing_of(&w), Some((trend.id.0, Shape::Ray)));
             assert_eq!(w.message(), "SPY, 1D Crossing ray");
+
+            let trend = line(tp(open(2, 29), 100.0), tp(open(3, 1), 101.0), true, true);
+            let mut sets = spy(&[&trend]);
+            let mut w = on(&trend, json!({"when": "crosses"}), &sets, FRI_1030).expect("binds");
+            assert_eq!(
+                level(&mut w, &sets, &days()),
+                Ok(Level::Price(103.0)),
+                "before the move"
+            );
+            change(&mut sets, trend.id, |one| {
+                one.set_anchors(&taji_chart_objects::AnnotationAnchors::Trendline {
+                    a: tp(open(2, 29), 200.0),
+                    b: tp(open(3, 1), 199.0),
+                });
+            });
+            assert_eq!(
+                level(&mut w, &sets, &days()),
+                Ok(Level::Price(197.0)),
+                "moved"
+            );
+            assert_eq!(
+                drawing_of(&w),
+                Some((trend.id.0, Shape::ExtendedLine)),
+                "only the id is kept"
+            );
         }
 
         #[test]
@@ -5379,26 +5371,6 @@ mod tests {
         }
 
         #[test]
-        fn a_moved_drawing_is_re_levelled_on_the_next_poll() {
-            let trend = line(tp(open(2, 29), 100.0), tp(open(3, 1), 101.0), true, true);
-            let mut sets = spy(&[&trend]);
-            let mut w = on(&trend, json!({"when": "crosses"}), &sets, FRI_1030).expect("binds");
-            assert_eq!(level(&mut w, &sets, &days()), Ok(Level::Price(103.0)));
-            change(&mut sets, trend.id, |one| {
-                one.set_anchors(&taji_chart_objects::AnnotationAnchors::Trendline {
-                    a: tp(open(2, 29), 200.0),
-                    b: tp(open(3, 1), 199.0),
-                });
-            });
-            assert_eq!(level(&mut w, &sets, &days()), Ok(Level::Price(197.0)));
-            assert_eq!(
-                drawing_of(&w),
-                Some((trend.id.0, Shape::ExtendedLine)),
-                "only the id is kept"
-            );
-        }
-
-        #[test]
         fn a_deleted_drawing_outlives_an_undo_then_goes() {
             let line = flat(100.0);
             let mut sets = spy(&[&line]);
@@ -5446,7 +5418,7 @@ mod tests {
         }
 
         #[test]
-        fn a_drawing_is_bound_to_its_symbol_and_kind_or_refused() {
+        fn a_drawing_binds_to_its_symbol_and_kind_on_a_time_based_chart_or_is_refused() {
             let ray = tool(DrawingTool::HorizontalRay, vec![tp(open(3, 1), 50.0)]);
             let arrow = tool(
                 DrawingTool::Arrow,
@@ -5473,6 +5445,15 @@ mod tests {
             assert_eq!(
                 adding(&json!({"symbol": "equity:SPY", "when": "above", "price": 1, "and": [{"when": "above", "drawing": ray.id.0}]}), 1).map(|_| ()),
                 Err("and: a drawing is the first condition".into())
+            );
+            let flat = flat(100.0);
+            assert_eq!(
+                adding(
+                    &json!({"symbol": "equity:SPY", "drawing": flat.id.0, "when": "crosses", "and": [{"when": "moving_up", "value": 1, "bars": 1}]}),
+                    1
+                )
+                .map(|_| ()),
+                Err("and: a drawing's alert takes a price condition beside it, not a move".into())
             );
             let unknown = ObjectId::new();
             assert_eq!(
@@ -5502,6 +5483,28 @@ mod tests {
                     false,
                 ),
                 Err(format!("no drawing {} on equity:SPY", unknown.0))
+            );
+            let trend = line(tp(open(2, 29), 100.0), tp(open(3, 1), 101.0), false, true);
+            let held = spy(&[&trend]);
+            let (mut trigger, alert) = adding(
+                &json!({"symbol": "equity:SPY", "drawing": trend.id.0, "when": "crosses"}),
+                1,
+            )
+            .expect("parses");
+            assert_eq!(
+                bind(
+                    &mut trigger,
+                    &alert,
+                    &held,
+                    false,
+                    1,
+                    &IndicatorHost::of(defs::DEFS),
+                    DeskId::new(),
+                    BarSession::Regular,
+                    false
+                ),
+                Err("an alert on a drawing needs a time-based chart".into()),
+                "a brick chart"
             );
             // A horizontal ray holds from its bar on.
             let mut early = w.clone();
@@ -5595,70 +5598,82 @@ mod tests {
         }
     }
 
-    /// A drain's newest trade is the spot, its quotes' mid only with no
-    /// trade in it.
+    /// A drain's newest trade is the spot, its quotes' mid only while the feed
+    /// has taken no trade: a mid beside a last would fire a level between the two
+    /// on a price that never traded. Robinhood re-sends the 16:00 close after an
+    /// extended print: the older print, in the same drain or a later one, leaves
+    /// the extended spot.
     #[test]
-    fn the_newest_trade_is_the_spot() {
-        let (tx, mut ticks) = Feed::fed(
-            DataProduct::Quotes,
-            &crate::it("equity:AAPL"),
-            EquitySession::H24,
-            taji_alpaca::provider(),
-        );
-        for event in [
-            TickEvent::Quote(quote(100, 102)),
-            TickEvent::Trade(trade(105)),
-            TickEvent::Quote(quote(110, 112)),
+    fn the_spot_is_the_newest_trade_and_a_mid_only_before_any() {
+        let quoted = |bid: i64, ask: i64| TickEvent::Quote(quote(bid, ask));
+        let traded = |price: i64| TickEvent::Trade(trade(price));
+        let at = |price: i64, secs: i64| {
+            TickEvent::Trade(taji_brokerage::TradeTick {
+                ts_event: Some(secs * 1_000_000_000),
+                ..trade(price)
+            })
+        };
+        // 2026-09-15 16:00 and 18:16 ET.
+        let (close, evening) = (1_789_502_400, 1_789_510_560);
+        // Each drain and its spot; `anew`: no trade is remembered between them.
+        for (case, anew, drains) in [
+            (
+                "a drain alone",
+                true,
+                vec![
+                    (
+                        vec![quoted(100, 102), traded(105), quoted(110, 112)],
+                        Some(105_i64),
+                    ),
+                    (vec![quoted(110, 112)], Some(111)),
+                    (vec![traded(120)], Some(120)),
+                ],
+            ),
+            (
+                "quotes before and after the last",
+                false,
+                vec![
+                    (vec![quoted(100, 102)], Some(101)),
+                    (vec![traded(99)], Some(99)),
+                    (vec![quoted(100, 104)], None),
+                ],
+            ),
+            (
+                "a re-sent close, and a tie to the later arrival",
+                false,
+                vec![
+                    (vec![at(101, evening), at(100, close)], Some(101)),
+                    (vec![at(100, close)], None),
+                    (vec![at(102, evening)], Some(102)),
+                ],
+            ),
         ] {
-            tx.send(event).expect("held");
+            let (tx, mut ticks) = Feed::fed(
+                DataProduct::Quotes,
+                &crate::it("equity:AAPL"),
+                EquitySession::H24,
+                taji_alpaca::provider(),
+            );
+            let mut newest = i64::MIN;
+            for (n, (events, spot)) in drains.into_iter().enumerate() {
+                for event in events {
+                    tx.send(event).expect("held");
+                }
+                if anew {
+                    newest = i64::MIN;
+                }
+                assert_eq!(
+                    latest_spot(&mut ticks, &mut newest),
+                    Ok(spot.map(rust_decimal::Decimal::from)),
+                    "{case}: drain {n}"
+                );
+            }
+            drop(tx);
+            assert!(
+                latest_spot(&mut ticks, &mut newest).is_err(),
+                "{case}: a closed upstream lapses"
+            );
         }
-        assert_eq!(
-            latest_spot(&mut ticks, &mut i64::MIN.clone()),
-            Ok(Some(105.into()))
-        );
-        tx.send(TickEvent::Quote(quote(110, 112))).expect("held");
-        assert_eq!(
-            latest_spot(&mut ticks, &mut i64::MIN.clone()),
-            Ok(Some(111.into()))
-        );
-        tx.send(TickEvent::Trade(trade(120))).expect("held");
-        assert_eq!(
-            latest_spot(&mut ticks, &mut i64::MIN.clone()),
-            Ok(Some(120.into()))
-        );
-        drop(tx);
-        assert!(
-            latest_spot(&mut ticks, &mut i64::MIN.clone()).is_err(),
-            "a closed upstream lapses"
-        );
-    }
-
-    /// Last print 99.98, then a drain of quotes only (mid 100.02): the feed's
-    /// spot stays the print, so no level between the two fires on a price that
-    /// never traded; a feed that never traded still gets its mid.
-    #[test]
-    fn a_later_drain_of_quotes_never_replaces_the_last_trade() {
-        let (tx, mut ticks) = Feed::fed(
-            DataProduct::Quotes,
-            &crate::it("equity:AAPL"),
-            EquitySession::H24,
-            taji_alpaca::provider(),
-        );
-        let mut newest = i64::MIN;
-        tx.send(TickEvent::Quote(quote(100, 102))).expect("held");
-        assert_eq!(
-            latest_spot(&mut ticks, &mut newest),
-            Ok(Some(101.into())),
-            "a quote-only feed still has a price"
-        );
-        tx.send(TickEvent::Trade(trade(99))).expect("held");
-        assert_eq!(latest_spot(&mut ticks, &mut newest), Ok(Some(99.into())));
-        tx.send(TickEvent::Quote(quote(100, 104))).expect("held");
-        assert_eq!(
-            latest_spot(&mut ticks, &mut newest),
-            Ok(None),
-            "a mid never replaces a last the feed has seen"
-        );
     }
 
     /// A last of 100.01 and a mid of 99.99 straddle a level of 100: the mid
@@ -5700,38 +5715,6 @@ mod tests {
             trip_(&mut w, spot, 2),
             None,
             "no cross between last and mid"
-        );
-    }
-
-    /// Robinhood re-sends the 16:00 close after an extended print: the older
-    /// print, in the same drain or a later one, leaves the extended spot.
-    #[test]
-    fn a_resent_regular_close_never_pins_an_extended_spot() {
-        let at = |price: i64, secs: i64| {
-            TickEvent::Trade(taji_brokerage::TradeTick {
-                ts_event: Some(secs * 1_000_000_000),
-                ..trade(price)
-            })
-        };
-        // 2026-09-15 16:00 and 18:16 ET.
-        let (close, evening) = (1_789_502_400, 1_789_510_560);
-        let (tx, mut ticks) = Feed::fed(
-            DataProduct::Quotes,
-            &crate::it("equity:AAPL"),
-            EquitySession::H24,
-            taji_alpaca::provider(),
-        );
-        let mut newest = i64::MIN;
-        tx.send(at(101, evening)).expect("held");
-        tx.send(at(100, close)).expect("held");
-        assert_eq!(latest_spot(&mut ticks, &mut newest), Ok(Some(101.into())));
-        tx.send(at(100, close)).expect("held");
-        assert_eq!(latest_spot(&mut ticks, &mut newest), Ok(None));
-        tx.send(at(102, evening)).expect("held");
-        assert_eq!(
-            latest_spot(&mut ticks, &mut newest),
-            Ok(Some(102.into())),
-            "a tie goes to the later arrival"
         );
     }
 
@@ -5886,30 +5869,11 @@ mod tests {
         assert!(trip(&mut watch, spot + 2.0, &closes, at, &ny()).is_some());
     }
 
-    /// A move reads its bars in the alert's session.
-    #[test]
-    fn a_moves_span_carries_the_triggers_session() {
-        for session in [BarSession::Regular, BarSession::Extended] {
-            let mut trigger = adding(
-                &json!({"symbol": "equity:SPY", "when": "moving_up", "value": 1, "bars": 1,
-                    "interval": "5m"}),
-                0,
-            )
-            .expect("parses")
-            .0;
-            if let Trigger::Level { session: held, .. } = &mut trigger {
-                *held = session;
-            }
-            let watch = new(trigger, Alert::default(), 0);
-            let (_, span) = window_of(&watch).expect("a move has a window");
-            assert_eq!(span.session, hours(session));
-        }
-    }
-
     /// Two alerts on one symbol in two sessions are two watches, each on a
-    /// feed asking its own session; a crypto's feed asks none.
+    /// feed asking its own session; a crypto's feed asks none. A move reads its
+    /// bars in the alert's session.
     #[test]
-    fn each_session_has_its_own_feed() {
+    fn an_alert_reads_its_spot_and_its_bars_in_its_own_session() {
         let in_session = |symbol: &str, session: BarSession| match level(symbol, When::Above, 1.0) {
             Trigger::Level {
                 symbol,
@@ -5940,6 +5904,22 @@ mod tests {
         assert_eq!(session(b), Some(EquitySession::Extended));
         let crypto = feed_of(&in_session("crypto:BTC/USD", BarSession::Extended)).expect("a feed");
         assert_eq!(session(crypto), Some(EquitySession::H24));
+
+        for session in [BarSession::Regular, BarSession::Extended] {
+            let mut trigger = adding(
+                &json!({"symbol": "equity:SPY", "when": "moving_up", "value": 1, "bars": 1,
+                    "interval": "5m"}),
+                0,
+            )
+            .expect("parses")
+            .0;
+            if let Trigger::Level { session: held, .. } = &mut trigger {
+                *held = session;
+            }
+            let watch = new(trigger, Alert::default(), 0);
+            let (_, span) = window_of(&watch).expect("a move has a window");
+            assert_eq!(span.session, hours(session), "a move's bars");
+        }
     }
 
     #[test]
@@ -6306,7 +6286,7 @@ mod tests {
         }
 
         #[test]
-        fn a_plot_with_no_value_at_the_bar_now_waits() {
+        fn an_alert_waits_on_a_side_with_no_value_at_the_bar_now_and_shows_the_other() {
             let mut w = watching(json!({"symbol": "equity:SPY", "when": "above", "price": ind("rsi", json!({"length": 14}), "rsi")}))
                 .expect("binds");
             let (why, fired) = poll(&mut w, &daily(5), 101.0, 1);
@@ -6321,48 +6301,16 @@ mod tests {
                 (None, Some(101.0), None),
                 "the spot shows, the plot waits"
             );
-        }
 
-        #[test]
-        fn an_alligator_jaw_alert_reads_what_the_chart_draws() {
-            let params = serde_json::to_value(taji_indicators::alligator::Params::default())
-                .expect("params");
-            let mut w = watching(json!({"symbol": "equity:SPY", "when": "above", "of": ind("alligator", params.clone(), "jaw"), "price": 0}))
-                .expect("binds");
-            let bars = daily(300);
-            let jaw = direct("alligator", params, "jaw", &bars);
-            assert!(jaw.last().unwrap().is_finite());
-            let (why, _) = poll(&mut w, &bars, 101.0, 1);
-            assert_eq!(why, None);
-            assert!(close(w.of_value.expect("a value"), *jaw.last().unwrap()));
-        }
-
-        #[test]
-        fn an_alert_on_an_offset_plot_reads_the_shifted_row() {
-            let mut w = watching(json!({"symbol": "equity:SPY", "when": "above", "of": ind("ema", json!({"period": 5, "offset": 3}), "ema"), "price": 0}))
-                .expect("binds");
-            let bars = daily(60);
-            let ema = direct("ema", json!({"period": 5}), "ema", &bars);
-            let (why, _) = poll(&mut w, &bars, 101.0, 1);
-            assert_eq!(why, None);
-            let value = w.of_value.expect("a value");
-            assert!(close(value, ema[ema.len() - 4]));
-            assert!(!close(value, ema[ema.len() - 1]));
-        }
-
-        #[test]
-        fn a_chikou_alert_reads_nothing_at_the_last_bar() {
+            // The lagging span is drawn back: none at the last bar.
             let params =
                 serde_json::to_value(taji_indicators::ichimoku::Params::default()).expect("params");
             let mut w = watching(json!({"symbol": "equity:SPY", "when": "above", "of": ind("ichimoku", params, "chikou"), "price": 0}))
                 .expect("binds");
             let (why, fired) = poll(&mut w, &daily(300), 101.0, 1);
-            assert!(matches!(why, Some(Unready::Waiting(_))), "{why:?}");
-            assert_eq!(fired, None);
-        }
+            assert!(matches!(why, Some(Unready::Waiting(_))), "chikou: {why:?}");
+            assert_eq!(fired, None, "chikou");
 
-        #[test]
-        fn a_plots_level_shows_while_the_spot_is_awaited() {
             let mut w = watching(json!({"symbol": "equity:SPY", "when": "crosses", "price": ind("ema", json!({"period": 20}), "ema")}))
                 .expect("binds");
             let bars = daily(300);
@@ -6380,11 +6328,38 @@ mod tests {
                 .last()
                 .unwrap();
             match w.level {
-                Some(Level::Price(at)) => assert!(close(at, ema)),
+                Some(Level::Price(at)) => assert!(close(at, ema), "the plot shows, the spot waits"),
                 other => panic!("{other:?}"),
             }
             assert_eq!(w.of_value, None);
             assert_eq!(trip(&mut w, 1.0, &[], 1, &ny()), None);
+        }
+
+        #[test]
+        fn an_alert_reads_an_offset_plot_where_the_chart_draws_it() {
+            let read = |plot: Value, bars: &Bars| {
+                let mut w = watching(
+                    json!({"symbol": "equity:SPY", "when": "above", "of": plot, "price": 0}),
+                )
+                .expect("binds");
+                let (why, _) = poll(&mut w, bars, 101.0, 1);
+                assert_eq!(why, None, "{plot}");
+                w.of_value.expect("a value")
+            };
+
+            let params = serde_json::to_value(taji_indicators::alligator::Params::default())
+                .expect("params");
+            let bars = daily(300);
+            let jaw = direct("alligator", params.clone(), "jaw", &bars);
+            assert!(jaw.last().unwrap().is_finite());
+            let value = read(ind("alligator", params, "jaw"), &bars);
+            assert!(close(value, *jaw.last().unwrap()), "an offset of its own");
+
+            let bars = daily(60);
+            let ema = direct("ema", json!({"period": 5}), "ema", &bars);
+            let value = read(ind("ema", json!({"period": 5, "offset": 3}), "ema"), &bars);
+            assert!(close(value, ema[ema.len() - 4]), "an offset chosen");
+            assert!(!close(value, ema[ema.len() - 1]), "an offset chosen");
         }
 
         /// `source` as the Desk's custom `name@n`, its manifest the lane's.
@@ -6772,23 +6747,17 @@ mod note {
     }
 
     #[test]
-    fn a_product_operand_reads_untested() {
-        let (host, desk) = host();
-        let dir = tempfile::tempdir().unwrap();
-        let watch = watch_on(product(), "crosses");
-        assert_eq!(
-            text(&watch, &host, desk, dir.path()),
-            format!("{} · call_wall: untested", note_text(&watch, Some(31.0)))
-        );
-    }
-
-    #[test]
-    fn a_tool_operand_reads_the_lead_of_the_study_that_ranks_its_table() {
+    fn a_tool_operand_reads_the_lead_of_the_study_that_ranks_its_table_else_untested() {
         let (host, desk) = host();
         let dir = tempfile::tempdir().unwrap();
         let watch = watch_on(
             json!({"tool": {"table": "t1", "column": "rank"}}),
             "crosses",
+        );
+        assert_eq!(
+            fire_text(&watch, None, &host, desk, Some(dir.path()), &|_| None),
+            format!("{} · rank: untested", watch.message()),
+            "no study, no spot"
         );
         let events = json!({"rank": "t1", "top": 5, "each": "week"});
         stored(dir.path(), "s1", 100, "failed", events.clone(), &[]);
@@ -6849,15 +6818,33 @@ mod note {
         std::fs::write(tables.join(format!("{id}.json")), table.to_string()).unwrap();
     }
 
-    /// A stored table's written column wears the badge of the product
-    /// column it folds, as its table row does, never a rank study of its
-    /// table; a count of its rows wears none.
+    /// A Desk custom's column is said written on this desk. A written plugin's
+    /// wears its version, its hosts and, as its table row does, the badge of the
+    /// product column it folds, never a rank study's of its table; a count of its
+    /// rows wears no badge.
     #[test]
-    fn a_tool_operand_over_a_written_fold_wears_its_table_rows_badge() {
+    fn a_tool_operand_says_who_computed_its_column_and_wears_its_table_rows_badge() {
         let (host, desk) = host();
         let dir = tempfile::tempdir().unwrap();
         let id = "00000000-0000-4000-8000-000000000001";
         stored_table(dir.path(), id);
+        let on = |column: &str| {
+            let watch = watch_on(json!({"tool": {"table": id, "column": column}}), "crosses");
+            text(&watch, &host, desk, dir.path())
+        };
+        let mine = on("mine");
+        assert!(
+            mine.ends_with(" · mine: untested, written on this desk"),
+            "{mine}"
+        );
+        let sma = on("sma");
+        assert!(sma.ends_with(" · sma: untested"), "{sma}");
+        let wall = on("wall");
+        assert!(
+            wall.ends_with(&format!(" · wall: {SAID}. Reaches a.example.com")),
+            "{wall}"
+        );
+
         stored(
             dir.path(),
             "rank",
@@ -6894,10 +6881,6 @@ mod note {
         };
         let (wall, n) = (said("wall"), said("n"));
         assert!(wall.contains("1 of 2"), "{wall}");
-        let on = |column: &str| {
-            let watch = watch_on(json!({"tool": {"table": id, "column": column}}), "crosses");
-            text(&watch, &host, desk, dir.path())
-        };
         let note = on("wall");
         assert!(
             note.ends_with(&format!(" · wall: {wall}. Reaches a.example.com")),
@@ -6908,46 +6891,6 @@ mod note {
         assert_eq!(
             n,
             "Read fake@2, written on this machine: Reaches a.example.com"
-        );
-    }
-
-    #[test]
-    fn a_tool_fire_with_no_spot_names_its_operand_and_badge() {
-        let (host, desk) = host();
-        let dir = tempfile::tempdir().unwrap();
-        let watch = watch_on(
-            json!({"tool": {"table": "t1", "column": "rank"}}),
-            "crosses",
-        );
-        assert_eq!(
-            fire_text(&watch, None, &host, desk, Some(dir.path()), &|_| None),
-            format!("{} · rank: untested", watch.message())
-        );
-    }
-
-    /// A Desk custom's column is said written on this desk; a written
-    /// plugin's wears its version, badge and hosts.
-    #[test]
-    fn a_tool_operand_says_who_computed_its_stored_column() {
-        let (host, desk) = host();
-        let dir = tempfile::tempdir().unwrap();
-        let id = "00000000-0000-4000-8000-000000000001";
-        stored_table(dir.path(), id);
-        let on = |column: &str| {
-            let watch = watch_on(json!({"tool": {"table": id, "column": column}}), "crosses");
-            text(&watch, &host, desk, dir.path())
-        };
-        let mine = on("mine");
-        assert!(
-            mine.ends_with(" · mine: untested, written on this desk"),
-            "{mine}"
-        );
-        let sma = on("sma");
-        assert!(sma.ends_with(" · sma: untested"), "{sma}");
-        let wall = on("wall");
-        assert!(
-            wall.ends_with(&format!(" · wall: {SAID}. Reaches a.example.com")),
-            "{wall}"
         );
     }
 

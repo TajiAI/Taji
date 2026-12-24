@@ -791,28 +791,21 @@ mod tests {
     }
 
     #[test]
-    fn a_logo_is_relayed_with_the_services_cache_control() {
+    fn a_logo_is_relayed_with_the_services_cache_control_and_one_not_given_is_404() {
         let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-        let (base, asked, served) = service(vec![("200 OK", "image/png", PNG)]);
-        let (hit, cache) =
+        let (base, asked, served) = service(vec![
+            ("200 OK", "image/png", PNG),
+            ("404 Not Found", "text/plain", b""),
+            ("503 Service Unavailable", "text/plain", b""),
+            ("200 OK", "text/html", b"<html>"),
+        ]);
+        let (hit, kept) =
             logo("logo/stocks/BRK.B", &base, runtime.handle()).expect("a logo's path");
         assert_eq!(
             (hit.status, hit.content_type, hit.body.as_slice()),
             (200, "image/png", PNG)
         );
-        assert_eq!(cache.as_deref(), Some("public, max-age=604800"));
-        served.join().expect("the service");
-        assert_eq!(*asked.lock().unwrap(), ["/stocks/BRK.B.png"]);
-    }
-
-    #[test]
-    fn a_logo_the_service_does_not_give_is_404() {
-        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-        let (base, asked, _served) = service(vec![
-            ("404 Not Found", "text/plain", b""),
-            ("503 Service Unavailable", "text/plain", b""),
-            ("200 OK", "text/html", b"<html>"),
-        ]);
+        assert_eq!(kept.as_deref(), Some("public, max-age=604800"));
         // The service's own 404 keeps its `Cache-Control`; a failure of the service does not.
         for (key, kept) in [
             ("stocks/NOPE", Some("public, max-age=604800".to_string())),
@@ -823,7 +816,16 @@ mod tests {
                 logo(&format!("logo/{key}"), &base, runtime.handle()).expect("a logo's path");
             assert_eq!((reply.status, cache), (404, kept), "{key}");
         }
-        assert_eq!(asked.lock().unwrap().len(), 3);
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [
+                "/stocks/BRK.B.png",
+                "/stocks/NOPE.png",
+                "/stocks/DOWN.png",
+                "/stocks/HTML.png"
+            ]
+        );
+        served.join().expect("the service");
         assert_eq!(cache("logo/stocks/NOPE", 404), "no-store");
     }
 
@@ -1008,48 +1010,31 @@ mod tests {
     }
 
     #[test]
-    fn a_keyed_open_buys_the_by_hand_token_once() {
+    fn an_open_buys_the_by_hand_token_once_with_the_windows_key_alone() {
         let dir = bundle();
         let mut env = Env::hold();
         env.set("TAJI_UI_DIR", dir.path());
-        let (ui, tokens) = (Ui::new(7790), tokens());
+        let tokens = tokens();
+
+        let ui = Ui::new(7790);
         let url = ui.mint(br#"{"gl":true,"key":"test-window"}"#, &tokens);
         assert_eq!(bought(&ui, &url, &tokens), json!({ "token": "test-hand" }));
         assert_eq!(tokens.scope("test-hand"), Some((Scope::Page, true)));
         assert_eq!(ui.clients().body, br#"{"clients":1}"#);
-    }
 
-    /// A `wire-token` loop of plain opens cannot kill the keyed window's nonce.
-    #[test]
-    fn a_plain_mint_leaves_the_by_hand_nonce_live() {
-        let (ui, tokens) = (Ui::new(7790), tokens());
-        let now = Instant::now();
-        let hand = ui.mint_at(Scope::Page, true, now);
-        let plain = ui.mint_at(Scope::Page, false, now);
-        let token = |nonce: &str| {
-            let answered = ui.exchange_at(Some(nonce), &tokens, now, || {});
-            assert_eq!(answered.status, 200);
-            serde_json::from_slice::<serde_json::Value>(&answered.body).expect("json")["token"]
-                .clone()
-        };
-        assert_eq!(token(&hand), "test-hand");
-        assert_eq!(ui.exchange_at(Some(&hand), &tokens, now, || {}).status, 401);
-        assert_eq!(token(&plain), "page");
-    }
-
-    #[test]
-    fn a_wrong_key_buys_the_plain_token() {
-        let dir = bundle();
-        let mut env = Env::hold();
-        env.set("TAJI_UI_DIR", dir.path());
-        let (ui, tokens) = (Ui::new(7790), tokens());
+        let ui = Ui::new(7790);
         for body in [
             &br#"{"key":"test-windox"}"#[..],
             br#"{"key":"test-hand"}"#,
             b"{}",
         ] {
             let url = ui.mint(body, &tokens);
-            assert_eq!(bought(&ui, &url, &tokens), json!({ "token": "page" }));
+            assert_eq!(
+                bought(&ui, &url, &tokens),
+                json!({ "token": "page" }),
+                "{}",
+                String::from_utf8_lossy(body)
+            );
         }
         assert_eq!(
             ui.mint(br#"{"key":7}"#, &tokens).status,
@@ -1060,21 +1045,38 @@ mod tests {
         assert_eq!(tokens.scope("test-window"), None, "the key is no token");
     }
 
-    /// A sheet's nonce is its own slot: minting or spending it leaves a page's
-    /// pending, buys the sheet's token, and counts no page.
+    /// A by-hand, a page's and a sheet's nonce are each a slot of their own. A
+    /// `wire-token` loop of plain opens cannot kill the keyed window's, and
+    /// minting or spending a sheet's leaves a page's pending, buys the sheet's
+    /// token, and counts no page.
     #[test]
-    fn a_sheet_nonce_leaves_the_page_nonce_pending() {
-        let (ui, tokens) = (Ui::new(7790), tokens());
+    fn a_nonce_of_one_kind_leaves_another_kinds_live() {
+        let tokens = tokens();
         let now = Instant::now();
-        let page = ui.mint_at(Scope::Page, false, now);
-        let sheet = ui.mint_at(Scope::Sheet, false, now);
-        let firsts = Cell::new(0);
-        let first = || firsts.set(firsts.get() + 1);
         let token = |answered: Reply| {
             assert_eq!(answered.status, 200);
             serde_json::from_slice::<serde_json::Value>(&answered.body).expect("json")["token"]
                 .clone()
         };
+
+        let ui = Ui::new(7790);
+        let hand = ui.mint_at(Scope::Page, true, now);
+        let plain = ui.mint_at(Scope::Page, false, now);
+        assert_eq!(
+            token(ui.exchange_at(Some(&hand), &tokens, now, || {})),
+            "test-hand"
+        );
+        assert_eq!(ui.exchange_at(Some(&hand), &tokens, now, || {}).status, 401);
+        assert_eq!(
+            token(ui.exchange_at(Some(&plain), &tokens, now, || {})),
+            "page"
+        );
+
+        let ui = Ui::new(7790);
+        let page = ui.mint_at(Scope::Page, false, now);
+        let sheet = ui.mint_at(Scope::Sheet, false, now);
+        let firsts = Cell::new(0);
+        let first = || firsts.set(firsts.get() + 1);
         assert_eq!(
             token(ui.exchange_at(Some(&sheet), &tokens, now, first)),
             "sheet"
@@ -1097,19 +1099,14 @@ mod tests {
         );
     }
 
-    /// A test build never resolves the person's state dir: unset, it is a temp dir.
+    /// A test build never resolves the person's state dir or `~/.taji`: unset,
+    /// each is a temp dir.
     #[test]
-    fn a_test_build_resolves_the_state_dir_under_temp() {
+    fn a_test_build_resolves_the_state_dir_and_the_taji_home_under_temp() {
         let mut env = Env::hold();
         env.unset("TAJI_STATE_DIR");
         let dir = taji_persist::state_dir();
         assert!(dir.starts_with(std::env::temp_dir()), "{dir:?}");
-    }
-
-    /// A test build never resolves the person's `~/.taji`: unset, it is a temp dir.
-    #[test]
-    fn a_test_build_resolves_the_taji_home_under_temp() {
-        let mut env = Env::hold();
         env.unset("TAJI_HOME");
         let dir = crate::home::taji_home().expect("a home");
         assert!(dir.starts_with(std::env::temp_dir()), "{dir:?}");

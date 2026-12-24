@@ -2499,65 +2499,54 @@ mod tests {
         );
     }
 
-    /// A core JSON route is typed or listed as prose, never both and never
-    /// neither: a new route cannot land untyped without editing [`PROSE`].
+    /// A core JSON route has a [`TYPED`] row or a [`PROSE`] entry, a core
+    /// `POST` an [`ASKS`] row or a [`PROSE_ASKS`] entry, never both and never
+    /// neither: a new one cannot land untyped without editing the prose list.
     #[test]
-    fn typed_and_prose_are_the_catalogs_json_rows() {
+    fn every_core_json_row_and_every_core_post_is_typed_or_listed_as_prose() {
         let catalog = crate::wire::to_wire(routes::catalog(&crate::plugin::Registry::default()));
-        let rows: BTreeSet<String> = (catalog["rows"].as_array().into_iter().flatten())
-            .filter(|row| answers_json(row))
-            .map(row_key)
-            .collect();
+        let rows = |core: &dyn Fn(&Value) -> bool| -> BTreeSet<String> {
+            (catalog["rows"].as_array().into_iter().flatten())
+                .filter(|row| core(row))
+                .map(row_key)
+                .collect()
+        };
         let typed: BTreeSet<&str> = TYPED.iter().map(|t| t.key).collect();
-        let keys: Vec<&str> = (typed.iter().copied())
-            .chain(PROSE.iter().copied())
-            .collect();
-        let held: BTreeSet<String> = keys.iter().map(ToString::to_string).collect();
-        assert_eq!(held.len(), keys.len(), "a key in both TYPED and PROSE");
         let statuses: BTreeSet<(&str, u16)> = TYPED.iter().map(|t| (t.key, t.status)).collect();
         assert_eq!(
             statuses.len(),
             TYPED.len(),
             "a status twice on one TYPED key"
         );
-        assert_eq!(
-            rows.difference(&held).collect::<Vec<_>>(),
-            Vec::<&String>::new(),
-            "a core JSON route in neither TYPED nor PROSE"
-        );
-        assert_eq!(
-            held.difference(&rows).collect::<Vec<_>>(),
-            Vec::<&String>::new(),
-            "in TYPED or PROSE, not a core JSON route"
-        );
-        assert!(PROSE.is_sorted(), "PROSE is sorted");
-    }
-
-    /// A core `POST` has an [`ASKS`] row or a [`PROSE_ASKS`] entry, exactly
-    /// one: a new verb cannot land untyped without editing [`PROSE_ASKS`].
-    #[test]
-    fn asks_and_prose_asks_are_the_catalogs_posts() {
-        let catalog = crate::wire::to_wire(routes::catalog(&crate::plugin::Registry::default()));
-        let rows: BTreeSet<String> = (catalog["rows"].as_array().into_iter().flatten())
-            .filter(|row| row.get("plugin").is_none() && row["method"] == "POST")
-            .map(row_key)
-            .collect();
-        let keys: Vec<&str> = (ASKS.iter().map(|a| a.key))
-            .chain(PROSE_ASKS.iter().copied())
-            .collect();
-        let held: BTreeSet<String> = keys.iter().map(ToString::to_string).collect();
-        assert_eq!(held.len(), keys.len(), "a key twice in ASKS and PROSE_ASKS");
-        assert_eq!(
-            rows.difference(&held).collect::<Vec<_>>(),
-            Vec::<&String>::new(),
-            "a core POST in neither ASKS nor PROSE_ASKS"
-        );
-        assert_eq!(
-            held.difference(&rows).collect::<Vec<_>>(),
-            Vec::<&String>::new(),
-            "in ASKS or PROSE_ASKS, not a core POST"
-        );
-        assert!(PROSE_ASKS.is_sorted(), "PROSE_ASKS is sorted");
+        for (lists, rows, keys, prose) in [
+            (
+                "TYPED and PROSE, the core JSON routes",
+                rows(&answers_json),
+                typed.into_iter().collect::<Vec<&str>>(),
+                PROSE,
+            ),
+            (
+                "ASKS and PROSE_ASKS, the core POSTs",
+                rows(&|row| row.get("plugin").is_none() && row["method"] == "POST"),
+                ASKS.iter().map(|a| a.key).collect(),
+                PROSE_ASKS,
+            ),
+        ] {
+            let keys: Vec<&str> = keys.into_iter().chain(prose.iter().copied()).collect();
+            let held: BTreeSet<String> = keys.iter().map(ToString::to_string).collect();
+            assert_eq!(held.len(), keys.len(), "{lists}: a key twice");
+            assert_eq!(
+                rows.difference(&held).collect::<Vec<_>>(),
+                Vec::<&String>::new(),
+                "{lists}: a route in neither"
+            );
+            assert_eq!(
+                held.difference(&rows).collect::<Vec<_>>(),
+                Vec::<&String>::new(),
+                "{lists}: a key that is no such route"
+            );
+            assert!(prose.is_sorted(), "{lists}: the prose list is sorted");
+        }
     }
 
     /// A body component that differs from the answer of its name is
@@ -2644,9 +2633,10 @@ mod tests {
         assert!(!format!("{key:?}").contains("918273645"));
     }
 
-    /// The kernel answering 2xx to a body its schema refuses fails `conforms`.
+    /// The kernel answering 2xx to a body its schema refuses fails `conforms`, as
+    /// does an answer with a member its type lacks, or without one it requires.
     #[test]
-    fn an_accepted_body_is_held_to_its_schema() {
+    fn an_accepted_body_and_an_answer_are_held_to_their_schemas() {
         let sent = |sent: &str| {
             conforms(
                 "POST",
@@ -2665,11 +2655,6 @@ mod tests {
         ] {
             assert!(sent(refused).is_err(), "{refused}");
         }
-    }
-
-    /// An answer with a member its type lacks, or without one it requires, fails `conforms`.
-    #[test]
-    fn an_answer_unlike_its_type_fails() {
         let answered = |said: &str| {
             conforms(
                 "GET",
