@@ -233,92 +233,74 @@ fn a_delayed_live_batchs_rows_are_marked_a_held_days_are_not() {
 }
 
 #[test]
-fn a_read_of_two_held_snapshots_is_two_rows_stamped_by_their_own_time() {
+fn each_held_snapshot_is_a_row_at_its_own_time_and_spot() {
     let fixture = fixture();
     let now_utc = fixture["now_utc"].as_i64().unwrap();
     let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
-    let mut rows = chain_rows(&fixture, now_utc - 3_600, Some("6000"));
-    rows.extend(chain_rows(&fixture, now_utc, Some("6000")));
-    // The kernel stamps a read's `knowable_utc` with its own clock.
-    let b = batch(rows, now_utc + 86_400 * 30, None);
+    // The kernel stamps a read's `knowable_utc` with its own clock, and the batch's own spot is no
+    // snapshot's.
+    for (case, earlier, [spot, later_spot], later_us, knowable_utc, batch_spot) in [
+        (
+            "an hour apart at one spot",
+            now_utc - 3_600,
+            [6000.0, 6000.0],
+            0,
+            now_utc + 86_400 * 30,
+            None,
+        ),
+        (
+            "in one second",
+            now_utc,
+            [6000.0, 6100.0],
+            500_000,
+            now_utc + 86_400,
+            Some(price(5000.0)),
+        ),
+        (
+            "a minute apart",
+            now_utc - 60,
+            [5950.0, 6050.0],
+            0,
+            now_utc + 86_400,
+            Some(price(5000.0)),
+        ),
+    ] {
+        let mut rows = chain_rows(&fixture, earlier, Some(&spot.to_string()));
+        let mut later = chain_rows(&fixture, now_utc, Some(&later_spot.to_string()));
+        later.iter_mut().for_each(|c| c.snapshot_dt += later_us);
+        rows.extend(later);
 
-    let priced = price_snapshots(
-        &mut Day::default(),
-        b,
-        |_| unreachable!("every row states its spot"),
-        &o,
-    )
-    .unwrap();
-    assert_eq!(
-        priced.iter().map(|p| p.ts_utc).collect::<Vec<_>>(),
-        [now_utc - 3_600, now_utc]
-    );
-    let at = |ts: i64| {
-        let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
-        let spot = fixture["spot"].as_f64().unwrap();
-        model::snapshot(&contracts(&fixture), spot, ts, &o).unwrap()
-    };
-    assert_eq!(priced[0].snapshot, at(now_utc - 3_600));
-    assert_eq!(priced[1].snapshot, at(now_utc));
+        let priced = price_snapshots(
+            &mut Day::default(),
+            batch(rows, knowable_utc, batch_spot),
+            |_| unreachable!("every row states its spot"),
+            &o,
+        )
+        .unwrap();
+        assert_eq!(
+            priced
+                .iter()
+                .map(|p| (p.ts_utc, p.spot))
+                .collect::<Vec<_>>(),
+            [(earlier, price(spot)), (now_utc, price(later_spot))],
+            "{case}"
+        );
+        assert_eq!(
+            priced[0].snapshot,
+            snapshot_at(&fixture, spot, earlier),
+            "{case}"
+        );
+        assert_eq!(
+            priced[1].snapshot,
+            snapshot_at(&fixture, later_spot, now_utc),
+            "{case}"
+        );
+    }
 }
 
 fn snapshot_at(fixture: &Value, spot: f64, ts: i64) -> model::Snapshot {
     let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
     model::snapshot(&contracts(fixture), spot, ts, &o).unwrap()
-}
-
-#[test]
-fn two_snapshots_held_in_one_second_are_two_each_at_its_own_spot() {
-    let fixture = fixture();
-    let now_utc = fixture["now_utc"].as_i64().unwrap();
-    let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
-    let mut rows = chain_rows(&fixture, now_utc, Some("6000"));
-    let mut later = chain_rows(&fixture, now_utc, Some("6100"));
-    later.iter_mut().for_each(|c| c.snapshot_dt += 500_000);
-    rows.extend(later);
-    // The batch's own spot is no snapshot's.
-    let b = batch(rows, now_utc + 86_400, Some(price(5000.0)));
-
-    let priced = price_snapshots(
-        &mut Day::default(),
-        b,
-        |_| unreachable!("every row states its spot"),
-        &o,
-    )
-    .unwrap();
-    assert_eq!(priced.len(), 2);
-    assert_eq!(
-        priced.iter().map(|p| p.ts_utc).collect::<Vec<_>>(),
-        [now_utc, now_utc]
-    );
-    assert_eq!(priced[0].spot, price(6000.0));
-    assert_eq!(priced[1].spot, price(6100.0));
-    assert_eq!(priced[0].snapshot, snapshot_at(&fixture, 6000.0, now_utc));
-    assert_eq!(priced[1].snapshot, snapshot_at(&fixture, 6100.0, now_utc));
-}
-
-#[test]
-fn snapshots_in_different_seconds_are_priced_each_at_its_own_spot() {
-    let fixture = fixture();
-    let now_utc = fixture["now_utc"].as_i64().unwrap();
-    let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
-    let mut rows = chain_rows(&fixture, now_utc - 60, Some("5950"));
-    rows.extend(chain_rows(&fixture, now_utc, Some("6050")));
-    let b = batch(rows, now_utc + 86_400, Some(price(5000.0)));
-
-    let priced = price_snapshots(
-        &mut Day::default(),
-        b,
-        |_| unreachable!("every row states its spot"),
-        &o,
-    )
-    .unwrap();
-    assert_eq!(priced.len(), 2);
-    assert_eq!(
-        priced[0].snapshot,
-        snapshot_at(&fixture, 5950.0, now_utc - 60)
-    );
-    assert_eq!(priced[1].snapshot, snapshot_at(&fixture, 6050.0, now_utc));
 }
 
 #[test]
@@ -639,27 +621,22 @@ fn a_refused_history_bars_read_refuses_the_ask() {
     assert_eq!(r.unwrap_err().status, 429);
 }
 
-/// A span holding no chain day answers why, not an empty table.
+/// A span holding no chain day answers why, not an empty table, unless its item holds others: the
+/// kernel asks a product's uncovered head alone, which may end before the item's first held day.
 #[test]
-fn a_history_of_no_held_chain_day_says_what_starts_one() {
+fn a_history_of_no_held_chain_day_is_refused_unless_the_item_holds_another() {
     let t = et(Date::constant(2026, 12, 8), 10);
-    let unheld = |_| Err(Refusal::new(409, "fetch_first", "fetch the span first"));
-    let bars = |_, _| -> Result<Batch<Bars>, Refusal> { panic!("no snapshot, no bars read") };
-    let r = history(t - 86_400, t, usize::MAX, unheld, bars, || Ok(false)).map(|_| ());
-    let r = r.unwrap_err();
+    let read = |holds_another| {
+        let unheld = |_| Err(Refusal::new(409, "fetch_first", "fetch the span first"));
+        let bars = |_, _| -> Result<Batch<Bars>, Refusal> { panic!("no snapshot, no bars read") };
+        history(t - 86_400, t, usize::MAX, unheld, bars, || {
+            Ok(holds_another)
+        })
+    };
+    let r = read(false).map(|_| ()).unwrap_err();
     assert_eq!((r.status, r.error.as_str()), (409, "not_held"));
     assert!(r.reason.contains("get/chains"), "{}", r.reason);
-}
-
-/// A span holding no chain day of an item that holds others has no rows: the kernel asks a
-/// product's uncovered head alone, which may end before the item's first held day.
-#[test]
-fn a_history_of_a_span_before_the_first_held_day_answers_none() {
-    let t = et(Date::constant(2026, 12, 8), 10);
-    let unheld = |_| Err(Refusal::new(409, "fetch_first", "fetch the span first"));
-    let bars = |_, _| -> Result<Batch<Bars>, Refusal> { panic!("no snapshot, no bars read") };
-    let rows = history(t - 86_400, t, usize::MAX, unheld, bars, || Ok(true)).unwrap();
-    assert!(rows.is_empty());
+    assert!(read(true).unwrap().is_empty());
 }
 
 /// A read asking no row answers none, held days or not.
