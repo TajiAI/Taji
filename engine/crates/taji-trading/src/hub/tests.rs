@@ -13019,10 +13019,10 @@ fn schwabs_reads_refuse_unseated_and_under_a_vault_locked_in_place() {
     let dir = tempfile::tempdir().expect("a state dir");
     let pass = vault_at(dir.path());
     seal_sign_in(&pass, taji_schwab::venue());
-    let mut sources = Vendors::builtin().seat().0;
+    let (mut sources, arms) = Vendors::builtin().seat();
     sources.retain(|source| source.facts().id != taji_schwab::source::FACTS.id);
     sources.push(Arc::new(taji_schwab::source::Schwab::at(&server.uri())));
-    let hub = booted_over(&rt, dir.path(), Some(&pass), &[], (sources, Vec::new()));
+    let hub = booted_over(&rt, dir.path(), Some(&pass), &[], (sources, arms));
     let p = taji_schwab::provider();
     assert!(hub.seated_stream(p).is_none(), "unseated");
     let _row = crate::accounts::mint(
