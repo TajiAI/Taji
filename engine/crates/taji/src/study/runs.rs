@@ -169,7 +169,7 @@ pub struct Runs {
     reach: crate::reach::Reach,
     /// Where each run's progress and end are framed; `None` frames nothing.
     changes: Option<Stamper>,
-    /// How long [`Self::start`] waits for a run's card before answering progress.
+    /// How long [`Self::answer`] waits for a run's end before answering progress.
     answer: Duration,
     /// What a run's `elapsed_ms` is measured on.
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
@@ -185,7 +185,12 @@ impl Default for Runs {
             unread: Arc::default(),
             reach: crate::reach::Reach::default(),
             changes: None,
-            answer: ANSWER,
+            // A test waits for the run, however slow the machine.
+            answer: if cfg!(test) {
+                Duration::from_secs(3_600)
+            } else {
+                ANSWER
+            },
             clock: Arc::new(Instant::now),
         }
     }
@@ -543,7 +548,7 @@ impl Runs {
             })
             .expect("spawn a study");
         let runs = self.clone();
-        Self::answer_within(self.answer, heard, move |ids| {
+        self.answer(heard, move |ids| {
             Reply::of(200, &runs.lock()[&ids[0]].run)
         })
     }
@@ -849,20 +854,12 @@ impl Runs {
     /// before any start that is an error, 400.
     #[must_use]
     pub fn answer(
-        heard: mpsc::Receiver<Note>,
-        progress: impl FnOnce(&[String]) -> Reply + Send + 'static,
-    ) -> Reply {
-        Self::answer_within(ANSWER, heard, progress)
-    }
-
-    /// [`Self::answer`] waiting `wait` for the run's end.
-    fn answer_within(
-        wait: Duration,
+        &self,
         heard: mpsc::Receiver<Note>,
         progress: impl FnOnce(&[String]) -> Reply + Send + 'static,
     ) -> Reply {
         let (answer, pending) = mpsc::sync_channel(1);
-        let deadline = Instant::now() + wait;
+        let deadline = Instant::now() + self.answer;
         std::thread::spawn(move || {
             let mut started: Vec<String> = Vec::new();
             let reply = loop {

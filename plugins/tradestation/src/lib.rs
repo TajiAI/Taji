@@ -340,7 +340,7 @@ mod tests {
     /// Every base a request is built on is a host the login is granted, and
     /// the login is granted no other.
     #[test]
-    fn every_url_the_client_dials_is_v3_on_a_declared_host() {
+    fn every_url_the_client_dials_is_on_a_declared_host() {
         let dialled: Vec<String> = [SIGNIN_BASE, API_BASE, SIM_API_BASE]
             .iter()
             .map(|base| {

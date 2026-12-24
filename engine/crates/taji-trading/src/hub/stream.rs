@@ -3156,20 +3156,35 @@ mod tests {
         // 2026-09-15 17:00 ET.
         let five = 1_789_506_000_i64 * 1_000_000_000;
         let es = Subject::of_row(InstrumentClass::Future, "ESZ26").expect("a future");
-        for (text, item, class, session) in [
+        for (text, item, class, session, kept) in [
             (
                 "index:$SPX",
                 "index:$SPX".parse().unwrap(),
                 InstrumentClass::Index,
                 EquitySession::H24,
+                2,
             ),
             (
                 "option:SPXW261016P05000000",
                 "option:SPXW261016P05000000".parse().unwrap(),
                 InstrumentClass::Option,
                 EquitySession::H24,
+                2,
             ),
-            ("ESZ26", es, InstrumentClass::Future, EquitySession::Regular),
+            (
+                "ESZ26",
+                es,
+                InstrumentClass::Future,
+                EquitySession::Regular,
+                2,
+            ),
+            (
+                "SPY",
+                "equity:SPY".parse().unwrap(),
+                InstrumentClass::Equity,
+                EquitySession::Regular,
+                0,
+            ),
         ] {
             let (hub, opened, sender, _) = faked(&[taji_tradestation::provider()]);
             let ask = StreamAsk {
@@ -3194,7 +3209,7 @@ mod tests {
                 .into_iter()
                 .filter(|update| matches!(update, Update::Quote(_)))
                 .count();
-            assert_eq!(quotes, 2, "{text}");
+            assert_eq!(quotes, kept, "{text}");
         }
     }
 

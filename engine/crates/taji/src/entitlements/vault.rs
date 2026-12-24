@@ -2234,12 +2234,18 @@ esac"#
             Some("RT-ROTATED-102")
         );
 
+        // A login of its own, which no link's check has granted 127.0.0.1.
+        let seated = taji_secrets::oauth::OAuthRecord {
+            client_id: "fake-client".to_string(),
+            ..sign_in("RT-SEATED-103")
+        };
+        super::super::ceremony::store_venue_oauth(ts, &seated).expect("sealed");
         let server = rt.block_on(rotating("RT-ROTATED-103"));
         let outcome = rt.block_on(super::super::ceremony::redetect(
             ts,
             taji_trading::Env::Paper,
             Arc::new(Minting(server.uri())),
-            Proving::Tokens(ts_tokens("fake-client", "RT-ROTATED-102")),
+            Proving::Tokens(ts_tokens(&seated.client_id, &seated.refresh_token)),
         ));
         assert!(
             matches!(outcome, CeremonyOutcome::Linked(_)),

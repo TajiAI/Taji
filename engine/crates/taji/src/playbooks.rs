@@ -887,9 +887,9 @@ pub fn run(runs: &Runs, setup: Setup, asked: Asked, opens: Opens) -> Result<Repl
             let _ = notes.send(Note::Ended(ended));
         })
         .expect("spawn a playbook");
-    let runs = runs.clone();
-    Ok(Runs::answer(heard, move |_| {
-        Playing::reply(&playing, &runs, desk, &dir)
+    let held = runs.clone();
+    Ok(runs.answer(heard, move |_| {
+        Playing::reply(&playing, &held, desk, &dir)
     }))
 }
 

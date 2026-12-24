@@ -675,6 +675,25 @@ mod tests {
                 regular,
                 false,
             ),
+            (
+                "a stop limit's stop of zero",
+                share("1"),
+                EquityKind::StopLimit {
+                    stop: Decimal::ZERO,
+                    limit: Decimal::ONE,
+                },
+                gfd,
+                regular,
+                false,
+            ),
+            (
+                "a stop of zero",
+                share("1"),
+                EquityKind::StopMarket(Decimal::ZERO),
+                gfd,
+                regular,
+                false,
+            ),
         ] {
             let got = plain(size, kind, tif, hours);
             assert_eq!(got.is_ok(), taken, "{case}: {got:?}");

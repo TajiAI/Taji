@@ -823,7 +823,8 @@ mod tests {
     }
 
     /// A refresh answer carrying a new refresh token is sealed into the login,
-    /// so the next mint sends it and a revoke posts it.
+    /// so the next mint sends it and a revoke posts it. A login that never
+    /// minted, as after a restart, revokes the one it was sealed with.
     #[tokio::test]
     async fn a_rotated_refresh_token_is_the_one_the_next_mint_sends_and_a_revoke_posts() {
         let server = wiremock::MockServer::start().await;
@@ -836,15 +837,17 @@ mod tests {
                 .set_body_json(serde_json::json!({"access_token": "tok-C", "expires_in": 1200})),
         )
         .await;
-        wiremock::Mock::given(wiremock::matchers::method("POST"))
-            .and(wiremock::matchers::path("/oauth/revoke"))
-            .and(wiremock::matchers::body_json(serde_json::json!({
-                "client_id": "id", "client_secret": "secret", "token": "refresh-2"
-            })))
-            .respond_with(wiremock::ResponseTemplate::new(200))
-            .expect(1)
-            .mount(&server)
-            .await;
+        for token in ["refresh-2", "refresh"] {
+            wiremock::Mock::given(wiremock::matchers::method("POST"))
+                .and(wiremock::matchers::path("/oauth/revoke"))
+                .and(wiremock::matchers::body_json(serde_json::json!({
+                    "client_id": "id", "client_secret": "secret", "token": token
+                })))
+                .respond_with(wiremock::ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
         let mut s = store().with_signin_base(server.uri());
         assert_eq!(s.refresh().await.unwrap(), 1);
         assert_eq!(s.refresh().await.unwrap(), 2);
@@ -854,8 +857,9 @@ mod tests {
         assert!(sent[0].ends_with("&refresh_token=refresh"), "{}", sent[0]);
         assert!(sent[1].ends_with("&refresh_token=refresh-2"), "{}", sent[1]);
 
-        // The revoke mock's `expect(1)` holds the post.
+        // Each revoke mock's `expect(1)` holds its post.
         s.revoke().await;
+        store().with_signin_base(server.uri()).revoke().await;
     }
 
     #[test]

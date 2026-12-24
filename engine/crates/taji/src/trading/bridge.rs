@@ -455,6 +455,11 @@ mod tests {
         let carry = first.root.carry();
         assert!(Arc::ptr_eq(&carry.hub, &hub));
         drop(first);
+        // The tasks are aborted on the runtime, which needs a turn to drop
+        // what they held.
+        taji_types::testing::until("the replaced root is still owned by something", || {
+            root.strong_count() == 0
+        });
 
         let carried = booted(
             std::slice::from_ref(&sim),
@@ -470,11 +475,6 @@ mod tests {
             Arc::ptr_eq(carried.root.hub(), &hub),
             "the carried hub is the one that was running"
         );
-        // The tasks are aborted on the runtime, which needs a turn to drop
-        // what they held.
-        taji_types::testing::until("the replaced root is still owned by something", || {
-            root.strong_count() == 0
-        });
         drop(carried);
 
         let fresh =

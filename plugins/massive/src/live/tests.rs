@@ -253,7 +253,7 @@ async fn a_redial_waits_the_whole_backoff_once_full_and_starts_over_once_stable(
 /// Five minutes on one socket. A minute closes on its own `AM`, never on the
 /// next one's first second, so a consumer's closed bar is the vendor's and not
 /// the fold; an `AM` that never comes holds the next minute for the grace
-/// alone. No other timeframe is served.
+/// alone. A 5m subscribe is refused.
 #[tokio::test]
 async fn seconds_fold_into_one_forming_minute_and_the_minute_closes_it() {
     let fake = Fake::new("auth_success").await;
@@ -274,12 +274,12 @@ async fn seconds_fold_into_one_forming_minute_and_the_minute_closes_it() {
     let ms = MINUTE * 1000;
     for (case, elements, want) in [
         (
-            "two seconds, their minute, the next one's first second",
+            "two seconds, the next minute's first held for their minute",
             json!([
                 {"ev": "A", "sym": "AAPL", "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 10, "s": ms + 1000, "e": ms + 2000},
                 {"ev": "A", "sym": "AAPL", "o": 1.5, "h": 3.0, "l": 1.0, "c": 2.0, "v": 5, "s": ms + 2000, "e": ms + 3000},
-                {"ev": "AM", "sym": "AAPL", "o": 1.0, "h": 3.0, "l": 0.5, "c": 2.0, "v": 15, "s": ms, "e": ms + 60_000},
                 {"ev": "A", "sym": "AAPL", "o": 2.5, "h": 2.5, "l": 2.5, "c": 2.5, "v": 1, "s": ms + 60_000, "e": ms + 61_000},
+                {"ev": "AM", "sym": "AAPL", "o": 1.0, "h": 3.0, "l": 0.5, "c": 2.0, "v": 15, "s": ms, "e": ms + 60_000},
             ]),
             vec![
                 (MINUTE, [1.0, 2.0, 0.5, 1.5, 10.0], false),
@@ -556,7 +556,15 @@ async fn an_error_lapses_exactly_the_subscription_it_answers_and_the_socket_live
         (json!("error"), json!(refusal))
     );
     assert_eq!(next(&mut luld).await, None, "then closed");
-    fake.elements(0, json!([print("AAPL")]));
+    fake.elements(
+        0,
+        json!([
+            // `T.A` and `T.AAPL` still wait.
+            {"ev": "status", "status": "success", "message": "subscribed"},
+            {"ev": "status", "status": "success", "message": "subscribed"},
+            print("AAPL"),
+        ]),
+    );
     assert_eq!(next(&mut trades).await, Some(print("AAPL")), "T.AAPL lives");
 
     let mut luld = tick(Channel::Luld, "equity:MSFT");
@@ -569,9 +577,6 @@ async fn an_error_lapses_exactly_the_subscription_it_answers_and_the_socket_live
     fake.elements(
         0,
         json!([
-            // `T.A` and `T.AAPL` still wait.
-            {"ev": "status", "status": "success", "message": "subscribed"},
-            {"ev": "status", "status": "success", "message": "subscribed"},
             {"ev": "status", "status": "error", "message": "not authorized"},
             {"ev": "status", "status": "success", "message": "subscribed"},
             {"ev": "status", "status": "success", "message": "subscribed"},
@@ -649,6 +654,7 @@ async fn a_closed_cluster_redials_and_resubscribes_what_is_held_until_the_end() 
         subscribed(&fake, "XT.BTC-USD")
     })
     .await;
+    assert_eq!(fake.paths(), ["/stocks", "/stocks", "/crypto"]);
     // Drain the Connected events and the stocks' reconnect.
     while stock_status.try_recv().is_ok() {}
     while crypto_status.try_recv().is_ok() {}

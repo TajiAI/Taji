@@ -398,15 +398,17 @@ mod tests {
         assert!(rx.try_recv().is_err(), "a penalised sync wakes no one");
 
         crate::session::tests::spend_syncs(&session);
-        let (ended, sent) = sync_answered(&session, &tx, ended.ticket, &[authorized]).await;
-        assert!(!ended.synced, "{}", ended.why);
-        assert!(ended.wait > Duration::ZERO, "{}", ended.why);
-        assert_eq!(ended.ticket, Some("tk".into()), "unsent, it rides on");
-        assert_eq!(
-            sent,
-            std::slice::from_ref(&authorize),
-            "no sync leaves a spent budget"
-        );
+        for ticket in [ended.ticket, None] {
+            let (ended, sent) = sync_answered(&session, &tx, ticket.clone(), &[authorized]).await;
+            assert!(!ended.synced, "{}", ended.why);
+            assert!(ended.wait > Duration::ZERO, "{}", ended.why);
+            assert_eq!(ended.ticket, ticket, "unsent, it rides on");
+            assert_eq!(
+                sent,
+                std::slice::from_ref(&authorize),
+                "no sync leaves a spent budget"
+            );
+        }
 
         let limited = r#"a[{"s":429,"i":0}]"#;
         let (ended, sent) = sync_answered(&session, &tx, None, &[limited]).await;
@@ -418,7 +420,7 @@ mod tests {
             Err(crate::TradovateError::Held { .. })
         ));
         assert_eq!(rest.received_requests().await.unwrap().len(), calls);
-        assert!(rx.try_recv().is_err(), "none of the three wakes");
+        assert!(rx.try_recv().is_err(), "none of them wakes");
     }
 
     /// A penalised sync is asked again only after its `p-time`, carrying its

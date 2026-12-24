@@ -1257,15 +1257,17 @@ mod tests {
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
-    /// The allow-listed v2 paths are admitted, a GET and a stream alike; a v2
-    /// quote beside them is not, and is never sent.
+    /// The allow-listed v2 paths are admitted, a GET and a stream alike, the
+    /// stream asking for the market-data media type; a v2 quote beside them is
+    /// not, and is never sent.
     #[tokio::test]
     async fn an_allow_listed_v2_url_is_admitted_and_a_v2_quote_is_not() {
-        use wiremock::matchers::{method, path};
+        use wiremock::matchers::{header, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path(format!("{}AAPL/1/1", crate::v2::V2_PREFIXES[2])))
+            .and(header("accept", crate::STREAM_CONTENT_TYPE))
             .respond_with(ResponseTemplate::new(200).set_body_string("{\"Heartbeat\":1}\n"))
             .mount(&server)
             .await;

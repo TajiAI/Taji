@@ -197,7 +197,7 @@ A provider's capability is served only as a hub product or an answer of the brok
 One answer's bars share one adjustment basis, stated by its source and never guessed; a value only one vendor has and no column names is not served.
 
 - **Why.** A series stitched across two bases shows a move that never happened.
-- **Held by.** `a_scroll_back_that_composes_holds_the_series_basis` and `a_24h_read_widens_a_held_extended_day_and_restates_it_where_split_since` in `engine/crates/taji-trading/src/hub/compose.rs`; `a_slice_pulls_a_level_its_book_does_not_state_but_past_a_full_capped_side` in `engine/crates/taji-trading/src/depth.rs`, so a default depth read never carries a level a vendor no longer states.
+- **Held by.** `a_scroll_back_that_composes_holds_the_series_basis` and `a_24h_read_widens_a_held_extended_day_and_restates_it_where_split_since` in `engine/crates/taji-trading/src/hub/compose.rs`; `a_level_absent_inside_the_window_under_the_cap_or_from_an_uncapped_slice_is_pulled` in `engine/crates/taji-trading/src/depth.rs`, so a default depth read never carries a level a vendor no longer states.
 - **Decision.** [0007](../decisions/0007-vendor-basis-as-given.md).
 
 ### C4. A read at an instant sees nothing knowable after it

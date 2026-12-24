@@ -1835,7 +1835,7 @@ mod tests {
     }
 
     /// The crypto account word is numeric and the equity one is not, and mixing them is a silent
-    /// mis-route each type refuses; a refusal names a number by its last four characters.
+    /// mis-route `RhsAccount` refuses; a refusal names a number by its last four characters.
     #[test]
     fn an_account_number_of_another_shape_is_refused_masked() {
         let equity = |number: &str| AccountRef::new(number).map(|a| a.as_str().to_string());

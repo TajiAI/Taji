@@ -51,7 +51,7 @@ const PENDING: &[(&str, &str)] = &[];
 /// 404: the `/read/data/` forms, the chart's bars node and visible-bars verb,
 /// the change feed, the calendar and option-chain products.
 #[test]
-fn heavy_the_root_the_plugins_and_the_routes_served_are_exactly_opens() {
+fn heavy_the_root_and_the_plugins_are_exactly_opens_and_each_listed_get_is_served() {
     let kernel = boot();
     let (code, root) = kernel.ask("GET", "/", "").expect("the root answers");
     let root: serde_json::Value = serde_json::from_slice(&root).expect("the root's JSON");

@@ -6073,8 +6073,8 @@ done
     }
 
     /// A `start = "boot"` plugin runs with no call, from the kernel's run or
-    /// its seat after it, and is started again after an exit until it is
-    /// unseated; one without it waits for its first call.
+    /// its seat after a run that held none, and is started again after an exit
+    /// until it is unseated; one without it waits for its first call.
     #[test]
     #[cfg(unix)]
     fn heavy_a_boot_plugin_runs_and_is_restarted_with_no_call() {
@@ -6100,7 +6100,14 @@ done
         assert_eq!(held(), ["early"], "only a start = \"boot\" plugin is held");
         taji_types::testing::until("early started with no call", || early.up());
         assert_eq!(starts(state.path(), "early"), 1);
+        assert!(
+            !late.up(),
+            "a plugin without start = \"boot\" waits for its first call"
+        );
+        rt.block_on(registry.stop());
 
+        let registry = Registry::new(&wake, None);
+        registry.run(rt.handle());
         let dir = starter(plugins.path(), "again", "start = \"boot\"", true);
         let plugin = hosted(&dir, state.path()).expect("loaded");
         let process = plugin.process().clone();
@@ -6113,13 +6120,11 @@ done
             starts(state.path(), "again") >= 2
         });
         let gone = registry.unseat("again").expect("its process");
-        assert_eq!(held(), ["early"], "unseated, nothing restarts it");
         assert!(
-            !late.up(),
-            "a plugin without start = \"boot\" waits for its first call"
+            read(&registry.tables).holds.is_empty(),
+            "unseated, nothing restarts it"
         );
         rt.block_on(gone.stop());
-        rt.block_on(registry.stop());
     }
 
     /// A bundled plugin that runs from boot waits for your consent: nothing

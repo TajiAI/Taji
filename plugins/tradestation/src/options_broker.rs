@@ -2392,34 +2392,44 @@ mod tests {
             serde_json::json!([row])
         };
         let none = serde_json::json!([]);
-        for (case, since, [open_status, hist_status], open, words) in [
+        for (case, since, [open_status, hist_status], [open, hist], words) in [
             (
                 "the open half fails",
                 august,
                 [500, 200],
-                none.clone(),
+                [none.clone(), none.clone()],
                 vec![],
             ),
             (
                 "the historical half fails",
                 august,
                 [200, 500],
-                none.clone(),
+                [none.clone(), none.clone()],
                 vec![],
             ),
             (
                 "an unreadable stamp",
                 ago(3),
                 [200, 200],
-                unreadable("111", "OpenedDateTime", "not a timestamp"),
+                [
+                    unreadable("111", "OpenedDateTime", "not a timestamp"),
+                    none.clone(),
+                ],
                 vec!["111", "OpenedDateTime", "not a timestamp"],
             ),
             (
                 "an unknown status",
                 ago(3),
                 [200, 200],
-                unreadable("100000021", "Status", "ZZZ"),
+                [unreadable("100000021", "Status", "ZZZ"), none.clone()],
                 vec!["100000021", "Status", "ZZZ"],
+            ),
+            (
+                "an unknown status in the history",
+                ago(3),
+                [200, 200],
+                [none, unreadable("100000022", "Status", "ZZZ")],
+                vec!["100000022", "Status", "ZZZ"],
             ),
         ] {
             let server = MockServer::start().await;
@@ -2436,7 +2446,7 @@ mod tests {
                 "GET",
                 &format!("/v3/brokerage/accounts/{ACCOUNT}/historicalorders"),
                 hist_status,
-                serde_json::json!({"Errors": [], "Orders": none}),
+                serde_json::json!({"Errors": [], "Orders": hist}),
             )
             .await;
             let msg = broker_at(&server)
@@ -3199,40 +3209,52 @@ mod tests {
     /// `pageSize=600` is sent on both reads, so once an account
     /// crosses 600 orders in the window the vendor returns a cursor, and a
     /// refused cursor would be a halt path on a schedule: an account placing
-    /// 45-75 orders a session reaches 600 rows in 8-13 sessions. BOTH pages
-    /// arrive, page 2 asked with the cursor AND with `pageSize` still attached.
+    /// 45-75 orders a session reaches 600 rows in 8-13 sessions. BOTH pages of
+    /// each list arrive, page 2 asked with the cursor AND with `pageSize` still
+    /// attached.
     #[tokio::test]
     async fn orders_since_is_every_page_of_both_lists_deduped_inside_its_window() {
         use wiremock::matchers::query_param;
         let server = MockServer::start().await;
-        let orders_path = format!("/v3/brokerage/accounts/{ACCOUNT}/orders");
-        // Page 2 first: wiremock answers with the first mounted match, and this
-        // one is the narrower matcher.
-        Mock::given(method("GET"))
-            .and(path(orders_path.clone()))
-            .and(query_param("nextToken", "cur-A"))
-            .and(query_param("pageSize", orders::ORDER_PAGE_SIZE.to_string()))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "Errors": [], "Orders": [condor_row("222", &stamp(ago(1)))]
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path(orders_path))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "Errors": [], "NextToken": "cur-A", "Orders": [condor_row("111", &stamp(ago(2)))]
-            })))
-            .mount(&server)
-            .await;
+        let row = |id: &str, days: i64| condor_row(id, &stamp(ago(days)));
         // 111 appears in BOTH halves -- the duplicate case; 333 opened before the window.
-        mount_historical_orders(
-            &server,
-            serde_json::json!([
-                condor_row("111", &stamp(ago(2))),
-                condor_row("333", &stamp(ago(10)))
-            ]),
-        )
-        .await;
+        // Every page also has an in-window row no other page carries, so losing it shows.
+        for (list, cursor, first, last) in [
+            (
+                "orders",
+                "cur-A",
+                vec![row("110", 2), row("111", 2)],
+                row("222", 1),
+            ),
+            (
+                "historicalorders",
+                "cur-H",
+                vec![row("111", 2), row("333", 10), row("444", 2)],
+                row("555", 2),
+            ),
+        ] {
+            let at = format!("/v3/brokerage/accounts/{ACCOUNT}/{list}");
+            // Page 2 first: wiremock answers with the first mounted match, and this
+            // one is the narrower matcher.
+            Mock::given(method("GET"))
+                .and(path(at.clone()))
+                .and(query_param("nextToken", cursor))
+                .and(query_param("pageSize", orders::ORDER_PAGE_SIZE.to_string()))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"Errors": [], "Orders": [last]})),
+                )
+                .mount(&server)
+                .await;
+            mount(
+                &server,
+                "GET",
+                &at,
+                200,
+                serde_json::json!({"Errors": [], "NextToken": cursor, "Orders": first}),
+            )
+            .await;
+        }
 
         let snaps = broker_at(&server)
             .orders_since("t", ACCOUNT, ago(3))
@@ -3241,7 +3263,7 @@ mod tests {
         let ids: Vec<&str> = snaps.iter().map(|s| s.order_id.as_str()).collect();
         assert_eq!(
             ids,
-            vec!["111", "222"],
+            vec!["110", "111", "222", "444", "555"],
             "every row from every page, 111 ONCE (deduped) and 333 outside the window"
         );
 
@@ -3259,8 +3281,8 @@ mod tests {
             .collect();
         assert_eq!(
             followed,
-            vec!["cur-A".to_string()],
-            "exactly one cursor followed: {followed:?}"
+            vec!["cur-A".to_string(), "cur-H".to_string()],
+            "each list's one cursor followed: {followed:?}"
         );
     }
 

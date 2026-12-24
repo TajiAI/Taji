@@ -4454,14 +4454,14 @@ mod tests {
             (&placed, "112345", &[112345, 212345, 312345][..]),
             (&long, "strategy:77", &[9002, 9003][..]),
         ] {
+            let before = writes(&server).await.len();
             broker.place_order("", group).await.expect(head);
             broker.replace_order("", head, &stop).await.expect(head);
-            let before = writes(&server).await.len();
             broker.cancel_order("", head).await.expect(head);
             let mut sent = writes(&server).await.split_off(before);
             sent.retain(|(at, _)| at == "/v1/order/cancelorder");
             let each: Vec<_> = members.iter().map(|id| cancel_of(*id)).collect();
-            assert_eq!(sent, each, "{head}: each working member cancelled");
+            assert_eq!(sent, each, "{head}: each working member cancelled once");
         }
     }
 
@@ -4768,6 +4768,8 @@ mod tests {
 
         assert_eq!(broker.contract_word(4100).await.unwrap(), "ESZ25");
         assert_eq!(broker.contract_word(4100).await.unwrap(), "ESZ25");
+        // No `contract/find` answers for it: the id is the word's.
+        assert_eq!(broker.contract_id("ESZ5", "ESZ25").await.unwrap(), 4100);
         // Crude's January contract expires in December.
         assert_eq!(broker.contract_word(4200).await.unwrap(), "CLF27");
     }

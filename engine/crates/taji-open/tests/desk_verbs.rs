@@ -364,6 +364,8 @@ fn a_written_indicator_draws_as_the_builtin_survives_a_relaunch_and_faults_alone
     );
     assert!(spun.times.is_empty());
     assert!(kernel.get("desks").is_array());
+    let beside = kernel.indicator_when(&chart, &custom, "rsi", |d| !d.times.is_empty());
+    assert_eq!(beside.values, back.values, "rsi_ts still draws");
 
     let threw = faulted(
         "late",
@@ -1371,7 +1373,7 @@ fn an_indicator_preview_reverts_with_its_last_window_unless_ok_or_an_undo_ended_
 
     let id = kernel.bind(&chart, "sma", &json!({ "period": 5 }));
     assert_eq!(post(json!({ "id": id, "params": { "period": 9 } })).0, 200);
-    assert_eq!(preview(&id, 50, 9, "w1").0, 200);
+    assert_eq!(preview(&id, 50, 9, "w2").0, 200);
     let undone = undo();
     assert_eq!(undone["act"], "edit indicator", "{undone}");
     assert_eq!(
@@ -1379,7 +1381,9 @@ fn an_indicator_preview_reverts_with_its_last_window_unless_ok_or_an_undo_ended_
         json!({ "period": 5 }),
         "the undo of 5 → 9 under the preview"
     );
-    assert_eq!(gone("w1"), 0, "the undo ended the lease");
+    assert_eq!(preview(&id, 40, 5, "w3").0, 200);
+    assert_eq!(gone("w3"), 1, "the undo ended the lease: w3 opened its own");
+    assert_eq!(gone("w2"), 0);
     assert_eq!(
         params(&id),
         json!({ "period": 5 }),

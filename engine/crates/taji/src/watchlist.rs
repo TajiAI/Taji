@@ -1369,6 +1369,10 @@ pub(crate) mod tests {
             super::tests::rows(&["continuous:NQ.c.0"])
         );
 
+        let (mut rows, mut lists) = (
+            super::tests::rows(&["equity:AAPL", "###Futures", "continuous:ES.c.0"]),
+            Watchlists::default(),
+        );
         let mut apply = |verb: &str, body: &str| {
             super::apply(&mut rows, &mut lists, editing(verb, body.as_bytes())?)
         };
@@ -1390,12 +1394,11 @@ pub(crate) mod tests {
             node(&lists, &rows, Vec::new())["lists"],
             json!([
                 {"name": "Rates", "symbols": 0},
-                {"name": "Futures", "symbols": 1},
                 {"name": "Watchlist", "symbols": 2},
             ]),
-            "the copy cleared and deleted, its source kept"
+            "the copy cleared and deleted, the list never named kept as Watchlist"
         );
-        assert_eq!(lists.shelved[1].rows.len(), 3);
+        assert_eq!(lists.shelved[0].rows.len(), 3);
     }
 
     #[test]

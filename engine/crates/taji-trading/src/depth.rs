@@ -1720,10 +1720,10 @@ mod tests {
         assert!(marks(&frame)[..2].iter().all(|m| m.0 == Some(210)));
     }
 
-    /// A level its book does not state is pulled, not kept, but past the window of a side that
-    /// states its cap: a slice never capped carries none.
+    /// A level its book no longer states is pulled, not kept, inside a full side's window, on a
+    /// side stating under its cap and on a slice never capped.
     #[test]
-    fn a_slice_pulls_a_level_its_book_does_not_state_but_past_a_full_capped_side() {
+    fn a_level_absent_inside_the_window_under_the_cap_or_from_an_uncapped_slice_is_pulled() {
         let three = [
             ("bid", "5000.00", "1"),
             ("bid", "4999.75", "2"),

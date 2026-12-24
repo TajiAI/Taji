@@ -695,6 +695,8 @@ mod tests {
         fake.details(vec![aapl()]);
         let (live, _) = over(&fake);
         let item = it("equity:AAPL");
+        // Asked before any subscribe, as the hub's relay does.
+        let mut status = live.stream_status_rx(&item).expect("a status rail");
         let mut rx = live
             .subscribe_bars(&item, Timeframe::OneMinute, None)
             .await
@@ -714,7 +716,6 @@ mod tests {
             tokio::task::yield_now().await;
         }
 
-        let mut status = live.stream_status_rx(&item).expect("a status rail");
         let mut rx = live
             .subscribe_bars(&item, Timeframe::OneMinute, None)
             .await

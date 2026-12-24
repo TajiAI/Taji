@@ -137,9 +137,10 @@ mod tests {
         assert_eq!(b.best_bid(), Some((d(99), d(1))));
         assert_eq!(b.best_ask(), Some((d(102), d(4))));
 
+        b.set(BookSide::Bid, d(100), d(2));
         b.set(BookSide::Ask, d(101), d(5));
         b.trim(1);
-        assert_eq!(b.top(BookSide::Bid, 9), [(d(99), d(1))]);
+        assert_eq!(b.top(BookSide::Bid, 9), [(d(100), d(2))]);
         assert_eq!(b.top(BookSide::Ask, 9), [(d(101), d(5))]);
 
         b.clear();

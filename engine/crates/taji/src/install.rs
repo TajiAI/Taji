@@ -5509,6 +5509,8 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         assert_eq!(row["enabled"], json!(true));
         let (sources, _) = rig.registry.vendors().seat();
         assert!(sources.iter().any(|s| s.facts().id == id));
+        // The vault that stays locked holds another source's link.
+        seal_test_record(&rig.state(), "toy-l13-33");
         assert_eq!(
             rig.life("uninstall", id).expect("uninstalled"),
             json!({ "id": id })

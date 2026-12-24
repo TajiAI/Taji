@@ -1461,10 +1461,10 @@ mod tests {
         assert_eq!(trade.conditions, vec!["@", "T"]);
     }
 
-    /// A bars request spells Taji's price basis and timeframe in Alpaca's words. `SplitSpinoff`
-    /// MUST stay `split,spin-off`: a change silently re-bases every stored daily bar.
+    /// Taji's price bases and timeframes in Alpaca's words. `SplitSpinoff` MUST stay
+    /// `split,spin-off`: a change silently re-bases every stored daily bar.
     #[test]
-    fn a_bars_request_spells_its_basis_and_timeframe_in_alpacas_words() {
+    fn each_basis_and_timeframe_has_alpacas_word() {
         for (adj, want) in [
             (Adjustment::SplitSpinoff, "split,spin-off"),
             (Adjustment::Split, "split"),
@@ -1669,6 +1669,9 @@ mod tests {
         assert!(asked[1].contains("timeframe=1Hour") && asked[1].contains("&feed=sip&"));
         assert!(asked[2].contains("timeframe=1Hour") && asked[2].contains("&feed=boats&"));
         assert!(asked[3].contains("/crypto/") && asked[3].contains("timeframe=4Hour"));
+        for stock in &asked[..3] {
+            assert!(stock.contains("&adjustment=split,spin-off"), "{stock}");
+        }
     }
 
     /// A `24h` read is SIP's minutes from 04:00 to 20:00 ET and Blue Ocean's
@@ -1752,7 +1755,8 @@ mod tests {
         let asked: Vec<String> = lines.try_iter().collect();
         assert_eq!(asked.len(), 1, "{asked:?}");
         assert!(
-            asked[0].starts_with("GET /v2/stocks/bars?symbols=A,B&"),
+            asked[0].starts_with("GET /v2/stocks/bars?symbols=A,B&")
+                && asked[0].contains("&adjustment=split,spin-off"),
             "{asked:?}"
         );
     }

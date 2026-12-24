@@ -3735,9 +3735,10 @@ mod tests {
         }
     }
 
-    /// A watch that paused, fired its once or expired is inert until an edit
-    /// restarts it. One that fired leaves its level free for another; one that
-    /// expired says so once, and restarts on a later expiry alone.
+    /// A watch that paused or expired is inert until an edit restarts it, as
+    /// an edit restarts one that fired its once. One that fired leaves its
+    /// level free for another; one that expired says so once, and restarts on
+    /// a later expiry alone.
     #[test]
     fn a_stopped_watch_is_inert_until_an_edit_restarts_it() {
         let mut w = watch(When::Above, 100.0);

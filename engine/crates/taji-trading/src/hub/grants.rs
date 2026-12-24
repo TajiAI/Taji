@@ -985,11 +985,22 @@ mod tests {
         seat(
             &held,
             dir.path(),
+            tradestation,
+            BTreeMap::from([(Future, Some(basic()))]),
+        );
+        refuse(tradestation, Quotes);
+        let others = (
+            BTreeMap::from([(tradestation, BTreeMap::from([(Future, basic())]))]),
+            BTreeMap::from([((tradestation, Equity, Quotes), Access::Refused)]),
+        );
+        seat(
+            &held,
+            dir.path(),
             massive,
             BTreeMap::from([(Equity, None), (Index, None)]),
         );
         let seated = super::super::lock(&held).clone();
-        assert!(seated.learned.is_empty(), "a seat clears the learned");
+        assert_eq!(seated.learned, others.1, "a seat clears its own learned");
         let loaded = Grants::load(dir.path());
         assert_eq!(loaded.probed, seated.probed);
         assert_eq!(loaded.class(massive, Equity), Some(&delayed()));
@@ -1007,15 +1018,20 @@ mod tests {
         );
 
         forget(&held, dir.path(), massive, &[]);
-        assert!(Grants::load(dir.path()).probed.is_empty());
+        assert_eq!(Grants::load(dir.path()).probed, others.0);
+        let left = super::super::lock(&held).clone();
+        assert_eq!(
+            (left.probed, left.learned),
+            others,
+            "a forget drops its own"
+        );
 
-        for (p, class, grant) in [
-            (massive, Equity, delayed()),
-            (tradestation, Future, basic()),
-        ] {
-            seat(&held, dir.path(), p, BTreeMap::from([(class, Some(grant))]));
-        }
-        refuse(tradestation, Quotes);
+        seat(
+            &held,
+            dir.path(),
+            massive,
+            BTreeMap::from([(Equity, Some(delayed()))]),
+        );
         std::fs::remove_file(file(dir.path())).expect("the file a Forget removes");
         forget_every(&held);
         let left = super::super::lock(&held).clone();

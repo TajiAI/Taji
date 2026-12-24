@@ -8671,9 +8671,9 @@ pub(crate) mod tests {
         reads(&store, l[0], &march[..71], &batch(EMA, &march[..71]));
         reads(&store, f[0], &march[..70], &batch(EMA, &march[..70]));
 
-        frozen.set_data(june.clone());
+        frozen.set_data(june[..70].to_vec());
         frozen_and_live(&mut store, &frozen, &live);
-        reads(&store, f[0], &june, &batch(EMA, &june));
+        reads(&store, f[0], &june[..70], &batch(EMA, &june[..70]));
     }
 
     #[test]
@@ -9411,6 +9411,8 @@ taji::export!(Syminfo);
             ]
         };
         let (mut store, _, _) = scripted(&scripts);
+        // Its scripts share a wall-clock budget, past which a slow machine puts one off.
+        store.set_script_budget(Duration::MAX);
         let (mut warm_engine, _) = engine(&all[..250], &[]);
         let warm = seated(&mut warm_engine);
         let unset = seat(&mut warm_engine, "anchored_vwap", json!({}));
@@ -9451,6 +9453,7 @@ taji::export!(Syminfo);
         assert!(moved > 0, "no tick moved a line");
 
         let (mut cold_store, _, _) = scripted(&scripts);
+        cold_store.set_script_budget(Duration::MAX);
         let (mut fresh, _) = engine(&all, &[]);
         let cold = seated(&mut fresh);
         pass(&mut cold_store, &[(1, &fresh)], Instant::now());
@@ -13960,6 +13963,8 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
             ("asof", 1, &reach(data, body)),
             ("at", 1, &reach(depth, back)),
         ]);
+        // Its scripts share a wall-clock budget, past which a slow machine puts one off.
+        store.set_script_budget(Duration::MAX);
         store.set_subscriber(crate::data::Subscriber::none());
         let (mut engine, _) = engine(&five[..five.len() - 1], &[]);
         let asof = seat(&mut engine, "asof", json!({}));

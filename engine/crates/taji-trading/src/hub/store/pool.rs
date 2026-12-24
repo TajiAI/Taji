@@ -264,7 +264,7 @@ mod tests {
     /// A bulk job holding the bulk worker queues the next bulk one and lets live
     /// and interactive ones pass; an interactive one leaves the live worker free.
     #[test]
-    fn a_held_lane_holds_no_other() {
+    fn a_held_bulk_or_interactive_worker_leaves_the_live_one_free() {
         let pool = pool();
         let (name, release, first) = park(&pool, Lane::Bulk);
         name.recv_timeout(GUARD).expect("the bulk worker parked");

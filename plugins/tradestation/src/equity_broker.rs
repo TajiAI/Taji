@@ -2453,7 +2453,7 @@ mod tests {
         );
     }
 
-    /// A lone order's POST unanswered, its read-back finding nothing. A fan-out places a
+    /// A lone order's POST unanswered, its read-back out of time. A fan-out places a
     /// bracket per tranche: the second POST unanswered and the cancel of the first unanswered
     /// too is several requests, and the whole call ends at its budget.
     #[tokio::test]

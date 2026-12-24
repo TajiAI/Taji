@@ -4892,19 +4892,24 @@ pub(crate) mod static_pipeline_tests {
         rig.at(T0 + 61);
         rig.vendor.publish(FakeStream::closed_bar(T0, 1.0));
         first.until("T0", bar_at(T0));
+        // The minute the feed landed in may come of history too: the next is the stream's alone.
+        let second = T0 + 60;
+        rig.vendor.publish(FakeStream::closed_bar(second, 1.0));
+        first.until("the second", bar_at(second));
         // Listeners are sent to in order: a bar the socket hears, the panes hold.
-        rig.vendor.publish(FakeStream::closed_bar(T0 + 60, 1.0));
-        first.until("T0 + 60", bar_at(T0 + 60));
+        rig.at(T0 + 121);
+        rig.vendor.publish(FakeStream::closed_bar(T0 + 120, 1.0));
+        first.until("the third", bar_at(T0 + 120));
         let heard: Vec<DataMessage> = std::iter::from_fn(|| rig.pipeline.try_recv()).collect();
         let bars = |id: u64| {
             heard
                 .iter()
-                .filter(|m| m.request_id() == Some(id) && bar_at(T0)(std::slice::from_ref(*m)))
+                .filter(|m| m.request_id() == Some(id) && bar_at(second)(std::slice::from_ref(*m)))
                 .count()
         };
         assert_eq!((bars(a.request_id()), bars(b.request_id())), (1, 1));
         let socket_bars = (first.heard.iter())
-            .filter(|m| bar_at(T0)(std::slice::from_ref(*m)))
+            .filter(|m| bar_at(second)(std::slice::from_ref(*m)))
             .count();
         assert_eq!(socket_bars, 1);
         asked_once("two panes and a socket");
@@ -4929,7 +4934,7 @@ pub(crate) mod static_pipeline_tests {
         rig.tape.read(2);
         drop(again.handle.take());
         again.ends();
-        rig.at(T0 + 61 + LINGER_S + 1);
+        rig.at(T0 + 121 + LINGER_S + 1);
         until("the subscription let go", || !rig.vendor.left().is_empty());
         // Further back than the first load's reach, which the store holds now: only a
         // subscription let go reads it, a kept one greeting from memory.

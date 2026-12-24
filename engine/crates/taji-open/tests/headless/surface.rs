@@ -506,8 +506,8 @@ fn nothing_linked_is_unset_and_its_verbs_change_nothing() {
         refused(&kernel, path, body, (404, error));
     }
 
-    let rows = get(&kernel, "/read/channels");
-    let rows = rows.as_array().unwrap();
+    let channels = get(&kernel, "/read/channels");
+    let rows = channels.as_array().unwrap();
     let ids: Vec<&str> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
     let mut want = vec!["discord", "slack", "webhook"];
     if cfg!(target_os = "macos") {
@@ -519,7 +519,8 @@ fn nothing_linked_is_unset_and_its_verbs_change_nothing() {
         "{rows:?}"
     );
 
-    let mut rows = get(&kernel, "/read/voice");
+    let voice = get(&kernel, "/read/voice");
+    let mut rows = voice.clone();
     let arms: [&dyn Voice; 2] = [
         &taji_openai::OpenAi::default(),
         &taji_gemini::Gemini::default(),
@@ -568,5 +569,12 @@ fn nothing_linked_is_unset_and_its_verbs_change_nothing() {
         ),
     ] {
         refused(&kernel, path, body, (404, error));
+    }
+    for (path, was) in [
+        ("/read/remote", node),
+        ("/read/channels", channels),
+        ("/read/voice", voice),
+    ] {
+        assert_eq!(get(&kernel, path), was, "{path}");
     }
 }

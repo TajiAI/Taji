@@ -645,7 +645,7 @@ mod tests {
         }
 
         /// Each body states its part once loaded: the instrument its roll, then the details their sessions, and another
-        /// future neither.
+        /// future's details none.
         #[tokio::test(start_paused = true)]
         async fn a_futures_instrument_and_details_state_its_front_contract_as_its_bodies_load() {
             let rig = rig().await;

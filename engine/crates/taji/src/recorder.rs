@@ -1692,17 +1692,18 @@ mod tests {
             pull: None,
         };
         let start = |at: i64| at * 1_000 - (at * 1_000).rem_euclid(60_000);
-        let (old, yesterday, today) = (
-            start(CLOSE - 3 * 86_400),
-            start(CLOSE - 86_400),
+        let (oldest, old, yesterday, today) = (
+            start(CLOSE - 4 * day),
+            start(CLOSE - 3 * day),
+            start(CLOSE - day),
             start(CLOSE - 600),
         );
         flow.seal(ds, &run, &[minute(today)]).expect("sealed");
         let (one, _) = flow.bytes();
-        flow.seal(ds, &run, &[minute(old), minute(yesterday)])
+        flow.seal(ds, &run, &[oldest, old, yesterday].map(minute))
             .expect("sealed");
         for (gb, kept) in [
-            (Tape::default().gb, vec![yesterday, today]),
+            (Tape::default().gb, vec![old, yesterday, today]),
             ((one + 1) as f64 / 1e9, vec![today]),
         ] {
             let mut recorder = Recorder::new(at(CLOSE - 10), Listing::default(), Stamper::booted());

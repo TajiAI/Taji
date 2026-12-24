@@ -5705,16 +5705,11 @@ pub(crate) mod tests {
         let set: Vec<Value> = (chrome.of("Browser.setWindowBounds").into_iter())
             .map(|s| s.0)
             .collect();
-        assert_eq!(
-            set.get(..2),
-            Some(
-                &[
-                    json!({"windowId": 7, "bounds": {"windowState": "normal"}}),
-                    bounds(PARKED)
-                ][..]
-            ),
-            "{set:?}"
-        );
+        let restored = [
+            json!({"windowId": 7, "bounds": {"windowState": "normal"}}),
+            bounds(PARKED),
+        ];
+        assert_eq!(set.get(..2), Some(&restored[..]), "{set:?}");
         assert_eq!(
             reason(&shared).as_deref(),
             Some("Robinhood's window is starting"),
@@ -5737,6 +5732,11 @@ pub(crate) mod tests {
         assert!(shared.ready(), "{:?}", shared.down());
         sleep(READY_TICK * 3).await;
         assert_eq!(set().len(), parks + 1, "parked once");
+
+        *chrome.state.lock().unwrap() = "minimized".into();
+        sleep(READY_TICK + Duration::from_secs(1)).await;
+        let again: Vec<Value> = (set().into_iter().skip(parks + 1)).map(|s| s.0).collect();
+        assert_eq!(again, restored, "minimized where it was parked");
     }
 
     /// Lists made by a test: each slot's name as it is made, with the presses sent by then.

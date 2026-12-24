@@ -880,17 +880,18 @@ mod tests {
     async fn a_tokens_two_headers_set_its_quota_and_a_spent_one_holds_it_to_the_reset() {
         let headers = [
             ("x-uw-token-req-limit", "1000"),
-            ("x-uw-daily-req-count", "40"),
+            ("x-uw-daily-req-count", "999"),
         ];
         let spent = [
             ("x-uw-token-req-limit", "1000"),
             ("x-uw-daily-req-count", "1000"),
         ];
         for (case, headers, quota, basis, held) in [
-            ("both", &headers[..], Some((1000, DAY)), "venue", false),
-            ("both, spent", &spent[..], Some((1000, DAY)), "venue", true),
+            ("one left", &headers[..], Some((1000, DAY)), "venue", false),
+            ("spent", &spent[..], Some((1000, DAY)), "venue", true),
             ("neither", &headers[..0], None, "unbounded", false),
             ("the limit alone", &headers[..1], None, "unbounded", false),
+            ("the count alone", &headers[1..], None, "unbounded", false),
         ] {
             let (server, c) = headed(headers).await;
             c.check().await.unwrap();

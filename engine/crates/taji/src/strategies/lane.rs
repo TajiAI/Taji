@@ -1492,7 +1492,7 @@ mod tests {
     /// named, through the gate, and `facts` answers what the row stands on
     /// then, through its account's rows. `reprice` moves the row's own order,
     /// a leg that is no leg `bad_ask`, and `cancel` cancels it, a held row's
-    /// `held`.
+    /// `held`; a `reprice` of it then answers the state it ended in.
     #[test]
     fn each_ask_of_a_row_answers_its_outcome() {
         let desk = Desk::new();
@@ -1539,7 +1539,7 @@ mod tests {
         assert_eq!(words(&bad), Ok((400, "bad_ask")), "{bad:?}");
         let moved = asked("reprice", json!({"intent": id, "price": "99"}));
         let moved = moved.expect("moved");
-        assert!(moved["outcome"]["Accepted"].is_object(), "{moved}");
+        assert!(moved["Replaced"]["new_order_id"].is_string(), "{moved}");
 
         let root = state.bridge.as_ref().expect("a root").root.clone();
         let seat = "desk/echo/buyer";
@@ -1551,6 +1551,8 @@ mod tests {
         cancelled.expect("cancelled");
         let facts = asked("facts", json!({})).expect("facts");
         assert_eq!(facts["working"], json!([]), "{facts}");
+        let ended = asked("reprice", json!({"intent": id, "price": "99"}));
+        assert_eq!(ended, Ok(json!({"AlreadyTerminal": "Canceled"})));
     }
 
     /// `feed` opens on the row's own facts from its cursor; a cursor past
