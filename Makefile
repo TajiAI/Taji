@@ -97,7 +97,7 @@ test-heavy:
 
 BASE ?= origin/main
 
-## What the change since BASE (default origin/main) can break, by .github/scripts/changes.py: nextest on the affected crates (workspace features), stage 1 then stage 2, every failure of a stage in one run, then TypeScript: every test when a stylesheet or config changed (ts_full), else the tests importing the changed files; then the type-check, since a test never checks a fixture's type against a regenerated wire.ts
+## What the change since BASE (default origin/main) can break, by .github/scripts/changes.py: nextest on the affected crates (workspace features), stage 1 then stage 2, every failure of a stage in one run, then every TypeScript test and the type-check, since a test never checks a fixture's type against a regenerated wire.ts
 test-changed:
 	@set -eu; \
 	out=$$(git diff --name-only $$(git merge-base $(BASE) HEAD) | python3 -I .github/scripts/changes.py); \
@@ -106,12 +106,7 @@ test-changed:
 		filter=$$(pick filter); \
 		$(MAKE) test-unit test-heavy FILTER="$$filter"; \
 	fi; \
-	if [ "$$(pick ts_full)" = true ]; then \
-		$(MAKE) test type-check; \
-	elif [ "$$(pick ts)" = true ]; then \
-		$(MAKE) test TEST_ARGS=--changed=$$(git merge-base $(BASE) HEAD); \
-		$(MAKE) type-check; \
-	fi
+	if [ "$$(pick ts)" = true ]; then $(MAKE) test type-check; fi
 
 ## TypeScript type-check
 type-check:

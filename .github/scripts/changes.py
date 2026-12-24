@@ -8,7 +8,6 @@ Reads changed paths on stdin, one per line; prints `key=value` lines for $GITHUB
   shards     test-linux's matrix: four shards, or one for a narrowed pull request whose tests leave out taji's (most of the suite)
   substrate  substrate/'s own workspace runs
   ts         the TypeScript tests, type-check and lint run
-  ts_full    every TypeScript test runs; false narrows them to those importing a changed `.ts`/`.tsx` (`bun test --changed`)
   gates      the kernel-booting gates run: every test runs, or a gate script, a plugin's Python, or the sidecars example changed
   docs       the docs site builds and tests
   workspaces the separate Cargo workspaces under WORKSPACES run
@@ -23,6 +22,7 @@ and python.sh, which lays `.python` for every Python test, runs everything. The 
 import fnmatch
 import glob
 import os
+import re
 import sys
 import tomllib
 
@@ -51,32 +51,30 @@ DOCS_CRATE = "taji-docs"
 # taji-bun's checkout test greps every Rust source for `env!("CARGO_MANIFEST_DIR")`: any `.rs` change runs it.
 SOURCE_SCAN = "binary_id(taji-bun::checkout)"
 FIXTURE_TEST = "(binary_id(taji) & test(=wire::fixture::the_wire_fixture_is_the_kernels))"
-# Members reading a path outside their own directory, which no Cargo edge records.
+# Members reading a path outside their own directory, which no Cargo edge records; `included` finds those their sources include.
 READERS = (
     # taji's build.rs and wire/app.rs embed ui/dist, built from ui/ and what it imports: the kit, the plugin SDK, the wire
     # types and every plugins/*/ui/plugin.tsx (ui/plugins.vite.ts).
     (("ui/*", "packages/kit/*", "packages/plugin/*", "packages/wire/*", "plugins/*/ui/*"), "taji"),
     # taji's agent.rs and kernel.rs tests read agent/src and agent/skills; taji-open's tests/headless/mcp.rs runs the bridge.
     (("agent/*",), "taji"),
-    # taji-tailscale's lib.rs include_str!s it.
-    (("ui/public/offline.html",), "taji-tailscale"),
 )
 SCRIPTS = "engine/crates/taji/scripts/"
 # Run by an always-on job (`workflows`, `licences`), and read by no Rust code (a test checks): they select the docs tests alone.
 SCRIPTS_TESTED_ELSEWHERE = tuple(SCRIPTS + name for name in (
-    "tag.sh", "tag_test.sh", "docs_capture_test.sh", "release_test.py", "package.sh", "electron_pin.sh", "notices.py", "notices_test.py", "notices/*", "stage_check_test.py",
+    "tag.sh", "tag_test.sh", "docs_capture_test.sh", "release_test.py", "deb_files.py", "package.sh", "electron_pin.sh", "notices.py", "notices_test.py", "notices/*", "stage_check_test.py",
 ))
 # Lays `.python`, which every Python test needs.
 PYTHON_SH = SCRIPTS + "python.sh"
-# Read, not imported, by a TypeScript test, so `bun test --changed` misses them: `window/test/packaging.test.ts` reads
-# stage.sh and package.sh; `agent/src/mcp/skill.test.ts` the skill and the SDK sources its references are held to; and
-# `make test` runs bundle.test.ts, in no package `--changed` reaches. changes_test.py finds a path missing here.
+# RUST_ONLY's that a TypeScript test reads: `window/test/packaging.test.ts` reads stage.sh and package.sh; `agent/src/mcp/skill.test.ts`
+# the skill and the SDK sources its references are held to; boundaries.test.ts every `.sh`, and the docs' `.py`, for the clock.
+# changes_test.py finds a path missing here.
 TS_READS = (
-    SCRIPTS + "stage.sh", SCRIPTS + "package.sh", SCRIPTS + "bundle.ts", SCRIPTS + "bundle.test.ts", "agent/skills/*",
-    "substrate/taji-sdk/src/*", "packages/taji-ts/index.ts", "packages/taji-py/src/taji/__init__.py",
+    "*.sh", SCRIPTS + "bundle.ts", SCRIPTS + "bundle.test.ts", "agent/skills/*", "substrate/taji-sdk/src/*", "packages/taji-py/src/taji/__init__.py",
     "packages/taji-py/src/taji/net.py", "engine/crates/taji/tests/fixtures/*", "engine/crates/taji/src/agent_tools.json",
     "engine/crates/taji/src/wire/mod.rs", "engine/crates/taji-pane-layout/src/settings.rs", "engine/crates/taji-script/build.rs",
-    "engine/crates/taji-open/scripts/vendor_live.sh", "substrate/taji-python/requirements.lock", "docs/plugins/window.md", "docs/guide/app.md",
+    "engine/crates/taji/src/resources.rs", "substrate/taji-python/requirements.lock", "docs/plugins/window.md", "docs/guide/app.md",
+    "docs/reference/compatibility.md", "docs/*.py", "ui/mock/app/site/zones.rs",
 )
 # The sidecars example: its own workspace, which sidecar_gate.sh builds and boots.
 SIDECARS_EXAMPLE = "docs/plugins/examples/sidecars/sidecars/*"
@@ -99,7 +97,7 @@ DOCS_SITE = ("docs-site/*", "docs/*", "*.md", "llms.txt", "schema/*", "ui/src/ar
 # Known to be read by none of the docs site: a path outside every list runs it too.
 NOT_DOCS_SITE = README_ART + INERT + ("engine/*", "substrate/*", "window/*", "agent/*", "ui/*", "packages/*", "supply-chain/*", "deny.toml", "about.toml")
 EVERY_SHARD = "[1, 2, 3, 4]"
-EVERYTHING_RESULT = {"rust": True, "filter": "", "scope": "--workspace", "shards": EVERY_SHARD, "substrate": True, "ts": True, "ts_full": True, "docs": True, "gates": True, "workspaces": True, "code": True, "sidecar": True, "setup": True}
+EVERYTHING_RESULT = {"rust": True, "filter": "", "scope": "--workspace", "shards": EVERY_SHARD, "substrate": True, "ts": True, "docs": True, "gates": True, "workspaces": True, "code": True, "sidecar": True, "setup": True}
 
 
 def matches(path, patterns):
@@ -154,6 +152,19 @@ def dependents(root=ROOT):
     return out
 
 
+def included(packages, root=ROOT):
+    """Each path outside a member's directory that its sources `include_str!` or `include_bytes!`, mapped to those members' names."""
+    out = {}
+    for directory, name in packages.items():
+        for source in glob.glob(os.path.join(root, directory, "**", "*.rs"), recursive=True):
+            with open(source, encoding="utf-8") as f:
+                for path in re.findall(r'include_(?:str|bytes)!\(\s*"(\.\./[^"]+)"', f.read()):
+                    path = os.path.relpath(os.path.join(os.path.dirname(source), path), root)
+                    if not path.startswith(directory):
+                        out.setdefault(path, set()).add(name)
+    return out
+
+
 def closure(names, graph):
     seen, todo = set(), list(names)
     while todo:
@@ -164,8 +175,8 @@ def closure(names, graph):
     return seen
 
 
-def suites(paths, packages, graph):
-    rust = ts = substrate = full = docs = ts_full = gates = workspaces = code = sidecar = False
+def suites(paths, packages, graph, includes):
+    rust = ts = substrate = full = docs = gates = workspaces = code = sidecar = False
     tests, owners, alone = set(), set(), set()
     for path in paths:
         if matches(path, EVERYTHING) or path == PYTHON_SH:
@@ -181,13 +192,11 @@ def suites(paths, packages, graph):
             docs = True
         if matches(path, NEITHER):
             continue
-        if not matches(path, RUST_ONLY):
-            ts = True
-            # bun's --changed follows imports alone: a manifest, lockfile, stylesheet or fixture runs every file.
-            ts_full = ts_full or not path.endswith((".ts", ".tsx"))
-        if matches(path, TS_READS):
-            ts = ts_full = True
+        ts = ts or not matches(path, RUST_ONLY) or matches(path, TS_READS)
         rust = True
+        readers = {name for patterns, name in READERS if matches(path, patterns)} | includes.get(path, set())
+        tests.update(f"rdeps({name})" for name in readers)
+        owners |= readers
         if matches(path, DOCS_TEST):
             tests.add(DOCS_TESTS)
             alone.add(DOCS_CRATE)
@@ -211,13 +220,11 @@ def suites(paths, packages, graph):
                 tests.add(STRATEGY_TESTS)
                 alone.add("taji-open")
             continue
-        readers = {name for patterns, name in READERS if matches(path, patterns)}
         owner = max((d for d in packages if path.startswith(d)), key=len, default=None)
         if owner is not None:
-            readers.add(packages[owner])
-        tests.update(f"rdeps({name})" for name in readers)
-        owners |= readers
-        if not (readers or matches(path, DOCS + README_ART + FIXTURE + ("window/*",))):
+            tests.add(f"rdeps({packages[owner]})")
+            owners.add(packages[owner])
+        if not (readers or owner or matches(path, DOCS + README_ART + FIXTURE + ("window/*",))):
             full = True
     narrowed = not full and bool(tests)
     packages_run = alone | closure(owners, graph)
@@ -228,7 +235,6 @@ def suites(paths, packages, graph):
         "shards": "[1]" if narrowed and HEAVY not in closure(owners, graph) else EVERY_SHARD,
         "substrate": substrate,
         "ts": ts,
-        "ts_full": ts_full,
         "docs": docs,
         "gates": gates or (rust and not narrowed),
         "workspaces": workspaces,
@@ -239,6 +245,6 @@ def suites(paths, packages, graph):
 
 
 if __name__ == "__main__":
-    result = suites([line.strip() for line in sys.stdin if line.strip()], members(), dependents())
+    result = suites([line.strip() for line in sys.stdin if line.strip()], members(), dependents(), included(members()))
     for key, value in result.items():
         print(f"{key}={str(value).lower() if isinstance(value, bool) else value}")
