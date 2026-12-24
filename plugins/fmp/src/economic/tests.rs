@@ -90,7 +90,7 @@ async fn an_event_is_its_name_its_period_and_its_figures_in_ones() {
             measure,
         )
     };
-    let (count, percent) = (Some(Measure::Count), Some(Measure::Percent));
+    let (level, percent) = (Some(Measure::Level), Some(Measure::Percent));
     assert_eq!(
         got.iter().map(of).collect::<Vec<_>>(),
         [
@@ -99,16 +99,16 @@ async fn an_event_is_its_name_its_period_and_its_figures_in_ones() {
                 "US",
                 "Nov",
                 "120000 150500 -6000",
-                count
+                level
             ),
             row(
                 "Balance of Trade",
                 "GB",
                 "Q3",
                 "-61200000000  -60000000000",
-                count
+                level
             ),
-            row("Initial Jobless Claims", "US", "Dec/12", "220000  ", count),
+            row("Initial Jobless Claims", "US", "Dec/12", "220000  ", level),
             row("Inflation Rate MoM", "US", "Nov", "0.3 0.25 0.2", percent),
             row("Services PMI", "US", "Dec", "51.1  52.4", None),
             row("Full Year GDP Growth (2025)", "DE", "", "1  2", percent),

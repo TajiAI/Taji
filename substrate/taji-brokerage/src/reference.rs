@@ -987,8 +987,8 @@ pub(crate) fn counted(product: &str, column: Field) -> Field {
         | ("constituents", "weight" | "change_pct") => "percent",
         (
             "details",
-            "shares_outstanding" | "float" | "avg_volume_10d" | "avg_volume_30d" | "avg_volume_2w"
-            | "avg_volume_3m" | "avg_volume_1y",
+            "shares_outstanding" | "float" | "avg_volume_30d" | "avg_volume_2w" | "avg_volume_3m"
+            | "avg_volume_1y",
         )
         | ("ownership_stakes" | "ipos", "shares")
         | ("imbalance", "paired_qty" | "imbalance_qty") => "shares",
@@ -1291,7 +1291,7 @@ product! {
     /// the calendar's. `verdict` is beat|miss|inline of `actual` against
     /// `estimate` by the event's direction, null where either is missing or the
     /// event has none. `unit` is percent|thousands|count|usd_millions, null
-    /// where the provider does not say; on a release-dated row `transform`
+    /// where the provider does not say which; on a release-dated row `transform`
     /// lin|chg|pch|pc1 is what `actual` and `prior` are of `series`.
     economic keys[event, knowable_utc] {
         event: String, knowable_utc: i64, release: S, release_id: T, name: S, title: String,
@@ -2345,11 +2345,9 @@ mod tests {
                     ("usd", "market_cap"),
                     ("ratio", "pe pb beta"),
                     ("percent", "dividend_yield"),
-                    (
-                        "shares",
-                        "shares_outstanding float avg_volume_10d avg_volume_30d",
-                    ),
+                    ("shares", "shares_outstanding float avg_volume_30d"),
                     ("shares", "avg_volume_2w avg_volume_3m avg_volume_1y"),
+                    (BY_CLASS, "avg_volume_10d"),
                     (FACT, "employees founded_year"),
                     (NOT_A_FIGURE, "price_decimals price_fraction"),
                     (INSTANT, "knowable_utc"),

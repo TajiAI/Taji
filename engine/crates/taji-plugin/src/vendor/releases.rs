@@ -86,6 +86,8 @@ pub enum Measure {
     Percent,
     /// How many, in ones: `8.863 M` is 8863000.
     Count,
+    /// A level in ones, its source not saying whether it counts or is money.
+    Level,
 }
 
 impl Measure {
@@ -95,6 +97,7 @@ impl Measure {
         match self {
             Self::Percent => "percent",
             Self::Count => "count",
+            Self::Level => "level",
         }
     }
 }

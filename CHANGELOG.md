@@ -41,7 +41,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - The ladder streams its book from the provider you pick for it, and says why where that one cannot stream depth; where nothing you linked can, it says so beside **Link a source**.
 - A chart's source card says which bars its own are built from (15-minute bars from 5-minute ones). Wire 0.13.0, additive: a bars `status` carries `built_from`.
 - A plain field, menu or button in a plugin's pane takes Taji's look, where it was a bare web page's; any style of the pane's own wins.
-- `GET /get/details` states what each figure counts (`unit` on its field), so a market cap reads `$3.32T` with no format given. Wire 0.13.0, additive.
+- `GET /get/details` states what a figure counts (`unit` on its field), so a market cap reads `$3.32T` with no format given. Wire 0.13.0, additive.
 - Popovers open on the press, `@taji/plugin/kit`'s `Popover` too; the search keeps its rows while you type on.
 - A symbol change no longer flies the old legend's figures to the new one's.
 - The window draws its outline at once, before its page; a kernel that stops answering offers Restart.

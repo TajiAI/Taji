@@ -7277,7 +7277,6 @@ pub(super) mod tests {
             let shares = [
                 "shares_outstanding",
                 "float",
-                "avg_volume_10d",
                 "avg_volume_30d",
                 "avg_volume_2w",
                 "avg_volume_3m",
