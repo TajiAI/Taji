@@ -355,10 +355,14 @@ mod tests {
     }
 
     /// The agent's resume lifts its own hold and never yours: where yours
-    /// stands it lifts nothing and parks for your approval.
+    /// stands it lifts nothing and parks for your approval, whose preview is
+    /// the row as the list reads it and whose public body is `{}`. Your
+    /// approval, on your phone inside its by-hand window, lifts your hold and
+    /// the agent's: the row is in force again.
     #[test]
-    fn the_agents_resume_releases_its_own_hold_and_never_yours() {
+    fn the_agents_resume_releases_its_own_hold_and_yours_on_your_approval_alone() {
         let mut bench = Bench::new(as_is);
+        let (fresh, stale) = bench.phone();
         armed_locally(&mut bench, "buyer");
         assert_eq!(bench.asked(AGENT, "buyer", "halt").0, 200);
         let (status, resumed) = bench.asked(AGENT, "buyer", "resume");
@@ -371,7 +375,7 @@ mod tests {
 
         assert_eq!(bench.asked(TOKEN, "buyer", "halt").0, 200);
         assert_eq!(bench.asked(AGENT, "buyer", "halt").0, 200);
-        assert_eq!(bench.act(AGENT, "buyer", "resume", json!({})).0, 202);
+        let id = parked(&mut bench, "resume", "buyer");
         let both: BTreeSet<_> = held(&bench, "buyer").into_keys().collect();
         assert_eq!(both, [Holder::Person, Holder::Agent].into());
         let index = Index::read(&bench.desk.vault).expect("the index");
@@ -380,6 +384,36 @@ mod tests {
                 .holds
                 .contains_key(&Holder::Person)
         );
+        let asked = approval(&bench, &id);
+        assert_eq!(
+            (
+                &asked["route"],
+                &asked["preview"]["key"],
+                &asked["preview"]["state"]
+            ),
+            (
+                &json!("strategies/desk/echo/buyer/resume"),
+                &json!("seat:desk/echo/buyer"),
+                &json!("held")
+            ),
+            "{asked}"
+        );
+        assert!(asked["preview"]["holds"]["person"].is_string(), "{asked}");
+        assert_eq!(asked["body"], json!({}));
+
+        let path = format!("/verb/approvals/{id}/approve");
+        let (status, answer) = bench.post_phone(&stale, &path, "");
+        assert_eq!(status, 401, "{answer}");
+        let (status, answer) = bench.post_phone(&fresh, &path, "");
+        let answer: Value = serde_json::from_str(&answer).expect("JSON");
+        assert_eq!(
+            (status, &answer["released"], &answer["state"]),
+            (200, &json!(["person", "agent"]), &json!("armed")),
+            "{answer}"
+        );
+        assert_eq!(held(&bench, "buyer"), Default::default());
+        let index = Index::read(&bench.desk.vault).expect("the index");
+        assert!(index.rows[&key("buyer").source()].holds.is_empty());
     }
 
     #[test]
@@ -533,8 +567,10 @@ mod tests {
 
     /// One approval per strategy key, arm and resume together: a second
     /// ask of that key while one waits is 409 `busy`, nothing more parked.
+    /// Five pending on one account hold: a sixth key's ask is 429
+    /// `approvals_full`.
     #[test]
-    fn a_second_ask_of_one_key_is_409_busy() {
+    fn a_second_ask_of_one_key_is_409_busy_and_a_sixth_on_one_account_429_approvals_full() {
         let mut bench = Bench::new(paper_approvals_on);
         bench.open_lane();
         bench.propose("buyer", "child", "");
@@ -553,15 +589,8 @@ mod tests {
         let digest = bench.digest("seller");
         assert_eq!(bench.arm(AGENT, "seller", &digest), (409, json!("busy")));
         assert_eq!(approvals(&bench).len(), 2);
-    }
 
-    /// The account's five pending approvals hold: a sixth key's ask is 429
-    /// `approvals_full`.
-    #[test]
-    fn a_sixth_pending_ask_on_one_account_is_429_approvals_full() {
-        let mut bench = Bench::new(paper_approvals_on);
-        bench.open_lane();
-        for n in 0..5 {
+        for n in 2..5 {
             let name = format!("buyer_{n}");
             bench.propose(&name, "child", "");
             parked(&mut bench, "arm", &name);
@@ -635,50 +664,6 @@ mod tests {
             (409, json!("locked"))
         );
         assert_eq!(approvals(&bench), Vec::<Value>::new());
-    }
-
-    /// Your approval of the agent's resume of a row you hold, on your phone
-    /// inside its by-hand window, lifts your hold and the agent's: the row
-    /// is in force again. Its preview is the row as the list reads it, its
-    /// public body `{}`.
-    #[test]
-    fn an_approved_resume_lifts_your_hold_and_your_agents() {
-        let mut bench = Bench::new(as_is);
-        let (fresh, stale) = bench.phone();
-        armed_locally(&mut bench, "buyer");
-        assert_eq!(bench.asked(TOKEN, "buyer", "halt").0, 200);
-        assert_eq!(bench.asked(AGENT, "buyer", "halt").0, 200);
-        let id = parked(&mut bench, "resume", "buyer");
-        let asked = approval(&bench, &id);
-        assert_eq!(
-            (
-                &asked["route"],
-                &asked["preview"]["key"],
-                &asked["preview"]["state"]
-            ),
-            (
-                &json!("strategies/desk/echo/buyer/resume"),
-                &json!("seat:desk/echo/buyer"),
-                &json!("held")
-            ),
-            "{asked}"
-        );
-        assert!(asked["preview"]["holds"]["person"].is_string(), "{asked}");
-        assert_eq!(asked["body"], json!({}));
-
-        let path = format!("/verb/approvals/{id}/approve");
-        let (status, answer) = bench.post_phone(&stale, &path, "");
-        assert_eq!(status, 401, "{answer}");
-        let (status, answer) = bench.post_phone(&fresh, &path, "");
-        let answer: Value = serde_json::from_str(&answer).expect("JSON");
-        assert_eq!(
-            (status, &answer["released"], &answer["state"]),
-            (200, &json!(["person", "agent"]), &json!("armed")),
-            "{answer}"
-        );
-        assert_eq!(held(&bench, "buyer"), Default::default());
-        let index = Index::read(&bench.desk.vault).expect("the index");
-        assert!(index.rows[&key("buyer").source()].holds.is_empty());
     }
 
     /// Approving is by hand alone: the agent cannot approve its own ask

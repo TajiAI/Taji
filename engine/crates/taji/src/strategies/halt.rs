@@ -302,26 +302,6 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// A page's token arms and resumes nothing, the by-hand page token's
-    /// included: admission refuses each (the window arms in its sheet).
-    #[test]
-    fn a_page_token_cannot_arm_or_resume() {
-        let mut bench = Bench::new(as_is);
-        armed_locally(&mut bench, "buyer");
-        bench.propose("seller", "child", "");
-        let digest = bench.digest("seller");
-        for token in ["test-page", HAND] {
-            let resumed = bench.asked(token, "buyer", "resume");
-            assert_eq!(resumed, (403, json!("scope")), "{token}");
-            assert_eq!(
-                bench.arm(token, "seller", &digest),
-                (403, json!("scope")),
-                "{token}"
-            );
-        }
-        assert!(!armed_at(&bench, "seller") && proposed_at(&bench, "seller"));
-    }
-
     /// A2: the agent halts as itself, and disarms.
     #[test]
     fn the_agent_may_halt_and_disarm() {
@@ -383,17 +363,27 @@ pub(crate) mod tests {
         assert!(held(&bench, "buyer").is_empty());
     }
 
-    /// Your agent's halt is lifted by your resume, on `local` or the sheet,
-    /// or your agent's own: never by a page, or the plugin's own release.
+    /// Your agent's halt and yours are lifted by your resume, on `local` or
+    /// the sheet: never by the plugin's own release, nor by a page, whose
+    /// token arms and resumes nothing, the by-hand page token's included:
+    /// admission refuses each (the window arms in its sheet).
     #[test]
-    fn an_agents_halt_is_lifted_by_a_resume_never_the_plugins_release() {
+    fn a_halt_is_lifted_by_a_resume_on_local_or_the_sheet_never_by_a_page_or_a_release() {
         let mut bench = Bench::new(as_is);
         armed_process(&mut bench, "buyer");
+        bench.propose("seller", "child", "");
+        let digest = bench.digest("seller");
         assert_eq!(bench.asked(AGENT, "buyer", "halt").0, 200);
         for token in ["test-page", HAND] {
             let resumed = bench.asked(token, "buyer", "resume");
             assert_eq!(resumed, (403, json!("scope")), "{token}");
+            assert_eq!(
+                bench.arm(token, "seller", &digest),
+                (403, json!("scope")),
+                "{token}"
+            );
         }
+        assert!(!armed_at(&bench, "seller") && proposed_at(&bench, "seller"));
         let released = on_lane(&bench, "release", "buyer", json!({}));
         assert_eq!(released, json!({"released": false}));
         assert!(held(&bench, "buyer").contains_key(&Holder::Agent));
@@ -404,12 +394,7 @@ pub(crate) mod tests {
         assert_eq!(resumed["state"], "armed");
         assert!(held(&bench, "buyer").is_empty());
         assert!(signed(&bench, "buyer").is_empty());
-    }
 
-    #[test]
-    fn a_local_resume_lifts_your_halt_on_an_approvals_off_sim_row() {
-        let mut bench = Bench::new(as_is);
-        armed_locally(&mut bench, "buyer");
         let (status, halted) = bench.asked(TOKEN, "buyer", "halt");
         assert_eq!(status, 200, "{halted}");
         assert_eq!(
@@ -431,9 +416,10 @@ pub(crate) mod tests {
     }
 
     /// K4a's crashed row is listed held `crashed` and comes back in force
-    /// through the route.
+    /// through the route. `plugin_off` is lifted by a resume once its plugin
+    /// is on, never before.
     #[test]
-    fn a_resume_lifts_crashed_through_the_route() {
+    fn a_resume_lifts_crashed_and_plugin_off_once_its_plugin_is_on() {
         let mut bench = Bench::new(as_is);
         armed_locally(&mut bench, "buyer");
         let mut index = Index::read(&bench.desk.vault).expect("the index");
@@ -464,13 +450,7 @@ pub(crate) mod tests {
         );
         assert!(bench.in_force("buyer"));
         assert!(held(&bench, "buyer").is_empty());
-    }
 
-    /// `plugin_off` is lifted by a resume once its plugin is on, never before.
-    #[test]
-    fn resume_lifts_plugin_off_once_its_plugin_is_on() {
-        let mut bench = Bench::new(as_is);
-        armed_locally(&mut bench, "buyer");
         bench.moved(|now| now.echo.off = true);
         bench.loaded();
         let (status, resumed) = bench.asked(TOKEN, "buyer", "resume");

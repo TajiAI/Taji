@@ -607,8 +607,52 @@ mod tests {
         compare(ask, &sessions, &priced)[0].terms.clone().unwrap()
     }
 
+    /// A session takes, stops or ends between, each at its own dollars: on
+    /// closes a future's three, and on a bar's low and high a take no close
+    /// reached and a stop where one bar reached both.
     #[test]
-    fn a_bars_reach_takes_or_stops_and_one_reaching_both_stops() {
+    fn a_bracketed_session_takes_or_stops_where_a_bar_reaches_and_else_ends_between() {
+        let short = ask(
+            "sell",
+            dec!(21470),
+            dec!(21490),
+            dec!(21444),
+            serde_json::json!([item("future:NQZ26", 1, dec!(21470))]),
+        );
+        // Sell: a fall of 26/21470 (0.1211%) takes, a rise of 20/21470 (0.0932%) stops.
+        let sessions = on_closes(vec![
+            vec![0.0, -0.0005, -0.0013, 0.002],
+            vec![0.0, 0.0001, 0.001],
+            vec![0.0, 0.0002, -0.0005],
+        ]);
+        let priced = [Priced::Item {
+            label: "NQZ26 · 1 future".into(),
+            units_per_point: Some(dec!(20)),
+            cost: costed(dec!(7.50)),
+        }];
+        let rows = compare(&short, &sessions, &priced);
+        let row = &rows[0];
+        assert_eq!(
+            (row.at_risk, row.reward),
+            (Some(dec!(400.00)), Some(dec!(520.00)))
+        );
+        let terms = row.terms.as_ref().unwrap();
+        assert_eq!((terms.took.n, terms.took.usd), (1, dec!(520.00)));
+        assert_eq!((terms.stopped.n, terms.stopped.usd), (1, dec!(-400.00)));
+        // Neither: short from 21470, the last close 0.05% under: 0.0005 × 21470 × 20.
+        assert_eq!(
+            (terms.between.n, terms.between.avg),
+            (1, Some(dec!(214.70)))
+        );
+        // (520 − 400 + 214.70) ÷ 3 − 7.50 = 104.0667; ÷ 400 = 0.26.
+        assert_eq!(terms.net, Some(dec!(104.07)));
+        assert_eq!(row.ev_per_usd, Some(dec!(0.26)));
+        assert_eq!(row.account.as_deref(), Some("tradestation_2290"));
+        assert_eq!(
+            (row.symbol.as_deref(), row.pays, row.why.as_ref()),
+            (Some("future:NQZ26"), IdeaPays::Bracket, None)
+        );
+
         let spy = serde_json::json!([item("equity:SPY", 100, dec!(100))]);
         let buy = ask("buy", dec!(100), dec!(99), dec!(102), spy.clone());
         let sell = ask("sell", dec!(100), dec!(101), dec!(98), spy);
@@ -644,50 +688,6 @@ mod tests {
                 "{case}"
             );
         }
-    }
-
-    #[test]
-    fn a_future_takes_stops_and_ends_between_on_closes() {
-        let ask = ask(
-            "sell",
-            dec!(21470),
-            dec!(21490),
-            dec!(21444),
-            serde_json::json!([item("future:NQZ26", 1, dec!(21470))]),
-        );
-        // Sell: a fall of 26/21470 (0.1211%) takes, a rise of 20/21470 (0.0932%) stops.
-        let sessions = on_closes(vec![
-            vec![0.0, -0.0005, -0.0013, 0.002],
-            vec![0.0, 0.0001, 0.001],
-            vec![0.0, 0.0002, -0.0005],
-        ]);
-        let priced = [Priced::Item {
-            label: "NQZ26 · 1 future".into(),
-            units_per_point: Some(dec!(20)),
-            cost: costed(dec!(7.50)),
-        }];
-        let rows = compare(&ask, &sessions, &priced);
-        let row = &rows[0];
-        assert_eq!(
-            (row.at_risk, row.reward),
-            (Some(dec!(400.00)), Some(dec!(520.00)))
-        );
-        let terms = row.terms.as_ref().unwrap();
-        assert_eq!((terms.took.n, terms.took.usd), (1, dec!(520.00)));
-        assert_eq!((terms.stopped.n, terms.stopped.usd), (1, dec!(-400.00)));
-        // Neither: short from 21470, the last close 0.05% under: 0.0005 × 21470 × 20.
-        assert_eq!(
-            (terms.between.n, terms.between.avg),
-            (1, Some(dec!(214.70)))
-        );
-        // (520 − 400 + 214.70) ÷ 3 − 7.50 = 104.0667; ÷ 400 = 0.26.
-        assert_eq!(terms.net, Some(dec!(104.07)));
-        assert_eq!(row.ev_per_usd, Some(dec!(0.26)));
-        assert_eq!(row.account.as_deref(), Some("tradestation_2290"));
-        assert_eq!(
-            (row.symbol.as_deref(), row.pays, row.why.as_ref()),
-            (Some("future:NQZ26"), IdeaPays::Bracket, None)
-        );
     }
 
     #[test]
@@ -783,26 +783,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_event_is_unpriced_in_its_words() {
-        let ask = ask(
-            "sell",
-            dec!(21470),
-            dec!(21490),
-            dec!(21444),
-            serde_json::json!([{"kind": "event", "label": "Event · NDX under 21,450 at close ×600"}]),
-        );
-        let row = &compare(&ask, &on_closes(vec![vec![0.0, 0.001]]), &[Priced::Event])[0];
-        assert_eq!(row.label, "Event · NDX under 21,450 at close ×600");
-        assert_eq!((row.symbol.as_ref(), row.pays), (None, IdeaPays::Binary));
-        assert!(row.at_risk.is_none() && row.reward.is_none() && row.costs.is_none());
-        assert!(row.account.is_none() && row.ev_per_usd.is_none() && row.terms.is_none());
-        assert_eq!(
-            row.why.as_deref(),
-            Some("no linked provider quotes event contracts")
-        );
-    }
-
+    /// An event contract no provider quotes has no cost, nor any figure.
     #[test]
     fn a_row_has_an_ev_only_where_its_routes_cost_is_known_and_else_says_why() {
         let future = ask(
@@ -870,6 +851,23 @@ mod tests {
             );
             assert_eq!(row.at_risk, Some(at_risk), "{case}");
         }
+
+        let event = ask(
+            "sell",
+            dec!(21470),
+            dec!(21490),
+            dec!(21444),
+            serde_json::json!([{"kind": "event", "label": "Event · NDX under 21,450 at close ×600"}]),
+        );
+        let row = &compare(&event, &on_closes(vec![vec![0.0, 0.001]]), &[Priced::Event])[0];
+        assert_eq!(row.label, "Event · NDX under 21,450 at close ×600");
+        assert_eq!((row.symbol.as_ref(), row.pays), (None, IdeaPays::Binary));
+        assert!(row.at_risk.is_none() && row.reward.is_none() && row.costs.is_none());
+        assert!(row.account.is_none() && row.ev_per_usd.is_none() && row.terms.is_none());
+        assert_eq!(
+            row.why.as_deref(),
+            Some("no linked provider quotes event contracts")
+        );
     }
 
     #[test]

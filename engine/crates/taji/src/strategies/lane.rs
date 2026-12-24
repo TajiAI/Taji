@@ -1485,154 +1485,69 @@ mod tests {
         assert_eq!(callers, [&lane]);
     }
 
-    /// `decide` answers the kernel's stamp, the same id again the first one.
+    /// Each ask of a row, in the order a strategy makes them. `policy`
+    /// journals its discrepancy table and answers `null`; `sight` answers the
+    /// venue's positions on its underlyings; `decide` the kernel's stamp, the
+    /// same id again the first one. `place` places the order a decision
+    /// named, through the gate, and `facts` answers what the row stands on
+    /// then, through its account's rows. `reprice` moves the row's own order,
+    /// a leg that is no leg `bad_ask`, and `cancel` cancels it, a held row's
+    /// `held`.
     #[test]
-    fn decide_answers_its_stamp() {
-        let desk = Desk::new();
-        Arm::of("echo", "buyer", "SPY").on(&desk);
-        let (_state, lanes) = seated(&desk);
-        let body = on_row(
-            "desk/buyer",
-            json!({"id": "open", "intents": [intent()], "decision": "buy", "detail": {"why": 1}}),
-        );
-        let at = ask(&desk, &lanes, &plugin_lane("echo"), "decide", body.clone()).expect("decided");
-        assert!(at["at"].is_string(), "{at}");
-        let again = ask(&desk, &lanes, &plugin_lane("echo"), "decide", body).expect("the same");
-        assert_eq!(again, at);
-    }
-
-    /// `place` places the order a decision named, through the gate, and
-    /// `facts` answers what the row stands on then, through its account's
-    /// rows.
-    #[test]
-    fn place_answers_placed_and_facts_the_rows_facts() {
+    fn each_ask_of_a_row_answers_its_outcome() {
         let desk = Desk::new();
         Arm::of("echo", "buyer", "SPY").on(&desk);
         let ((state, _rx), lanes) = seated(&desk);
+        let asked = |kind: &str, body: Value| holds(&desk, &lanes, kind, body);
+
+        let rule = json!({"action": "Halt", "page": "Critical"});
+        let policy = json!({"policy": {
+            "sign_flipped": rule, "position_missing": rule, "quantity_short": rule,
+            "quantity_excess": rule, "order_missing": rule, "unconfirmed_quantity": rule,
+        }});
+        let answer = asked("policy", policy);
+        assert_eq!(answer.expect("declared"), Value::Null);
+
+        let sight = asked("sight", json!({})).expect("a sight");
+        assert!(sight["listed_at"].is_string(), "{sight}");
+        assert_eq!(sight["positions"], json!([]), "{sight}");
+
+        let body =
+            json!({"id": "open", "intents": [intent()], "decision": "buy", "detail": {"why": 1}});
+        let at = asked("decide", body.clone()).expect("decided");
+        assert!(at["at"].is_string(), "{at}");
+        let again = asked("decide", body).expect("the same");
+        assert_eq!(again, at);
+
         let id = intent();
         let order = buy(&state, "SPY");
         streams(&state);
         let placed = placed(&desk, &lanes, ("echo", "desk/buyer"), id, order).expect("placed");
         assert_eq!(placed["intent_id"], json!(id), "{placed}");
         assert!(placed["outcome"]["Accepted"].is_object(), "{placed}");
-        let facts = ask(
-            &desk,
-            &lanes,
-            &plugin_lane("echo"),
-            "facts",
-            on_row("desk/buyer", json!({})),
-        )
-        .expect("facts");
+        let facts = asked("facts", json!({})).expect("facts");
         assert!(facts["through"]["n"].as_u64() > Some(0), "{facts}");
         assert_eq!(facts["working"], json!([id]), "{facts}");
 
         let undecided =
             json!({"decision": "none", "intent": intent(), "order": buy(&state, "SPY")});
-        let undecided = ask(
-            &desk,
-            &lanes,
-            &plugin_lane("echo"),
-            "place",
-            on_row("desk/buyer", undecided),
-        );
+        let undecided = asked("place", undecided);
         assert_eq!(words(&undecided), Ok((409, "undecided")));
-    }
 
-    /// `cancel` cancels the row's own order, and a held row's is `held`.
-    #[test]
-    fn cancel_answers_its_outcome() {
-        let desk = Desk::new();
-        Arm::of("echo", "buyer", "SPY").on(&desk);
-        let ((state, _rx), lanes) = seated(&desk);
-        let id = intent();
-        placed(
-            &desk,
-            &lanes,
-            ("echo", "desk/buyer"),
-            id,
-            buy(&state, "SPY"),
-        )
-        .expect("placed");
+        let bad = json!({"intent": id, "at": [0, "middle"], "price": "99"});
+        let bad = asked("reprice", bad);
+        assert_eq!(words(&bad), Ok((400, "bad_ask")), "{bad:?}");
+        let moved = asked("reprice", json!({"intent": id, "price": "99"}));
+        assert!(moved.is_ok(), "{moved:?}");
+
         let root = state.bridge.as_ref().expect("a root").root.clone();
         let seat = "desk/echo/buyer";
         let _ = desk.rt.block_on(root.hold_as_person(seat, "stop"));
-        let cancel = on_row("desk/buyer", json!({"intent": id}));
-        let held = ask(
-            &desk,
-            &lanes,
-            &plugin_lane("echo"),
-            "cancel",
-            cancel.clone(),
-        );
+        let held = asked("cancel", json!({"intent": id}));
         assert_eq!(words(&held), Ok((409, "held")), "{held:?}");
         assert!(desk.rt.block_on(root.release_as_person(seat)));
-        let cancelled = ask(&desk, &lanes, &plugin_lane("echo"), "cancel", cancel);
+        let cancelled = asked("cancel", json!({"intent": id}));
         assert!(cancelled.is_ok(), "{cancelled:?}");
-    }
-
-    /// `reprice` moves the row's own order; a price that is no number is `bad_ask`.
-    #[test]
-    fn reprice_answers_its_outcome() {
-        let desk = Desk::new();
-        Arm::of("echo", "buyer", "SPY").on(&desk);
-        let ((state, _rx), lanes) = seated(&desk);
-        let id = intent();
-        placed(
-            &desk,
-            &lanes,
-            ("echo", "desk/buyer"),
-            id,
-            buy(&state, "SPY"),
-        )
-        .expect("placed");
-        let bad = on_row(
-            "desk/buyer",
-            json!({"intent": id, "at": [0, "middle"], "price": "99"}),
-        );
-        let bad = ask(&desk, &lanes, &plugin_lane("echo"), "reprice", bad);
-        assert_eq!(words(&bad), Ok((400, "bad_ask")), "{bad:?}");
-        let moved = on_row("desk/buyer", json!({"intent": id, "price": "99"}));
-        let moved = ask(&desk, &lanes, &plugin_lane("echo"), "reprice", moved);
-        assert!(moved.is_ok(), "{moved:?}");
-    }
-
-    /// `policy` journals the row's discrepancy table and answers `null`.
-    #[test]
-    fn policy_answers_null() {
-        let desk = Desk::new();
-        Arm::of("echo", "buyer", "SPY").on(&desk);
-        let (_state, lanes) = seated(&desk);
-        let rule = json!({"action": "Halt", "page": "Critical"});
-        let policy = json!({"policy": {
-            "sign_flipped": rule, "position_missing": rule, "quantity_short": rule,
-            "quantity_excess": rule, "order_missing": rule, "unconfirmed_quantity": rule,
-        }});
-        let answer = ask(
-            &desk,
-            &lanes,
-            &plugin_lane("echo"),
-            "policy",
-            on_row("desk/buyer", policy),
-        );
-        assert_eq!(answer.expect("declared"), Value::Null);
-    }
-
-    /// `sight` answers the venue's positions on the row's underlyings.
-    #[test]
-    fn sight_answers_the_venues_positions() {
-        let desk = Desk::new();
-        Arm::of("echo", "buyer", "SPY").on(&desk);
-        let (_state, lanes) = seated(&desk);
-        let sight = ask(
-            &desk,
-            &lanes,
-            &plugin_lane("echo"),
-            "sight",
-            on_row("desk/buyer", json!({})),
-        )
-        .expect("a sight");
-        assert!(sight["listed_at"].is_string(), "{sight}");
-        assert_eq!(sight["positions"], json!([]), "{sight}");
     }
 
     /// `feed` opens on the row's own facts from its cursor; a cursor past
@@ -2243,20 +2158,22 @@ mod tests {
     /// Under the open vault a source's hold is signed into the index and its
     /// release unsigned, so the next load holds it, and then does not. A load
     /// from before the release or a new hold does not outlast it: the next
-    /// apply from it latches no released hold and forgets no new one.
+    /// apply from it latches no released hold and forgets no new one. Under a
+    /// locked vault a release lifts the hold in this run alone: the index
+    /// keeps it, so the next load holds the row again.
     #[test]
-    fn a_plugins_hold_is_signed_and_its_release_unsigned() {
+    fn a_plugins_hold_and_release_are_signed_and_a_locked_release_lasts_until_the_next_load() {
         let desk = Desk::new();
         let key = Arm::of("echo", "buyer", "SPY").on(&desk);
-        let (_state, lanes) = seated(&desk);
+        let ((state, _rx), lanes) = seated(&desk);
         told_under(&desk, &lanes, &[], as_is, Some(opened(&desk)));
         let next = || strategies(&desk).signed_holds();
-        let signed = (key.seat(), Holder::Source, "its own".to_string());
+        let signed = |reason: &str| (key.seat(), Holder::Source, reason.to_string());
         holds(&desk, &lanes, "hold", json!({"reason": "its own"})).expect("held");
         let index = Index::read(&desk.vault).expect("an index");
         let own = index.rows[&key.source()].holds.get(&Holder::Source);
         assert_eq!(own.map(String::as_str), Some("its own"));
-        assert_eq!(next(), [signed]);
+        assert_eq!(next(), [signed("its own")]);
         let stale = strategies(&desk).with_lanes(lanes.clone());
         let source = || -> Vec<String> {
             (stale.signed_holds().into_iter())
@@ -2274,17 +2191,7 @@ mod tests {
 
         holds(&desk, &lanes, "hold", json!({"reason": "again"})).expect("held");
         assert_eq!(source(), ["again"]);
-    }
 
-    /// Under a locked vault a release lifts the hold in this run alone: the
-    /// index keeps it, so the next load holds the row again.
-    #[test]
-    fn a_plugins_release_under_a_locked_vault_lasts_until_the_next_load() {
-        let desk = Desk::new();
-        let key = Arm::of("echo", "buyer", "SPY").on(&desk);
-        let ((state, _rx), lanes) = seated(&desk);
-        told_under(&desk, &lanes, &[], as_is, Some(opened(&desk)));
-        holds(&desk, &lanes, "hold", json!({"reason": "its own"})).expect("held");
         let locked = opened(&desk);
         locked.lock();
         told_under(&desk, &lanes, &[], as_is, Some(locked));
@@ -2292,8 +2199,7 @@ mod tests {
         assert_eq!(released, json!({"released": true}));
         let root = &state.bridge.as_ref().expect("a root").root;
         assert!(root.held(&key.seat()).is_empty());
-        let signed = (key.seat(), Holder::Source, "its own".to_string());
-        assert_eq!(strategies(&desk).signed_holds(), [signed]);
+        assert_eq!(next(), [signed("again")]);
     }
 
     /// No row is acted as while no root is seated. A plugin's hold and
@@ -2378,11 +2284,14 @@ mod tests {
     /// under the row's key, as the account's journal reads it then: its
     /// positions, and its orders still working once the hold cancelled its
     /// entries (the market buy working before it is cancelled, so not named).
+    /// It is told once: a reload, a rebuild and a change that leaves the row
+    /// held tell nothing more, and a `Person` or `Agent` hold the index signs
+    /// is told once as it lands on the root.
     #[test]
-    fn a_hold_event_names_positions_and_working_orders() {
+    fn a_hold_is_told_once_naming_the_positions_and_the_orders_it_left() {
         let desk = Desk::new();
         let updated = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (_key, (mut state, _rx), lanes, events) = held_row(&desk, &updated);
+        let (key, (mut state, rx), lanes, events) = held_row(&desk, &updated);
         let root = state.root();
         let _vendors = crate::wire::fixture::composed();
         let quotes = taji_brokerage::ProviderId::from_wire(taji_alpaca::source::FACTS.id)
@@ -2438,19 +2347,8 @@ mod tests {
             })
         );
         assert!(!working.contains(&bought.to_string()), "its cancelled buy");
-    }
+        drop(root);
 
-    /// A hold is told once: a reload, a rebuild and a change that leaves the
-    /// row held tell nothing more, and a `Person` or `Agent` hold the index
-    /// signs is told once as it lands on the root.
-    #[test]
-    fn a_hold_is_told_once() {
-        let desk = Desk::new();
-        let updated = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (key, (mut state, rx), _lanes, events) = held_row(&desk, &updated);
-        updated.store(true, std::sync::atomic::Ordering::SeqCst);
-        desk.done(state.moved(Some(&desk.vault), desk.tokio()));
-        assert_eq!(holds_told(&events).len(), 1);
         if let Some(applied) = state.moved(Some(&desk.vault), desk.tokio()) {
             desk.rt.block_on(applied);
         }

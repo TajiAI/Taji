@@ -511,8 +511,8 @@ mod tests {
     }
 
     #[test]
-    fn a_row_holds_the_prior_session_the_gap_and_the_later_stamp() {
-        let mut prior = equity_bars(date(2026, 2, 2), date(2026, 3, 3));
+    fn a_row_holds_the_session_week_and_month_before_it_the_gap_and_the_later_stamp() {
+        let mut prior = equity_bars(date(2025, 12, 1), date(2026, 3, 3));
         let early = First {
             knowable_utc: 0,
             ..first(date(2026, 3, 4), 100)
@@ -527,22 +527,6 @@ mod tests {
             b.low = d(95);
             b.close = d(118);
         });
-        let r = one(&prior, first(date(2026, 3, 4), 125));
-        assert_eq!(r.ts_utc, et(date(2026, 3, 4), 9, 30));
-        assert_eq!(r.knowable_utc, et(date(2026, 3, 4), 9, 31));
-        assert_eq!(
-            (r.open, r.prior_close, r.prior_high, r.prior_low),
-            (d(125), d(118), d(120), d(95))
-        );
-        assert!((r.gap_pct - 7.0 / 118.0 * 100.0).abs() < 1e-12);
-        assert_eq!((r.outside, r.basis.as_str()), ("above", "split"));
-        assert_eq!(one(&prior, first(date(2026, 3, 4), 90)).outside, "below");
-        assert_eq!(one(&prior, first(date(2026, 3, 4), 100)).outside, "inside");
-    }
-
-    #[test]
-    fn the_week_and_month_before() {
-        let mut prior = equity_bars(date(2025, 12, 1), date(2026, 3, 3));
         let mut plant = |on, high, low| {
             set(&mut prior, on, |b| {
                 b.high = d(high);
@@ -553,9 +537,19 @@ mod tests {
         plant(date(2026, 2, 3), 155, 80); // prior month
         plant(date(2026, 3, 2), 160, 60); // D's own week
         plant(date(2026, 1, 15), 170, 50); // two months back
-        let r = one(&prior, first(date(2026, 3, 4), 100));
+        let r = one(&prior, first(date(2026, 3, 4), 125));
+        assert_eq!(r.ts_utc, et(date(2026, 3, 4), 9, 30));
+        assert_eq!(r.knowable_utc, et(date(2026, 3, 4), 9, 31));
+        assert_eq!(
+            (r.open, r.prior_close, r.prior_high, r.prior_low),
+            (d(125), d(118), d(120), d(95))
+        );
+        assert!((r.gap_pct - 7.0 / 118.0 * 100.0).abs() < 1e-12);
+        assert_eq!((r.outside, r.basis.as_str()), ("above", "split"));
         assert_eq!((r.week_high, r.week_low), (Some(d(150)), Some(d(70))));
         assert_eq!((r.month_high, r.month_low), (Some(d(155)), Some(d(70))));
+        assert_eq!(one(&prior, first(date(2026, 3, 4), 90)).outside, "below");
+        assert_eq!(one(&prior, first(date(2026, 3, 4), 100)).outside, "inside");
     }
 
     #[test]
@@ -660,8 +654,23 @@ mod tests {
         assert_eq!(r.swing_below, Some(d(85)));
     }
 
+    /// An ES regular session of 30m bars, each `step` above the last, plus the
+    /// Globex bars around it.
+    fn es_day(on: Date, base: i64) -> Vec<OHLCV> {
+        let mut out = vec![bar(et(on.yesterday().unwrap(), 18, 0), 1, 999, 1, 2)];
+        let open = et(on, 9, 30);
+        for i in 0..14 {
+            let p = base + i;
+            out.push(bar(open + i * 1800, p, p + 1, p - 1, p));
+        }
+        out.push(bar(et(on, 16, 30), 7, 7, 7, 7));
+        out
+    }
+
+    /// An equity's session is its `D` bar, one on no session dropped; a
+    /// future's is folded off its regular bars, its Globex day's left out.
     #[test]
-    fn fold_takes_an_equitys_d_bars_on_its_sessions() {
+    fn fold_takes_an_equitys_d_bars_and_a_futures_regular_session() {
         let midnight = |on: Date| {
             on.to_zoned_datetime(TimeZone::UTC)
                 .unwrap()
@@ -683,23 +692,7 @@ mod tests {
                 (date(2026, 3, 9), d(2), d(5), d(1), d(3)),
             ]
         );
-    }
 
-    /// An ES regular session of 30m bars, each `step` above the last, plus the
-    /// Globex bars around it.
-    fn es_day(on: Date, base: i64) -> Vec<OHLCV> {
-        let mut out = vec![bar(et(on.yesterday().unwrap(), 18, 0), 1, 999, 1, 2)];
-        let open = et(on, 9, 30);
-        for i in 0..14 {
-            let p = base + i;
-            out.push(bar(open + i * 1800, p, p + 1, p - 1, p));
-        }
-        out.push(bar(et(on, 16, 30), 7, 7, 7, 7));
-        out
-    }
-
-    #[test]
-    fn a_future_reads_its_regular_session_not_its_globex_day() {
         let cal = SessionCalendar::of_root("ES");
         assert!(cal.globex().is_some());
         let mut bars = es_day(date(2026, 3, 3), 100);

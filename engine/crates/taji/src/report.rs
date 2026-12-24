@@ -1032,9 +1032,12 @@ mod tests {
         assert_eq!(report["accounts"], json!([]));
     }
 
+    /// Reports written in turn: each names the install id the first one
+    /// minted, reads back as written and unsent, and lists newest first.
     #[test]
-    fn a_report_reads_back_as_written_and_unsent_and_the_list_is_newest_first() {
+    fn reports_read_back_as_written_under_one_install_id_and_list_newest_first() {
         let state = booted();
+        assert!(!state.path().join("install-id").exists());
         let at = |ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms);
         // Within one second, which `at_utc` alone cannot order.
         let written = [
@@ -1046,11 +1049,24 @@ mod tests {
         .map(|(ms, kind, words)| {
             write_at(state.path(), at(ms), &ask(kind, words), None, &link(), tree).unwrap()
         });
+        let on_disk = |answer: &Value| -> Value {
+            let dir = (state.path().join("reports")).join(answer["id"].as_str().unwrap());
+            serde_json::from_slice(&fs::read(dir.join("report.json")).unwrap()).unwrap()
+        };
+        let minted = fs::read_to_string(state.path().join("install-id")).unwrap();
+        assert_eq!(minted.len(), 32, "{minted}");
+        assert!(
+            minted
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            "{minted}"
+        );
+        for answer in &written {
+            assert_eq!(on_disk(answer)["install_id"], minted, "{answer}");
+        }
+
         let id = written[0]["id"].as_str().unwrap();
-        let mut unsent: Value = serde_json::from_slice(
-            &fs::read(state.path().join("reports").join(id).join("report.json")).unwrap(),
-        )
-        .unwrap();
+        let mut unsent = on_disk(&written[0]);
         let once = get(state.path(), &format!("/read/reports/{id}"));
         let twice = get(state.path(), &format!("/read/reports/{id}"));
         assert_eq!(once.status, 200);
@@ -1120,96 +1136,23 @@ mod tests {
         );
     }
 
+    /// Each log whole, an account number an older one wrote cut to its last
+    /// four, or its last 2,000 lines where it is longer.
     #[test]
-    fn the_install_id_is_minted_once_and_stable_across_two_writes() {
-        let state = booted();
-        assert!(!state.path().join("install-id").exists());
-        let first = write(state.path(), &ask("issue", "one"), None, &link(), tree).unwrap();
-        let minted = fs::read_to_string(state.path().join("install-id")).unwrap();
-        assert_eq!(minted.len(), 32, "{minted}");
-        assert!(
-            minted
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
-            "{minted}"
-        );
-        let second = write(state.path(), &ask("issue", "two"), None, &link(), tree).unwrap();
-        let read = |answer: &Value| -> Value {
-            serde_json::from_slice(
-                &fs::read(
-                    state
-                        .path()
-                        .join("reports")
-                        .join(answer["id"].as_str().unwrap())
-                        .join("report.json"),
-                )
-                .unwrap(),
-            )
-            .unwrap()
-        };
-        assert_eq!(read(&first)["install_id"], minted);
-        assert_eq!(read(&second)["install_id"], minted);
-        assert_eq!(
-            fs::read_to_string(state.path().join("install-id")).unwrap(),
-            minted
-        );
-    }
-
-    #[test]
-    fn a_traversing_or_unknown_id_is_404() {
-        let state = booted();
-        write(state.path(), &ask("issue", "x"), None, &link(), tree).unwrap();
-        fs::write(state.path().join("secret.json"), "{}").unwrap();
-        for path in [
-            "/read/reports/..",
-            "/read/reports/.",
-            "/read/reports/../wire-token",
-            "/read/reports/..%2Fwire-token",
-            "/read/reports/%2e%2e",
-            "/read/reports/20260930T000000Z-abcdef",
-            "/read/reports/",
-            "/read/reports/a/b",
-        ] {
-            let reply = get(state.path(), path);
-            assert_eq!(
-                reply.status,
-                404,
-                "{path}: {}",
-                String::from_utf8_lossy(&reply.body)
-            );
-            assert!(
-                !String::from_utf8_lossy(&reply.body).contains(TOKEN),
-                "{path}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_report_of_an_older_log_names_an_account_by_its_last_four() {
-        let state = booted();
-        taji_brokerage::number::know("OLDLOG1234567");
-        fs::write(
-            state.path().join("taji.log.1"),
-            "/accounts/OLDLOG1234567/orders\n",
-        )
-        .unwrap();
-        let dir = state.path().join("reports").join(written(state.path()));
-        assert_eq!(
-            fs::read_to_string(dir.join("taji.log.1")).unwrap(),
-            "/accounts/****4567/orders\n"
-        );
-    }
-
-    #[test]
-    fn a_report_holds_each_log_cut_to_its_last_2000_lines() {
+    fn a_report_holds_each_log_to_its_last_2000_lines_and_an_account_to_its_last_four() {
         let state = booted();
         let log: String = (1..=5_000).map(|n| format!("line {n}\n")).collect();
         fs::write(state.path().join("taji.log"), &log).unwrap();
+        taji_brokerage::number::know("OLDLOG1234567");
         let others = [
-            ("taji.log.1", "panicked at x\n"),
-            ("window.log", "electron crash\n"),
+            (
+                "taji.log.1",
+                "panicked at x\n/accounts/OLDLOG1234567/orders\n",
+                "panicked at x\n/accounts/****4567/orders\n",
+            ),
+            ("window.log", "electron crash\n", "electron crash\n"),
         ];
-        for (log, text) in others {
+        for (log, text, _) in others {
             fs::write(state.path().join(log), text).unwrap();
         }
         let answer = write(
@@ -1225,7 +1168,7 @@ mod tests {
             .path()
             .join("reports")
             .join(answer["id"].as_str().unwrap());
-        for (log, text) in others {
+        for (log, _, text) in others {
             assert!(files.contains(&json!(log)), "{log}: {answer}");
             assert_eq!(fs::read_to_string(dir.join(log)).unwrap(), text, "{log}");
         }
@@ -1371,14 +1314,16 @@ mod tests {
             .to_string()
     }
 
+    /// The post holds report.json first under both headers and the receipt is
+    /// recorded, so a second send is 409 naming it and posts nothing.
     #[test]
-    fn a_send_posts_report_json_first_with_both_headers_and_records_the_receipt() {
+    fn a_send_posts_a_report_once_and_records_its_receipt() {
         let state = booted();
         let id = written(state.path());
-        let (url, heard) = site(vec![(
-            "200 OK",
-            json!({ "receipt": "a1b2c3d4e5f6" }).to_string(),
-        )]);
+        let (url, heard) = site(vec![
+            ("200 OK", json!({ "receipt": "a1b2c3d4e5f6" }).to_string()),
+            ("200 OK", json!({ "receipt": "ffffffffffff" }).to_string()),
+        ]);
 
         let reply = sent(state.path(), &id, at(state.path(), &url));
         assert_eq!(
@@ -1396,9 +1341,9 @@ mod tests {
             "{answer}"
         );
 
-        let heard = heard.lock().unwrap();
-        assert_eq!(heard.len(), 1);
-        let (head, tar) = &heard[0];
+        let posts = heard.lock().unwrap().clone();
+        assert_eq!(posts.len(), 1);
+        let (head, tar) = &posts[0];
         assert_eq!(head[0], "POST /api/report HTTP/1.1");
         let header = |name: &str| {
             head[1..].iter().find_map(|line| {
@@ -1451,17 +1396,7 @@ mod tests {
             (&one["receipt"], &one["sent_at"]),
             (&json!("a1b2c3d4e5f6"), &json!(sent_at))
         );
-    }
 
-    #[test]
-    fn a_second_send_is_409_naming_its_receipt_and_posts_nothing() {
-        let state = booted();
-        let id = written(state.path());
-        let (url, heard) = site(vec![
-            ("200 OK", json!({ "receipt": "0123456789ab" }).to_string()),
-            ("200 OK", json!({ "receipt": "ffffffffffff" }).to_string()),
-        ]);
-        assert_eq!(sent(state.path(), &id, at(state.path(), &url)).status, 200);
         let again = sent(state.path(), &id, at(state.path(), &url));
         assert_eq!(
             again.status,
@@ -1469,7 +1404,7 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&again.body)
         );
-        assert_eq!(body(&again)["receipt"], "0123456789ab");
+        assert_eq!(body(&again)["receipt"], "a1b2c3d4e5f6");
         assert_eq!(heard.lock().unwrap().len(), 1, "the second send posted");
     }
 
@@ -1526,8 +1461,10 @@ mod tests {
         assert_eq!(heard.lock().unwrap().len(), 1);
     }
 
+    /// With no `report_url` a send is 409 naming the setting; with one, under
+    /// `TAJI_NO_REPORT`, it is 403 before the report is even looked for.
     #[test]
-    fn no_report_url_is_409_naming_the_setting_and_posts_nothing() {
+    fn a_send_with_no_url_or_with_reports_off_is_refused_and_posts_nothing() {
         let state = booted();
         let id = written(state.path());
         let reply = sent(state.path(), &id, |_| None);
@@ -1547,17 +1484,12 @@ mod tests {
             String::from_utf8_lossy(&reply.body)
         );
         assert!(!state.path().join("reports").join(&id).join(SENT).exists());
-    }
 
-    #[test]
-    fn taji_no_report_refuses_before_anything_is_read_or_posted() {
-        let state = booted();
-        let id = written(state.path());
         let (url, heard) = site(vec![(
             "200 OK",
             json!({ "receipt": "0123456789ab" }).to_string(),
         )]);
-        let _ = at(state.path(), &url);
+        let on = at(state.path(), &url);
         let off = |name: &str| (name == "TAJI_NO_REPORT").then(|| "1".to_string());
         for id in [id.as_str(), "no-such-report"] {
             let reply = sent(state.path(), id, off);
@@ -1570,19 +1502,30 @@ mod tests {
             assert_eq!(body(&reply)["error"], "reports_off");
         }
         assert!(heard.lock().unwrap().is_empty(), "a refused send posted");
+        assert_eq!(sent(state.path(), &id, on).status, 200);
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1,
+            "the site hears what is sent"
+        );
     }
 
+    /// The refusal names the file and never the token. A value of the state
+    /// dir's `session` file is no secret the scan looks for: that one posts.
     #[test]
-    fn a_planted_wire_or_agent_token_is_refused_409_naming_the_file_and_never_the_token() {
+    fn a_report_holding_the_wire_or_the_agent_token_is_refused_and_not_posted() {
         const AGENT: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-        for (rule, token) in [("wire_token", TOKEN), ("agent_token", AGENT)] {
+        const PLANTED: &str = "planted-session-value-0123456789";
+        for (file, token, said, rule) in [
+            ("wire-token", TOKEN, "asked with", Some("wire_token")),
+            ("agent-token", AGENT, "asked with", Some("agent_token")),
+            ("session", PLANTED, "bearer", None),
+        ] {
             let state = booted();
-            if rule == "agent_token" {
-                fs::write(state.path().join("agent-token"), AGENT).unwrap();
-            }
+            fs::write(state.path().join(file), token).unwrap();
             fs::write(
                 state.path().join("taji.log"),
-                format!("booted\nasked with {token}\n"),
+                format!("booted\n{said} {token}\n"),
             )
             .unwrap();
             let id = written(state.path());
@@ -1592,6 +1535,11 @@ mod tests {
             )]);
             let reply = sent(state.path(), &id, at(state.path(), &url));
             let text = String::from_utf8_lossy(&reply.body).into_owned();
+            let Some(rule) = rule else {
+                assert_eq!(reply.status, 200, "{file}: {text}");
+                assert_eq!(heard.lock().unwrap().len(), 1, "the report posted once");
+                continue;
+            };
             assert_eq!(reply.status, 409, "{rule}: {text}");
             assert!(
                 heard.lock().unwrap().is_empty(),
@@ -1617,27 +1565,6 @@ mod tests {
                 "{rule}"
             );
         }
-    }
-
-    #[test]
-    fn a_session_file_in_the_state_dir_is_no_secret_the_scan_looks_for() {
-        const PLANTED: &str = "planted-session-value-0123456789";
-        let state = booted();
-        fs::write(state.path().join("session"), PLANTED).unwrap();
-        fs::write(
-            state.path().join("taji.log"),
-            format!("booted\nbearer {PLANTED}\n"),
-        )
-        .unwrap();
-        let id = written(state.path());
-        let (url, heard) = site(vec![(
-            "200 OK",
-            json!({ "receipt": "0123456789ab" }).to_string(),
-        )]);
-        let reply = sent(state.path(), &id, at(state.path(), &url));
-        let text = String::from_utf8_lossy(&reply.body).into_owned();
-        assert_eq!(reply.status, 200, "{text}");
-        assert_eq!(heard.lock().unwrap().len(), 1, "the report posted once");
     }
 
     #[test]
@@ -1729,10 +1656,37 @@ mod tests {
         );
     }
 
+    /// An id is one directory's name at both doors: a read or a send of any
+    /// other is refused, telling and posting nothing, as is an ask that is
+    /// no `{id}`.
     #[test]
-    fn an_unknown_or_malformed_id_is_404_or_400_and_posts_nothing() {
+    fn an_id_naming_no_report_is_refused_at_the_read_and_at_the_send() {
         let state = booted();
         let written = written(state.path());
+        fs::write(state.path().join("secret.json"), "{}").unwrap();
+        for path in [
+            "/read/reports/..",
+            "/read/reports/.",
+            "/read/reports/../wire-token",
+            "/read/reports/..%2Fwire-token",
+            "/read/reports/%2e%2e",
+            "/read/reports/20260930T000000Z-abcdef",
+            "/read/reports/",
+            "/read/reports/a/b",
+        ] {
+            let reply = get(state.path(), path);
+            assert_eq!(
+                reply.status,
+                404,
+                "{path}: {}",
+                String::from_utf8_lossy(&reply.body)
+            );
+            assert!(
+                !String::from_utf8_lossy(&reply.body).contains(TOKEN),
+                "{path}"
+            );
+        }
+
         let (url, heard) = site(vec![(
             "200 OK",
             json!({ "receipt": "0123456789ab" }).to_string(),

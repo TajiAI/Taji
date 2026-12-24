@@ -171,8 +171,10 @@ pub enum MinSizeError {
 mod tests {
     use super::*;
 
+    /// A number no axis can be: a proportion outside (0, 1] is refused, an
+    /// extent below zero or not finite is taken as zero.
     #[test]
-    fn proportion_takes_a_finite_fraction_above_zero_up_to_one_and_refuses_any_other() {
+    fn a_proportion_out_of_range_is_refused_where_an_absolute_is_clamped_to_zero() {
         for p in [0.5, 1.0, 0.0001] {
             assert_eq!(AxisMin::proportion(p).unwrap(), AxisMin::Proportion(p));
         }
@@ -193,10 +195,6 @@ mod tests {
                 "{p}"
             );
         }
-    }
-
-    #[test]
-    fn absolute_keeps_a_finite_extent_and_clamps_any_other_to_zero() {
         for (px, kept) in [
             (0.0, 0.0),
             (240.0, 240.0),

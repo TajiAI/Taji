@@ -1031,80 +1031,63 @@ mod tests {
     }
 
     /// At a close each listed symbol with options is read once, one at a
-    /// time on the bulk lane, pinned to its provider; not before the close
-    /// and not again that day, refused or not.
+    /// time on the bulk lane, pinned to its provider; not before the close,
+    /// not again that day, refused or not, and never while off.
     #[test]
     fn each_chain_is_read_once_at_each_close_refused_or_not() {
         let fake = Some(ProviderId::register("fake").unwrap());
         let monday = CLOSE + 3 * 86_400;
-        for (case, refuse, polls, closes) in [
+        for (case, refuse, off, polls, closes) in [
             (
                 "served, one close",
                 false,
-                [CLOSE - 1, CLOSE, CLOSE + 1, CLOSE + 3_600],
+                false,
+                &[CLOSE - 1, CLOSE, CLOSE + 1, CLOSE + 3_600][..],
                 1,
             ),
             (
                 "refused, two closes",
                 true,
-                [CLOSE, CLOSE + 600, monday - 600, monday],
+                false,
+                &[CLOSE, CLOSE + 600, monday - 600, monday][..],
                 2,
             ),
+            ("off at a close", false, true, &[CLOSE - 1, CLOSE][..], 0),
         ] {
             let plane = Arc::new(Chains {
                 refuse,
                 ..Chains::default()
             });
-            let mut asked = run(&plane, &polls, false);
+            let mut asked = run(&plane, polls, off);
             asked.sort_by(|a, b| a.0.cmp(&b.0));
             let want: Vec<_> = ["equity:AAPL", "equity:MSFT", "index:$SPX"]
                 .into_iter()
                 .flat_map(|item| std::iter::repeat_n((item.to_string(), fake, Lane::Bulk), closes))
                 .collect();
             assert_eq!(asked, want, "{case}");
-            assert_eq!(plane.most.load(Ordering::SeqCst), 1, "{case}");
+            let most = plane.most.load(Ordering::SeqCst);
+            assert_eq!(most, usize::from(closes > 0), "{case}");
         }
     }
 
-    /// `GET /read/recorder` answers the store's bytes on disk.
+    /// Off reads and streams nothing, and the listing `GET /read/recorder`
+    /// answers with the store's bytes on disk still lists what the Desks
+    /// bind: each product named as the catalog titles it, its plugin its
+    /// provider only where the store keeps its rows of the item.
     #[test]
-    fn the_listing_answers_the_stores_bytes() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = Store::new(tmp.path().join("store"));
-        store.connect().expect("opens");
-        let request = crate::kernel::app_fixture::ask("GET", "/read/recorder", &Value::Null);
-        let reply = intercept(&request, &Listing::default(), &store).expect("the route");
-        let body: Value = serde_json::from_slice(&reply.body).expect("json");
-        assert!(store.disk_bytes() > 0);
-        assert_eq!(body["bytes"], store.disk_bytes());
-    }
-
-    /// `recorder_off: true` in the settings is the switch, and it stops the reads.
-    #[test]
-    fn the_switch_stops_it() {
-        let state = tempfile::tempdir().unwrap();
-        assert!(!crate::wire::settings::recorder_off(state.path()));
-        std::fs::write(
-            state.path().join("settings.json"),
-            r#"{"recorder_off":true}"#,
-        )
-        .unwrap();
-        assert!(crate::wire::settings::recorder_off(state.path()));
-        let plane = Arc::new(Chains::default());
-        assert_eq!(run(&plane, &[CLOSE - 1, CLOSE], true), []);
-    }
-
-    /// Off reads and streams nothing, and the listing still lists what the
-    /// Desks bind, each product named as the catalog titles it.
-    #[test]
-    fn off_lists_what_is_held_with_each_products_title() {
+    fn off_lists_what_the_desks_bind_and_the_store_holds() {
+        use taji_plugin::vendor::ProductKey;
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
         let plane: Arc<dyn HistoryPlane> = Arc::new(Chains::default());
+        let plugin = ProviderId::register("toy-k14").expect("a provider id");
         let listing = Listing::default();
         let mut recorder = Recorder::new(at(CLOSE - 1), listing.clone(), Stamper::booted());
-        let bound = BTreeSet::from([on("levels", "equity:AAPL", &[("kind", "gex")])]);
+        let bound = BTreeSet::from([
+            on("levels", "equity:AAPL", &[("kind", "gex")]),
+            on("levels", "equity:MSFT", &[]),
+        ]);
         recorder.poll(
             at(CLOSE),
             true,
@@ -1120,30 +1103,16 @@ mod tests {
             rt.handle(),
         );
         assert!(recorder.streams.is_empty());
+
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::new(tmp.path().join("store"));
         store.connect().expect("opens");
-        let rows = recordings(&listing, &store);
-        assert!(rows.off);
-        let seen: Vec<_> = (rows.rows.iter())
-            .map(|r| (r.product.as_str(), r.label.as_str(), r.refused.clone()))
-            .collect();
-        assert_eq!(
-            seen,
-            [
-                ("chains", "Option chains", None),
-                ("toy-k14.levels", "Levels", None)
-            ]
-        );
-    }
+        let request = crate::kernel::app_fixture::ask("GET", "/read/recorder", &Value::Null);
+        let reply = intercept(&request, &listing, &store).expect("the route");
+        let body: Value = serde_json::from_slice(&reply.body).expect("json");
+        assert!(store.disk_bytes() > 0);
+        assert_eq!(body["bytes"], store.disk_bytes());
 
-    /// Off, a product's plugin is its provider only where the store keeps its
-    /// rows of the item.
-    #[test]
-    fn off_names_a_products_plugin_only_where_its_rows_are_kept() {
-        use taji_plugin::vendor::ProductKey;
-        let plugin = ProviderId::register("toy-k14").expect("a provider id");
-        let store = Store::own_memory();
         let key = ProductKey::own(
             plugin,
             product("levels"),
@@ -1155,17 +1124,20 @@ mod tests {
             .append(&key, 1_704_292_200, &serde_json::json!({"v": 1.0}))
             .expect("queued");
         store.settled().expect("landed");
-        let listing = Listing::default();
-        *listing.0.lock().unwrap() = Held {
-            off: true,
-            products: vec![
-                (on("levels", "equity:AAPL", &[]), Ok(Some(plugin))),
-                (on("levels", "equity:MSFT", &[]), Ok(Some(plugin))),
-            ],
-            ..Held::default()
-        };
-        let rows = recordings(&listing, &store).rows;
-        let seen: Vec<_> = (rows.iter())
+        let listed = recordings(&listing, &store);
+        assert!(listed.off);
+        let titled: Vec<_> = (listed.rows.iter())
+            .map(|r| (r.product.as_str(), r.label.as_str(), r.refused.clone()))
+            .collect();
+        assert_eq!(
+            titled,
+            [
+                ("chains", "Option chains", None),
+                ("toy-k14.levels", "Levels", None),
+                ("toy-k14.levels", "Levels", None)
+            ]
+        );
+        let kept: Vec<_> = (listed.rows[1..].iter())
             .map(|r| {
                 (
                     r.symbol.as_str(),
@@ -1176,7 +1148,7 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            seen,
+            kept,
             [
                 ("equity:AAPL", Some("toy-k14"), Some("2024-01-03"), 1),
                 ("equity:MSFT", None, None, 0)
@@ -1184,33 +1156,35 @@ mod tests {
         );
     }
 
-    /// Between two refreshes, a flipped switch and a verb that may have
-    /// changed the Desks are each read at the next poll.
+    /// Between two refreshes, a flipped switch, a verb that may have changed
+    /// the Desks and a changed tape list or days are each read at the next
+    /// poll; the switch and the tape are framed `changed recorder` once the
+    /// listing holds them.
     #[test]
-    fn a_switch_and_a_verb_are_read_at_the_next_poll() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
+    fn a_change_is_read_and_framed_at_the_next_poll() {
+        let rt = runtime();
         let plane: Arc<dyn HistoryPlane> = Arc::new(Chains::default());
+        let store = Store::own_memory();
         let listing = Listing::default();
         let changes = Stamper::booted();
         let mut framed = changes.subscribe();
         let mut recorder = Recorder::new(at(CLOSE - 10), listing.clone(), changes);
         let asked = std::cell::Cell::new(0);
-        let poll = |recorder: &mut Recorder, second: i64, off: bool| {
+        let poll = |recorder: &mut Recorder, second: i64, off: bool, tape: &Tape| {
             recorder.poll(
                 at(second),
                 off,
-                &Tape::default(),
+                tape,
                 || {
                     asked.set(asked.get() + 1);
                     Ask {
                         off,
+                        tape: tape.clone(),
                         ..Ask::default()
                     }
                 },
                 &plane,
-                &Store::own_memory(),
+                &store,
                 rt.handle(),
             );
         };
@@ -1221,15 +1195,16 @@ mod tests {
                 })
                 .count()
         };
-        poll(&mut recorder, CLOSE - 9, false);
-        poll(&mut recorder, CLOSE - 8, false);
+        let none = Tape::default();
+        poll(&mut recorder, CLOSE - 9, false, &none);
+        poll(&mut recorder, CLOSE - 8, false, &none);
         assert_eq!(asked.get(), 1);
         assert_eq!(
             recorders(&mut framed),
             0,
-            "an unflipped switch frames nothing"
+            "an unflipped switch and an unchanged tape frame nothing"
         );
-        poll(&mut recorder, CLOSE - 7, true);
+        poll(&mut recorder, CLOSE - 7, true, &none);
         assert!(listing.0.lock().unwrap().off);
         assert_eq!(
             recorders(&mut framed),
@@ -1237,46 +1212,13 @@ mod tests {
             "the flip frames `changed recorder`"
         );
         recorder.stale();
-        poll(&mut recorder, CLOSE - 6, true);
+        poll(&mut recorder, CLOSE - 6, true, &none);
         assert_eq!(asked.get(), 3);
-    }
 
-    /// Between two refreshes, a changed tape list or days is read at the next
-    /// poll and framed `changed recorder` once the listing holds it.
-    #[test]
-    fn a_changed_tape_is_read_and_framed_at_the_next_poll() {
-        let rt = runtime();
-        let plane: Arc<dyn HistoryPlane> = Arc::new(Chains::default());
-        let store = Store::own_memory();
-        let listing = Listing::default();
-        let changes = Stamper::booted();
-        let mut framed = changes.subscribe();
-        let mut recorder = Recorder::new(at(CLOSE - 10), listing.clone(), changes);
-        let recorders = |framed: &mut tokio::sync::broadcast::Receiver<_>| {
-            std::iter::from_fn(|| framed.try_recv().ok())
-                .filter(|crate::wire::ws::Stamped(_, event)| {
-                    matches!(event, taji_trading::ModelEvent::Changed { path } if path == "recorder")
-                })
-                .count()
-        };
-        let none = Tape::default();
-        tape_poll(&mut recorder, CLOSE - 9, false, &none, &plane, &store, &rt);
-        tape_poll(&mut recorder, CLOSE - 8, false, &none, &plane, &store, &rt);
-        assert_eq!(
-            recorders(&mut framed),
-            0,
-            "an unchanged tape frames nothing"
-        );
+        poll(&mut recorder, CLOSE - 5, false, &none);
+        assert_eq!(recorders(&mut framed), 1, "the flip back");
         let spy_tape = listed(serde_json::json!(["equity:SPY"]));
-        tape_poll(
-            &mut recorder,
-            CLOSE - 7,
-            false,
-            &spy_tape,
-            &plane,
-            &store,
-            &rt,
-        );
+        poll(&mut recorder, CLOSE - 4, false, &spy_tape);
         assert_eq!(
             listing.0.lock().unwrap().tape.items,
             BTreeSet::from([spy()])
@@ -1287,7 +1229,7 @@ mod tests {
             Some(&serde_json::json!(7)),
             None,
         );
-        tape_poll(&mut recorder, CLOSE - 6, false, &week, &plane, &store, &rt);
+        poll(&mut recorder, CLOSE - 3, false, &week);
         assert_eq!(listing.0.lock().unwrap().tape.days, 7);
         assert_eq!(recorders(&mut framed), 1, "new days frame at once");
     }
@@ -1431,15 +1373,22 @@ mod tests {
             .unwrap()
     }
 
-    /// `recorder_tape`, `recorder_tape_days` and `recorder_tape_gb` as the
-    /// settings file holds them; an entry that is no item is kept as written,
-    /// days that are no positive integer read as 30 and a cap that is no
-    /// positive number as 20.
+    /// The switch (`recorder_off`) and the tape (`recorder_tape`,
+    /// `recorder_tape_days` and `recorder_tape_gb`) as the settings file holds
+    /// them; an entry that is no item is kept as written, days that are no
+    /// positive integer read as 30 and a cap that is no positive number as 20.
     #[test]
-    fn the_tape_is_read_off_the_settings() {
+    fn the_switch_and_the_tape_are_read_off_the_settings() {
         let state = tempfile::tempdir().unwrap();
+        assert!(!crate::wire::settings::recorder_off(state.path()));
         assert_eq!(crate::wire::settings::tape(state.path()), Tape::default());
         assert_eq!(crate::wire::settings::tape(state.path()).gb, 20.0);
+        std::fs::write(
+            state.path().join("settings.json"),
+            r#"{"recorder_off":true}"#,
+        )
+        .unwrap();
+        assert!(crate::wire::settings::recorder_off(state.path()));
         std::fs::write(
             state.path().join("settings.json"),
             r#"{"recorder_tape": ["equity:SPY", "not an item", 5], "recorder_tape_days": 7,
@@ -1514,9 +1463,11 @@ mod tests {
 
     /// A plane that streams quotes records rows the listing shows under its
     /// provider; depth and prints, which none streams, are listed refused,
-    /// and an entry that is no item is listed and opens nothing.
+    /// and an entry that is no item is listed and opens nothing. A fold that
+    /// ended is opened again at the next refresh, and the switch off aborts
+    /// it, the listing still showing the rows the store holds.
     #[test]
-    fn a_taped_symbols_quotes_are_recorded_and_listed() {
+    fn a_taped_symbols_quotes_are_recorded_and_listed_until_off_and_then_listed_still() {
         let rt = runtime();
         let fake = ProviderId::register("fake").expect("a provider id");
         let taping = Taping::new(fake);
@@ -1554,10 +1505,10 @@ mod tests {
             || matches!(recorder.tape.get(&quotes), Some(Ok((task, _))) if task.0.is_finished()),
         ));
         store.settled().expect("landed");
-        let listed = recordings(&listing, &store);
-        let rows = tape_rows(&listed.rows);
+        let recorded = recordings(&listing, &store);
+        let rows = tape_rows(&recorded.rows);
         assert_eq!(rows[0], ("quotes", "equity:SPY", Some("fake"), None, 3));
-        assert_eq!(listed.rows[0].since, ny_date(base));
+        assert_eq!(recorded.rows[0].since, ny_date(base));
         // A refusal's own words, as every read serves them.
         let why = Some("none streams it");
         assert!(
@@ -1570,8 +1521,26 @@ mod tests {
         );
         assert_eq!(rows[3], ("quotes", "??", None, Some("not an item"), 0));
         assert_eq!(rows.len(), 4);
-        assert!(listed.tape_bytes > 0);
-        assert_eq!(listed.tape_days, 30);
+        assert!(recorded.tape_bytes > 0);
+        assert_eq!(recorded.tape_days, 30);
+
+        tape_poll(&mut recorder, CLOSE - 4, false, &tape, &plane, &store, &rt);
+        let tx = taping.tx.lock().unwrap().take().expect("quotes reopened");
+        tape_poll(&mut recorder, CLOSE - 3, true, &tape, &plane, &store, &rt);
+        assert!(recorder.tape.is_empty());
+        rt.block_on(tokio::task::yield_now());
+        assert!(tx.send(quote(CLOSE, fake)).is_err(), "the fold is gone");
+        let still = recordings(&listing, &store);
+        assert!(still.off);
+        assert_eq!(
+            tape_rows(&still.rows),
+            [
+                ("quotes", "equity:SPY", Some("fake"), None, 3),
+                ("depth", "equity:SPY", None, None, 0),
+                ("trades", "equity:SPY", None, None, 0),
+                ("quotes", "??", None, Some("not an item"), 0),
+            ]
+        );
     }
 
     /// A provider that bills for its stream is refused after the dry run,
@@ -1607,77 +1576,6 @@ mod tests {
             listed.rows[0].refused.as_deref(),
             Some("databento bills for its stream; the recorder buys none")
         );
-    }
-
-    /// The switch off aborts the folds, and the listing still lists the rows
-    /// the store holds.
-    #[test]
-    fn off_aborts_the_tape_and_lists_what_is_held() {
-        let rt = runtime();
-        let fake = ProviderId::register("fake").expect("a provider id");
-        let taping = Taping::new(fake);
-        let plane: Arc<dyn HistoryPlane> = taping.clone();
-        let store = Store::temp();
-        let listing = Listing::default();
-        let mut recorder = Recorder::new(at(CLOSE - 10), listing.clone(), Stamper::booted());
-        let tape = listed(serde_json::json!(["equity:SPY"]));
-        tape_poll(&mut recorder, CLOSE - 9, false, &tape, &plane, &store, &rt);
-        let tx = taping.tx.lock().unwrap().take().expect("quotes opened");
-        let key = taji_plugin::vendor::ProductKey::tape(fake, DataProduct::Quotes, &spy())
-            .expect("a key");
-        let rows = [
-            (CLOSE - 100, "{}".to_string()),
-            (CLOSE - 99, "{}".to_string()),
-        ];
-        store.keep(&key, &rows, CLOSE).expect("queued");
-        store.settled().expect("landed");
-        tape_poll(&mut recorder, CLOSE - 8, true, &tape, &plane, &store, &rt);
-        assert!(recorder.tape.is_empty());
-        rt.block_on(tokio::task::yield_now());
-        assert!(tx.send(quote(CLOSE, fake)).is_err(), "the fold is gone");
-        let listed = recordings(&listing, &store);
-        assert!(listed.off);
-        assert_eq!(
-            tape_rows(&listed.rows),
-            [
-                ("quotes", "equity:SPY", Some("fake"), None, 2),
-                ("depth", "equity:SPY", None, None, 0),
-                ("trades", "equity:SPY", None, None, 0),
-            ]
-        );
-    }
-
-    /// The first pass prunes the tape to the newest day and the days kept before
-    /// it, counted as recorded.
-    #[test]
-    fn the_first_pass_prunes_the_tape() {
-        let rt = runtime();
-        let fake = ProviderId::register("fake").expect("a provider id");
-        let plane: Arc<dyn HistoryPlane> = Taping::new(fake);
-        let store = Store::temp();
-        let key = taji_plugin::vendor::ProductKey::tape(fake, DataProduct::Quotes, &spy())
-            .expect("a key");
-        let day = 86_400;
-        let rows = [
-            (CLOSE - 9 * day, "{}".to_string()),
-            (CLOSE - 6 * day, "{}".to_string()),
-            (CLOSE - 3 * day, "{}".to_string()),
-            (CLOSE - 100, "{}".to_string()),
-        ];
-        store.keep(&key, &rows, CLOSE).expect("queued");
-        store.settled().expect("landed");
-        let mut recorder = Recorder::new(at(CLOSE - 10), Listing::default(), Stamper::booted());
-        let tape = Tape {
-            days: 2,
-            ..Tape::default()
-        };
-        tape_poll(&mut recorder, CLOSE - 9, false, &tape, &plane, &store, &rt);
-        store.settled().expect("landed");
-        let held: Vec<i64> = (store.load(&key, 0, i64::MAX).expect("loaded"))
-            .into_iter()
-            .map(|(at, _)| at)
-            .collect();
-        assert_eq!(held, [CLOSE - 6 * day, CLOSE - 3 * day, CLOSE - 100]);
     }
 
     /// A minute of recorded depth from `from_ms`.
@@ -1752,14 +1650,40 @@ mod tests {
         assert_eq!(flow.covered(ds, 0, i64::MAX).map(|runs| runs.len()), Ok(2));
     }
 
-    /// The first pass prunes the flow store's recorded days older than the
-    /// days kept, then its oldest days until it fits `recorder_tape_gb`.
+    /// A launch's first pass prunes the tape to the newest day and the days
+    /// kept before it, counted as recorded; the next launch's prunes the
+    /// books recorded since, days older than the days kept, then the oldest
+    /// until they fit `recorder_tape_gb`.
     #[test]
-    fn the_first_pass_prunes_the_flow_store_to_the_days_and_the_cap() {
+    fn each_launchs_first_pass_prunes_the_tape_and_the_flow_store() {
         let rt = runtime();
         let fake = ProviderId::register("fake").expect("a provider id");
         let plane: Arc<dyn HistoryPlane> = Taping::new(fake);
         let store = Store::temp();
+        let key = taji_plugin::vendor::ProductKey::tape(fake, DataProduct::Quotes, &spy())
+            .expect("a key");
+        let day = 86_400;
+        let rows = [
+            (CLOSE - 9 * day, "{}".to_string()),
+            (CLOSE - 6 * day, "{}".to_string()),
+            (CLOSE - 3 * day, "{}".to_string()),
+            (CLOSE - 100, "{}".to_string()),
+        ];
+        store.keep(&key, &rows, CLOSE).expect("queued");
+        store.settled().expect("landed");
+        let mut recorder = Recorder::new(at(CLOSE - 10), Listing::default(), Stamper::booted());
+        let tape = Tape {
+            days: 2,
+            ..Tape::default()
+        };
+        tape_poll(&mut recorder, CLOSE - 9, false, &tape, &plane, &store, &rt);
+        store.settled().expect("landed");
+        let held: Vec<i64> = (store.load(&key, 0, i64::MAX).expect("loaded"))
+            .into_iter()
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(held, [CLOSE - 6 * day, CLOSE - 3 * day, CLOSE - 100]);
+
         let flow = store.flow().expect("flow.db");
         let ds = flow.dataset(DataProduct::Depth, &spy()).expect("a dataset");
         let run = Run {
