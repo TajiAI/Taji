@@ -4584,7 +4584,7 @@ export interface components {
         };
         /** An order placed: the staged draft, as its sender was shown it, or one the body states. Exactly one of `rev` and `draft`. */
         DraftPlacing: {
-            /** The order's own terms in place of `rev`, as `draft/stage` takes them: the ticket is neither read nor written. It says all of itself, a member `null` being left out: `spot`, `order_type` (a `stop_limit`'s `limit`; a spread's `net` and each leg's `effect`), one size of `qty`, `sizes`, `risk_budget` and `notional`, each exit as a price; a `tif` left out is the class's default, a `session` regular hours whatever the clock says. `intent_id` is required beside it. */
+            /** The order's own terms in place of `rev`, as `draft/stage` takes them: the ticket is neither read nor written. It says all of itself, a member `null` being left out: `spot`, `order_type` (a `stop_limit`'s `limit`; a spread's `net` and each leg's `effect`), one size of `qty`, `sizes`, `risk_budget` and `notional`, each exit as a price, and no term its order goes out without; a `tif` left out is the class's default, a `session` regular hours whatever the clock says. `intent_id` is required beside it. */
             draft?: (components["schemas"]["DraftStaging"] | null);
             /** The sender's Unix millisecond past which the act is not sent: reaching the kernel later, 409 `expired`, `expired at <hh:mm:ss>, arrived <n> s late; nothing was sent`. Judged as it arrives, so an act held for approval is sent when approved, however late. */
             expires_ms: (number | null);
