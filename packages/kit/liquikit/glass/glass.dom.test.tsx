@@ -10,6 +10,7 @@ const { act, useLayoutEffect } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { motionValue } = await import("motion/react");
 const { Glass } = await import("./glass");
+const { GlassPane } = await import("./glass-pane");
 const { defaultLens } = await import("./presets");
 
 const runFrames = () => {
@@ -38,6 +39,21 @@ test("a sync asked between a commit and its effects is drawn at the next frame",
   await act(async () => root.render(draw(2, 1)));
   runFrames();
   expect(host.querySelector<HTMLElement>(".glass__tint")!.style.opacity).toBe("1");
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+// Every pane set a 900 ms timer to end a liveness it never had, so it updated itself long after it was drawn.
+test("a pane at rest waits on no timer", async () => {
+  const real = globalThis.setTimeout;
+  const waits: (number | undefined)[] = [];
+  globalThis.setTimeout = ((_: () => void, ms?: number) => waits.push(ms)) as unknown as typeof setTimeout;
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () => root.render(<GlassPane />));
+  globalThis.setTimeout = real;
+  expect(host.childElementCount).toBe(1);
+  expect(waits).toEqual([]);
   await act(async () => root.unmount());
   host.remove();
 });
