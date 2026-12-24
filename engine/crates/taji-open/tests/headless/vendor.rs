@@ -196,8 +196,11 @@ fn read(reader: &mut BufReader<TcpStream>) -> (Request, bool) {
 
 /// A request whose connection closes before its body, or its head, has all
 /// arrived is heard as far as it got: a key sent that far reached the vendor.
+/// The vendor serves on: an upgrade to a path given an answer is sent that
+/// answer as its first message, then has each message echoed.
 #[test]
-fn a_request_cut_short_is_heard_as_far_as_it_arrived() {
+fn a_cut_request_is_heard_as_far_as_it_arrived_and_an_upgrade_answered_then_echoed() {
+    use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
     let vendor = Vendor::start();
     for cut in [
         "POST /levels HTTP/1.1\r\nx-api-key: cut-in-body\r\ncontent-length: 10\r\n\r\nabc",
@@ -210,14 +213,7 @@ fn a_request_cut_short_is_heard_as_far_as_it_arrived() {
     let body = (heard.iter()).find(|r| r.holds("cut-in-body"));
     assert_eq!(body.map(|r| r.body.as_str()), Some("abc"), "{heard:?}");
     assert!(heard.iter().any(|r| r.holds("cut-in-head")), "{heard:?}");
-}
 
-/// An upgrade to a path given an answer is sent that answer as its first
-/// message, then has each message echoed.
-#[test]
-fn an_upgrade_to_a_served_path_is_sent_its_answer_then_echoed() {
-    use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
-    let vendor = Vendor::start();
     let answer = json!([{ "ts_utc": 1, "level": 1.0 }]);
     vendor.serve("/levels", answer.clone());
     let ask = format!("ws://{}/levels?symbol=FAKE", vendor.at)

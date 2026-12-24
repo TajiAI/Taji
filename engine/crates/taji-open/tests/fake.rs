@@ -4,11 +4,12 @@
 use taji::fake;
 
 #[test]
-fn a_rig_keeps_its_desks_under_the_root_a_dependent_names() {
+fn a_rig_keeps_its_desks_and_rebuilds_its_door_at_the_roots_a_dependent_names() {
     let (desks, _) = fake::stack_with_pane("equity:AAPL");
     let id = desks.active_id().expect("a Desk");
     let mut rig = fake::app(desks);
     assert_eq!(rig.desk_dir(id), None, "no Desks root as built");
+    assert_eq!(rig.native().desks(), None);
 
     let root = tempfile::tempdir().expect("a temp desks dir");
     rig.keep_at(root.path());
@@ -17,17 +18,10 @@ fn a_rig_keeps_its_desks_under_the_root_a_dependent_names() {
 
     rig.remove_desk_dir(id);
     assert!(!dir.exists(), "the directory went");
-}
 
-#[test]
-fn a_rigs_door_is_rebuilt_over_the_desks_root_a_dependent_names() {
-    let (desks, _) = fake::stack_with_pane("equity:AAPL");
-    let mut rig = fake::app(desks);
-    assert_eq!(rig.native().desks(), None);
-
-    let root = tempfile::tempdir().expect("a temp desks dir");
-    rig.door_at(root.path());
-    assert_eq!(rig.native().desks().as_deref(), Some(root.path()));
+    let door = tempfile::tempdir().expect("a temp desks dir");
+    rig.door_at(door.path());
+    assert_eq!(rig.native().desks().as_deref(), Some(door.path()));
 }
 
 #[test]

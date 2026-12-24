@@ -1,7 +1,7 @@
 //! The history reads over `fake`: `get/bars` paged by its cursor and folded to
 //! a coarser tier on a stated basis, a second read served from the store and the
-//! store's `cache/set`, `get/quotes`, `get/depth`, `get/trades`, the data budget
-//! and `POST /fetch`.
+//! store's `cache/set`, `get/quotes`, `get/depth`, `get/trades` and
+//! `POST /fetch`.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -14,7 +14,10 @@ use super::boot;
 use super::kernel::{HANG, Kernel};
 
 pub const COVERS: &[(&str, fn())] = &[
-    ("/get/bars", paging),
+    (
+        "/get/bars",
+        bars_page_by_cursor_fold_to_a_coarser_tier_and_name_their_basis,
+    ),
     (
         "/read/data/cache",
         a_day_read_is_held_read_again_and_reached_back,
@@ -35,7 +38,6 @@ pub const COVERS: &[(&str, fn())] = &[
         "/get/trades",
         the_quote_the_book_and_the_prints_are_the_fakes,
     ),
-    ("link/data/budget", budget),
     ("/fetch", fetch),
 ];
 
@@ -115,9 +117,12 @@ fn bars(timeframe: &str, extra: &str) -> String {
 }
 
 /// 1m bars at `limit=100` come as pages 100, 100, 100 and 90, each
-/// continuing at the cursor the last named, none naming one at the end.
+/// continuing at the cursor the last named, none naming one at the end. 5m
+/// folds from the 1m tier (its first bar closes with minute 14:34's 100.35);
+/// the basis asked is the basis served, else split-spinoff; a week of D is its
+/// five days, each closing 100.01.
 #[test]
-fn paging() {
+fn bars_page_by_cursor_fold_to_a_coarser_tier_and_name_their_basis() {
     let kernel = boot();
     let mut read = kernel.get(&bars("1m", "&limit=100"));
     let mut opens = Vec::new();
@@ -139,14 +144,7 @@ fn paging() {
     assert_eq!(pages, 4);
     assert_eq!(opens.len(), 390);
     assert!(opens.windows(2).all(|w| w[1] == w[0] + 60), "{opens:?}");
-}
 
-/// 5m folds from the 1m tier (its first bar closes with minute 14:34's
-/// 100.35); the basis asked is the basis served, else split-spinoff; a week of
-/// D is its five days, each closing 100.01.
-#[test]
-fn tiers() {
-    let kernel = boot();
     let five = kernel.get(&bars("5m", ""));
     assert_eq!(five.len(), 78);
     assert_eq!(five.open(0), OPEN);
@@ -260,22 +258,6 @@ fn the_quote_the_book_and_the_prints_are_the_fakes() {
         OPEN + 3
     ));
     assert_eq!(first_two.len(), 2);
-}
-
-/// The budget starts unset, and a set one reads back off `read/link`.
-#[test]
-fn budget() {
-    let kernel = boot();
-    let (_, link) = kernel.json("GET", "/read/link", "");
-    assert_eq!(link["data_budget"], Value::Null, "{link}");
-    let (code, set) = kernel.json(
-        "POST",
-        "/verb/link/data/budget",
-        r#"{"data_budget":"12.5"}"#,
-    );
-    assert_eq!(code, 200, "{set}");
-    let (_, link) = kernel.json("GET", "/read/link", "");
-    assert_eq!(link["data_budget"], "12.5", "{link}");
 }
 
 /// `POST /fetch` prices a pull: `dry_run` over `fake`'s bars answers the

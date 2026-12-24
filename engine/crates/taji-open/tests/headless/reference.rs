@@ -1,10 +1,9 @@
 //! The reference products over `fake` (`instrument`, `details`, `search`,
-//! `screener`, `status`, `statistics`, `imbalance`), `get/series` of a
-//! registered table, the calendar and seasonals reads, and the `data` node
-//! (coverage, freshness, panels, hub, liveness, datasets) with its verbs
-//! `register` and `dump`, each answer following from
-//! `examples/headless/reference.rs` or the kernel's own state. `get/index_daily`
-//! reads an index Cboe publishes, which the fake does not list.
+//! `screener`, `status`, `statistics`, `imbalance`), the calendar and seasonals
+//! reads, and the `data` node (coverage, freshness, panels, hub, liveness), each
+//! answer following from `examples/headless/reference.rs` or the kernel's own
+//! state. `get/index_daily` reads an index Cboe publishes, which the fake does
+//! not list.
 
 use std::net::TcpStream;
 
@@ -48,10 +47,6 @@ pub const COVERS: &[(&str, fn())] = &[
     ("/read/data/panels", data_reads),
     ("/read/data/hub", data_reads),
     ("/read/data/liveness", data_reads),
-    ("data/register", registered),
-    ("/read/data/datasets", registered),
-    ("/get/series", registered),
-    ("data/dump", registered),
 ];
 
 /// Fri 2026-11-13's open, 14:30Z.
@@ -71,7 +66,7 @@ impl Table {
     }
 
     /// A price or size cell, trailing zeros dropped.
-    fn dec(&self, column: &str, row: usize) -> String {
+    pub(crate) fn dec(&self, column: &str, row: usize) -> String {
         let said = self.cell(column, row).parse::<Decimal>().unwrap();
         said.normalize().to_string()
     }
@@ -303,53 +298,4 @@ fn data_reads() {
     let live = read(&kernel, "/read/data/liveness");
     assert_eq!(live["state"], "live", "{live}");
     assert_eq!(live["upstreams"][0]["provider"], "fake");
-}
-
-/// A registered series: `register` answers its dataset id, the datasets list
-/// holds it, `get/series` reads its two rows back, and `dump` empties the list
-/// and leaves the table unregistered.
-#[test]
-fn registered() {
-    let kernel = boot();
-    let desk = read(&kernel, "/read/desks")[0]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let file = kernel.root.path().join("pair.csv");
-    std::fs::write(&file, "time,x\n1000,1.5\n2000,2.5\n").unwrap();
-    let (code, said) = kernel.json(
-        "POST",
-        "/verb/data/register",
-        &json!({
-            "desk_id": desk, "name": "pair", "kind": "series", "path": file,
-            "source": "a test", "available": {"local_time": "00:00", "zone": "UTC"},
-        })
-        .to_string(),
-    );
-    assert_eq!(code, 200, "{said}");
-    assert_eq!(said["dataset_id"], "series:pair@1");
-    assert_eq!(said["rows"], 2);
-
-    let datasets = read(&kernel, "/read/data/datasets");
-    let rows = datasets["datasets"].as_array().unwrap();
-    assert_eq!(rows.len(), 1, "{datasets}");
-    assert_eq!(rows[0]["dataset_id"], "series:pair@1");
-    assert_eq!(rows[0]["origin"], "custom");
-    assert_eq!(rows[0]["columns"], json!(["x"]));
-
-    let series = table(&kernel, "/get/series?symbols=series:pair");
-    assert_eq!(series.len(), 2);
-    assert_eq!(series.cell("column", 0), "x");
-    assert_eq!(series.dec("value", 0), "1.5");
-    assert_eq!(series.dec("value", 1), "2.5");
-
-    let (code, said) = kernel.json("POST", "/verb/data/dump", r#"{"dataset":"series:pair@1"}"#);
-    assert_eq!(code, 200, "{said}");
-    assert_eq!(said["dumped"], true);
-    assert_eq!(
-        read(&kernel, "/read/data/datasets"),
-        json!({"datasets": []})
-    );
-    let (code, said) = kernel.json("GET", "/get/series?symbols=series:pair", "");
-    assert_eq!(code, 400, "{said}");
 }

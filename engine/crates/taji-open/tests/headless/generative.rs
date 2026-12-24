@@ -2391,12 +2391,24 @@ fn watch_columns() {
     }
 }
 
-/// A study whose trigger names an indicator without its `params` is
-/// refused with that fault, never replayed as a price.
+/// A built-in's badge reads `untested`, and still does once a study naming
+/// it is cancelled; once one ends `done` with a card, it reads that study's
+/// `tested on <symbols>, <trigger words>: <lead>: <verdict>`. A study whose
+/// trigger names the indicator without its `params` is refused with that fault,
+/// never replayed as a price, and leaves it `untested`.
 #[test]
-fn a_trigger_missing_params_is_refused() {
+fn badge() {
     let kernel = boot();
     let desk = first_desk(&kernel);
+    let path = format!("/read/desk/{desk}/badge?indicator=rsi");
+    let badge = || {
+        let (code, badge) = kernel.json("GET", &path, "");
+        assert_eq!(code, 200, "{badge}");
+        badge
+    };
+    let untested = json!({"tested": false, "text": "untested", "study": null, "at_utc": null});
+    assert_eq!(badge(), untested);
+
     let symbol = format!("equity:{}", drift::symbol(0));
     let spec = json!({
         "events": {"trigger": {"symbol": symbol, "when": "crosses_up",
@@ -2415,23 +2427,8 @@ fn a_trigger_missing_params_is_refused() {
         said.to_string().contains("missing field `params`"),
         "{said}"
     );
-}
-
-/// A built-in's badge reads `untested`, and still does once a study naming
-/// it is cancelled; once one ends `done` with a card, it reads that study's
-/// `tested on <symbols>, <trigger words>: <lead>: <verdict>`.
-#[test]
-fn badge() {
-    let kernel = boot();
-    let desk = first_desk(&kernel);
-    let path = format!("/read/desk/{desk}/badge?indicator=rsi");
-    let badge = || {
-        let (code, badge) = kernel.json("GET", &path, "");
-        assert_eq!(code, 200, "{badge}");
-        badge
-    };
-    let untested = json!({"tested": false, "text": "untested", "study": null, "at_utc": null});
     assert_eq!(badge(), untested);
+
     let days = drift::sessions();
     let run = |symbols: &[String]| {
         let rsi = json!({"indicator": {"name": "rsi", "params": {"length": 14}, "plot": "rsi"}});
@@ -2491,9 +2488,11 @@ fn badge() {
 
 /// The catalog lists every kind a desk is composed of, each row with its
 /// readiness and, where it takes words, their schema; `kind` keeps those
-/// kinds' rows and `q` the ten best sharing a word with it.
+/// kinds' rows and `q` the ten best sharing a word with it. Every shipped
+/// playbook it lists with a `## Desk`, posted `dry` at its defaults, has no
+/// item `not_built`.
 #[test]
-fn catalog() {
+fn catalog_and_shipped_desks() {
     let kernel = boot();
     let read = |query: &str| {
         let (code, rows) = kernel.json("GET", &format!("/read/catalog{query}"), "");
@@ -2539,14 +2538,36 @@ fn catalog() {
         (400, &json!("bad_ask")),
         "{refused}"
     );
+
+    let (code, rows) = kernel.json("GET", "/read/catalog?kind=playbook", "");
+    assert_eq!(code, 200, "{rows}");
+    let desks: Vec<&str> = (rows["rows"].as_array().unwrap().iter())
+        .filter(|row| row["desk"] == true)
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert!(desks.contains(&"earnings-season"), "{rows}");
+    for id in desks {
+        let (code, dry) = kernel.json(
+            "POST",
+            "/verb/desks/new",
+            &json!({"name": id, "playbook": {"id": id}, "dry": true}).to_string(),
+        );
+        assert_eq!(code, 200, "{id}: {dry}");
+        let unbuilt: Vec<&Value> = (dry["items"].as_array().unwrap().iter())
+            .filter(|item| item["state"] == "not_built")
+            .collect();
+        assert!(unbuilt.is_empty(), "{id}: {unbuilt:?}");
+    }
 }
 
 /// A recipe posted `dry` answers every item's state and sentence with who
 /// is asked and who would serve: the chart ready on `fake`, the details pane
 /// short of `details`, which only providers unlinked or off would serve; it
-/// builds and frames nothing.
+/// builds and frames nothing. One holding a pane of a `<plugin>.<word>` kind no
+/// plugin holds builds; the layout read gives that pane `not_built` and its
+/// sentence.
 #[test]
-fn desk_dry() {
+fn desk_dry_and_not_built() {
     let kernel = boot();
     let mut recipe = recipe(&symbols()[..2]);
     let stack = &mut recipe["layouts"][0]["tree"]["split"]["b"]["stack"]["panes"];
@@ -2619,13 +2640,7 @@ fn desk_dry() {
         }
         h["seq"].as_u64().is_some_and(|s| s >= seq)
     });
-}
 
-/// A recipe holding a pane of a `<plugin>.<word>` kind no plugin holds
-/// builds; the layout read gives that pane `not_built` and its sentence.
-#[test]
-fn desk_not_built() {
-    let kernel = boot();
     let recipe = json!({"layouts": [{"name": "Main", "tree": {"stack": {"panes": [
         {"kind": "chart", "symbol": "equity:FAKE", "timeframe": "D"},
         {"kind": "acme.flow"}]}}}]});
@@ -2646,32 +2661,6 @@ fn desk_not_built() {
         (&json!("not_built"), &json!("Not built: no pane acme.flow")),
         "{pane}"
     );
-}
-
-/// Every shipped playbook with a `## Desk`, posted `dry` at its defaults,
-/// has no item `not_built`.
-#[test]
-fn shipped_desks() {
-    let kernel = boot();
-    let (code, rows) = kernel.json("GET", "/read/catalog?kind=playbook", "");
-    assert_eq!(code, 200, "{rows}");
-    let desks: Vec<&str> = (rows["rows"].as_array().unwrap().iter())
-        .filter(|row| row["desk"] == true)
-        .map(|row| row["id"].as_str().unwrap())
-        .collect();
-    assert!(desks.contains(&"earnings-season"), "{rows}");
-    for id in desks {
-        let (code, dry) = kernel.json(
-            "POST",
-            "/verb/desks/new",
-            &json!({"name": id, "playbook": {"id": id}, "dry": true}).to_string(),
-        );
-        assert_eq!(code, 200, "{id}: {dry}");
-        let unbuilt: Vec<&Value> = (dry["items"].as_array().unwrap().iter())
-            .filter(|item| item["state"] == "not_built")
-            .collect();
-        assert!(unbuilt.is_empty(), "{id}: {unbuilt:?}");
-    }
 }
 
 /// The earnings-season desk built from its playbook at [`earnings_params`]:

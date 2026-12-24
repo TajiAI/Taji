@@ -111,7 +111,7 @@ case "$1" in
   m2) TESTS="gap_day earnings_implied_move" ;;
   m3) TESTS="breakout_swing value_screen earnings_season premium table_cancel" ;;
   m4) TESTS="index_day_trade call_wall_study product_alert tool_alert watch_columns badge origin" ;;
-  m5) TESTS="catalog desk desk_dry desk_not_built shipped_desks earnings_desk playbook_write desk_budget" ;;
+  m5) TESTS="catalog_and_shipped_desks desk desk_dry_and_not_built earnings_desk playbook_write desk_budget" ;;
   m6) TESTS="a_written_and_a_plugins_rsi_draw_the_builtins_rows an_escape_or_a_type_error_is_refused_at_its_place a_runaway_or_a_leak_faults_alone assemblyscript_custom" ;;
   m7) TESTS="backend_write backend_refused health_throw untested_then_tested origin_on_order source_seated source_proxy source_keyed a_written_source_streams_a_keyed_http_answer manifest_refused stated_times ts_backend ts_refused ts_source pane_python" ;;
   m8) TESTS="repair" ;;
