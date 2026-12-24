@@ -405,50 +405,80 @@ pub(crate) mod tests {
         }
     }
 
+    /// Each poll: when the table held was computed, AAPL's place in it where
+    /// that compute is new, and whether the poll fires.
     #[test]
-    fn entering_the_top_five_fires_once_and_staying_does_not() {
-        let desk = Desk::new();
-        desk.compute(1_000, 7);
-        let mut watch = desk.watch();
-        watch.alert.repeat = Repeat::Every;
-        assert_eq!(desk.poll(&mut watch, 1_001), None, "outside at add");
-        desk.compute(2_000, 3);
-        let fired = desk.poll(&mut watch, 2_001).expect("entered");
-        assert_eq!((fired.at_utc, fired.price), (2_001, Some(100.0)));
-        desk.compute(3_000, 1);
-        assert_eq!(desk.poll(&mut watch, 3_001), None, "stayed in");
-        assert_eq!(watch.fires.len(), 1);
-    }
-
-    #[test]
-    fn leaving_and_re_entering_fires_again() {
-        let desk = Desk::new();
-        desk.compute(1_000, 8);
-        let mut watch = desk.watch();
-        watch.alert.repeat = Repeat::Every;
-        let mut fired = Vec::new();
-        for (at, place) in [(2_000, 2), (3_000, 6), (4_000, 0), (5_000, 5), (6_000, 4)] {
-            desk.compute(at, place);
-            fired.extend(desk.poll(&mut watch, at + 1).map(|fire| fire.at_utc));
+    fn an_alert_on_the_top_five_fires_on_each_entry_and_neither_at_its_add_nor_on_staying() {
+        for (case, every, added, polls) in [
+            (
+                "outside, in, still in",
+                true,
+                7,
+                &[
+                    (1_000, None, false),
+                    (2_000, Some(3), true),
+                    (3_000, Some(1), false),
+                ][..],
+            ),
+            (
+                "in, out, absent, in again, still in",
+                true,
+                8,
+                &[
+                    (2_000, Some(2), true),
+                    (3_000, Some(6), false),
+                    (4_000, Some(0), false),
+                    (5_000, Some(5), true),
+                    (6_000, Some(4), false),
+                ],
+            ),
+            (
+                "an absent row holds nothing",
+                true,
+                2,
+                &[(2_000, Some(0), false), (3_000, Some(1), true)],
+            ),
+            (
+                "in at its add, once only",
+                false,
+                2,
+                &[
+                    (1_000, None, false),
+                    (2_000, Some(4), false),
+                    (3_000, Some(6), false),
+                    (4_000, Some(5), true),
+                ],
+            ),
+        ] {
+            let desk = Desk::new();
+            desk.compute(1_000, added);
+            let mut watch = desk.watch();
+            if every {
+                watch.alert.repeat = Repeat::Every;
+            }
+            let judged = |computed_utc: i64, place: usize| {
+                let held = (1..=5).contains(&place);
+                Some(ToolJudged { computed_utc, held })
+            };
+            assert_eq!(watch.tool, judged(1_000, added), "{case}: at its add");
+            assert!(watch.fires.is_empty(), "{case}: at its add");
+            let (mut place, mut fired) = (added, 0);
+            for &(at, moved, fires) in polls {
+                if let Some(moved) = moved {
+                    desk.compute(at, moved);
+                    place = moved;
+                }
+                let fire = desk.poll(&mut watch, at + 1);
+                assert_eq!(
+                    fire.map(|fire| (fire.at_utc, fire.price)),
+                    fires.then_some((at + 1, Some(100.0))),
+                    "{case}: the poll after {at}"
+                );
+                fired += usize::from(fires);
+                assert_eq!(watch.fires.len(), fired, "{case}: the poll after {at}");
+                assert_eq!(watch.tool, judged(at, place), "{case}: judged at {at}");
+            }
         }
-        assert_eq!(fired, [2_001, 5_001]);
-    }
-
-    #[test]
-    fn an_absent_row_holds_nothing() {
-        let desk = Desk::new();
-        desk.compute(1_000, 2);
-        let mut watch = desk.watch();
-        watch.alert.repeat = Repeat::Every;
-        assert_eq!(watch.tool.map(|judged| judged.held), Some(true));
-        desk.compute(2_000, 0);
-        assert_eq!(desk.poll(&mut watch, 2_001), None);
-        assert_eq!(watch.tool.map(|judged| judged.held), Some(false));
-        let table = desk.reach.table(desk.desk, desk.dir.path(), &desk.id);
-        assert_eq!(cell(table.as_deref().unwrap(), RANK, AAPL), None);
-        assert_eq!(cell(table.as_deref().unwrap(), "gap", AAPL), None);
-        desk.compute(3_000, 1);
-        assert!(desk.poll(&mut watch, 3_001).is_some(), "back in");
     }
 
     #[test]
@@ -479,28 +509,6 @@ pub(crate) mod tests {
             ..desk
         };
         assert!(desk.poll(&mut watch, 4_500).is_some(), "no miss");
-    }
-
-    #[test]
-    fn an_alert_added_beside_a_computed_table_fires_neither_at_add_nor_on_staying() {
-        let desk = Desk::new();
-        desk.compute(1_000, 2);
-        let mut watch = desk.watch();
-        assert_eq!(
-            watch.tool,
-            Some(ToolJudged {
-                computed_utc: 1_000,
-                held: true
-            })
-        );
-        assert!(watch.fires.is_empty());
-        assert_eq!(desk.poll(&mut watch, 1_001), None);
-        desk.compute(2_000, 4);
-        assert_eq!(
-            desk.poll(&mut watch, 2_001),
-            None,
-            "held at add, holds still"
-        );
     }
 
     #[test]
@@ -578,6 +586,9 @@ pub(crate) mod tests {
         assert_eq!(value(&table, RANK, AAPL), None, "unscored");
         table.rank = None;
         assert_eq!(value(&table, RANK, "equity:S1"), None, "unranked");
+        let absent = ranked("t", 1, 0);
+        assert_eq!(cell(&absent, RANK, AAPL), None, "no row");
+        assert_eq!(cell(&absent, "gap", AAPL), None, "no row");
     }
 
     /// `toy-k7.levels`, registered once: a knowable instant, a time and two
@@ -722,8 +733,10 @@ pub(crate) mod tests {
         );
     }
 
+    /// A row knowable only after one pass, of a product with no stream, is
+    /// read at the next, one [`REREAD`] on.
     #[test]
-    fn a_symbol_with_no_row_or_a_null_cell_is_null() {
+    fn a_symbol_with_no_row_or_a_null_cell_is_null_and_a_later_row_lands_within_one_reread() {
         let (hub, reach, mut cells) = (Hub::default(), Reach::default(), Cells::default());
         hub.row(AAPL, 100, 5.0, None);
         hub.row("equity:TSLA", 300, 9.0, Some(1.0));
@@ -903,25 +916,5 @@ pub(crate) mod tests {
         ask(&mut cells, &["put_wall"], &[AAPL], 64);
         assert_eq!(reach.product(&wall("call_wall"), &crate::it(AAPL)), None);
         assert!(reach.product(&wall("put_wall"), &crate::it(AAPL)).is_some());
-    }
-
-    /// A product with no stream is read again every [`REREAD`]: a row that
-    /// becomes knowable after one pass reaches its cell at the next.
-    #[test]
-    fn a_streamless_products_row_reaches_its_cell_within_one_reread() {
-        let (hub, reach, mut cells) = (Hub::default(), Reach::default(), Cells::default());
-        hub.row(AAPL, 100, 5.0, None);
-        let now = Instant::now();
-        let ask = |cells: &mut Cells, at: i64, after: Duration| {
-            let symbols = listed(&["call_wall"], &[AAPL]);
-            cells.ask(symbols, &reach, || hub.reader(), at, now + after);
-            landed(cells, &reach);
-            reach
-                .product(&wall("call_wall"), &crate::it(AAPL))
-                .map(|c| c.value)
-        };
-        assert_eq!(ask(&mut cells, 200, Duration::ZERO), Some(5.0));
-        hub.row(AAPL, 230, 7.0, None);
-        assert_eq!(ask(&mut cells, 260, REREAD), Some(7.0));
     }
 }

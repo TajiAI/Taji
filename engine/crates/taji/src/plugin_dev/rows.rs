@@ -423,16 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn plugin_dev_rows_a_refused_read_is_written_with_its_status_error_and_reason() {
-        let body = br#"{"error":"not_listed","reason":"toy.levels does not list index:TOY"}"#;
-        assert_eq!(
-            answer(404, body),
-            json!({ "refused": "404 not_listed: toy.levels does not list index:TOY" })
-        );
-    }
-
-    #[test]
-    fn plugin_dev_rows_a_decoded_read_is_written_as_checks_rows_are() {
+    fn plugin_dev_rows_a_read_is_written_as_checks_rows_are_or_as_its_refusal() {
         let rows: BTreeMap<String, Value> =
             [("toy.levels".to_string(), answer(200, &ipc()))].into();
         assert_eq!(
@@ -441,6 +432,11 @@ mod tests {
                 { "ts_utc": 1_796_050_800, "spot": "6000.00" },
                 { "ts_utc": 1_796_050_860, "spot": "6002.50" },
             ] })
+        );
+        let body = br#"{"error":"not_listed","reason":"toy.levels does not list index:TOY"}"#;
+        assert_eq!(
+            answer(404, body),
+            json!({ "refused": "404 not_listed: toy.levels does not list index:TOY" })
         );
     }
 
@@ -453,88 +449,96 @@ mod tests {
         frame
     }
 
+    /// A read that failed names its failure, once per source and product, not
+    /// each column as unfilled; rows served before it still count.
     #[test]
-    fn plugin_dev_rows_a_declared_fill_no_served_row_fills_is_named() {
+    fn plugin_dev_rows_a_declared_fill_no_row_of_its_own_source_fills_is_named() {
         let m = taji_plugin::Manifest::try_parse(
             "id = \"toy\"\nname = \"T\"\nversion = \"0.1.0\"\n\n[process]\nrun = [\"toy\"]\n\n[[sources]]\nid = \"toy\"\nreads = [\n  { class = \"future\", product = \"trades\", span = \"live\", delay_s = 0, fills = [\"size\", \"aggressor\"] },\n  { class = \"option\", product = \"chains\", span = \"history\", fills = [\"iv\"] },\n]\n",
         )
         .unwrap();
-        let declared = declared(&[&m]);
+        let toys = declared(&[&m]);
         assert_eq!(
-            declared,
+            toys,
             [
                 ("toy".into(), "trades".into(), "size".into(), false),
                 ("toy".into(), "trades".into(), "aggressor".into(), false),
                 ("toy".into(), "chains".into(), "iv".into(), true),
             ]
         );
-        let filled = Filled::default();
-        let trades = vec![json!({ "price": "1.5", "size": "3", "aggressor": null })];
-        fold(&filled, "toy", "trades", Ok(trades));
-        let chains = vec![json!({ "contract": "X", "iv": "0.2" })];
-        fold(&filled, "toy", "chains", Ok(chains));
-        let held = filled.lock().unwrap();
-        assert_eq!(unfilled(&declared, &held), ["toy fills trades `aggressor`"]);
-    }
-
-    /// Two sources declaring one product: each is held to its own rows.
-    #[test]
-    fn plugin_dev_rows_a_fill_is_matched_by_source_and_product() {
-        let declared: Vec<Fill> = ["toy", "taji-replay"]
-            .map(|source| (source.into(), "chains".into(), "iv".into(), true))
-            .into();
-        let filled = Filled::default();
-        let chains = vec![json!({ "contract": "X", "iv": "0.2" })];
-        fold(&filled, "taji-replay", "chains", Ok(chains));
-        let held = filled.lock().unwrap();
-        assert_eq!(unfilled(&declared, &held), ["toy fills chains `iv`"]);
-    }
-
-    /// A read that failed names its failure, once per source and product,
-    /// not each column as unfilled; rows served before it still count.
-    #[test]
-    fn plugin_dev_rows_a_refused_read_is_named_by_its_reason() {
-        let declared: Vec<Fill> = ["iv", "open_interest", "bid"]
-            .map(|column| ("taji-replay".into(), "chains".into(), column.into(), true))
-            .into();
-        let filled = Filled::default();
-        fold(
-            &filled,
-            "taji-replay",
-            "chains",
-            Ok(vec![json!({ "bid": "1" })]),
-        );
+        let chains = |source: &str, column: &str| -> Fill {
+            (source.into(), "chains".into(), column.into(), true)
+        };
+        let row = json!({ "contract": "X", "iv": "0.2" });
         let refused = r#"{"error":"fetch_first","reason":"taji-replay does not take from"}"#;
-        fold(
-            &filled,
-            "taji-replay",
-            "chains",
-            served(409, refused.as_bytes()),
-        );
-        let held = filled.lock().unwrap();
-        assert_eq!(
-            unfilled(&declared, &held),
-            ["taji-replay serves no chains: 409 fetch_first: taji-replay does not take from"]
-        );
+        for (case, fills, reads, named) in [
+            (
+                "a null cell",
+                toys,
+                vec![
+                    (
+                        "toy",
+                        "trades",
+                        Ok(vec![
+                            json!({ "price": "1.5", "size": "3", "aggressor": null }),
+                        ]),
+                    ),
+                    ("toy", "chains", Ok(vec![row.clone()])),
+                ],
+                "toy fills trades `aggressor`",
+            ),
+            (
+                "another source's row",
+                vec![chains("toy", "iv"), chains("taji-replay", "iv")],
+                vec![("taji-replay", "chains", Ok(vec![row]))],
+                "toy fills chains `iv`",
+            ),
+            (
+                "a read refused after a row",
+                ["iv", "open_interest", "bid"]
+                    .map(|column| chains("taji-replay", column))
+                    .into(),
+                vec![
+                    ("taji-replay", "chains", Ok(vec![json!({ "bid": "1" })])),
+                    ("taji-replay", "chains", served(409, refused.as_bytes())),
+                ],
+                "taji-replay serves no chains: 409 fetch_first: taji-replay does not take from",
+            ),
+        ] {
+            let filled = Filled::default();
+            for (source, product, rows) in reads {
+                fold(&filled, source, product, rows);
+            }
+            let held = filled.lock().unwrap();
+            assert_eq!(unfilled(&fills, &held), [named], "{case}");
+        }
     }
 
     /// A pinned stream refused once `hold` is ready is that source's
     /// refusal, kept for its declaration, bare or as the chart streams it.
     #[test]
-    fn plugin_dev_rows_a_refused_stream_frame_is_its_reason() {
-        let streams = [(Some("taji-replay".to_string()), "trades".to_string())];
-        for id in ["dev0", "dev0c"] {
+    fn plugin_dev_rows_a_frame_is_its_streams_rows_or_why_it_has_none() {
+        let hello = json!({ "type": "hello" });
+        assert_eq!(header(&frame(&hello, &[])), hello);
+        let streams = [
+            (Some("taji-replay".to_string()), "trades".to_string()),
+            (None, "toy.levels".to_string()),
+        ];
+        for (id, why) in [
+            ("dev0", "trades from taji-replay: the upstream ended"),
+            (
+                "dev0c",
+                "trades from taji-replay as the chart streams it: the upstream ended",
+            ),
+        ] {
             let refused = json!({ "type": "error", "id": id, "status": 503,
                 "error": { "error": "lapsed", "reason": "the upstream ended" } });
-            let (stream, rows) = rows_of(&frame(&refused, &[]), &streams).unwrap();
-            assert_eq!(stream, &streams[0]);
-            assert_eq!(rows, Err(refusal(&refused, &streams).unwrap()), "{id}");
+            assert_eq!(
+                rows_of(&frame(&refused, &[]), &streams),
+                Some((&streams[0], Err(why.into()))),
+                "{id}"
+            );
         }
-    }
-
-    #[test]
-    fn plugin_dev_rows_an_undecodable_rows_frame_is_its_reason() {
-        let streams = [(Some("taji-replay".to_string()), "trades".to_string())];
         let sent = frame(&json!({ "type": "rows", "id": "dev0" }), b"not arrow");
         let (stream, rows) = rows_of(&sent, &streams).unwrap();
         assert_eq!(stream, &streams[0]);
@@ -543,20 +547,12 @@ mod tests {
                 .is_err_and(|why| why.starts_with("an undecodable rows frame: ")),
             "{rows:?}"
         );
-    }
-
-    #[test]
-    fn plugin_dev_rows_a_rows_frame_is_its_streams_product_and_rows() {
-        let streams = [
-            (None, "trades".to_string()),
-            (None, "toy.levels".to_string()),
-        ];
         let sent = frame(
             &json!({ "type": "rows", "id": "dev1", "history": false }),
             &ipc(),
         );
-        let ((_, product), rows) = rows_of(&sent, &streams).unwrap();
-        assert_eq!(product, "toy.levels");
+        let (stream, rows) = rows_of(&sent, &streams).unwrap();
+        assert_eq!(stream, &streams[1]);
         assert_eq!(
             rows.unwrap()[1],
             json!({ "ts_utc": 1_796_050_860, "spot": "6002.50" })
@@ -584,13 +580,5 @@ mod tests {
         );
         assert!(refusal(&json!({ "type": "error", "id": "g1" }), &products).is_none());
         assert!(refusal(&json!({ "type": "status", "id": "dev1c" }), &products).is_none());
-    }
-
-    #[test]
-    fn plugin_dev_rows_a_frame_header_is_its_length_prefixed_json() {
-        let json = br#"{"type":"hello"}"#;
-        let mut frame = u32::try_from(json.len()).unwrap().to_le_bytes().to_vec();
-        frame.extend_from_slice(json);
-        assert_eq!(header(&frame), json!({ "type": "hello" }));
     }
 }
