@@ -1163,7 +1163,7 @@ mod network {
     #[ignore = "lays from a registry: needs the network"]
     fn an_undeclared_package_is_tys_import_not_found_at_its_line_and_column() {
         let state = tempfile::tempdir().unwrap();
-        let cfg = format!("home = {}\nversion = 3.15.2\n", state.path().display());
+        let cfg = format!("home = {}\nversion = 3.15.3\n", state.path().display());
         for (case, files, package) in [
             (
                 "laid nowhere",

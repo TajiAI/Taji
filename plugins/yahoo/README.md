@@ -10,7 +10,7 @@ What it serves, down to each field it fills: [Yahoo Finance coverage](../../docs
 
 Measured 2026-10-26 to 2026-11-07, each entry with its own date, on yfinance 1.7.0, the lock's pin until 2026-11-17: 1.8.0 reached PyPI on 2026-11-03 and was not measured. Against 1.7.0 its `history` rounds price columns only (not dividends, splits or capital gains) and repairs level shifts in non-forex bars; no figure here was re-measured on it.
 
-Keyless, through yfinance on a confined CPython 3.15.2 worker: 1.8.0, pinned `yfinance==1.8.0` in `substrate/taji-python/requirements.lock` and never updated by Taji. No request carries a user's email or name. The source is on by default. `data.yahoo: false` turns it off, and the worker never starts.
+Keyless, through yfinance on a confined CPython 3.15.3 worker: 1.8.0, pinned `yfinance==1.8.0` in `substrate/taji-python/requirements.lock` and never updated by Taji. No request carries a user's email or name. The source is on by default. `data.yahoo: false` turns it off, and the worker never starts.
 
 ### What Taji calls
 

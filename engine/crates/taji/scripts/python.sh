@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Taji's Python: CPython 3.15.2 bare (the standard library alone), `sdk/` (packages/taji-py/src), and under
+# Taji's Python: CPython 3.15.3 bare (the standard library alone), `sdk/` (packages/taji-py/src), and under
 # `envs/<the lock's sha256>/` substrate/taji-python/requirements.lock's environment
 # (wheels only, hashes required): a `--target` directory a process names in
 # `TAJI_SITE`. Needs `uv`. Archives are kept across runs under target/python-dist/.
@@ -24,10 +24,10 @@ ROOT="$(cd "$(dirname "$0")/../../../.." && pwd)"
 LOCK="$ROOT/substrate/taji-python/requirements.lock"
 CHECKERS="$ROOT/substrate/taji-python/checkers.lock"
 CACHE="$ROOT/target/python-dist"
-RELEASE=20261124
-VERSION=3.15.2
+RELEASE=20261215
+VERSION=3.15.3
 EMBED=python-$VERSION-embed-amd64.zip
-EMBED_SHA=d012f3aa29cf07436dae8aea1fec0fd195c2612a0b059b1f915ae0afb9ad1f62
+EMBED_SHA=7a81e95e5d28752c0a22b3eb6511738ce22749c78d58785bcd41678477b1be50
 UV_VERSION=0.13.10
 UV_SOURCE_SHA=c74718c9167796fbb82956637e4b162303b3e10d275c3056276c6143dab713fa
 
@@ -36,17 +36,17 @@ command -v uv > /dev/null || { echo "python.sh: uv is not on PATH: install uv (h
 sha256() { if command -v sha256sum > /dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 pinned() { # <triple> → its python-build-standalone archive's sha256
     case $1 in
-        aarch64-apple-darwin) echo 2cc8874f034f7a0deff879530020108ebe6d318f5e8c6689673a866ab5fb7fdc ;;
-        x86_64-apple-darwin) echo f076837c5fb804e6f200841c3be3b2050633f7e19ea97934f81fd9727ada6b71 ;;
-        x86_64-unknown-linux-gnu) echo d94bcba1ca1c63f591fa63109c3eeaacc76ee6796844ac7bdf2ae10715646f05 ;;
-        aarch64-unknown-linux-gnu) echo dac9832fe240524c092015b99ed76fcef1a32a096d744fcb39eafa980d1a0ffa ;;
-        x86_64-pc-windows-msvc) echo 547cdbb844edc425b235513fdf0267f64e8e59c8f484527bb7ef92d3aad91dd9 ;;
+        aarch64-apple-darwin) echo 84b278fa787bc1df60ca98b94e717170ac663718e63e0babaa5777d152578646 ;;
+        x86_64-apple-darwin) echo db6b7cd50c3ef04829f2d188d1ca78c4c3a5779f3dc9818229d83d08686ad198 ;;
+        x86_64-unknown-linux-gnu) echo 8b24d2ebd7326059c68fabc9101526523421fc54b3a56e89e77b113111677da5 ;;
+        aarch64-unknown-linux-gnu) echo f3cc37a6c2bc9e6e7b1dbae6c4b831a9c40721e06030b8421d0dc1669057e46d ;;
+        x86_64-pc-windows-msvc) echo 54093039080d089b12c3f769ce81cbe7f5b1508de1b228acd9f336d5d41d01ae ;;
     esac
 }
 full_pinned() { # <triple> → its python-build-standalone `full` archive's sha256 (the install_only one drops licenses/ and PYTHON.json)
     case $1 in
-        aarch64-apple-darwin) echo 012f21b84a2f11d2b03f2e81894de10b1c1c85358e70a31ffd2390fb83d3ba6c ;;
-        x86_64-unknown-linux-gnu) echo 7ede0d77fbbf8fcffa746dbb5fbdf4442f42bccb944473023a4fe2ba49763f3b ;;
+        aarch64-apple-darwin) echo 51d13719be1159281476524d55993a4a6d96da226a4bf4fe58a1e1113872c5ce ;;
+        x86_64-unknown-linux-gnu) echo c6c9271d0d24d69cefb9af9c43e9f1f183d54ef5d3ba65383a14b999768a5b0c ;;
     esac
 }
 uv_pinned() { # <triple> → its uv archive's sha256
@@ -253,7 +253,7 @@ def licence(meta):
     text = (meta.get("License") or "").strip()
     return text if text and "\n" not in text and len(text) < 80 else "see " + ", ".join(meta.get_all("License-File") or ["its dist-info"])
 
-# Only what is statically linked ships: a library the build takes from the OS (the Mac's zlib, libedit, ncurses) does not.
+# Only a library the build links statically has its text here: one it takes from the OS (the Mac's zlib, libedit, ncurses) does not ship.
 # _tkinter is the one extension python.sh deletes.
 libs = {}
 if pbs:
