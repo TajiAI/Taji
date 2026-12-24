@@ -29,6 +29,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - A fund's Financials are its **Holdings** by weight and its **Dividends**, and its Details show the ten largest. Plugin SDK, unversioned while 0.x: `reference.showFinancials@1` takes the tabs `Forecast` and `Holdings`.
 - Three products your agent and plugins read. Wire 0.13.0, additive: `GET /get/estimates`, `/get/ratings` and `/get/transcripts`, and `constituents` answers a fund's holdings by its symbol. `data/coverage/<class>` lists a product no provider holds a past of, as `today`.
 - Plugin SDK, unversioned while 0.x: `taji-plugin`'s `releases::Event` carries `measure` (a figure's unit, `Measure`), with `Event::counted` and `events_asked`; `filings` gains `insider_kind`, `untitled_role`, `holdings_change`, `disclosed_kind` and `person`, the words an insider's or a member of Congress's trade is served in.
+- What you or your agent make in Taji from this release on (a view, a pane, a backend, an indicator, a playbook, a desk) opens in every later one: every build is tested on the ones each release left. A plugin your agent wrote is asked for its `taji` range at its write alone, so no update stops one already stored; a view of a later Taji is kept as it is, and its pane says so. Wire 0.13.0, additive: a view's props take `v`.
 
 ### Changed
 
