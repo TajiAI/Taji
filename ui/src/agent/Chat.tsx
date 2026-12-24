@@ -534,7 +534,8 @@ export function Chat({
     const { status, body } = await verb("agent/answer", { session, request, ...pick });
     if (status === 404) setChat((at) => retired(at, request, "This request is no longer waiting: the agent moved on or the chat ended."));
     else if (status === 410) setChat((at) => retired(at, request, "The agent has quit."));
-    else if (status !== 200) throw new Error(said(body, status));
+    // 409: its order's session ended first, which its `answered` frame says in the chat.
+    else if (status !== 200 && status !== 409) throw new Error(said(body, status));
   };
   // The agent has no regenerate: Retry asks the last question again, its mentions read anew.
   const again = async () => {

@@ -2,20 +2,83 @@
   "id": "01a241ad-34c0-7b9e-8ddf-2d0500000001",
   "route": "trading/taji_sim/draft/place",
   "body": {
-    "rev": "01a241ad-34c0-7053-986f-9c8e00000001"
+    "draft": {
+      "order_type": "market",
+      "price": 142.62,
+      "qty": 1,
+      "side": "buy",
+      "spot": 142.62,
+      "symbol": "equity:SPY"
+    },
+    "intent_id": "01a241ad-34c0-7000-8000-000000000001"
   },
   "account": "taji_sim",
-  "act": "SPY · BUY · MARKET · 1 shares · DAY",
-  "summary": "SPY · BUY · MARKET · 1 shares · DAY on taji_sim",
-  "preview": null,
+  "act": "SPY · BUY · MARKET · 1 share · DAY",
+  "summary": "SPY · BUY · MARKET · 1 share · DAY on taji_sim",
+  "preview": {
+    "account": "taji_sim",
+    "alias": "sim",
+    "contract": {
+      "min_qty": "1",
+      "multiplier": "1",
+      "qty_step": "1",
+      "ticks": [
+        {
+          "from": "0",
+          "increment": "0.0001"
+        },
+        {
+          "from": "1",
+          "increment": "0.01"
+        }
+      ]
+    },
+    "fee": "0",
+    "feed": null,
+    "fill": null,
+    "greeks": null,
+    "live": false,
+    "natural": null,
+    "net": null,
+    "notional": "141.28",
+    "payoff": null,
+    "rows": [
+      {
+        "account": "taji_sim",
+        "alias": "sim",
+        "cost": {
+          "all_in": "0.00",
+          "basis": "fees $0.00; no stop, no exit slippage",
+          "fees": "0.00",
+          "fill_rate": null,
+          "fills": 0,
+          "limits": 0,
+          "paper": true,
+          "slippage": null
+        },
+        "fee": "0",
+        "reason": null,
+        "verdict": "chosen"
+      }
+    ],
+    "rule": "named",
+    "venue": {
+      "unsupported": "taji_sim has no preview"
+    },
+    "warnings": [
+      "Taji cannot say where this would fill: no one-minute bar for SPY"
+    ],
+    "why": "account named: taji_sim"
+  },
   "state": "pending",
   "parked_at": 1796398200,
   "expires_at": 1796401800,
+  "missed": "An hour passed before this was approved; nothing was sent",
   "by": null,
   "result": null,
   "stakes": {
     "verb": "Place order",
-    "sentence": "Buy 1 SPY at market · about $141.28 · no stop",
+    "sentence": "Buy 1 SPY at market on sim · about $141.28 · no stop",
     "side": "sim",
     "standing": false,
     "notional": "141.28",
@@ -27,7 +90,7 @@
     "details": [
       {
         "label": "Order",
-        "value": "SPY · BUY · MARKET · 1 shares · DAY",
+        "value": "SPY · BUY · MARKET · 1 share · DAY",
         "warn": false
       },
       {
@@ -48,7 +111,10 @@
     ]
   },
   "agent": null,
+  "client": null,
   "pane": null,
+  "item": "equity:SPY",
   "why": "Approvals are on for this account.",
-  "origin": []
+  "origin": [],
+  "editable": true
 }

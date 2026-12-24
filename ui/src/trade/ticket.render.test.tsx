@@ -526,8 +526,10 @@ test("a lone option's Stats add its chain row's IV, open interest and greeks, it
 });
 
 test("a spread's legs each disclose their figures under their name and their best bid and ask on one row", async () => {
-  const one = await mounted({ draft: { legs: LEGS, net: { Debit: "2.00" } } });
+  const one = await mounted({ draft: { legs: [LEGS[0], { ...LEGS[1], effect: "Close" }], net: { Debit: "2.00" } } });
   try {
+    // A leg says whether it opens or closes where the draft states it.
+    expect([...one.host.querySelectorAll(".tk-leg")].map((leg) => leg.textContent)).toEqual(["+1 AMD 18 Dec 26 150 C", "−1 AMD 18 Dec 26 160 C to close"]);
     const legs = [...one.host.querySelectorAll<HTMLDetailsElement>('[data-eid="tk.leg"]')];
     expect(legs).toHaveLength(2);
     for (const leg of legs) {

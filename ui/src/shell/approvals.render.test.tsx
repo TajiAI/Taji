@@ -1,6 +1,7 @@
 // The approvals column in a DOM over a fake kernel that answers `read/approvals`, `read/link` and each verb as the test
-// sets: pending rows alone, one open and the rest folded, a post per press and none for a press on a card that has just
-// opened, a refusal's words on the card, the stage's tag, a line per Desk custom the agent read.
+// sets: pending rows alone, one open and the rest folded, a post per press and none for a press on what has just moved, a
+// refusal's words on the card, the stage's tag, a line per Desk custom the agent read, the item's price now, the end of a
+// card on screen and where the focus goes.
 import { answered, registerDom, until } from "@taji/kit/test/dom";
 import { afterEach, beforeEach, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 
@@ -8,10 +9,12 @@ registerDom("http://localhost/app/");
 // The card's clock, moved by hand.
 let clock = 0;
 spyOn(performance, "now").mockImplementation(() => clock);
+const { dayQuotesArrow, live: socket, sent } = await import("@taji/plugin/test");
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClientProvider } = await import("@tanstack/react-query");
 const { queryClient } = await import("@taji/plugin/window");
+const { bindShell } = await import("@taji/plugin/host");
 const { default: Approvals, tileOf } = await import("./Approvals");
 const { publishGates } = await import("../agent/place");
 const { LinkNow } = await import("@taji/kit/state/link");
@@ -27,6 +30,7 @@ const LINK = {
   ],
   venues: {},
 };
+const MISSED = "Regular hours ended before this was approved; nothing was sent";
 const row = (id: string, account: string, state = "pending") => ({
   id,
   route: account === LIVE ? "trading/orders/equity/place" : `trading/${account}/plans/arm`,
@@ -38,10 +42,14 @@ const row = (id: string, account: string, state = "pending") => ({
   state,
   parked_at: NOW - 2 * 60,
   expires_at: NOW + 58 * 60,
+  missed: MISSED,
+  editable: false,
   by: null,
   result: null,
   agent: { session: "s1", agent: "claude", name: "Claude Code" },
+  client: null as unknown,
   pane: null,
+  item: null as string | null,
   stakes: {
     verb: account === LIVE ? "Place order" : "Arm plan",
     sentence: account === LIVE ? `Buy 1 AAPL at market · about $185.10 · ${id}` : `Arm the AAPL plan · ${id}`,
@@ -67,6 +75,8 @@ const sourced = (name: string, text: string, tested: boolean) => ({
 });
 
 let approvals: unknown[] = [];
+/** `trading/<LIVE>/draft`, the rev of the draft its ticket holds. */
+let draft: { rev: string } | null = null;
 let posts: string[] = [];
 let answer: (init?: RequestInit) => Promise<Response> = async () => Response.json({ status: 200 });
 
@@ -74,12 +84,15 @@ let root: ReturnType<typeof createRoot> | null = null;
 beforeEach(() => {
   setSystemTime(new Date(NOW * 1000));
   posts = [];
+  draft = null;
   queryClient.clear();
   document.body.innerHTML = "";
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     if (path === "/read/approvals") return Response.json(approvals);
     if (path === "/read/link") return Response.json(LINK);
+    if (path === "/read/ui") return Response.json({ stage: "paper" });
+    if (path === `/read/trading/${LIVE}/draft`) return Response.json(draft);
     posts.push(path);
     return answer(init);
   }) as typeof fetch;
@@ -105,6 +118,22 @@ async function open(answerMs?: number, link: { state: "on" | "off"; heard: strin
     ),
   );
   await answered(queryClient);
+  clock += 500;
+}
+/** `open` with the timers held, on the approvals as already read. */
+async function openHeld(rows: unknown[]) {
+  approvals = rows;
+  jest.useFakeTimers({ now: NOW * 1000 });
+  queryClient.setQueryData(["read", "approvals"], approvals);
+  await act(async () => {
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    root.render(
+      <QueryClientProvider client={queryClient}>
+        <Approvals />
+      </QueryClientProvider>,
+    );
+  });
+  clock += 500;
 }
 test("an approval's life is told on the kernel's clock: on a phone two hours fast its card still shows, its minutes left right", async () => {
   approvals = [row("a1", LIVE)];
@@ -127,7 +156,18 @@ test("an approval's life is told on the kernel's clock: on a phone two hours fas
 /** The open card and each folded row, in the column's order. */
 const cards = () => [...document.querySelectorAll('[data-eid="approvals.card"],[data-eid="approvals.fold"]')];
 const fold = (id: string) => document.querySelector<HTMLElement>(`[data-eid="approvals.fold"][data-id="${id}"]`)!;
-const unfold = (id: string) => act(async () => fold(id).click());
+const unfold = async (id: string) => {
+  await act(async () => fold(id).click());
+  clock += 500;
+};
+/** The kernel's next read of `read/approvals`. */
+const reread = async (next: unknown[]) => {
+  approvals = next;
+  await act(async () => void (await queryClient.invalidateQueries()));
+  await answered(queryClient);
+};
+/** Each approval on screen: open as `[id]`, folded as `id`. */
+const drawn = () => cards().map((one) => (one.getAttribute("data-eid") === "approvals.card" ? `[${one.getAttribute("data-id")}]` : one.getAttribute("data-id")));
 const card = (id: string) => document.querySelector(`[data-eid="approvals.card"][data-id="${id}"]`)!;
 const press = (id: string, eid: string) => act(async () => (card(id).querySelector(`[data-eid="${eid}"]`) as HTMLElement).click());
 
@@ -142,7 +182,7 @@ test("only pending rows show, oldest first, under the count", async () => {
   expect(document.body.textContent).not.toContain("plan_rev");
 });
 
-test("two pending draw one open card, the oldest, and one folded row: its tag, verb and sentence, the whole on its tip", async () => {
+test("two pending draw one open card, the oldest, and one folded row: its tag, its agent, its minutes left and its sentence, the whole on its tip", async () => {
   approvals = [row("a", LIVE), row("c", PAPER)];
   await open();
   expect(document.querySelectorAll('[data-eid="approvals.card"]')).toHaveLength(1);
@@ -150,7 +190,7 @@ test("two pending draw one open card, the oldest, and one folded row: its tag, v
   const folded = fold("c");
   expect(folded.tagName).toBe("BUTTON");
   expect(folded.getAttribute("aria-expanded")).toBe("false");
-  expect(folded.textContent).toBe("PaperArm planArm the AAPL plan · c");
+  expect(folded.textContent).toBe("PaperClaude Code58 min leftArm the AAPL plan · c");
   expect(folded.getAttribute("data-tip")).toBe("Arm the AAPL plan · c");
 });
 
@@ -256,12 +296,24 @@ test("a card whose agent read no Desk custom draws no origin line", async () => 
   expect(card("a").querySelector(".badge")).toBeNull();
 });
 
-test("a card's preview is headed by its age: minutes since it parked, 'just now' under a minute", async () => {
-  approvals = [{ ...row("a", LIVE), parked_at: NOW - 42 * 60 }, { ...row("b", LIVE), parked_at: NOW - 20 }];
+test("a card's preview is headed by its age, and says where the order would fill for its first five minutes alone", async () => {
+  approvals = [row("a", LIVE), row("b", LIVE), row("c", LIVE), row("d", LIVE)].map((one, i) => ({ ...one, parked_at: NOW - [42 * 60, 300, 299, 20][i]! }));
   await open();
-  expect(card("a").querySelector(".apv-lines span")?.textContent).toBe("Estimated 42 min ago");
+  const said = (id: string) => [...card(id).querySelectorAll(".apv-lines span")].map((one) => one.textContent);
+  expect(said("a")).toEqual(["Estimated 42 min ago"]);
   await unfold("b");
-  expect(card("b").querySelector(".apv-lines span")?.textContent).toBe("Estimated just now");
+  expect(said("b")).toEqual(["Estimated 5 min ago"]);
+  await unfold("c");
+  expect(said("c")).toEqual(["Estimated 4 min ago", "would fill at 185.10"]);
+  await unfold("d");
+  expect(said("d")).toEqual(["Estimated just now", "would fill at 185.10"]);
+});
+
+test("the card's fill line goes as its estimate turns five minutes old, not at the next minute's tick", async () => {
+  await openHeld([{ ...row("a", LIVE), parked_at: NOW - 299 }]);
+  expect(card("a").textContent).toContain("would fill at 185.10");
+  await act(async () => jest.advanceTimersByTime(1050));
+  expect(card("a").textContent).not.toContain("would fill");
 });
 
 test("one pending says one request, whatever it holds", async () => {
@@ -276,24 +328,201 @@ test("a pending row past its life shows no card: the kernel settles it on its ne
   expect(cards().map((one) => one.getAttribute("data-id"))).toEqual(["c"]);
 });
 
-test("a card leaves when its own expiry passes, not at the next minute's tick", async () => {
-  approvals = [{ ...row("a", LIVE), expires_at: NOW + 1 }, row("c", PAPER)];
-  jest.useFakeTimers({ now: NOW * 1000 });
-  queryClient.setQueryData(["read", "approvals"], approvals);
-  await act(async () => {
-    root = createRoot(document.body.appendChild(document.createElement("div")));
-    root.render(
-      <QueryClientProvider client={queryClient}>
-        <Approvals />
-      </QueryClientProvider>,
-    );
-  });
-  expect(cards().map((one) => one.getAttribute("data-id"))).toEqual(["a", "c"]);
+test("the open card's own expiry ends it in place, not at the next minute's tick: why, Done and no primary; a folded one leaves", async () => {
+  await openHeld([{ ...row("a", LIVE), expires_at: NOW + 1 }, { ...row("b", LIVE), expires_at: NOW + 1 }, row("c", PAPER)]);
   // Its own timer fires 50 ms past the expiry.
   await act(async () => jest.advanceTimersByTime(1049));
-  expect(cards().map((one) => one.getAttribute("data-id"))).toEqual(["a", "c"]);
+  expect(drawn()).toEqual(["[a]", "b", "c"]);
+  // Pressed in the 50 ms between: the act's time is up, whatever is still drawn.
+  await press("a", "approvals.approve");
+  expect(posts).toEqual([]);
   await act(async () => jest.advanceTimersByTime(1));
-  expect(cards().map((one) => one.getAttribute("data-id"))).toEqual(["c"]);
+  expect(drawn()).toEqual(["[a]", "c"]);
+  expect([...card("a").querySelectorAll(".ask-foot > *")].map((one) => one.textContent)).toEqual([MISSED, "Done"]);
+  expect(document.querySelector(".apv-head")?.textContent).toBe("1 request awaiting approval");
+  expect(document.querySelector('[data-eid="approvals.said"]')?.textContent).toBe(`Place order: ${MISSED}`);
+  clock += 500;
+  await press("a", "approvals.done");
+  expect(drawn()).toEqual(["[c]"]);
+});
+
+test("an open card that ends with its order still editable offers it beside Done, and a refusal of that is said there", async () => {
+  await openHeld([{ ...row("a", LIVE), expires_at: NOW + 1, editable: true }]);
+  await act(async () => jest.advanceTimersByTime(1050));
+  expect([...card("a").querySelectorAll(".ask-foot > p, .ask-foot button")].map((one) => one.textContent)).toEqual([MISSED, "Open in ticket", "Done"]);
+  clock += 500;
+  answer = async () => Response.json({ error: "draft_occupied", reason: "the ticket holds a draft; send or clear it first" }, { status: 409 });
+  await act(async () => edit().click());
+  await act(async () => {});
+  expect(said()).toBe("The ticket holds a draft; send or clear it first");
+});
+
+test("an approve on its way as the time runs out is never said not sent: the kernel's row alone says how it ended", async () => {
+  answer = () => new Promise(() => {});
+  await openHeld([{ ...row("a", LIVE), expires_at: NOW + 1 }, row("c", PAPER)]);
+  await press("a", "approvals.approve");
+  await act(async () => jest.advanceTimersByTime(1050));
+  expect(drawn()).toEqual(["[a]", "c"]);
+  expect(card("a").querySelector('[data-eid="approvals.approve"]')?.hasAttribute("disabled")).toBe(true);
+  expect(document.body.textContent).not.toContain(MISSED);
+});
+
+test("an ended card says why as the kernel words it, keeps its place through the kernel's own reread, and is the last to go", async () => {
+  const over = { ...row("a", LIVE), expires_at: NOW + 1, missed: "An hour passed before this was approved; nothing was sent" };
+  approvals = [over];
+  await open();
+  setSystemTime(new Date((NOW + 2) * 1000));
+  await reread([{ ...over, expires_at: NOW, state: "expired" }]);
+  expect(card("a").querySelector('[data-eid="approvals.ended"]')?.textContent).toBe(over.missed);
+  expect(document.querySelector(".apv-head")?.textContent).toBe("Nothing awaiting approval");
+  expect(card("a").querySelector('[data-eid="approvals.approve"]')).toBeNull();
+  clock += 500;
+  await press("a", "approvals.done");
+  expect(document.querySelector('[data-eid="approvals"]')).toBeNull();
+});
+
+test("nothing drawn takes a press in the half second after a card arrives, ends or is answered elsewhere, or another is opened", async () => {
+  const [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map((id) => row(id, PAPER)) as [ReturnType<typeof row>, ...ReturnType<typeof row>[]];
+  const all = () => [...document.querySelectorAll<HTMLElement>('[data-eid="approvals"] button')];
+  const moves: [string, () => Promise<unknown>][] = [
+    ["arrives", () => reread([a, b!, c!, d!, e!])],
+    ["ends", () => reread([{ ...a, state: "expired" }, b!, c!, d!, e!])],
+    ["is answered elsewhere", () => reread([{ ...a, state: "declined" }, b!, c!, d!, e!])],
+    ["is opened", () => act(async () => fold("b").click())],
+  ];
+  for (const [name, move] of moves) {
+    approvals = name === "arrives" ? [a, b, c, d] : [a, b, c, d, e];
+    queryClient.clear();
+    await open();
+    await move();
+    const now = drawn();
+    clock += 499;
+    for (const button of all()) await act(async () => button.click());
+    expect([name, posts, drawn()]).toEqual([name, [], now]);
+    clock += 1;
+    await act(async () => all().at(-1)!.click());
+    expect([name, drawn()]).not.toEqual([name, now]);
+  }
+});
+
+test("the keys stay in the column: a card gone or folded with the focus in it hands it to the open card, the last one back where it was, and a refusal back to its button", async () => {
+  const field = document.body.appendChild(document.createElement("input"));
+  approvals = [row("a", LIVE), row("c", PAPER)];
+  await open();
+  field.focus();
+  const decline = card("a").querySelector<HTMLElement>('[data-eid="approvals.decline"]')!;
+  decline.focus();
+  let land = () => {};
+  answer = () => new Promise((done) => (land = () => done(Response.json({ error: "state", reason: "not now", state: "pending" }, { status: 409 }))));
+  await act(async () => decline.click());
+  // A browser takes the focus off a button that goes off; happy-dom does not.
+  field.focus();
+  field.blur();
+  await act(async () => land());
+  await until(() => !decline.hasAttribute("disabled"));
+  expect(card("a").querySelector('[data-eid="approvals.refused"]')?.textContent).toBe("Not now");
+  expect(document.activeElement).toBe(decline);
+  await reread([row("a", LIVE, "declined"), row("c", PAPER)]);
+  expect(document.activeElement).toBe(card("c"));
+  await reread([]);
+  expect(document.activeElement).toBe(field);
+
+  await reread([row("a", LIVE), row("c", PAPER)]);
+  clock += 500;
+  fold("c").focus();
+  await unfold("c");
+  expect(document.activeElement).toBe(card("c"));
+});
+
+const names = (id: string) => [...card(id).querySelectorAll(".ask-foot button")].map((one) => one.textContent);
+const edit = () => document.querySelector<HTMLElement>('[data-eid="approvals.edit"]')!;
+const said = () => card("a").querySelector('[data-eid="approvals.refused"]')?.textContent;
+
+test("an order the kernel serves editable goes to the ticket, shown on its desk and stage: one post, none in the card's first half second, the focus back where it was", async () => {
+  const views: string[] = [];
+  const unbind = bindShell({ openView: (view: string) => void views.push(view) });
+  const field = document.body.appendChild(document.createElement("input"));
+  const a = { ...row("a", LIVE), editable: true };
+  approvals = [a, row("c", LIVE)];
+  await open();
+  field.focus();
+  expect(names("a")).toEqual(["Decline", "Edit in ticket", "Place order"]);
+  await reread([a]);
+  edit().focus();
+  await act(async () => edit().click());
+  expect(posts).toEqual([]);
+  clock += 500;
+  answer = async () => ((approvals = [{ ...a, state: "declined" }]), Response.json(approvals[0]));
+  await act(async () => (edit().click(), edit().click()));
+  await until(() => views.length > 0);
+  expect(posts).toEqual(["/verb/approvals/a/edit", "/verb/ui/stage"]);
+  expect(views).toEqual(["desk"]);
+  await reread(approvals);
+  expect(drawn()).toEqual([]);
+  expect(document.activeElement).toBe(field);
+  await reread([row("c", LIVE)]);
+  expect(names("c")).toEqual(["Decline", "Place order"]);
+  unbind();
+});
+
+test("with a draft in the ticket Edit in ticket is off, why on its tip and said on a press, until the ticket is free; the draft it is of is its own", async () => {
+  const a = { ...row("a", LIVE), editable: true, body: { rev: "r1" } };
+  const off = () => [edit().getAttribute("aria-disabled"), edit().getAttribute("data-tip")];
+  approvals = [a];
+  draft = { rev: "r2" };
+  await open();
+  const why = "The ticket holds a draft; send or clear it first";
+  expect(off()).toEqual(["true", why]);
+  await act(async () => edit().click());
+  expect([posts, said()]).toEqual([[], why]);
+  draft = null;
+  await reread([a]);
+  expect([off(), said()]).toEqual([["false", null], ""]);
+  draft = { rev: "r1" };
+  await reread([a]);
+  expect(off()).toEqual(["false", null]);
+  answer = async () => Response.json({ error: "stale_draft", reason: "the draft changed since it was read" }, { status: 409 });
+  await act(async () => edit().click());
+  await until(() => said() !== "");
+  expect([posts, said(), names("a")]).toEqual([["/verb/approvals/a/edit"], "The draft changed since it was read", ["Decline", "Edit in ticket", "Place order"]]);
+});
+
+test("a card that goes takes no focus it did not hold", async () => {
+  const field = document.body.appendChild(document.createElement("input"));
+  approvals = [row("a", LIVE), row("c", PAPER)];
+  await open();
+  card("a").querySelector<HTMLElement>('[data-eid="approvals.decline"]')!.focus();
+  field.focus();
+  field.blur();
+  await reread([row("c", PAPER)]);
+  expect(document.activeElement).toBe(document.body);
+});
+
+test("an order's price now stands over its estimate, marked where it is late, and no quote, or a feed gone down, draws no line", async () => {
+  approvals = [{ ...row("a", LIVE), item: "equity:AAPL" }];
+  await open();
+  const id = () => sent.findLast((one) => one.type === "stream" && one.product === "quotes")!.id;
+  const tick = (over: object) =>
+    act(async () =>
+      socket().frame(
+        { type: "rows", id: id(), history: false },
+        dayQuotesArrow([{ symbol: "AAPL", last: null, prev_close: null, change: null, change_pct: null, session: "regular", session_change: null, session_change_pct: null, next: null, bid: null, ask: null, ...over }]),
+      ),
+    );
+  const status = (over: object) => act(async () => socket().frame({ type: "status", id: id(), symbol: "AAPL", provider: "alpaca", ...over }));
+  const lines = () => [...card("a").querySelectorAll(".apv-lines > *")].map((one) => one.textContent);
+  const estimate = ["Estimated 2 min ago", "would fill at 185.10"];
+  expect(lines()).toEqual(estimate);
+  await tick({});
+  expect(lines()).toEqual(estimate);
+  await tick({ last: "185.05", last_ts: NOW, bid: "185.04", ask: "185.06" });
+  expect(lines()).toEqual(["Now 185.05 · Bid 185.04 · Ask 185.06", ...estimate]);
+  await status({ liveness: "delayed", delay_s: 900 });
+  expect(card("a").querySelector('[data-eid="approvals.now"] [data-eid="approvals.delayed"]')).not.toBeNull();
+  await status({ liveness: "stale", delay_s: null });
+  expect(lines()[0]).toBe("Last 185.05 · Bid 185.04 · Ask 185.06");
+  await status({ liveness: "disconnected", error: "the feed closed" });
+  expect(lines()).toEqual(estimate);
 });
 
 test("a second press 150 ms after the next order's card opens posts nothing; one at 500 ms posts it", async () => {
@@ -395,7 +624,7 @@ test("each card wears its stakes' stage: Live on a live account's, Paper on a pa
   await unfold("c");
   expect(card("c").querySelector(".acct-stage")?.textContent).toBe("Paper");
   expect(card("c").getAttribute("data-level")).toBe("plain");
-  expect(card("c").textContent).toContain("Acme paper");
+  expect(card("c").textContent).not.toContain("Acme paper");
 });
 
 test("each card is a region named by its verb and described by its sentence", async () => {
@@ -470,6 +699,24 @@ test("a card wears the chat that parked it, mark and name, and the kernel's word
   expect(who("c").textContent).toBe("Your agent");
   expect(who("c").querySelector("img")).toBeNull();
   expect(card("c").querySelector(".ask-why")!.textContent).toBe("Links and their settings are yours to approve.");
+});
+
+test("an outside agent is named as it calls itself and tagged as one, open and folded, with no mark: its name proves nothing", async () => {
+  const outside = (id: string, name: string) => ({
+    ...row(id, LIVE),
+    agent: null,
+    client: { mark: null, name, session: id, title: null, version: "2.1.0" },
+    stakes: { ...row(id, LIVE).stakes, rationale: "Breakout." },
+  });
+  approvals = [outside("a", "claude-code"), outside("c", "codex\u202e-cli")];
+  await open();
+  expect(card("a").querySelector(".apv-who")?.textContent).toBe("claude-codeoutside agent");
+  expect(card("a").querySelector('[data-eid="approvals.client"]')?.getAttribute("data-tip")).toBe("An agent outside Taji that calls itself claude-code");
+  expect(card("a").querySelector(".ask-reason .ask-cap")?.textContent).toBe("claude-code's reason");
+  const folded = fold("c").querySelector(".apv-who")!;
+  expect(folded.querySelector(".apv-pane")?.textContent).toBe("outside agent");
+  expect(folded.textContent).not.toContain("\u202e");
+  expect(document.querySelector('[data-eid="approvals"] :is(img,svg)')).toBeNull();
 });
 
 test("a pane's card names the pane, written or installed, by mark, who, tag and tip, with the kernel's why and the account's tag, never Your agent", async () => {

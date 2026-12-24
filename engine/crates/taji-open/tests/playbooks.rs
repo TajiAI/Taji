@@ -7,6 +7,8 @@
 //! reads back as it answered. A desk made by asking and keeping reads back as
 //! its recipe.
 
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
 
 const KERNEL: &str = env!("CARGO_BIN_EXE_taji");
@@ -14,7 +16,7 @@ const KERNEL: &str = env!("CARGO_BIN_EXE_taji");
 mod kernel;
 mod seed;
 
-use kernel::Kernel;
+use kernel::{HANG, Kernel};
 
 /// The kernel over the seeded store, its clock `clock` where given.
 fn boot(clock: Option<&str>) -> Kernel {
@@ -43,6 +45,30 @@ fn ask(kernel: &Kernel, method: &str, path: &str, body: &str) -> (u16, Value) {
 
 fn send(kernel: &Kernel, method: &str, path: &str, body: &str) -> Value {
     ask(kernel, method, path, body).1
+}
+
+/// The playbook run `body` starts at `path`, once every step has ended and its
+/// view is open: a busy machine outlasts the run's answer wait, and no frame
+/// tells of its end.
+fn played(kernel: &Kernel, desk: &str, path: &str, body: &Value) -> Value {
+    let (status, mut ran) = ask(
+        kernel,
+        "POST",
+        &format!("/verb/desk/{desk}/playbooks/{path}"),
+        &body.to_string(),
+    );
+    assert_eq!(status, 200, "{ran}");
+    let path = format!(
+        "/read/desk/{desk}/playbooks/runs/{}",
+        ran["id"].as_str().unwrap()
+    );
+    let deadline = Instant::now() + HANG;
+    while ran["text"].is_null() || ran["view"].is_null() {
+        assert!(Instant::now() < deadline, "not ended in {HANG:?}: {ran}");
+        std::thread::sleep(Duration::from_millis(100));
+        ran = send(kernel, "GET", &path, "");
+    }
+    ran
 }
 
 /// `value` with every null member dropped: the wire answers an absent member null.
@@ -95,13 +121,12 @@ fn playbooks_run_with_no_agent_and_hold_to_what_was_posted() {
     let (status, none) = ask(&kernel, "GET", "/read/playbooks/nope", "");
     assert_eq!((status, none["error"].as_str()), (404, Some("not_found")));
 
-    let (status, ran) = ask(
+    let ran = played(
         &kernel,
-        "POST",
-        &format!("/verb/desk/{desk}/playbooks/is-this-real/run"),
-        &json!({"params": {"when": events()}}).to_string(),
+        &desk,
+        "is-this-real/run",
+        &json!({"params": {"when": events()}}),
     );
-    assert_eq!(status, 200, "{ran}");
     assert_eq!(ran["studies"][0]["state"], "done", "{ran}");
     assert!(ran["card"]["rows"].is_array(), "{ran}");
     let text = ran["text"].as_str().unwrap_or_else(|| panic!("{ran}"));
@@ -127,13 +152,8 @@ fn playbooks_run_with_no_agent_and_hold_to_what_was_posted() {
     assert!(gap["would"].is_array(), "{gap}");
 
     let spec = json!({"events": events(), "horizons": [1, 5], "from_utc": 1_685_577_600});
-    let (status, ran) = ask(
-        &kernel,
-        "POST",
-        &format!("/verb/desk/{desk}/playbooks/run"),
-        &json!({"recipe": {"steps": [{"study": spec}]}}).to_string(),
-    );
-    assert_eq!(status, 200, "{ran}");
+    let recipe = json!({"recipe": {"steps": [{"study": spec}]}});
+    let ran = played(&kernel, &desk, "run", &recipe);
     let id = ran["studies"][0]["id"].as_str().unwrap();
     let stored = send(
         &kernel,
@@ -206,16 +226,7 @@ fn a_table_and_a_rank_store_their_table_and_each_run_opens_its_view() {
         .as_str()
         .unwrap()
         .to_string();
-    let run = |recipe: Value| {
-        let (status, ran) = ask(
-            &kernel,
-            "POST",
-            &format!("/verb/desk/{desk}/playbooks/run"),
-            &json!({"recipe": recipe}).to_string(),
-        );
-        assert_eq!(status, 200, "{ran}");
-        ran
-    };
+    let run = |recipe: Value| played(&kernel, &desk, "run", &json!({"recipe": recipe}));
     let universe: Vec<String> = (0..seed::RANKED)
         .map(|k| format!("equity:{}", seed::ranked(k)))
         .collect();
@@ -364,13 +375,8 @@ fn a_desk_made_by_asking_and_keeping_reads_back_as_its_recipe() {
         {"table": {"as": "t", "universe": {"list": universe}, "columns": ["last"]}},
         {"rank": {"of": "t", "weights": {"last": 1.0}}},
     ]);
-    let (status, ran) = ask(
-        &kernel,
-        "POST",
-        &format!("/verb/desk/{desk}/playbooks/run"),
-        &json!({"recipe": {"steps": tools}}).to_string(),
-    );
-    assert_eq!(status, 200, "{ran}");
+    let recipe = json!({"recipe": {"steps": tools}});
+    let ran = played(&kernel, &desk, "run", &recipe);
     let (status, kept) = ask(
         &kernel,
         "POST",

@@ -4,6 +4,8 @@
 // side, quantity and prices are the toast's words; an order's second rejected row, the one with the reason, takes its first's place. Nothing toasts for what stood before the first read (the baseline), but a halt still on (`HaltReason`); when that read failed, the first to answer toasts the rows from this page's start on.
 // The window's note (`ui/undo.ts`: what a pane or a plugin says, ⌘Z's change, an act refused that is no order's) toasts here too, whatever pane has focus:
 // one at a time, plain or marked as refused, shown whatever the trading filter.
+// An order's approval declined, withdrawn or expired toasts too (`onEnded`), unless it says so in its place or its order went to the ticket. It and the
+// one notice a refused order gets offer Open in ticket while the kernel would take the order (`intoTicket.ts`).
 // Rejected, a page act's refusal, trading halted, a phone's new Remote Control session (with Sign out) and an agent's write that changed an
 // expected answer (each change a line, never folded) stay until ✕; the rest leave on their own. Trading settings' Show only rejection
 // notifications keeps only those, and Sounds' Who filter hides a notice by who acted. Each row plays its sound cue,
@@ -28,7 +30,7 @@ import { onFrame, read, setting, useDisplayTz, useNode, useNodes, verb, type Lin
 import { playSound } from "@taji/kit/trade/sounds";
 import type { OwnSound } from "@taji/kit/trade/sounds/names";
 import { burst, cueBridge, cueOf, exitFailed, heldSounds, soundOf, SOUNDS_KEY, whoOf, type Cue, type Who } from "@taji/kit/shell/cues";
-import { onPhone, onRefused } from "@taji/plugin/host";
+import { onPhone, onRefused, placeSaid } from "@taji/plugin/host";
 import { undoChart, useUndoNote } from "@taji/plugin/window";
 import { stamp } from "../connections/Channels";
 import { sessionName, type RemoteNode } from "../connections/Remote";
@@ -37,11 +39,15 @@ import { type Box, stackBeside } from "../agent/takeaway/route";
 import { onGone, onShown, working } from "../agent/takeaway/working";
 import { requestLine, useRequest, useTakeBack } from "../agent/request";
 import { AGENT_LOGOS } from "../link/Ask";
+import { said } from "@taji/kit/trade/refusal";
+import { onEnded, type Ended } from "./Approvals";
+import { useIntoTicket } from "./intoTicket";
 import { heardUndo, UndoAct } from "./undo";
 import type { components } from "@taji/wire";
 import "./notices.css";
 
 type HeldExits = components["schemas"]["HeldExits"];
+type Approval = components["schemas"]["Approval"];
 
 type Notice = { kind: string; title: string; chip: string | null; at: string | null; account: string; by: string | null; words: string | null };
 
@@ -65,7 +71,9 @@ type Row = {
   words: string | null;
   /** The order's id. */
   order: string | null;
-  account: { alias: string; brokerage: string } | null;
+  /** The approval a `refused` row is of. */
+  approval: string | null;
+  account: { id: string; alias: string; brokerage: string } | null;
   /** The chat that acted, `null` from the user's own agent app. */
   agent: { session: string; agent: string; name: string } | null;
   /** An act the desk's chart undo takes back: `seq` the act's own `desk/<desk>/undo` frame. */
@@ -258,6 +266,68 @@ function SignOut({ session, onTaken }: { session: string; onTaken: () => void })
   );
 }
 
+/** `Open in ticket` for the approval `of` finds while the kernel would take its order, `onTaken` once it is there; off or refused, it says why. */
+function IntoTicket({ of, onTaken }: { of: (one: Approval) => boolean; onTaken: () => void }) {
+  const found = useNode<Approval[]>("approvals").data?.find(of);
+  return found?.editable ? <OpenInTicket approval={found} onTaken={onTaken} /> : null;
+}
+function OpenInTicket({ approval, onTaken }: { approval: Approval; onTaken: () => void }) {
+  const { full, take } = useIntoTicket(approval);
+  const [sent, setSent] = useState(false);
+  const [refused, say] = useSaid();
+  const press = async () => {
+    if (sent) return;
+    say(full);
+    if (full !== null) return;
+    setSent(true);
+    const { status, body } = await take();
+    setSent(false);
+    if (status === 200) onTaken();
+    else say(said(body));
+  };
+  return (
+    <>
+      <Said role="alert" className="nt-words" data-eid="notice.said" said={refused} />
+      <span className="nt-do">
+        <Button size="small" data-eid="notice.ticket" aria-disabled={sent || full !== null} data-tip={full ?? undefined} onClick={() => void press()}>
+          Open in ticket
+        </Button>
+      </span>
+    </>
+  );
+}
+
+/** An order's approval declined, withdrawn or expired: which, the order in its card's words, and the ticket for it. */
+const endedNotice = ({ id, how, sentence, why }: Ended, close: () => void) => ({
+  id: `approval:${id}`,
+  type: "notice",
+  data: { eid: "notice" },
+  timeout: LINGER_MS,
+  priority: "low" as const,
+  title: (
+    <span className="nt-head" data-kind="ended">
+      <i className="dot" />
+      {how}
+    </span>
+  ),
+  description: (
+    <>
+      <span className="nt-words num">{sentence}</span>
+      {why && <span className="nt-words">{why}</span>}
+      <IntoTicket of={(one) => one.id === id} onTaken={close} />
+    </>
+  ),
+});
+
+/** Whether `row` tells the refusal of the approval `one`: the row it names, else its account's of the agent's order, in the words it answered. */
+const refusalOf = (row: Row) => (one: Approval) =>
+  row.approval
+    ? one.id === row.approval
+    : one.account === row.account?.id && one.parked_at <= row.at_utc && !!row.words && String((one.result?.body as { reason?: unknown } | null)?.reason ?? "").includes(row.words);
+
+/** Whether the user's own hand sent the order `row` is of. */
+const byHand = (row: Row) => (row.sent_by ?? "you") === "you";
+
 /** Why trading is halted, by the first account to answer (null while it is not), each time that changes. */
 function HaltReason({ onRead }: { onRead: (reason: string | null) => void }) {
   const bound = useNode<LinkNode>("link").data?.accounts.filter((row) => row.bound) ?? [];
@@ -379,9 +449,9 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
   };
   /** The halt notices added, by id, closed once trading is resumed. */
   const halted = useRef<string[]>([]);
-  const add = (notice: Notice, id?: string) => {
+  const add = (notice: Notice, id?: string, foot?: (close: () => void) => ReactNode) => {
     const stays = REJECTIONS.includes(notice.kind) || ALWAYS.includes(notice.kind);
-    const added = manager.current.add({
+    const added: string = manager.current.add({
       id,
       type: "notice",
       data: { eid: "notice" },
@@ -405,6 +475,7 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
             {[notice.account, notice.by].filter(Boolean).join(" · ")}
           </span>
           {notice.words && <span className="nt-words">{notice.words}</span>}
+          {foot?.(() => manager.current.close(added))}
         </>
       ),
     });
@@ -428,12 +499,19 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
         const cue = cueOf(row);
         if (cue) hear(cue, by);
         if (!toasts(row) || !visible(row.kind, tradingSettings())) continue;
+        // The ticket, chart line or note the place was sent from says it.
+        if (row.kind === "rejected" && byHand(row) && row.account && row.words && (await placeSaid(row.account.id, row.words))) continue;
         if (by !== null && !heldSounds(setting<unknown>(SOUNDS_KEY, null), own.current).who[by]) continue;
         if (row.kind === "acted" && row.words) manager.current.add(expectedNotice(row, row.words));
         else if (row.kind === "acted") (working() ? waiting.push(row) : addActed(row));
         else if (row.kind === "signed_in") await addSignedIn(row);
         else if (row.kind === "plugin") manager.current.add(pluginNotice(row));
-        else add(noticeOf(row), row.kind === "rejected" && row.order ? `rejected:${row.order}` : undefined);
+        else
+          add(
+            noticeOf(row),
+            row.kind === "rejected" && row.order ? `rejected:${row.order}` : undefined,
+            REJECTIONS.includes(row.kind) && (row.approval || !byHand(row)) ? (close) => <IntoTicket of={refusalOf(row)} onTaken={close} /> : undefined,
+          );
       }
     };
     /** The reads after the cursor, one at a time in frame order, so none replays a row. */
@@ -484,6 +562,13 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
         const id = `refused:${account}:${words}`;
         manager.current.close(id);
         add({ kind: "refused", title: line, chip: null, at: null, account: nameOf(account), by: null, words }, id);
+      }),
+    [],
+  );
+  useEffect(
+    () =>
+      onEnded((ended) => {
+        if (visible("ended", tradingSettings())) manager.current.add(endedNotice(ended, () => manager.current.close(`approval:${ended.id}`)));
       }),
     [],
   );

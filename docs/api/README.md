@@ -94,7 +94,7 @@ A keyless Taji placed a paper limit order on `taji_sim`, then read what the run 
       "kind": "placed",
       "title": "Limit order placed on SPY",
       "words": null,
-      "order": "01a241ad-34c0-7053-986f-9c8e00000002",
+      "order": "01a241ad-34c0-7000-8000-000000000001",
       "side": "buy",
       "qty": "10",
       "price": "140",
@@ -108,7 +108,7 @@ A keyless Taji placed a paper limit order on `taji_sim`, then read what the run 
       "source": "Human",
       "who": "you",
       "sent_by": "you",
-      "draft_rev": "01a241ad-34c0-7053-986f-9c8e00000001",
+      "draft_rev": null,
       "account": {
         "id": "taji_sim",
         "alias": "sim",

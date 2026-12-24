@@ -239,8 +239,9 @@ pub struct ClientRef {
 }
 
 impl ClientRef {
-    /// `x-taji-client`'s percent-encoded JSON `{session, name, version?, title?}`;
-    /// `None` when undecodable, over 1024 bytes decoded, or `session` or `name` empty.
+    /// `x-taji-client`'s percent-encoded JSON `{session, name, version?, title?}`,
+    /// each less its control characters; `None` when undecodable, over 1024
+    /// bytes decoded, or `session` or `name` empty.
     pub fn told(header: &str) -> Option<Self> {
         #[derive(Deserialize)]
         struct Told {
@@ -253,7 +254,14 @@ impl ClientRef {
         if bytes.len() > 1024 {
             return None;
         }
-        let told: Told = serde_json::from_slice(&bytes).ok()?;
+        let mut told: Told = serde_json::from_slice(&bytes).ok()?;
+        for text in [Some(&mut told.session), Some(&mut told.name)]
+            .into_iter()
+            .chain([told.version.as_mut(), told.title.as_mut()])
+            .flatten()
+        {
+            text.retain(|c| !c.is_control());
+        }
         if told.session.is_empty() || told.name.is_empty() {
             return None;
         }
@@ -570,7 +578,7 @@ impl Events {
             let answered = item["result"]["status"].as_u64();
             let (kind, title) = if item["state"] == "pending" {
                 (EventKind::Parked, &item["summary"])
-            } else if answered.is_some_and(|status| status >= 400) {
+            } else if item["state"] == "done" && answered.is_some_and(|status| status >= 400) {
                 (EventKind::Refused, &item["act"])
             } else {
                 continue;
@@ -1243,6 +1251,7 @@ mod tests {
                     "state": "expired",
                     "account": null,
                     "summary": "expired link",
+                    "result": { "status": 409, "body": { "error": "state", "reason": "An hour passed" } },
                 },
             ]),
         );
@@ -2199,8 +2208,11 @@ mod tests {
                 mark: None,
             })
         );
+        let plain = told(&json!({ "session": "s1", "name": "z\u{7}e\nd" }).to_string());
+        assert_eq!(plain.map(|client| client.name), Some("zed".into()));
         for bad in [
             json!({ "session": "s1", "name": "" }).to_string(),
+            json!({ "session": "s1", "name": "\n" }).to_string(),
             json!({ "session": "", "name": "zed" }).to_string(),
             json!({ "name": "zed" }).to_string(),
             json!({ "session": "s1", "name": "x".repeat(1024) }).to_string(),

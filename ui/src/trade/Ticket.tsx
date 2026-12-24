@@ -800,6 +800,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
                     <span className="tk-leg num">
                       {leg.side === "Buy" ? "+" : "−"}
                       {leg.ratio} {named(textOf(leg.instrument), OPTION) ?? textOf(leg.instrument)}
+                      {leg.effect && ` to ${leg.effect.toLowerCase()}`}
                     </span>
                     <BookStrip item={leg.instrument} fmt={shown} one eid="tk.leg.book" />
                   </>

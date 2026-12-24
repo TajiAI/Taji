@@ -177,6 +177,7 @@ codes! {
         Denied = "denied",
         DeviceInvalid = "device_invalid",
         DeviceUnavailable = "device_unavailable",
+        DraftOccupied = "draft_occupied",
         Duplicate = "duplicate",
         Editing = "editing",
         EnvMismatch = "env_mismatch",

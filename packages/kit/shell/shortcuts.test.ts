@@ -44,6 +44,7 @@ beforeAll(() => {
     autoTimeframe: () => calls.push("auto timeframe"),
     escape: () => (calls.push("escape"), true),
     keep: () => calls.push("keep"),
+    editOrder: () => calls.push("edit order"),
   });
 });
 
@@ -116,6 +117,7 @@ const ACTS: Record<string, (key: string) => string> = {
   chartPrev: () => "chart -1",
   escape: () => "escape",
   keep: () => "keep",
+  editOrder: () => "edit order",
 };
 
 /** The bare printing keys: they act only on a chart's plot (WCAG 2.1.4). */

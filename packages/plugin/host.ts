@@ -15,4 +15,4 @@ export { closeTopmost } from "./ui/overlays";
 export { PaneShown } from "./ui/shown";
 export { onRefused } from "./ui/refused";
 export { bindShell } from "./ui/shell";
-export { fields, heldReason, type Placed } from "./trade/send";
+export { fields, heldReason, placeSaid, type Placed } from "./trade/send";

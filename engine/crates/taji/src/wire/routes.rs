@@ -235,8 +235,8 @@ pub fn who(scopes: &[Scope]) -> String {
 }
 
 /// Why a token of `scope` is refused `route`, which `target` bound: the
-/// agent's raw place names its draft's stage and place, any other of the
-/// agent's the user's window.
+/// agent's raw place names the door that takes its order's terms, any other of
+/// the agent's the user's window.
 #[must_use]
 pub fn refused(route: &str, target: &str, scopes: &[Scope], scope: Scope) -> String {
     let said = format!("`{route}` answers {}, not {scope}", who(scopes));
@@ -251,7 +251,7 @@ pub fn refused(route: &str, target: &str, scopes: &[Scope], scope: Scope) -> Str
         _ => "<acct>",
     };
     format!(
-        "{said}: stage through `verb/trading/{acct}/draft/stage` and place through `verb/trading/{acct}/draft/place` with its `rev`"
+        "{said}: place through `verb/trading/{acct}/draft/place` with the order's terms as `draft`"
     )
 }
 
@@ -528,6 +528,7 @@ pub const CORE: &[Row] = &[
     window("link/accounts/{handle}/approvals", HUMAN),
     gated("link/account/alias", LINK, Gate::Always),
     window("approvals/{id}/approve", WINDOW),
+    window("approvals/{id}/edit", WINDOW),
     row("approvals/{id}/decline", OPEN),
     row("ui/snapshot", OPEN),
     // A page's answer to a capture: the agent's would be pixels it made up.
@@ -2497,10 +2498,10 @@ schema = { type = "object" }
     }
 
     /// The verbs that open or wipe the vault, set the data budget, set
-    /// approvals, approve what the agent asked, start the Agent panel on a
+    /// approvals, approve what the agent asked or take it into the ticket, start the Agent panel on a
     /// flow, stop its chat or take the flow back, opt a plugin in to
     /// trade live or out, and resume halted trading.
-    const HUMAN_VERBS: [&str; 15] = [
+    const HUMAN_VERBS: [&str; 16] = [
         "link/vault/mint",
         "link/vault/forget",
         "link/vault/unlock",
@@ -2511,6 +2512,7 @@ schema = { type = "object" }
         "link/data/budget",
         "link/accounts/{handle}/approvals",
         "approvals/{id}/approve",
+        "approvals/{id}/edit",
         "flow/hand",
         "flow/take",
         "agent/cancel",
@@ -2699,6 +2701,7 @@ schema = { type = "object" }
                 "plugins/budget",
                 "link/accounts/{handle}/approvals",
                 "approvals/{id}/approve",
+                "approvals/{id}/edit",
                 "remote/link"
             ]
         );
@@ -2747,10 +2750,10 @@ schema = { type = "object" }
         }
     }
 
-    /// A raw place carries no draft: the agent's is 403 `scope` naming its
-    /// draft's stage and place; `local`'s and the page's are admitted.
+    /// A raw place is the user's: the agent's is 403 `scope` naming
+    /// `draft/place` and its terms; `local`'s and the page's are admitted.
     #[test]
-    fn the_agent_places_only_its_draft() {
+    fn the_agent_places_only_by_draft_place() {
         let (addr, _) = counted();
         for (path, acct) in [
             ("/verb/trading/orders/equity/place", "<acct>"),
@@ -2764,9 +2767,9 @@ schema = { type = "object" }
                         assert_eq!((status, &body["error"]), (403, &json!("scope")), "{path}");
                         let reason = body["reason"].as_str().unwrap_or_default();
                         let draft = format!(
-                            "stage through `verb/trading/{acct}/draft/stage` and place through `verb/trading/{acct}/draft/place` with its `rev`"
+                            ": place through `verb/trading/{acct}/draft/place` with the order's terms as `draft`"
                         );
-                        assert!(reason.contains(&draft), "{path}: {reason}");
+                        assert!(reason.ends_with(&draft), "{path}: {reason}");
                     }
                     Local | Page => {
                         assert_ne!(

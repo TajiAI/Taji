@@ -10,7 +10,7 @@ Each door is something Taji ships and what it costs you to open it. The first tw
 |---|---|---|
 | Your agent to read Taji's docs while it works on something else, such as a plugin | [The docs as Markdown](docs-for-agents.md) | Nothing to install: a URL or a paste. The agent can read about Taji and cannot touch it. |
 | Your agent to know how to drive Taji: the loop, the routes, the refusals | [The Taji skill](../../agent/skills/taji/SKILL.md) | Installed with the bridge by Connect, in Connections. It teaches; it needs MCP to act. |
-| Your agent to act in Taji: read a chart, draw, stage an order | [MCP](../guide/agent.md) | One press of Connect in Connections, with the agent signed in to its vendor. Orders wait for you in Taji's window while the account's approvals are on. |
+| Your agent to act in Taji: read a chart, draw, place an order | [MCP](../guide/agent.md) | One press of Connect in Connections, with the agent signed in to its vendor. Orders wait for you in Taji's window while the account's approvals are on. |
 | A script or your own client to read or drive Taji, with no agent | [The Taji API](../api/README.md) | You hold the token and write each request yourself. |
 | A calculation drawn on a chart and read by alerts | [An indicator](../indicators/first-indicator.md) | Rust that the kernel compiles and checks before it stores it. You write it, or your agent does. |
 

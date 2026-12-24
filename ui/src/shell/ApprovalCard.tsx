@@ -1,9 +1,11 @@
-// One approval, drawn the same wherever Taji asks: the act's verb, the kernel's sentence on what is at stake and its
-// rows, then the act's own block, the agent's reason, why it is the user's, and a foot whose primary says the act. Taji
-// glass like every float in the stack (`card`) and the conversation (`row`), the kit's sheet on the phone (`sheet`);
-// presentational, every word and figure the kernel's (`Stakes`). A live act that keeps acting unasked (`standing`) takes
-// two presses, and no press approves what has only just come up (`READ_MS`).
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+// One approval, drawn the same wherever Taji asks, read top down: who asks, the kernel's sentence on what is at stake,
+// live or paper with a live account's name, what it does to the position, its other rows, then the act's own block, the agent's
+// reason, why it is the user's, and a foot whose primary says the act. Taji glass like every float in the stack (`card`)
+// and the conversation (`row`), the kit's sheet on the phone (`sheet`); presentational, every word and figure the
+// kernel's (`Stakes`). A live act that keeps acting unasked (`standing`) takes two presses, and no press answers what has
+// only just come up (`READ_MS`). An act whose time ran out (`ended`) keeps its place, its answers gone.
+import { tipKeys } from "@taji/kit/shell/keymap";
+import { useCallback, useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { AccountFace, StageTag } from "@taji/kit/book/AccountFace";
 import { Button } from "@taji/kit/liquikit/button";
 import Float from "@taji/kit/ui/Float";
@@ -38,7 +40,9 @@ export type ApprovalCardProps = {
   busy: boolean;
   refused: ReactNode;
   blocked: { line: ReactNode; describe: object; refused: boolean } | null;
-  /** The sheet's past-tense line: its buttons give way to Done. */
+  /** Its order into the ticket by hand, offered while the kernel would take it: `full` why the ticket has no room now. */
+  edit?: { full: string | null; onEdit: () => void } | null;
+  /** How it ended, or why it can no longer be sent: its buttons give way to Done. */
   ended: string | null;
   onApprove: () => void;
   onDecline: () => void;
@@ -48,9 +52,21 @@ export type ApprovalCardProps = {
   answerAttrs?: { approve: object; decline: object };
 };
 
-/** How long an act has stood on the card before its primary takes a press, in ms: the next card, and the second step, open
- *  under a pointer that may be pressing again, and a press must approve what was read. */
+/** How long what is drawn has stood before it takes a press, in ms: the next card, and the second step, open under a
+ *  pointer that may be pressing again, and a press must answer what was read. */
 const READ_MS = 500;
+
+/** Drops each click inside it until `what` has stood for `READ_MS`; `moved` starts the wait again. */
+export function useRead(what: string) {
+  const since = useRef(0);
+  const moved = useCallback(() => void (since.current = performance.now()), []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `what` changing is what starts the wait again
+  useLayoutEffect(moved, [what]);
+  const onClickCapture = (event: MouseEvent) => {
+    if (performance.now() - since.current < READ_MS) event.stopPropagation();
+  };
+  return { moved, onClickCapture };
+}
 
 export const levelOf = (stakes: Stakes) => (stakes.side === "live" ? (stakes.standing ? "standing" : "live") : "plain");
 
@@ -65,7 +81,7 @@ function Reason({ agent, text }: { agent: string; text: string }) {
   }, [open]);
   return (
     <div className="ask-reason" data-eid="approvals.reason">
-      <p className="ask-cap">{agent}'s reason</p>
+      <p className="ask-cap">{showBidi(agent)}'s reason</p>
       <div className="ask-well">
         <p ref={words} className="ask-reason-text" data-open={open || undefined}>
           {showBidi(text)}
@@ -95,6 +111,9 @@ function useScrolls() {
   return [body, scrolls] as const;
 }
 
+/** The kernel's rows, what the order does to the position first. */
+const ordered = (rows: Stakes["details"]) => [...rows.filter((row) => row.label === "Position"), ...rows.filter((row) => row.label !== "Position")];
+
 export default function ApprovalCard(props: ApprovalCardProps) {
   const { surface, stakes, account, blocked, busy, ended } = props;
   const level = levelOf(stakes);
@@ -103,16 +122,16 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const title = useId();
   const sentence = useId();
   const primaryOff = busy || (blocked?.refused ?? false);
-  const shown = useRef(0);
-  const show = () => void (shown.current = performance.now());
-  // biome-ignore lint/correctness/useExhaustiveDependencies: another act drawn in the same card starts the wait again
-  useLayoutEffect(show, [props.id]);
-  const approve = () => {
-    if (performance.now() - shown.current < READ_MS) return;
-    if (level !== "standing" || confirming) return props.onApprove();
-    show();
-    setConfirming(true);
-  };
+  const { moved, onClickCapture } = useRead(`${props.id} ${ended !== null} ${confirming}`);
+  const root = useRef<HTMLDivElement>(null);
+  // A quote's first line, a refusal, a fill line gone: whatever changes the card's height moves its foot.
+  useLayoutEffect(() => {
+    if (!root.current || typeof ResizeObserver === "undefined") return;
+    const sized = new ResizeObserver(moved);
+    sized.observe(root.current);
+    return () => sized.disconnect();
+  }, [moved]);
+  const approve = () => (level !== "standing" || confirming ? props.onApprove() : setConfirming(true));
   const sheet = surface === "sheet";
   const size = sheet ? "large" : "small";
   const primary = (
@@ -135,18 +154,34 @@ export default function ApprovalCard(props: ApprovalCardProps) {
       Decline
     </Button>
   );
+  // Off, it still takes focus and a press, which say why: `disabled` would say nothing to a key or a finger.
+  const edit = props.edit && (
+    <Button
+      size={size}
+      block={sheet}
+      data-eid="approvals.edit"
+      disabled={ended === null && busy}
+      aria-disabled={props.edit.full !== null}
+      data-tip={props.edit.full ?? undefined}
+      {...tipKeys("editOrder")}
+      onClick={props.edit.onEdit}
+    >
+      {ended === null ? "Edit in ticket" : "Open in ticket"}
+    </Button>
+  );
   const foot =
-    sheet && ended !== null ? (
-      <div className="ask-foot">
+    ended !== null ? (
+      <div className="ask-foot" onClickCapture={onClickCapture}>
         <p className="ask-ended" role="status" data-eid="approvals.ended">
           {ended}
         </p>
-        <Button size="large" block data-eid="approvals.done" onClick={props.onDone}>
+        {edit}
+        <Button size={size} block={sheet} data-eid="approvals.done" onClick={props.onDone}>
           Done
         </Button>
       </div>
     ) : confirming ? (
-      <div className="ask-foot" data-eid="approvals.confirm">
+      <div className="ask-foot" data-eid="approvals.confirm" onClickCapture={onClickCapture}>
         <p className="ask-warn">This lets it place orders with real money without asking you again.</p>
         <span className="ask-acts">
           <Button size={size} block={sheet} data-eid="approvals.back" disabled={busy} onClick={() => setConfirming(false)}>
@@ -156,22 +191,25 @@ export default function ApprovalCard(props: ApprovalCardProps) {
         </span>
       </div>
     ) : (
-      <div className="ask-foot">
+      <div className="ask-foot" onClickCapture={onClickCapture}>
         {props.minutesLeft !== null && <span className="ask-left num">{props.minutesLeft} min left</span>}
         {sheet ? (
           <>
             {primary}
+            {edit}
             {decline}
           </>
         ) : (
           <span className="ask-acts">
             {decline}
+            {edit}
             {primary}
           </span>
         )}
       </div>
     );
-  const root = {
+  const region = {
+    ref: root,
     className: `ask-card ask-card--${surface}`,
     "data-level": level,
     "data-eid": props.eid,
@@ -188,22 +226,23 @@ export default function ApprovalCard(props: ApprovalCardProps) {
       <div className="ask-head">
         <div className="ask-by">
           {props.by}
-          <span className="ask-stage">
-            {level === "standing" ? <LiveMark eid="approvals.live" /> : stakes.side && <StageTag live={stakes.side === "live"} sim={stakes.side === "sim"} />}
-          </span>
+          <h3 className="ask-verb" id={title}>
+            {stakes.verb}
+          </h3>
         </div>
-        <h3 className="ask-verb" id={title}>
-          {stakes.verb}
-        </h3>
         <p className="ask-sentence num" id={sentence}>
           {stakes.sentence}
         </p>
+        <div className="ask-acct">
+          {level === "standing" ? <LiveMark eid="approvals.live" /> : stakes.side && <StageTag live={stakes.side === "live"} sim={stakes.side === "sim"} />}
+          {/* The sentence names any other. */}
+          {stakes.side === "live" && account !== null && (typeof account === "string" ? account : <AccountFace row={account} />)}
+        </div>
       </div>
       <div ref={body} className="ask-body" role="group" tabIndex={scrolls ? 0 : undefined} aria-label={scrolls ? `${stakes.verb}: details` : undefined}>
-        {account !== null && <div className="ask-acct">{typeof account === "string" ? account : <AccountFace row={account} />}</div>}
         {stakes.details.length > 0 && (
           <dl className="ask-rows num">
-            {stakes.details.map((row) => (
+            {ordered(stakes.details).map((row) => (
               <div key={row.label} data-warn={row.warn || undefined}>
                 <dt>{row.label}</dt>
                 <dd>{row.value}</dd>
@@ -223,9 +262,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     </>
   );
   return sheet ? (
-    <div {...root}>{content}</div>
+    <div {...region}>{content}</div>
   ) : (
-    <Float corner="--r-glass-dialog" {...root}>
+    <Float corner="--r-glass-dialog" {...region}>
       {content}
     </Float>
   );

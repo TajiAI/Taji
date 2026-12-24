@@ -27,7 +27,7 @@ import { freshAsk, useChats, type ChatAsk } from "../agent/chats";
 import { STATE_LABEL, type Hand } from "../link/flows";
 import type { AgentRow } from "../link/Ask";
 import { PhoneAnswers } from "./Answers";
-import { askApprovals } from "./Approvals";
+import { askApprovals, useAsked } from "./Approvals";
 import { openApps } from "./apps/store";
 import { pickLayout } from "./LayoutTabs";
 import { followedChartOf, intoView, panesOf, tabWord } from "./layout";
@@ -229,9 +229,10 @@ export function useSaid(): { said: Said; needs: number } {
   return { said: attention({ down, needs, working, busy }), needs };
 }
 
-/** The chip over the orb: unreachable or working it shows the conversation, needing the user the approvals. */
+/** The chip over the orb: unreachable or working it shows the conversation, needing the user the approvals, whose column takes its place. */
 export function Chip({ said, onConversation }: { said: Said; onConversation: () => void }) {
-  if (said.kind === "rest") return null;
+  const asked = useAsked();
+  if (said.kind === "rest" || asked) return null;
   return (
     <div className="cf-float">
       <button type="button" className="cf-chip" data-eid="ph.chip" data-kind={said.kind} onClick={() => (said.kind === "needs" ? askApprovals(true) : onConversation())}>

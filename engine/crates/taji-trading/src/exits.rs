@@ -403,6 +403,10 @@ impl Room {
         self.held
     }
 
+    pub(crate) fn working(&self) -> Decimal {
+        self.working
+    }
+
     /// Why nothing is free where the book alone would leave some: the venue
     /// is in doubt, not the position gone.
     fn doubt(&self) -> Option<String> {
@@ -1981,7 +1985,7 @@ impl Exits {
                 }
                 // A close that began since the check above keeps them held.
                 let on = vec![symbol.to_string()];
-                let Ok(cleared) = self.clearances.in_stead(account, on) else {
+                let Ok(cleared) = self.clearances.in_stead(account, on, None) else {
                     continue;
                 };
                 let cleared = Arc::new(cleared);
@@ -2053,7 +2057,7 @@ impl Exits {
                 if reached {
                     let on = order_legs(&a.intent.kind);
                     let on = on.into_iter().map(|(on, _)| on.id()).collect();
-                    match self.clearances.in_stead(&a.intent.account, on) {
+                    match self.clearances.in_stead(&a.intent.account, on, None) {
                         Ok(given) => cleared = Some(given),
                         Err(_) => return true,
                     }
@@ -2346,7 +2350,7 @@ impl Exits {
                     }))
                 }
                 Some(view) => {
-                    let room = self.room(&account, &view, id, symbol, level.side);
+                    let room = self.room(&account, &view, Some(id), symbol, level.side);
                     level.qty = level.qty.min(room.free());
                     let lost: Vec<(Uuid, Decimal)> = (view.orders.values())
                         .filter(|order| order.lifecycle.state == OrderState::Unknown)
@@ -2738,12 +2742,14 @@ impl Exits {
     /// the venue works outside Taji still trades on `side`, less every exit
     /// decided here whose order `view` does not hold yet but `except`, the
     /// one being sized. Nothing while a break is open on `symbol`. The one
-    /// sizing every `Exit` close takes, under [`Self::sizing`].
+    /// sizing every `Exit` close takes, under [`Self::sizing`]. An order ended
+    /// `Unknown` counts for it, as Taji sends a lost exit again by itself;
+    /// for a person's order, `except` `None`, while [`ReadModel::may_work`].
     pub(crate) fn room(
         &self,
         account: &str,
         view: &AccountView,
-        except: Uuid,
+        except: Option<Uuid>,
         symbol: &str,
         side: Side,
     ) -> Room {
@@ -2782,9 +2788,16 @@ impl Exits {
         };
         let ours = (view.orders.values())
             .filter(|order| !order.lifecycle.is_terminal())
+            .filter(|order| except.is_some() || self.read_model.may_work(account, order))
             .map(|order| {
                 let id = order.intent.intent_id.to_string();
-                (id, working(order, view, symbol, side))
+                // An adopted bracket's entry may have filled before it was ours.
+                let listed = (order.lifecycle.order_id())
+                    .filter(|id| order.adopted && venue.holds(account, id) == Some(true))
+                    .and_then(|id| venue.group(account, id))
+                    .filter(entry_filled)
+                    .map_or(Decimal::ZERO, |order| outside_working(&order, symbol, side));
+                (id, working(order, view, symbol, side).max(listed))
             });
         let theirs = (self.read_model.venue_held().orders(account).into_iter()).map(|order| {
             (
@@ -2799,7 +2812,7 @@ impl Exits {
         let flight = self
             .fired()
             .iter()
-            .filter(|(id, l)| **id != except && l.account == account)
+            .filter(|(id, l)| Some(**id) != except && l.account == account)
             .filter(|(id, _)| !view.orders.contains_key(id))
             .flat_map(|(_, l)| &l.legs)
             .filter(|(on, s, _)| on == symbol && *s == side)
@@ -3938,7 +3951,7 @@ impl Exits {
             taji_brokerage::facts::Facts::table(&s.legs[0].instrument).net_ticks_of(&s.legs);
         // A leg's position being closed, its tranches wait for the close to end.
         let on = s.legs.iter().map(|leg| leg.instrument.id()).collect();
-        let cleared = self.clearances.in_stead(&s.account, on).ok()?;
+        let cleared = self.clearances.in_stead(&s.account, on, None).ok()?;
         let (mut tripped, mut flags) = (Vec::new(), Vec::new());
         {
             let held = self.lock();
@@ -4120,7 +4133,7 @@ impl Exits {
                 .iter()
                 .map(|leg| {
                     let symbol = leg.instrument.id();
-                    let room = self.room(&w.account, &view, id, &symbol, leg.side);
+                    let room = self.room(&w.account, &view, Some(id), &symbol, leg.side);
                     (symbol, room)
                 })
                 .collect();
@@ -4501,10 +4514,22 @@ fn ended_by<'a>(steps: &'a [Step], symbol: &'a str, bound: Bound) -> Option<&'a 
     })
 }
 
+/// Whether the venue lists a fill of `order`'s own entry.
+fn entry_filled(order: &taji_brokerage::OrderSnapshot) -> bool {
+    order.legs.iter().any(|leg| {
+        leg.role == Some(taji_brokerage::LegRole::Entry)
+            && (leg.filled > Some(Decimal::ZERO) || !leg.executions.is_empty())
+    })
+}
+
 /// What an order placed outside Taji still trades on `side` of `symbol`, as
 /// the venue lists it: its quantity where it trades that side or a take or
 /// stop of its group does, less what its legs executed on that side.
-fn outside_working(order: &taji_brokerage::OrderSnapshot, symbol: &str, side: Side) -> Decimal {
+pub(crate) fn outside_working(
+    order: &taji_brokerage::OrderSnapshot,
+    symbol: &str,
+    side: Side,
+) -> Decimal {
     let Some(asked) = order
         .asked
         .as_ref()
@@ -6283,29 +6308,39 @@ mod tests {
     }
 
     /// A stop held again after its close was lost, crossed again while only
-    /// that close, which the venue may still fill, covers the position, is
-    /// held suspended naming it, never dropped, and nothing more is sent.
+    /// that close, which the venue may still fill though a listing read since
+    /// leaves it out, covers the position, is held suspended naming it, or the
+    /// break opened beside it, never dropped, and nothing more is sent.
     #[tokio::test]
     async fn a_lost_close_suspends_its_tranche_and_never_drops_it() {
-        let (_dir, root, close) = a_lost_close_held_again().await;
-        let exits = root.exits();
-        let stopped = vec![(OrderSource::Human, vec![stop(95)])];
-        let mut heard = exits.subscribe();
+        for breaks in [false, true] {
+            eprintln!("case: a break opened beside it: {breaks}");
+            let (_dir, root, close) = a_lost_close_held_again().await;
+            let exits = root.exits();
+            let stopped = vec![(OrderSource::Human, vec![stop(95)])];
+            let named = if breaks {
+                format!("break {} is open", open_break(&root).await)
+            } else {
+                listed_at(&root, 1, taji_types::clock::now().as_second() + 1).await;
+                format!("close {close} was lost")
+            };
+            let mut heard = exits.subscribe();
 
-        print(exits, 94.0, MINUTE + 60).await;
-        assert_eq!(exits.held("SIM", "AMD"), stopped, "never dropped");
-        let why = exits
-            .suspension("SIM", "AMD", "run", Leg::Stop)
-            .expect("suspended");
-        assert!(why.contains(&format!("close {close} was lost")), "{why}");
-        let said = failures(&mut heard);
-        assert!(
-            said.iter()
-                .any(|s| s.starts_with("flagged: ") && s.contains(&why)),
-            "{said:?}"
-        );
-        root.read_model().refresh_all().await.expect("refolds");
-        assert_eq!(exits_sent(&root, "SIM").len(), 1, "nothing more sent");
+            print(exits, 94.0, MINUTE + 60).await;
+            assert_eq!(exits.held("SIM", "AMD"), stopped, "never dropped");
+            let why = exits
+                .suspension("SIM", "AMD", "run", Leg::Stop)
+                .expect("suspended");
+            root.read_model().refresh_all().await.expect("refolds");
+            assert_eq!(exits_sent(&root, "SIM").len(), 1, "nothing more sent");
+            assert!(why.contains(&named), "{why}");
+            let said = failures(&mut heard);
+            assert!(
+                said.iter()
+                    .any(|s| s.starts_with("flagged: ") && s.contains(&why)),
+                "{said:?}"
+            );
+        }
     }
 
     /// A break opened beside a lost close that covers the book: the stop,

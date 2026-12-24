@@ -495,23 +495,22 @@ export function catalogTools(wait: Wait, act: Act, scope: Scope): Tool[] {
     ),
     writer(
       "stage",
-      "As `call`, for a `trading` route no venue hears (effect `stage`): stage, edit or clear the draft, draft a " +
-        "plan, route or preview an order. Never held; `order` sends what it staged.",
+      "As `call`, for a `trading` route no venue hears (effect `stage`): draft a plan, route or preview an order, " +
+        "or, only for an order the user asks for in their ticket, stage, edit or clear it. Never held.",
       { destructiveHint: false, readOnlyHint: false },
       act,
     ),
     writer(
       "order",
       "As `call`, for a `trading` route a venue hears (effect `order`): place, reprice, cancel, plans, positions, " +
-        "breaks. `describe {route}` first: `schema` is the body, its `$ref`s one `describe {schema}` call each, `refusals` its codes. While the " +
-        "account's `approvals` on `read/link`'s `accounts` row is true (the default on a live account), an order " +
-        "that can send answers `{approval, expires_at, window, summary}` and waits for the user; `wait` on " +
-        "`approvals`, then `read` `read/approvals/<id>` for its `state` and `result`. So does a cancel, `cancel_all` or " +
-        "`plans/disarm` that withdraws an exit over held shares, its `summary` naming " +
-        "each and the shares left bare; any other cancel is sent (cancelling a leg on an armed plan may re-seat " +
-        "remaining legs as new venue orders). Any act on an order Taji did not place always waits. " +
-        "A place's 202 has already waited: its `intent_id` is the `<id>` " +
-        "of `orders/<id>/reprice` and `cancel`; `read` the orders after it, never `wait`.",
+        "breaks. `draft/place` takes `draft`, every term of the order, or, when the user says so, `rev`: what you " +
+        "staged in their ticket. `describe {route}` first. While an account's `approvals` (`read/link`'s `accounts`, " +
+        "default on live) is true, an order that can send answers `{approval, expires_at, window, summary}` and waits " +
+        "for the user: `wait` on `approvals`, then `read` `read/approvals/<id>` for its `state` and `result`. So does a " +
+        "cancel, `cancel_all` or `plans/disarm` that withdraws an exit over held shares, its `summary` naming each and " +
+        "the shares left bare; any other cancel is sent (an armed plan's leg may re-seat the rest as new orders). " +
+        "Any act on an order Taji did not place waits. A place's 202 has already waited: its `intent_id` is " +
+        "the `<id>` of `orders/<id>/{reprice,cancel}`; `read` the orders after it, never `wait`.",
       { destructiveHint: true, readOnlyHint: false, openWorldHint: true },
       act,
     ),

@@ -47,7 +47,7 @@ When the price cannot follow, it stays where it is, the border turns amber and t
 - **The net straddles zero: Bid and Ask hold.** A spread whose bid is a credit and whose ask a debit has no side to rest on; Mid still follows.
 - **A plan is written over this entry.** A plan's own prices win.
 
-Your agent sets the same thing with `track` on a stage or an edit. The capture below stages a 10-share SPY buy limit tracking Mid, reads the ticket once it follows, then types a price:
+Ask your agent to put an order in your ticket and it sets the same thing with `track`; an order it places itself states its price. The capture below stages a 10-share SPY buy limit tracking Mid, reads the ticket once it follows, then types a price:
 
 ```json file="examples/trading-track/calls.json" title="calls.json"
 [
@@ -413,39 +413,39 @@ sequenceDiagram
   participant K as Kernel
   participant W as You, in the window
   participant B as Brokerage
-  A->>K: stage a draft
-  K-->>A: the ticket, nothing sent
-  A->>K: place the draft
+  A->>K: place an order, every term stated
   K-->>A: 202, held for approval
   K->>W: the approval card
   W->>K: Place order
-  K->>B: the order, after the kernel's checks
+  K->>B: that order, after the kernel's checks
   B-->>K: accepted, then fills
 ```
 
-Read it from the top. Staging only drafts the order. Your agent's place reaches the kernel, which parks it while the account's approvals are on and shows you the card; its Place order sends it to the account's venue with the agent as its sender, and Decline sends nothing. With approvals off, the place goes on to the venue at once.
+Read it from the top. Your agent's order states every term itself, so several agents and you can order on one account at once. The kernel parks it while the account's approvals are on and shows you the card; Place order sends that order to the account's venue with the agent as its sender, and Decline sends nothing. With approvals off, it goes on to the venue at once.
+
+The ticket stays yours. Your agent puts an order there only when you ask it to, for you to change and send, and it cannot replace, clear or send one you staged.
 
 `taji_sim` has no page in Connections, so the window has no switch for it yet: you turn its approvals on with your own token over the wire, as [Have your agent place a `taji_sim` order](../cookbook/agent-sim-order.md) does, and they then stay on.
 
-The capture below turns `taji_sim`'s approvals on and places a staged order with the wire token, as your agent would. `calls.json` lists the wire requests in order; `{bars.[-1].close}` and `{stage.rev}` stand for values from earlier answers:
+The capture below turns `taji_sim`'s approvals on, stages an order of your own in the ticket, then places another with the wire token, as your agent would. `calls.json` lists the wire requests in order; `{bars.[-1].close}` stands for a value from an earlier answer:
 
 ```json file="examples/trading/calls.json" title="calls.json"
 [
   {"name": "accounts", "method": "GET", "route": "/read/link/accounts"},
   {"name": "approvals_on", "method": "POST", "route": "/verb/link/accounts/taji_sim/approvals", "body": {"on": true}},
   {"name": "bars", "method": "GET", "route": "/get/bars?symbols=equity:SPY&timeframe=D&limit=1"},
-  {"name": "stage", "method": "POST", "route": "/verb/trading/taji_sim/draft/stage", "body": {"symbol": "equity:SPY", "side": "buy", "qty": 10, "order_type": "limit", "price": 140, "spot": "{bars.[-1].close}"}},
-  {"name": "place", "method": "POST", "route": "/verb/trading/taji_sim/draft/place", "body": {"rev": "{stage.rev}"}, "shot": true}
+  {"name": "stage", "method": "POST", "route": "/verb/trading/taji_sim/draft/stage", "body": {"symbol": "equity:SPY", "side": "buy", "qty": 5, "order_type": "limit", "price": 130, "spot": "{bars.[-1].close}"}},
+  {"name": "place", "method": "POST", "route": "/verb/trading/taji_sim/draft/place", "body": {"draft": {"symbol": "equity:SPY", "side": "buy", "qty": 10, "order_type": "limit", "price": 140, "spot": "{bars.[-1].close}"}, "intent_id": "01a241ad-34c0-7000-8000-000000000001"}, "shot": true}
 ]
 ```
 
-![Chart 1 of SPY with a staged 10-share buy limit at 140 on the price scale, the order ticket open on the right, and the approval card over the chart with Decline and Place order](examples/trading/shot.png)
+![Chart 1 of SPY with your staged buy limit at 130 and its Buy chip, the ticket open on it at the right, and over them the approval card for the agent's 10 shares at 140, with Decline and Place order; that order's own line reads Awaiting approval behind the card](examples/trading/shot.png)
 
 1. **`accounts`** is `GET /read/link/accounts`, every account row on this device. On a fresh Taji, `taji_sim` is the one row: `live` false, `approvals` false.
 2. **`approvals_on`** is `POST /verb/link/accounts/taji_sim/approvals` with `{on: true}`. Your agent's token is refused it (403 `scope`).
-3. **`bars`** reads SPY's last daily bar, whose close is the draft's `spot`.
-4. **`stage`** stages a 10-share buy limit at 140 on `taji_sim`. The ticket opens on it and its line draws on the chart, as in the picture; nothing is sent.
-5. **`place`** places the draft its `rev` names. With approvals on, the kernel sends nothing: it parks the place and answers 202.
+3. **`bars`** reads SPY's last daily bar, whose close is each order's `spot`.
+4. **`stage`** puts your 5-share buy limit at 130 in the ticket; nothing is sent.
+5. **`place`** states a 10-share buy limit at 140 as `draft`. With approvals on, the kernel sends nothing: it parks the order and answers 202, and the ticket still holds yours. `intent_id` is an id the sender makes, a UUIDv7: the same order sent again under it is still one card and one order.
 
 The accounts read:
 
@@ -492,9 +492,9 @@ The answer to the place, 202:
 
 *Captured 2026-12-04 on a headless kernel reading a made-up daily series for SPY.*
 
-The held order is the card in the picture. It sits at the canvas's top centre, or under the conversation's head while the conversation shows. Its title is the act, here Place order, and under it one sentence of what is at stake: the order, its cost, its share of the account's buying power, and its stop and the risk to it, or `no stop`. Then come the account, a row for each of those figures, Taji's estimate of the fill when it parked the order, your agent's reason where it gave one, why it waits, a line for each Desk custom the agent read before staging it with its study badge and for each plugin written on this machine whose product it read with its version and the hosts it reaches, and the minutes left.
+The held order is the card in the picture. It sits at the canvas's top centre, or under the conversation's head while the conversation shows. Its title is the act, here Place order, and under it one sentence of what is at stake: the order and its account, what it does to your position in shares, its cost, its share of the account's buying power, its stop and the risk to it, or `no stop`, and unlimited risk where calls are sold past what covers them. An order that follows the quote says so, and its cost and risk are as they stood. Then come a live account's name and brokerage, a row for each of those figures and for each term a plain day limit does not have, Taji's estimate of the fill when it parked the order, your agent's reason where it gave one, why it waits, a line for each Desk custom the agent read before asking with its study badge and for each plugin written on this machine whose product it read with its version and the hosts it reaches, and the minutes left.
 
-The card's button says its act: Place order sends the order as your agent's, and its checks run then; Decline sends nothing. A live account's card carries Live. An act that keeps trading with real money on its own, such as arming a strategy on a live account, carries LIVE and takes a second press. With several acts waiting, one card is open and each other is a single line; press a line to open its card. While an order waits, its chart draws it faded at its prices, each pill reading Awaiting approval, with nothing to drag or cancel. A card waits an hour in memory; a restart drops it, sending nothing. An account holds five pending; the next is refused.
+The card's button says its act: Place order sends the order the card shows, as your agent's; Decline sends nothing; **Edit in ticket** (⌘E) puts the order in your ticket, where it is yours to change and send, and the agent is told it was declined. It is off while the ticket holds a draft. An order declined, expired or refused says so in a notice, which offers **Open in ticket** where the ticket could take it. A live account's card carries Live. An act that keeps trading with real money on its own, such as arming a strategy on a live account, carries LIVE and takes a second press. With several acts waiting, one card is open and each other is a single line; press a line to open its card. While an order waits, its chart draws it faded at its prices, each pill reading Awaiting approval, with nothing to drag or cancel. A card waits an hour, or until its order's session ends where that is sooner; then it sends nothing, and a restart drops it. The order is judged again as it goes: if it no longer reduces your position as the card said, sells a call nothing covers now where the card did not say so, or the market has passed its stop or a market entry's take, nothing is sent and a notice says why. An account holds 20 waiting; the next is refused.
 
 [Orders](../architecture/orders.md#when-does-an-order-wait-for-your-approval) says why the path is built this way; [Connect your agent](agent.md#bound-your-agent), what else your agent waits for.
 
@@ -508,7 +508,9 @@ TradeStation keeps its groups, so an edit shows in TradeStation's own platform t
 
 - **409 `live_intent` or `not_live`.** The order and the account disagree about live. Pick the account in the matching stage.
 - **409 `not_by_hand`, "Quit Taji and open it again".** The order came from a page other than Taji's own window, and such a page cannot send what its account holds for approval. Quit Taji, open it again and send it from the window.
-- **429 `approvals_full`.** Five of the agent's acts already wait on that account. Approve or decline them first.
+- **"… nothing was sent", after you press Place order, or Allow in the chat.** Your position or the market has moved, so the order would no longer do what its card said. Press **Open in ticket** on the notice to change it and send it yourself, or ask your agent for a new one.
+- **"The ticket holds a draft; send or clear it first", on Edit in ticket.** Your ticket holds one order. Send or clear the draft, then press it again.
+- **429 `approvals_full`.** Twenty of the agent's acts already wait on that account. Approve or decline one to make room.
 - **400 `bad_ask`, "track is a limit's or a spread's".** `track` came beside a stop, a market or another type, which has no price to follow. Stage a limit.
 - **"Not sent: no ask" (or bid).** ⇧B and ⇧S need a quote on their side. Open the ticket with ⇧T and send a limit instead.
 

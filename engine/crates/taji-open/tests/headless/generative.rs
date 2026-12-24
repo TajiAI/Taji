@@ -1802,9 +1802,8 @@ pub(super) fn approvals_on(kernel: &Kernel) {
     assert_eq!(code, 200, "{row}");
 }
 
-/// The approval the agent's place of its draft of [`STAGE`] parks, read,
-/// then withdrawn under `agent`'s token, the kernel's token as it was after:
-/// an account holds five.
+/// The approval the agent's place of its draft of [`STAGE`] parks, read, then
+/// withdrawn under `agent`'s token, the kernel's token as it was after.
 pub(super) fn place_and_decline(kernel: &mut Kernel, agent: &str) -> Value {
     kernel.rest_holding(agent, |kernel| {
         let (code, staged) = kernel.json("POST", "/verb/trading/taji_sim/draft/stage", STAGE);

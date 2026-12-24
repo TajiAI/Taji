@@ -1,7 +1,7 @@
 // The approval's deep link (`Approvals.tsx`): on the phone a page opened at `?approve=<id>` shows that approval's card in
 // the sheet once `boot()` has dropped the query; its primary says the act and posts once, and none while the link is down; an act that was
 // approved and then refused says it was not sent; an id no longer listed says so; at window width nothing opens.
-import { answered, registerDom } from "@taji/kit/test/dom";
+import { answered, registerDom, until } from "@taji/kit/test/dom";
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 
 const ID = "01a1d1b3-aa55-76d7-a9a4-0000000000a1";
@@ -39,9 +39,13 @@ const ROW = {
   state: "pending",
   parked_at: NOW - 2 * 60,
   expires_at: NOW + 58 * 60,
+  missed: "Regular hours ended before this was approved; nothing was sent",
+  editable: false,
   by: null,
   result: null,
   agent: { session: "s1", agent: "claude", name: "Claude Code" },
+  client: null,
+  item: null,
   why: "Approvals are on for this live account.",
   origin: [],
   pane: null,
@@ -79,6 +83,8 @@ beforeEach(() => {
     const path = String(input);
     if (path === "/read/approvals") return Response.json(rows);
     if (path === "/read/link") return Response.json(LINK);
+    if (path === "/read/ui") return Response.json({ stage: "live" });
+    if (path === `/read/trading/${LIVE}/draft`) return Response.json(null);
     posts.push(path);
     return new Promise((done) => (land = () => done(answer())));
   }) as typeof fetch;
@@ -101,6 +107,7 @@ async function open(state: "on" | "off" = "on") {
     ),
   );
   await answered(queryClient);
+  clock += 500;
 }
 const sheet = () => document.querySelector<HTMLDialogElement>('[data-eid="ph.sheet"]');
 const press = (eid: string) => act(async () => sheet()!.querySelector<HTMLElement>(`[data-eid="${eid}"]`)!.click());
@@ -113,6 +120,7 @@ test("?approve=<id> opens that approval in the sheet, the query already gone", a
   expect(sheet()!.textContent).toContain("Claude Code");
   expect(sheet()!.textContent).toContain("Approvals are on for this live account.");
   expect(sheet()!.querySelector('[data-eid="approvals.approve"]')!.textContent).toBe("Place order");
+  expect(sheet()!.textContent).toContain("58 min left");
 });
 
 test("Approve posts once: a second tap while it waits posts nothing", async () => {
@@ -123,6 +131,22 @@ test("Approve posts once: a second tap while it waits posts nothing", async () =
   expect(posts).toEqual([`/verb/approvals/${ID}/approve`]);
   expect(sheet()!.querySelector('[data-eid="approvals.decline"]')!.hasAttribute("disabled")).toBe(true);
   await act(async () => land());
+});
+
+test("an editable order's sheet draws Edit in ticket between its primary and Decline, then Open in ticket once it ended; taken, the sheet closes", async () => {
+  rows = [{ ...ROW, editable: true }];
+  await open();
+  const names = () => [...sheet()!.querySelectorAll(".ask-foot button")].map((one) => one.textContent);
+  expect(names()).toEqual(["Place order", "Edit in ticket", "Decline"]);
+  rows = [{ ...ROW, editable: true, state: "declined" }];
+  await act(async () => void (await queryClient.invalidateQueries()));
+  await answered(queryClient);
+  expect(names()).toEqual(["Open in ticket", "Done"]);
+  clock += 500;
+  await press("approvals.edit");
+  await act(async () => land());
+  await until(() => !sheet()!.open);
+  expect(posts[0]).toBe(`/verb/approvals/${ID}/edit`);
 });
 
 test("with the link down Approve is refused over the link's line, and a tap posts nothing", async () => {
@@ -145,11 +169,20 @@ test("an id read/approvals no longer lists says so, and Done closes the sheet", 
   expect(sheet()!.open).toBe(false);
 });
 
-test("an approval already approved shows its end and Done, no Approve", async () => {
-  rows = [{ ...ROW, state: "done" }];
-  await open();
-  expect(sheet()!.querySelector('[data-eid="approvals.ended"]')!.textContent).toBe("Approved on your device");
-  expect(sheet()!.querySelector('[data-eid="approvals.approve"]')).toBeNull();
+test("an approval that ended shows how and Done, no Approve", async () => {
+  for (const [over, said] of [
+    [{ state: "done" }, "Approved on your device"],
+    [{ state: "expired", expires_at: NOW - 1 }, ROW.missed],
+    [{ expires_at: NOW - 1 }, ROW.missed],
+  ] as const) {
+    rows = [{ ...ROW, ...over }];
+    queryClient.clear();
+    await open();
+    expect(sheet()!.querySelector('[data-eid="approvals.ended"]')!.textContent).toBe(said);
+    expect(sheet()!.querySelector('[data-eid="approvals.approve"]')).toBeNull();
+    await act(async () => root?.unmount());
+    document.body.innerHTML = "";
+  }
 });
 
 test("an approved act Taji refuses ends the sheet not sent, its reason said once, no Approve", async () => {

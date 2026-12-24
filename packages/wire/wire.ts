@@ -203,6 +203,7 @@ export interface paths {
     "/verb/agent/wakes/read": {};
     "/verb/approvals/{id}/approve": {};
     "/verb/approvals/{id}/decline": {};
+    "/verb/approvals/{id}/edit": {};
     "/verb/channels/link": {};
     "/verb/channels/send": {};
     "/verb/channels/unlink": {};
@@ -1452,14 +1453,22 @@ export interface components {
             body: unknown;
             /** The scope that approved or declined it. */
             by: (components["schemas"]["Scope"] | null);
-            /** The Unix second an hour after it parked. */
+            /** The outside agent that parked it, by what it calls itself: a label, never a grant. `null` for a chat's, a pane's or one that told no name. */
+            client: (components["schemas"]["ClientRef"] | null);
+            /** Whether `approvals/<id>/edit` would take its order as it stands, into a ticket that holds none. */
+            editable: boolean;
+            /** The Unix second from which it can no longer be approved: an hour after it parked, or sooner the end of its order's session. */
             expires_at: number;
             /** The approval's id, a UUID. */
             id: string;
+            /** The item the order it places trades, a spread's its `spread:` one, for a live quote beside it; `null` for any act that places none. */
+            item: (string | null);
+            /** Why nothing is sent once `expires_at` passes: what ended then. */
+            missed: string;
             /**
              * Each Desk custom, with its badge as of the park, and each written
-             * plugin version, with the hosts it reaches, the agent's token read
-             * since its last order, oldest first; empty for none and for any act
+             * plugin version, with the hosts it reaches, the agent that asks read
+             * since its own last order, oldest first; empty for none and for any act
              * but an order.
              */
             origin: components["schemas"]["Sourced"][];
@@ -1467,16 +1476,16 @@ export interface components {
             pane: (components["schemas"]["PaneRef"] | null);
             /** The Unix second it parked. */
             parked_at: number;
-            /** An `orders/<class>/place`'s `preview` answer, any verb's answer; a strategy's `arm` its whole arm form (`StrategyForm`, whose `lines` are what you approve), its `resume` its row (`Strategy`); `null` for any other verb. */
+            /** The `preview` answer of the order it places, `null` where that was refused; a strategy's `arm` its whole arm form (`StrategyForm`, whose `lines` are what you approve), its `resume` its row (`Strategy`); `null` for any other verb. */
             preview: unknown;
-            /** The sent verb's answer. */
+            /** The sent verb's answer, a refusal at the last moment included; an expired one's, why nothing was sent. */
             result: (components["schemas"]["ApprovalResult"] | null);
             /** The held verb's target. */
             route: string;
             /** What it puts at stake, in the person's words: its verb, one sentence, its figures and labelled rows. */
             stakes: components["schemas"]["Stakes"];
             state: components["schemas"]["ApprovalState"];
-            /** The act in the ticket's words then ` on <account>` for an order, a link verb's act and its venue or provider and env, `<act> on <account>` for any other verb, a withdrawal's then `: withdraws <exit>; …; leaves <n> <symbol> shares bare`. */
+            /** The act in the ticket's words then ` on <account>` for an order, a link verb's act and its venue or provider and env, `<act> on <account>` for any other verb, a withdrawal's then `: withdraws <exit>; …; leaves <n> <symbol> share[s] bare`. */
             summary: string;
             /**
              * Why the act waits for the user, one sentence: for a live account,
@@ -1757,7 +1766,7 @@ export interface components {
         Awaiting: {
             /** Its id at `read/approvals/<id>`. */
             approval: string;
-            /** The Unix second an hour after it parked. */
+            /** The Unix second from which it can no longer be approved: an hour after it parked, or sooner the end of its order's session. */
             expires_at: number;
             /** What the card shows of it, the approval's `summary`. */
             summary: string;
@@ -3457,7 +3466,7 @@ export interface components {
         /** The side a `touches` close is judged on. */
         Closes: ("below" | "above");
         /** A refusal's code: one condition, answered with one status. */
-        Code: ("action" | "alias" | "approved" | "at_utc" | "bad_agent" | "bad_args" | "bad_ask" | "bad_column" | "bad_config" | "bad_desk" | "bad_device" | "bad_props" | "bad_recipe" | "bad_session" | "class" | "content" | "continuous" | "current" | "data_budget" | "edit" | "env" | "fields" | "hours" | "id" | "ids" | "images" | "kind" | "lookahead" | "mentions" | "name" | "no_props" | "on" | "option" | "password" | "q" | "reads" | "source" | "target_from" | "text" | "title" | "too_many" | "upgrade" | "url" | "value" | "venue" | "wrong_class" | "code" | "login" | "passkey" | "token" | "unauthorized" | "budget" | "hand" | "not_forkable" | "origin" | "plugin_disabled" | "reports_off" | "scope" | "secret" | "state_dir" | "account" | "chat" | "desk" | "device" | "field" | "flow" | "layout" | "list" | "no_approval" | "no_binding" | "no_capture" | "no_channel" | "no_code" | "no_dataset" | "no_expiry" | "no_group" | "no_node" | "no_pane" | "no_plan" | "no_product" | "no_verb" | "not_found" | "not_listed" | "note" | "pane" | "proposal" | "provider" | "queued" | "report" | "request" | "series" | "session" | "sound" | "step" | "symbol" | "task" | "unknown" | "unknown_pane" | "unknown_route" | "unknown_split" | "version" | "wake" | "watch" | "not_a_proxy" | "account_required" | "already_sealed" | "ambiguous" | "arming" | "base" | "bounds" | "budget_unset" | "busy" | "callback" | "cancelled" | "captcha" | "changed" | "claim" | "class_required" | "class_unsupported" | "client_id" | "closing" | "consent" | "declined" | "denied" | "device_invalid" | "device_unavailable" | "duplicate" | "editing" | "env_mismatch" | "exchange" | "expired" | "extended_bracket" | "fetch_first" | "fetching" | "flat" | "full" | "gateway" | "halted" | "held" | "held_exits" | "history_loading" | "holds_exits" | "holds_secret" | "idle" | "in_flight" | "incapable" | "installed" | "invalid_key" | "journal" | "key" | "last_layout" | "linking" | "list_full" | "list_shown" | "live_closed" | "live_grant" | "live_intent" | "locked" | "manifest" | "many_agentic" | "method" | "move_first" | "moved" | "no_accounts" | "no_agent" | "no_agentic" | "no_basis" | "no_desk" | "no_device" | "no_feed" | "no_images" | "no_multiplier" | "no_room" | "no_route" | "no_sessions" | "no_source" | "no_spot" | "no_window" | "node" | "not_active" | "not_adoptable" | "not_bound" | "not_by_hand" | "not_comparable" | "not_confirmed" | "not_halted" | "not_installed" | "not_live" | "not_open" | "not_reopenable" | "not_running" | "not_sealed" | "not_sighted" | "not_signed_in" | "not_working" | "parked" | "partly_filled" | "nothing_staged" | "nothing_to_compare" | "one_click_off" | "penalized" | "popup_open" | "port" | "queue" | "reach" | "reason_required" | "record" | "redirect" | "refused" | "register_refused" | "rejected" | "report_url" | "rev" | "seam" | "sent" | "settling" | "stale_draft" | "starting" | "state" | "stateless" | "still_halted" | "stopped" | "storage_failed" | "stored_older" | "superseded" | "through_market" | "unlinked" | "unsealed" | "unsupported" | "vault" | "vault_busy" | "vault_locked" | "venue_closed" | "write" | "wrong_agent" | "wrong_password" | "agent_quit" | "cursor_expired" | "lapsed" | "image" | "mention" | "too_large" | "not_text" | "host" | "check" | "compile" | "fault" | "intent_id_reused" | "no_replay" | "not_linked" | "not_macos" | "too_many_rows" | "approvals_full" | "rate_limited" | "head_too_large" | "checker" | "internal" | "io" | "no_window_build" | "panicked" | "registration" | "restore" | "rows" | "spawn" | "store" | "unknowable" | "unsaved" | "no_bundle" | "no_register" | "not_served" | "agent" | "artifact" | "channel" | "config" | "mode" | "no_chain" | "register" | "registry" | "remote" | "send_failed" | "signature" | "start" | "unreachable" | "vendor" | "voice" | "app_gone" | "network" | "no_answer" | "no_registry" | "not_ready" | "capture" | "start_timeout" | "timeout");
+        Code: ("action" | "alias" | "approved" | "at_utc" | "bad_agent" | "bad_args" | "bad_ask" | "bad_column" | "bad_config" | "bad_desk" | "bad_device" | "bad_props" | "bad_recipe" | "bad_session" | "class" | "content" | "continuous" | "current" | "data_budget" | "edit" | "env" | "fields" | "hours" | "id" | "ids" | "images" | "kind" | "lookahead" | "mentions" | "name" | "no_props" | "on" | "option" | "password" | "q" | "reads" | "source" | "target_from" | "text" | "title" | "too_many" | "upgrade" | "url" | "value" | "venue" | "wrong_class" | "code" | "login" | "passkey" | "token" | "unauthorized" | "budget" | "hand" | "not_forkable" | "origin" | "plugin_disabled" | "reports_off" | "scope" | "secret" | "state_dir" | "account" | "chat" | "desk" | "device" | "field" | "flow" | "layout" | "list" | "no_approval" | "no_binding" | "no_capture" | "no_channel" | "no_code" | "no_dataset" | "no_expiry" | "no_group" | "no_node" | "no_pane" | "no_plan" | "no_product" | "no_verb" | "not_found" | "not_listed" | "note" | "pane" | "proposal" | "provider" | "queued" | "report" | "request" | "series" | "session" | "sound" | "step" | "symbol" | "task" | "unknown" | "unknown_pane" | "unknown_route" | "unknown_split" | "version" | "wake" | "watch" | "not_a_proxy" | "account_required" | "already_sealed" | "ambiguous" | "arming" | "base" | "bounds" | "budget_unset" | "busy" | "callback" | "cancelled" | "captcha" | "changed" | "claim" | "class_required" | "class_unsupported" | "client_id" | "closing" | "consent" | "declined" | "denied" | "device_invalid" | "device_unavailable" | "draft_occupied" | "duplicate" | "editing" | "env_mismatch" | "exchange" | "expired" | "extended_bracket" | "fetch_first" | "fetching" | "flat" | "full" | "gateway" | "halted" | "held" | "held_exits" | "history_loading" | "holds_exits" | "holds_secret" | "idle" | "in_flight" | "incapable" | "installed" | "invalid_key" | "journal" | "key" | "last_layout" | "linking" | "list_full" | "list_shown" | "live_closed" | "live_grant" | "live_intent" | "locked" | "manifest" | "many_agentic" | "method" | "move_first" | "moved" | "no_accounts" | "no_agent" | "no_agentic" | "no_basis" | "no_desk" | "no_device" | "no_feed" | "no_images" | "no_multiplier" | "no_room" | "no_route" | "no_sessions" | "no_source" | "no_spot" | "no_window" | "node" | "not_active" | "not_adoptable" | "not_bound" | "not_by_hand" | "not_comparable" | "not_confirmed" | "not_halted" | "not_installed" | "not_live" | "not_open" | "not_reopenable" | "not_running" | "not_sealed" | "not_sighted" | "not_signed_in" | "not_working" | "parked" | "partly_filled" | "nothing_staged" | "nothing_to_compare" | "one_click_off" | "penalized" | "popup_open" | "port" | "queue" | "reach" | "reason_required" | "record" | "redirect" | "refused" | "register_refused" | "rejected" | "report_url" | "rev" | "seam" | "sent" | "settling" | "stale_draft" | "starting" | "state" | "stateless" | "still_halted" | "stopped" | "storage_failed" | "stored_older" | "superseded" | "through_market" | "unlinked" | "unsealed" | "unsupported" | "vault" | "vault_busy" | "vault_locked" | "venue_closed" | "write" | "wrong_agent" | "wrong_password" | "agent_quit" | "cursor_expired" | "lapsed" | "image" | "mention" | "too_large" | "not_text" | "host" | "check" | "compile" | "fault" | "intent_id_reused" | "no_replay" | "not_linked" | "not_macos" | "too_many_rows" | "approvals_full" | "rate_limited" | "head_too_large" | "checker" | "internal" | "io" | "no_window_build" | "panicked" | "registration" | "restore" | "rows" | "spawn" | "store" | "unknowable" | "unsaved" | "no_bundle" | "no_register" | "not_served" | "agent" | "artifact" | "channel" | "config" | "mode" | "no_chain" | "register" | "registry" | "remote" | "send_failed" | "signature" | "start" | "unreachable" | "vendor" | "voice" | "app_gone" | "network" | "no_answer" | "no_registry" | "not_ready" | "capture" | "start_timeout" | "timeout");
         /** One key of a product's row objects. */
         ColumnDecl: {
             /** One sentence on what the column holds. */
@@ -4555,7 +4564,7 @@ export interface components {
             pairs?: (components["schemas"]["PairPoints"][] | null);
             /** The entry price, on the instrument's tick; `null` is 400 `price is a price`. An `edit` of it carries every pair by the entry's delta. */
             price: (string | number | null);
-            /** Shares, contracts, or a spread's combos (default 1); above zero. */
+            /** Shares, contracts, or a spread's combos (default 1), contracts and combos whole; above zero. */
             qty: (string | number | null);
             /** The agent's, as `stage`'s; absent keeps it. An edit of a draft the user staged keeps none. */
             rationale: (string | null);
@@ -4584,19 +4593,21 @@ export interface components {
             /** A `trailing_stop`'s trail. */
             trail?: (components["schemas"]["DraftTrail"] | null);
         };
-        /** The staged draft placed, as its sender was shown it. */
+        /** An order placed: the staged draft, as its sender was shown it, or one the body states. Exactly one of `rev` and `draft`. */
         DraftPlacing: {
+            /** The order's own terms in place of `rev`, as `draft/stage` takes them: the ticket is neither read nor written. It says all of itself, a member `null` being left out: `spot`, `order_type` (a `stop_limit`'s `limit`; a spread's `net` and each leg's `effect`), one size of `qty`, `sizes`, `risk_budget` and `notional`, each exit as a price, and no term its order goes out without; a `tif` left out is the class's default, a `session` regular hours whatever the clock says. `intent_id` is required beside it. */
+            draft?: (components["schemas"]["DraftStaging"] | null);
             /** The sender's Unix millisecond past which the act is not sent: reaching the kernel later, 409 `expired`, `expired at <hh:mm:ss>, arrived <n> s late; nothing was sent`. Judged as it arrives, so an act held for approval is sent when approved, however late. */
             expires_ms: (number | null);
             /** The opt-in to the legs Taji holds itself (`trading/exits`): the draft's `exits`, or pairs its row would not seat on the entry; absent `false`, 409 `held_exits` naming them, as `plans/arm`'s. */
             held: (boolean | null);
-            /** A UUIDv7 the sender mints (RFC 9562 §5.7): the order goes out under it, and a repeat places nothing. Omitted, the kernel mints one. */
+            /** A UUIDv7 the sender mints (RFC 9562 §5.7): the order goes out under it, unless its draft is a working order's reprice, and a repeat places nothing. Omitted, the kernel mints one. */
             intent_id: (string | null);
             /** The live-intent rule, per order: `true` acts on a live account, 409 `not_live` on a paper or sim one; absent or `null` is `false`, 409 `live_intent` on a live one. */
             live: (boolean | null);
             /** `true`: the user was shown no confirmation (One-click trading), refused 409 `one_click_off` while the setting is off; absent or `false` a confirmed send. */
             one_click: (boolean | null);
-            /** The staged draft's `rev` as the sender was shown it (the ticket's, or a `stage`/`edit` answer's): 400 `bad_ask` `draft/place names the draft's rev` without one, read after 409 `nothing_staged`. */
+            /** The staged draft's `rev` as the sender was shown it (the ticket's, or a `stage`/`edit` answer's). */
             rev: (string | null);
         };
         /** What `draft/stage` and `draft/edit` answer: the draft's node and the `rev` it was seated under. */
@@ -4643,7 +4654,7 @@ export interface components {
             pairs?: (components["schemas"]["PairPoints"][] | null);
             /** The entry price, on the instrument's tick; `null` is 400 `price is a price`. An `edit` of it carries every pair by the entry's delta. */
             price: (string | number | null);
-            /** Shares, contracts, or a spread's combos (default 1); above zero. */
+            /** Shares, contracts, or a spread's combos (default 1), contracts and combos whole; above zero. */
             qty: (string | number | null);
             /** The agent's reason for staging this, plain text up to 500 characters, which the ticket serves as its `actor`'s. */
             rationale: (string | null);
@@ -11085,7 +11096,7 @@ export interface components {
             payoff: (components["schemas"]["Payoff"] | null);
             /** The routed row's own estimate. */
             venue: components["schemas"]["VenuePreview"];
-            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, `no provider answers 1m bars for <symbol>: no fill`, `the simulator fills no spread off <provider>'s quotes: they carry no time`, `no net quote: <why>`). */
+            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, and where `fill` is `null` but for an OCO, `Taji cannot say where this would fill: <why>`). */
             warnings: string[];
         };
         /** Why the last evaluation answered no preview. */
@@ -11137,7 +11148,7 @@ export interface components {
             rule: components["schemas"]["RouteRule"];
             /** The routed row's own estimate. */
             venue: components["schemas"]["VenuePreview"];
-            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, `no provider answers 1m bars for <symbol>: no fill`, `the simulator fills no spread off <provider>'s quotes: they carry no time`, `no net quote: <why>`). */
+            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, and where `fill` is `null` but for an OCO, `Taji cannot say where this would fill: <why>`). */
             warnings: string[];
             /** The deciding rule's words alone. */
             why: string;
@@ -11377,7 +11388,7 @@ export interface components {
             chip: string;
             /** The comparison the agent's stage named (`draft/stage`'s `compare`), kept through edits until one names `side`; `null` with none, and once the kernel no longer keeps it. */
             instruments: (components["schemas"]["StagedCompare"] | null);
-            /** Each Desk custom the `agent` token had read when it last staged or edited this draft, oldest first, as `GET /read/approvals`' `origin` lists them, each badge as of that stage or edit; `[]` for none. */
+            /** Each Desk custom the agent that staged this draft, and each agent that edited it since, had read by then, oldest first, as `GET /read/approvals`' `origin` lists them, each badge as of that stage or edit; `[]` for none. */
             origin: components["schemas"]["Sourced"][];
             /** The plugin whose pane staged this draft; `null` for the agent's. */
             pane: (components["schemas"]["PaneRef"] | null);
@@ -13548,7 +13559,7 @@ export interface components {
             rationale: (string | null);
             /** Dollars lost if every stop fills at its price; with no stop a spread's bounded max loss; else `null`. */
             risk: (string | null);
-            /** The stakes in one sentence (`Buy 10 AAPL at 185.00 limit · $1,850.00 · 1.8% of buying power · no stop`); never a handle, route or id. */
+            /** The stakes in one sentence (`Buy 10 AAPL at 185.00 limit on Alpaca (live) · $1,850.00 · 1.8% of buying power · no stop`); never a handle, route or id. */
             sentence: string;
             /** The side of the account it acts on; `null` for an act on no account (a link, a setting, an agent). */
             side: (components["schemas"]["StrategySide"] | null);

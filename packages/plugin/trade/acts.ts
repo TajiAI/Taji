@@ -13,6 +13,7 @@ export const PLACE_BUDGET_MS = 15_000;
 export const ORDER_UNKNOWN = "Order status unknown. Check Positions.";
 export const APPROVAL_UNKNOWN = "Approval status unknown. Check Positions.";
 export const DECLINE_UNKNOWN = "Decline status unknown.";
+export const EDIT_UNKNOWN = "Taji did not answer. Check whether the order is in the ticket.";
 export const RESUME_UNKNOWN = "Taji did not answer. Check whether trading is still halted.";
 
 /**
@@ -44,9 +45,11 @@ export function orderPost(account: string, path: string, body: unknown, answerMs
   return postWithin(`${node}/${path}`, sent, answerMs, ORDER_UNKNOWN, (read) => read === `${node}/account` || read.startsWith(`${node}/orders`) || read.startsWith(`${node}/plans`));
 }
 
-/** A parked act approved or declined; an unknown outcome re-reads the approvals and every account's orders and positions. */
-export const approvalPost = (id: string, act: "approve" | "decline", answerMs = PLACE_BUDGET_MS): Promise<Answer> =>
-  postWithin(`approvals/${id}/${act}`, {}, answerMs, act === "approve" ? APPROVAL_UNKNOWN : DECLINE_UNKNOWN, (read) => read === "approvals" || /^trading\/[^/]+\/(account$|orders)/.test(read));
+const ANSWER_UNKNOWN = { approve: APPROVAL_UNKNOWN, decline: DECLINE_UNKNOWN, edit: EDIT_UNKNOWN };
+
+/** A parked act approved, declined or its order put in the ticket; an unknown outcome re-reads the approvals and every account's ticket, orders and positions. */
+export const approvalPost = (id: string, act: keyof typeof ANSWER_UNKNOWN, answerMs = PLACE_BUDGET_MS): Promise<Answer> =>
+  postWithin(`approvals/${id}/${act}`, {}, answerMs, ANSWER_UNKNOWN[act], (read) => read === "approvals" || /^trading\/[^/]+\/(account$|draft$|ticket$|orders)/.test(read));
 
 /** Halted trading resumed, `reason` the one the user read; an unknown outcome re-reads every account. */
 export const resumeTrading = (reason: string, answerMs = PLACE_BUDGET_MS): Promise<Answer> =>

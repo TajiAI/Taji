@@ -105,6 +105,9 @@ export type Keys = {
   /** Esc, once nothing nearer took it (a field, a popup, the chart's own cancel): the topmost overlay closed; false where none is open. */
   escape: () => boolean;
 
+  /** ⌘E: the open approval's order into the ticket, as its Edit in ticket; nothing with none. */
+  editOrder: () => void;
+
   /** ⌘S, from a field too: the shown answer docked on the desk; nothing with none. */
   keep: () => void;
 };
@@ -194,6 +197,7 @@ function route(handlers: Keys, event: Press, target: Element | null): boolean {
   else if (is(event, "showTable")) once(handlers.showTable);
   else if (is(event, "revert")) once(handlers.revert);
   else if (is(event, "versions")) once(handlers.versions);
+  else if (is(event, "editOrder")) once(handlers.editOrder);
   else if (!screener && is(event, "undo")) handlers.undo();
   else if (!screener && (is(event, "redo") || is(event, "redoY"))) handlers.redo();
   else if (is(event, "fullscreen")) once(handlers.fullscreen);
@@ -253,7 +257,8 @@ export function bindKeys(handlers: Keys): () => void {
  * about the window (the symbol search, the prompt, the focused pane's Ask, indicators, Create alert, the ticket, the dock and its apps, the left bar, maximize,
  * close pane, split right, a new layout, Connections, the Catalog, the shortcuts sheet, a new conversation, the left bar's search, fullscreen, Esc, keep), never an edit or one that depends on the focused element (undo, redo, a layout
  * step, F6, auto timeframe), nor voice: a frame never opens the microphone, nor Show as table, Revert or the versions menu: a
- * framed plugin never seats a version, opens a pane's versions, nor turns a pane, through the window's token. Nothing when no keymap is bound.
+ * framed plugin never seats a version, opens a pane's versions, nor turns a pane, through the window's token; nor Edit in
+ * ticket, an approval's answer. Nothing when no keymap is bound.
  */
 export function forwardKey(init: KeyboardEventInit): void {
   if (!bound) return;
@@ -270,7 +275,7 @@ export function forwardKey(init: KeyboardEventInit): void {
     keyCode: init.keyCode ?? 0,
     repeat: init.repeat ?? false,
   };
-  route({ interval: none, symbol, prompt, askPane, showTable: none, revert: none, versions: none, indicators, voice: none, alert, ticket, dock, dockApp, bar, maximize, closePane, splitRight, newLayout, settings, catalog, shortcuts, newConversation, search, fullscreen, escape, undo: none, redo: none, layoutStep: none, chartStep: () => false, autoTimeframe: none, keep }, press, null);
+  route({ interval: none, symbol, prompt, askPane, showTable: none, revert: none, versions: none, editOrder: none, indicators, voice: none, alert, ticket, dock, dockApp, bar, maximize, closePane, splitRight, newLayout, settings, catalog, shortcuts, newConversation, search, fullscreen, escape, undo: none, redo: none, layoutStep: none, chartStep: () => false, autoTimeframe: none, keep }, press, null);
 }
 
 /** Fullscreen mode: the window's whole screen, or back. */

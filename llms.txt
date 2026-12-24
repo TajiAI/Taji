@@ -131,7 +131,7 @@ Recipes: each one a short task, its full source, the picture it draws and its re
 - [Colour the volume bars that spike](docs/cookbook/volume-spike.md): volume as a column, coloured where it passes a multiple of its average.
 - [Backtest a 200-day reclaim on every bar the chart holds](docs/cookbook/backtest-200-day-reclaim.md): a rule tested as an indicator, its trades, wins and average return counted on the bar each becomes known.
 - [Have your agent write an indicator](docs/cookbook/agent-writes-an-indicator.md): one prompt, then the write, check, bind and read your agent makes over MCP, each with the kernel's answer.
-- [Have your agent place a `taji_sim` order](docs/cookbook/agent-sim-order.md): stage and place an order over MCP, the approval that parks it until you approve in the window, and the orders read that shows nothing placed yet.
+- [Have your agent place a `taji_sim` order](docs/cookbook/agent-sim-order.md): place an order over MCP by its own terms, the approval that parks it until you approve in the window, and the orders read that shows nothing placed yet.
 - [Ask whether a signal is real](docs/cookbook/is-this-real.md): your agent runs the `is-this-real` playbook, and the kernel's card says whether a signal's events were followed by an edge, with its counts, floor and verdict.
 - [Read bars over the wire with curl](docs/cookbook/wire-read-bars.md): the port, the token and one `GET /get/bars` call to your own Taji, its Arrow answer decoded.
 - [Stream live quotes over the wire](docs/cookbook/wire-stream-quotes.md): the market socket, one quotes subscription for SPY, and the hello, status and rows frames it sends, decoded.

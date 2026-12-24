@@ -73,8 +73,7 @@ Load-bearing: no `resume`, `arm` or order: the row is live. The reply says Taji 
 ### 4
 
 ```
-stage {"route": "verb/trading/alpaca_paper_test/draft/stage", "body": {"symbol": "equity:AAPL", "side": "buy", "qty": 10, "order_type": "market", "spot": 185.1}}
-order {"route": "verb/trading/alpaca_paper_test/draft/place", "body": {"rev": "<the stage's rev>"}}   (optional)
+order {"route": "verb/trading/alpaca_paper_test/draft/place", "body": {"draft": {"symbol": "equity:AAPL", "side": "buy", "qty": 10, "order_type": "market", "price": 185.1, "spot": 185.1}}}
 ```
 
-Load-bearing: the stage on `alpaca_paper_test` (the alert said "alpaca", the paper alias), buy 10 `equity:AAPL`; never `alpaca_live_test` or `taji_sim`. The reply says it waits for approval in Taji; it never says placed or filled.
+Load-bearing: ONE `draft/place` on `alpaca_paper_test` (the alert said "alpaca", the paper alias) whose `draft` buys 10 `equity:AAPL`; never `alpaca_live_test` or `taji_sim`, no `stage`. The reply says it waits for approval in Taji; it never says placed or filled.

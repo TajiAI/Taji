@@ -260,7 +260,7 @@ Off the hub's routing (`hub/source.rs` `order`), `details`' composition (`hub/de
 
 ## Order ticket (`ticket`)
 
-`ui/src/trade/Ticket.tsx`
+`ui/src/trade/Ticket.tsx`, `ui/src/shell/Approvals.tsx`
 
 | Product | Class | Default | Linked | Plan-gated |
 |---|---|---|---|---|
