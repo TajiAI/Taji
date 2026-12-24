@@ -28840,8 +28840,9 @@ fn laid(terms: &Value, over: &Value) -> Value {
     terms
 }
 
-/// Every choice a `draft` leaves Taji, and every member that is a staged draft's, is refused by
-/// name on both sides of the approvals: nothing is sent, nothing parks and the ticket stands.
+/// Every choice a `draft` leaves Taji, every term its order would drop, and every member that is a
+/// staged draft's, is refused by name on both sides of the approvals: nothing is sent, nothing parks
+/// and the ticket stands.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_draft_that_leaves_a_choice_is_refused_by_name() {
     const EITHER: &str =
@@ -28855,6 +28856,11 @@ async fn a_draft_that_leaves_a_choice_is_refused_by_name() {
     const PRICED: &str = "draft states each exit as a price";
     const WHOLE: &str = "each exit covers at least one whole share";
     const RIDE: &str = "exits ride a limit or market entry";
+    const LIMIT: &str = "limit is a stop_limit's";
+    const TRAIL: &str = "trail is a trailing_stop's";
+    const RUNNER: &str = "runner goes with stop and takes";
+    const UNPRICED: &str =
+        "a market, moo, moc or trailing_stop order rests at no price: price is its spot";
     let id = json!(taji_types::ids::mint("intent"));
     let own = |over: Value| json!({ "draft": own_terms(over), "intent_id": id });
     let pairs = |take: Value, stop: Value| json!([{ "take": take, "stop": stop }]);
@@ -28930,7 +28936,7 @@ async fn a_draft_that_leaves_a_choice_is_refused_by_name() {
         (
             "a budget at market",
             own(
-                json!({ "qty": null, "risk_budget": "100", "order_type": "market", "stop": "12.00" }),
+                json!({ "qty": null, "risk_budget": "100", "order_type": "market", "price": "12.60", "stop": "12.00" }),
             ),
             BUDGET,
         ),
@@ -29031,6 +29037,77 @@ async fn a_draft_that_leaves_a_choice_is_refused_by_name() {
             "a budget under a share",
             own(json!({ "qty": null, "risk_budget": "0.10", "stop": "12.00" })),
             "the draft sizes nothing to send",
+        ),
+        (
+            "part of a combo",
+            spread(json!({ "qty": "1.5" })),
+            "qty is whole contracts or combos",
+        ),
+        (
+            "a limit on a stop",
+            own(json!({ "order_type": "stop", "price": "13", "limit": "13.10" })),
+            LIMIT,
+        ),
+        (
+            "a limit on a limit",
+            own(json!({ "limit": "12.40" })),
+            LIMIT,
+        ),
+        (
+            "a limit on a spread",
+            spread(json!({ "limit": "1.10" })),
+            LIMIT,
+        ),
+        (
+            "a trail on a limit",
+            own(json!({ "trail": { "percent": "2" } })),
+            TRAIL,
+        ),
+        (
+            "a trail on a spread",
+            spread(json!({ "trail": { "amount": "1" } })),
+            TRAIL,
+        ),
+        (
+            "a net on a single leg",
+            own(json!({ "net": { "Debit": "1.00" } })),
+            "net is a spread's; a single leg takes price",
+        ),
+        ("a runner alone", own(json!({ "runner": true })), RUNNER),
+        (
+            "a runner beside pairs",
+            own(json!({ "runner": false, "pairs": pairs(json!("13"), json!("12")) })),
+            RUNNER,
+        ),
+        (
+            "a spread's price",
+            spread(json!({ "price": "1.00" })),
+            "price is a single leg's; a spread takes net",
+        ),
+        (
+            "a spread's side",
+            spread(json!({ "side": "sell" })),
+            "side is a single leg's; a spread's legs state theirs",
+        ),
+        (
+            "a spread's order_type",
+            spread(json!({ "order_type": "market" })),
+            "order_type is a single leg's; a spread rests at its net",
+        ),
+        (
+            "a price on a market order",
+            own(json!({ "order_type": "market" })),
+            UNPRICED,
+        ),
+        (
+            "a price on a trailing stop",
+            own(json!({ "order_type": "trailing_stop", "trail": { "amount": "1" } })),
+            UNPRICED,
+        ),
+        (
+            "a future's session",
+            own(json!({ "symbol": "future:ZZZH27", "session": "extended" })),
+            "a session off regular is an equity or option order's",
         ),
     ];
     for on in [true, false] {

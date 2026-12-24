@@ -579,7 +579,7 @@ fn spread_refusal(draft: &Draft) -> Option<&'static str> {
 pub const EXTENDED_BRACKET: &str = "an extended-hours entry cannot carry a bracket";
 
 /// Why `pairs` cannot stand over an entry at `anchor` on `side`: a take
-/// or a stop on the wrong side of it, or a second runner.
+/// or a stop on the wrong side of it or at zero or below, or a second runner.
 fn pairs_refusal(side: Side, anchor: Decimal, pairs: &[ExitPair]) -> Option<&'static str> {
     legs_refusal(side, anchor, &drawn(pairs))
 }
@@ -623,6 +623,9 @@ fn stop_refusal(side: Side, anchor: Decimal, (price, on): &DrawnStop) -> Option<
 
 /// Why one `leg` at `price` cannot stand over an entry at `anchor` on `side`.
 fn leg_refusal(side: Side, anchor: Decimal, leg: Leg, price: Decimal) -> Option<&'static str> {
+    if price <= Decimal::ZERO {
+        return Some(NOT_A_PRICE);
+    }
     let above = matches!(
         (side, leg),
         (Side::Buy, Leg::Take) | (Side::Sell, Leg::Stop)
@@ -1538,10 +1541,18 @@ pub fn stop_distance(draft: &Draft) -> Option<Decimal> {
 /// sized by shares.
 ///
 /// # Errors
-/// [`Refusal::Shape`] for a size past [`intent::MAX_SIZE`]: a budget over a
-/// stop distance, or dollars over a price, near zero derives one, past
-/// Decimal's range at worst.
+/// [`Refusal::Shape`] for part of a contract or a combo, and for a size past
+/// [`intent::MAX_SIZE`]: a budget over a stop distance, or dollars over a
+/// price, near zero derives one, past Decimal's range at worst.
 pub fn size_draft(draft: &Draft, per_point: Option<Decimal>) -> Result<Size, Refusal> {
+    let whole = !draft.legs.is_empty()
+        || matches!(
+            draft.symbol.class(),
+            Some(InstrumentClass::Option | InstrumentClass::Future | InstrumentClass::FutureOption)
+        );
+    if whole && !draft.qty.fract().is_zero() {
+        return Err(Refusal::Shape("qty is whole contracts or combos"));
+    }
     if !draft.legs.is_empty() {
         return Ok(Size {
             qty: if draft.qty.is_zero() {
@@ -3843,7 +3854,7 @@ struct Outcomes {
     next: i64,
     /// Each order of ours, by intent id, as the last fold read its node.
     seen: BTreeMap<String, Value>,
-    /// Each order a refusal already said `rejected` for.
+    /// Each order a refusal already said `rejected` for, until it is placed again.
     refused: BTreeSet<String>,
     /// Each order an unresolved cancel landed on, and the words its end's
     /// row carries.
@@ -5068,6 +5079,10 @@ impl TradingModel {
         id: Uuid,
         mut place: std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'static>>,
     ) -> Option<T> {
+        // An earlier place of `id` may have been refused; what comes of this one is still to be said.
+        (self.outcomes.lock().unwrap_or_else(|e| e.into_inner()))
+            .refused
+            .remove(&id.to_string());
         let Some(handle) = self.root.handle(&self.account) else {
             return Some(place.await);
         };
@@ -12337,8 +12352,8 @@ impl TradingModel {
 
     /// An order's or a refusal's row of `kind`, its title `<shape> order <verb> on <symbol>`
     /// off the order's node when an intent names it, the draft's off the
-    /// draft, else a bare one. A `rejected` order is never said again by the
-    /// fold.
+    /// draft, else a bare one. A `rejected` order is said again by the fold
+    /// only once placed again.
     fn say_refused(&self, tail: &str, err: &str, kind: &str, verb: &str) {
         let order = tail.strip_prefix("orders/");
         let node = order
@@ -26970,6 +26985,33 @@ mod tests {
                 Ok(Decimal::ONE),
             ),
             (
+                "part of a share",
+                amd(Exec::Lmt, &|draft| draft.qty = d(15, 1)),
+                Ok(d(15, 1)),
+            ),
+            (
+                "part of a combo",
+                spread(&|draft| draft.qty = d(15, 1)),
+                Err("qty is whole contracts or combos"),
+            ),
+            (
+                "part of an option contract",
+                on(
+                    "option:SPY261016C00500000",
+                    d(200, 2),
+                    Exec::Lmt,
+                    &|draft| draft.qty = d(15, 1),
+                ),
+                Err("qty is whole contracts or combos"),
+            ),
+            (
+                "part of a future",
+                on("future:XYZZ26", d(200, 0), Exec::Lmt, &|draft| {
+                    draft.qty = d(15, 1)
+                }),
+                Err("qty is whole contracts or combos"),
+            ),
+            (
                 "a price at zero",
                 on("equity:AMD", Decimal::ZERO, Exec::Lmt, &|_| ()),
                 Err("0 is not a price a draft can be sized against"),
@@ -26980,6 +27022,26 @@ mod tests {
                     draft.pairs = vec![stop_only(d(20600, 2))];
                 }),
                 Err("a stop rests past the entry"),
+            ),
+            (
+                "a stop at zero",
+                amd(Exec::Lmt, &|draft| {
+                    draft.pairs = vec![stop_only(Decimal::ZERO)];
+                }),
+                Err("a leg is not a price"),
+            ),
+            (
+                "a stop below zero",
+                amd(Exec::Lmt, &|draft| draft.pairs = vec![stop_only(d(-1, 0))]),
+                Err("a leg is not a price"),
+            ),
+            (
+                "a short's take at zero",
+                amd(Exec::Lmt, &|draft| {
+                    draft.inferred.side = Side::Sell;
+                    draft.pairs = vec![pair(Decimal::ZERO, d(21000, 2))];
+                }),
+                Err("a leg is not a price"),
             ),
             (
                 "live on a paper row",
@@ -27481,6 +27543,35 @@ mod tests {
         let plan = model.plan("AMD").expect("dropped while its entry was out");
         assert_eq!((placed, plan.armed), (id, true));
         assert_eq!(model.orders_of("AMD"), [id], "the plan holds its entry");
+    }
+
+    /// Of the brackets that reach one symbol's seat at once, one seats its plan and every other is
+    /// refused, however their looks for a plan and their writes interleave.
+    #[tokio::test]
+    async fn brackets_seating_one_symbol_at_once_write_one_plan() {
+        const AT_ONCE: usize = 4;
+        let dir = tempfile::tempdir().unwrap();
+        let model = model(dir.path()).await;
+        let bracket = built(vec![pair(d(21000, 2), d(20000, 2))]);
+        let legs = drawn(&bracket.pairs);
+        for round in 0..20 {
+            let start = std::sync::Barrier::new(AT_ONCE);
+            let seat = || {
+                start.wait();
+                let from = Drafted::Built { asked: None };
+                model.open_claimed(&bracket.symbol, &legs, false, &bracket, from)
+            };
+            let seats: Vec<_> = std::thread::scope(|scope| {
+                let racing: Vec<_> = (0..AT_ONCE).map(|_| scope.spawn(seat)).collect();
+                (racing.into_iter())
+                    .map(|racer| racer.join().expect("a seat ends"))
+                    .collect()
+            });
+            let seated = seats.iter().filter(|seat| seat.is_ok()).count();
+            assert_eq!(seated, 1, "round {round}");
+            drop(seats);
+            model.discard_plan("AMD").expect("let go, it is discarded");
+        }
     }
 
     /// A built stop nothing streams is judged by a quote the hub is asked for,
@@ -29770,6 +29861,7 @@ mod tests {
         assert!(plan(&[]).contains("a plan names at least one pair"));
         assert!(plan(&[pair(d(9000, 2), d(8000, 2))]).contains("a take rests past the entry"));
         assert!(plan(&[pair(d(11000, 2), d(10100, 2))]).contains("a stop rests past the entry"));
+        assert!(plan(&[stop_only(Decimal::ZERO)]).contains(NOT_A_PRICE));
         assert!(
             plan(&[stop_only(d(9000, 2)), stop_only(d(8000, 2))])
                 .contains("one stop-only pair at most")
@@ -44174,6 +44266,45 @@ mod tests {
             model.read_tail(&format!("orders/{order}")).is_some(),
             "{row}"
         );
+    }
+
+    /// An id refused before its order was journaled, placed again: the venue's rejection is said.
+    #[tokio::test]
+    async fn a_retried_orders_rejection_is_said() {
+        use stadium::event::{EventKind, NewEvent, TerminalSource};
+        use stadium::journal::Journal as _;
+        let dir = tempfile::tempdir().unwrap();
+        let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
+        let (model, journal) =
+            launch_every(dir.path(), &ops, config(dir.path()).reconcile_cadence).await;
+        let id = taji_types::ids::mint("intent");
+        let place = async |qty: i64| {
+            let (placing, mut order) = (model.clone(), built(vec![]));
+            order.qty = d(qty, 0);
+            let place =
+                async move { (placing.place_built(order, false, Actor::Human, id, None)).await };
+            model.launch(id, Box::pin(place)).await
+        };
+        assert!(matches!(place(0).await, Some(Err(_))), "it sizes nothing");
+        assert!(!matches!(place(3).await, Some(Err(_))), "the limit rests");
+        model.settle().await;
+        let ended = EventKind::OrderTerminated {
+            intent_id: id,
+            order_id: id.to_string(),
+            state: TerminalState::Rejected,
+            terminal_source: TerminalSource::BrokerWire,
+            broker: "sim".into(),
+            why: Some("insufficient buying power".into()),
+        };
+        (journal
+            .append_money(&[NewEvent::new(ACCOUNT, taji_types::clock::now(), ended)])
+            .await)
+            .expect("the journal takes it");
+        model.settle().await;
+        let kinds: Vec<_> = (said_for(&model, id).into_iter())
+            .map(|said| said.0)
+            .collect();
+        assert_eq!(kinds, ["rejected", "placed", "rejected"]);
     }
 
     #[tokio::test]
