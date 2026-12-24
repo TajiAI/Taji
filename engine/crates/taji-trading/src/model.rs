@@ -32322,48 +32322,12 @@ mod tests {
         assert_eq!(row()["liveness"], "stale", "the store's close");
     }
 
-    /// A minute's close landing after the next minute formed (never held,
+    /// Each bar sets the mark; a lapse keeps the last one, its `as_of` old. A
+    /// minute's close landing after the next minute formed (never held,
     /// 2026-10-21) leaves the mark on the newer minute's price.
     #[tokio::test]
-    async fn a_late_close_never_takes_the_mark_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        model
-            .place_at_market(&item("equity:AMD"), Side::Buy, d(100, 0), false)
-            .await
-            .expect("the sim fills at market");
-        model.marks().sync();
-        let bar = |time, close| taji_types::OHLCV {
-            time,
-            open: close,
-            high: close,
-            low: close,
-            close,
-            volume: Decimal::ONE,
-            vwap: None,
-            ..taji_types::OHLCV::default()
-        };
-        let marks = model.marks();
-        let at = |marks: &crate::Marks| marks.get("AMD").map(|m| (m.close, m.as_of));
+    async fn marks_take_each_bar_and_keep_the_last_through_a_lapse_or_a_late_close() {
         use crate::hub::FeedEvent::{self, Forming};
-        assert!(marks.on_feed("AMD", vec![Forming(bar(600, d(100, 0)))]));
-        assert!(marks.on_feed("AMD", vec![Forming(bar(660, d(102, 0)))]));
-        assert!(marks.on_feed("AMD", vec![FeedEvent::closed(bar(600, d(101, 0)))]));
-        assert_eq!(at(marks), Some((d(102, 0), 660)), "N's late close");
-        assert!(marks.on_feed("AMD", vec![FeedEvent::closed(bar(660, d(103, 0)))]));
-        assert_eq!(at(marks), Some((d(103, 0), 720)), "N+1's own close");
-    }
-
-    /// Each bar sets the mark; a lapse keeps the last one, its `as_of` old.
-    #[tokio::test]
-    async fn marks_take_each_bar_and_keep_the_last_through_a_lapse() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        model
-            .place_at_market(&item("equity:AMD"), Side::Buy, d(100, 0), false)
-            .await
-            .expect("the sim fills at market");
-        model.marks().sync();
         let bar = |time, close| taji_types::OHLCV {
             time,
             open: close,
@@ -32374,24 +32338,71 @@ mod tests {
             vwap: None,
             ..taji_types::OHLCV::default()
         };
-        let marks = model.marks();
-        let at = |marks: &crate::Marks| marks.get("AMD").map(|m| (m.close, m.as_of));
-        assert!(marks.on_feed(
-            "AMD",
-            vec![crate::hub::FeedEvent::closed(bar(600, d(100, 0)))]
-        ));
-        assert_eq!(at(marks), Some((d(100, 0), 660)), "a closed bar at its end");
-        assert!(marks.on_feed(
-            "AMD",
-            vec![crate::hub::FeedEvent::Forming(bar(660, d(101, 0)))]
-        ));
-        assert_eq!(
-            at(marks),
-            Some((d(101, 0), 660)),
-            "a forming bar at its start"
-        );
-        assert!(!marks.on_feed("AMD", vec![crate::hub::FeedEvent::Lapsed("closed".into())]));
-        assert_eq!(at(marks), Some((d(101, 0), 660)));
+        for (case, events) in [
+            (
+                "a lapse",
+                vec![
+                    (
+                        "a closed bar at its end",
+                        FeedEvent::closed(bar(600, d(100, 0))),
+                        true,
+                        (d(100, 0), 660),
+                    ),
+                    (
+                        "a forming bar at its start",
+                        Forming(bar(660, d(101, 0))),
+                        true,
+                        (d(101, 0), 660),
+                    ),
+                    (
+                        "the lapse",
+                        FeedEvent::Lapsed("closed".into()),
+                        false,
+                        (d(101, 0), 660),
+                    ),
+                ],
+            ),
+            (
+                "a late close",
+                vec![
+                    ("N", Forming(bar(600, d(100, 0))), true, (d(100, 0), 600)),
+                    ("N+1", Forming(bar(660, d(102, 0))), true, (d(102, 0), 660)),
+                    (
+                        "N's late close",
+                        FeedEvent::closed(bar(600, d(101, 0))),
+                        true,
+                        (d(102, 0), 660),
+                    ),
+                    (
+                        "N+1's own close",
+                        FeedEvent::closed(bar(660, d(103, 0))),
+                        true,
+                        (d(103, 0), 720),
+                    ),
+                ],
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let model = model(dir.path()).await;
+            model
+                .place_at_market(&item("equity:AMD"), Side::Buy, d(100, 0), false)
+                .await
+                .expect("the sim fills at market");
+            model.marks().sync();
+            let marks = model.marks();
+            for (what, event, open, mark) in events {
+                assert_eq!(
+                    marks.on_feed("AMD", vec![event]),
+                    open,
+                    "{case}, {what}: whether the feed goes on"
+                );
+                assert_eq!(
+                    marks.get("AMD").map(|m| (m.close, m.as_of)),
+                    Some(mark),
+                    "{case}, {what}"
+                );
+            }
+        }
     }
 
     /// A row that nets to zero drops its feed and its mark; an option row
@@ -32820,22 +32831,42 @@ mod tests {
     }
 
     /// A submit the venue provably refused leaves its word on the node, not
-    /// only on a `Failed` frame a client may have missed.
+    /// only on a `Failed` frame a client may have missed. One that errored after
+    /// its POST may rest at the venue: it answers unconfirmed, not failed.
     #[tokio::test]
-    async fn a_failed_place_is_the_orders_answer() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let model = model(dir.path()).await;
-        let id = taji_types::ids::mint("intent");
-        let err = model
-            .landed(
-                id,
-                limit("AMD", Side::Buy, 1, d(20000, 2)),
-                Err(PlaceError::Submit(TradingError::Refused("403".to_string()))),
-                "PLACED BUY MKT".to_string(),
-            )
-            .await
-            .expect_err("the place failed");
-        assert_eq!(model.answer(id), Some(format!("FAILED · {err}")));
+    async fn a_place_that_errored_is_the_orders_answer_failed_only_where_no_order_may_rest() {
+        for (err, answer, failed) in [
+            (
+                TradingError::Refused("403".to_string()),
+                "FAILED · refused: 403",
+                Some("refused: 403"),
+            ),
+            (
+                TradingError::Config("no order_id".to_string()),
+                "UNCONFIRMED · config: no order_id",
+                None,
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("a temp state dir");
+            let model = model(dir.path()).await;
+            let id = taji_types::ids::mint("intent");
+            let mut heard = model.subscribe();
+            model
+                .landed(
+                    id,
+                    limit("AMD", Side::Buy, 1, d(20000, 2)),
+                    Err(PlaceError::Submit(err)),
+                    "PLACED BUY MKT".to_string(),
+                )
+                .await
+                .expect_err(answer);
+            assert_eq!(model.answer(id).as_deref(), Some(answer));
+            let node = format!("trading/{ACCOUNT}/orders/{id}");
+            let failed: Vec<_> = (failed.into_iter())
+                .map(|words| (node.clone(), words.to_string()))
+                .collect();
+            assert_eq!(failures(&mut heard), failed, "{answer}");
+        }
     }
 
     /// `kind` placed over the gated double and refused before its submit:
@@ -32874,115 +32905,95 @@ mod tests {
         err
     }
 
-    /// A place the model refused before handing it to the root never left.
+    /// A place the model refused before handing it to the root never left, nor
+    /// one the root refused before its submit: a held activation whose rule
+    /// symbol streams no live price, in the hub's words; a spread whose exits
+    /// Taji judges on legs that stream no live quotes; a chase the venue cannot
+    /// replace.
     #[tokio::test]
     async fn a_place_refused_before_its_submit_answers_failed() {
-        let mut kind = limit("AMD", Side::Buy, 1, d(20000, 2));
-        if let OrderKind::Order { constraints, .. } = &mut kind {
-            *constraints = Some(taji_brokerage::Constraints {
-                all_or_none: true,
-                ..Default::default()
-            });
-        }
-        let err = refused_before_submit(kind, None).await;
-        assert!(matches!(err, TradingError::Unsupported(_)), "{err:?}");
-    }
-
-    /// A held activation whose rule symbol streams no live price is refused
-    /// by the root before its submit, in the hub's words.
-    #[tokio::test]
-    async fn an_activation_with_no_live_price_answers_failed() {
-        let mut kind = limit("AMD", Side::Buy, 1, d(20000, 2));
-        if let OrderKind::Order { constraints, .. } = &mut kind {
-            *constraints = Some(taji_brokerage::Constraints {
-                activate: vec![intent::Rule::Price(intent::PriceRule {
-                    symbol: "SPX".into(),
-                    predicate: intent::Predicate::Lt,
-                    price: d(5000, 0),
-                    join: intent::Join::And,
-                    trigger: None,
-                    judge: Some(taji_brokerage::supervisor::Judge::Tick),
-                })],
-                ..Default::default()
-            });
-        }
-        let err = refused_before_submit(kind, None).await;
-        assert!(matches!(err, TradingError::NoSource(_)), "{err:?}");
-    }
-
-    /// A spread whose exits Taji judges on legs that stream no live quotes
-    /// is refused by the root before its submit.
-    #[tokio::test]
-    async fn a_spread_with_unstreamed_exits_answers_failed() {
-        let kind = vertical(
-            NetPrice::Credit(d(50, 2)),
-            Decimal::ONE,
-            vec![pair(d(20, 2), d(100, 2))],
-        )
-        .order(ACCOUNT)
-        .kind;
-        let err = refused_before_submit(kind, None).await;
-        assert!(matches!(err, TradingError::NoSource(_)), "{err:?}");
-    }
-
-    /// A chase the venue cannot replace is refused by the root before its
-    /// submit.
-    #[tokio::test]
-    async fn an_unreplaceable_chase_answers_failed() {
-        let kind = OrderKind::Order {
-            instrument: Instrument::Crypto {
-                pair: "BTC/USD".into(),
-            },
-            side: Side::Buy,
-            qty: d(1, 2),
-            entry: Some(intent::Exec::Limit(d(50000, 0))),
-            exits: vec![],
-            tif: Tif::Gtc,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: Some(intent::Chase {
-                every_secs: 5,
-                step: d(1, 0),
-                cap: d(50010, 0),
-                then: intent::ChaseEnd::Hold,
-            }),
+        use taji_brokerage::intent::IntentError;
+        type Is = fn(&TradingError) -> bool;
+        let bound = |bounds: taji_brokerage::Constraints| {
+            let mut kind = limit("AMD", Side::Buy, 1, d(20000, 2));
+            if let OrderKind::Order { constraints, .. } = &mut kind {
+                *constraints = Some(bounds);
+            }
+            kind
         };
-        let err = refused_before_submit(kind, Some(d(50000, 0))).await;
-        assert!(
-            matches!(
-                err,
-                TradingError::Intent(taji_brokerage::intent::IntentError::ChaseUnsupported { .. })
+        for (case, kind, ref_price, is) in [
+            (
+                "a constraint the row does not take",
+                bound(taji_brokerage::Constraints {
+                    all_or_none: true,
+                    ..Default::default()
+                }),
+                None,
+                (|err: &TradingError| matches!(err, TradingError::Unsupported(_))) as Is,
             ),
-            "{err:?}"
-        );
-    }
-
-    /// A place that errored after its POST may rest at the venue: it answers
-    /// unconfirmed, not failed.
-    #[tokio::test]
-    async fn a_place_errored_after_the_post_answers_unconfirmed() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let model = model(dir.path()).await;
-        let id = taji_types::ids::mint("intent");
-        let mut heard = model.subscribe();
-        model
-            .landed(
-                id,
-                limit("AMD", Side::Buy, 1, d(20000, 2)),
-                Err(PlaceError::Submit(TradingError::Config(
-                    "no order_id".to_string(),
-                ))),
-                "PLACED BUY MKT".to_string(),
-            )
-            .await
-            .expect_err("the place is unconfirmed");
-        assert_eq!(
-            model.answer(id),
-            Some("UNCONFIRMED · config: no order_id".to_string())
-        );
-        assert_eq!(failures(&mut heard), Vec::new(), "no failed frame");
+            (
+                "an activation with no live price",
+                bound(taji_brokerage::Constraints {
+                    activate: vec![intent::Rule::Price(intent::PriceRule {
+                        symbol: "SPX".into(),
+                        predicate: intent::Predicate::Lt,
+                        price: d(5000, 0),
+                        join: intent::Join::And,
+                        trigger: None,
+                        judge: Some(taji_brokerage::supervisor::Judge::Tick),
+                    })],
+                    ..Default::default()
+                }),
+                None,
+                (|err: &TradingError| matches!(err, TradingError::NoSource(_))) as Is,
+            ),
+            (
+                "a spread with unstreamed exits",
+                vertical(
+                    NetPrice::Credit(d(50, 2)),
+                    Decimal::ONE,
+                    vec![pair(d(20, 2), d(100, 2))],
+                )
+                .order(ACCOUNT)
+                .kind,
+                None,
+                (|err: &TradingError| matches!(err, TradingError::NoSource(_))) as Is,
+            ),
+            (
+                "an unreplaceable chase",
+                OrderKind::Order {
+                    instrument: Instrument::Crypto {
+                        pair: "BTC/USD".into(),
+                    },
+                    side: Side::Buy,
+                    qty: d(1, 2),
+                    entry: Some(intent::Exec::Limit(d(50000, 0))),
+                    exits: vec![],
+                    tif: Tif::Gtc,
+                    session: EquitySession::Regular,
+                    notional: None,
+                    effect: None,
+                    constraints: None,
+                    chase: Some(intent::Chase {
+                        every_secs: 5,
+                        step: d(1, 0),
+                        cap: d(50010, 0),
+                        then: intent::ChaseEnd::Hold,
+                    }),
+                },
+                Some(d(50000, 0)),
+                (|err: &TradingError| {
+                    matches!(
+                        err,
+                        TradingError::Intent(IntentError::ChaseUnsupported { .. })
+                    )
+                }) as Is,
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let err = refused_before_submit(kind, ref_price).await;
+            assert!(is(&err), "{case}: {err:?}");
+        }
     }
 
     /// A place the venue may hold is not a failure: the node answers
@@ -33098,135 +33109,47 @@ mod tests {
     /// `orders_place_every_kind_the_sim_declares` can hit under a loaded test
     /// suite (`failed` carries the refusal, `answer` comes back empty).
     /// `landed`'s failure branches force the refresh `settle()` forces on
-    /// success, closing the window.
+    /// success, closing the window. A gate refusal journals no order, yet reads
+    /// Rejected at `orders/<id>` with the gate's reason, never 404.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_venue_refused_place_reads_its_answer_off_the_same_changed_frame() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = refusing_place_model(dir.path()).await;
-        let mut events = model.subscribe();
-        model
-            .place_order(
-                limit("AMD", Side::Buy, 1, d(20000, 2)),
-                None,
-                Actor::Human,
-                false,
-                None,
-                taji_types::ids::mint("intent"),
-            )
-            .await
-            .expect_err("the double refuses the POST");
-        let path = (0..8)
-            .find_map(|_| match events.try_recv() {
-                Ok(ModelEvent::Changed { path }) if path.contains("/orders/") => Some(path),
-                _ => None,
-            })
-            .expect("a changed frame for the refused place");
-        let node = model.read(&path).expect("the node reads");
-        assert!(node["answer"].as_str().is_some(), "{node}");
-    }
-
-    /// A gate refusal journals no order, yet reads Rejected at `orders/<id>`
-    /// with the gate's reason, never 404.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_gate_refused_place_reads_rejected() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        let mut events = model.subscribe();
-        model
-            .place_order(
-                limit("AMD", Side::Buy, 0, d(20000, 2)),
-                None,
-                Actor::Human,
-                false,
-                None,
-                taji_types::ids::mint("intent"),
-            )
-            .await
-            .expect_err("the gate refuses a zero quantity");
-        let path = (0..8)
-            .find_map(|_| match events.try_recv() {
-                Ok(ModelEvent::Changed { path }) if path.contains("/orders/") => Some(path),
-                _ => None,
-            })
-            .expect("a changed frame for the refused place");
-        let node = model.read(&path).expect("the node reads");
-        assert_eq!(node["state"], "Rejected", "{node}");
-        assert!(
-            node["answer"]
-                .as_str()
-                .is_some_and(|a| a.starts_with("REFUSED · ") && !a.contains("Rejected(")),
-            "{node}"
-        );
-    }
-
-    /// The entry filled and the venue still holds the exits: the bracket is a
-    /// row of the orders node, though it is no longer a line.
-    #[tokio::test]
-    async fn a_filled_brackets_exits_list_on_the_orders_node() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
-        let (model, _, id) = filled_bracket(dir.path(), &ops).await;
-
-        let rows = model
-            .read(&format!("trading/{ACCOUNT}/orders"))
-            .expect("the orders node reads");
-        let [row] = rows.as_array().expect("an array").as_slice() else {
-            panic!("one row, got {rows}")
-        };
-        assert_eq!(row["intent_id"], id.to_string());
-        assert_eq!(row["state"], "PartiallyFilled");
-        assert_eq!(row["line_state"], Value::Null);
-        assert_eq!(
-            row["held"],
-            json!([
-                {"leg": "take", "tranche": null, "side": "SELL", "exec": "LMT", "price": "210.00", "adjust": null},
-                {"leg": "stop", "tranche": null, "side": "SELL", "exec": "STP", "price": "200.00", "adjust": null},
-            ]),
-        );
-        assert_eq!(
+    async fn a_refused_place_reads_rejected_with_its_answer_off_the_same_changed_frame() {
+        for (case, venue_refuses, qty) in [
+            ("the double refuses the POST", true, 1),
+            ("the gate refuses a zero quantity", false, 0),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let model = if venue_refuses {
+                refusing_place_model(dir.path()).await
+            } else {
+                model(dir.path()).await
+            };
+            let mut events = model.subscribe();
             model
-                .describe(&format!("trading/{ACCOUNT}/orders/{id}"))
-                .as_deref(),
-            Some("AMD BUY LMT × 1 · PARTIALLYFILLED · holds take 210.00 · stop 200.00"),
-        );
-        assert_eq!(
-            model
-                .describe(&format!("trading/{ACCOUNT}/orders"))
-                .as_deref(),
-            Some("0 working orders · 1 brackets"),
-        );
-        assert_eq!(
-            model.describe(&format!("trading/{ACCOUNT}")).as_deref(),
-            Some(format!("{ACCOUNT} · sim · 0 working · no draft · no plan").as_str()),
-        );
-    }
-
-    /// The history a bounded `orders?` reads holds every order already, so a
-    /// filled bracket is one row of it too.
-    #[tokio::test]
-    async fn a_filled_bracket_is_one_row_of_each_orders_read() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
-        let (model, _, id) = filled_bracket(dir.path(), &ops).await;
-
-        for tail in ["orders", "orders/history"] {
-            let rows = model
-                .read(&format!("trading/{ACCOUNT}/{tail}"))
-                .expect("the orders read");
-            let ids: Vec<&Value> = (rows.as_array().expect("an array").iter())
-                .map(|row| &row["intent_id"])
-                .collect();
-            assert_eq!(ids, [&json!(id)], "{tail}");
+                .place_order(
+                    limit("AMD", Side::Buy, qty, d(20000, 2)),
+                    None,
+                    Actor::Human,
+                    false,
+                    None,
+                    taji_types::ids::mint("intent"),
+                )
+                .await
+                .expect_err(case);
+            let path = (0..8)
+                .find_map(|_| match events.try_recv() {
+                    Ok(ModelEvent::Changed { path }) if path.contains("/orders/") => Some(path),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{case}: a changed frame for the refused place"));
+            let node = model.read(&path).expect("the node reads");
+            assert_eq!(node["state"], "Rejected", "{case}: {node}");
+            assert!(
+                node["answer"]
+                    .as_str()
+                    .is_some_and(|a| a.starts_with("REFUSED · ") && !a.contains("Rejected(")),
+                "{case}: {node}"
+            );
         }
-    }
-
-    #[tokio::test]
-    async fn a_held_leg_is_addressed_after_the_entry_fills() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
-        let (model, _, id) = filled_bracket(dir.path(), &ops).await;
-
-        assert!(model.holds_leg_at(id, 0, Leg::Take, d(21000, 2)));
     }
 
     /// A plan's AMD bracket resting at the paper declaration: its tranche and
@@ -33392,41 +33315,61 @@ mod tests {
         assert_eq!(buys(&model), 1, "no second entry");
     }
 
-    /// An OCO's leg the venue refuses to move is re-placed as an OCO over the
-    /// same shares with the edit.
+    /// An OCO's leg the venue refuses to move is re-placed as an OCO with the
+    /// edit over the same shares, or over what is left where its cancel found it
+    /// partly filled.
     #[tokio::test]
-    async fn an_ocos_leg_the_venue_cannot_move_is_re_placed() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model_over(dir.path(), crate::arms::Refuses::Replace).await;
-        held_plan(&model).await;
-        model
-            .arm_plan("AMD", false, false)
-            .await
-            .expect("the plan arms");
-        let (_, id) = model
-            .read_state()
-            .tranches("AMD")
-            .clone()
-            .into_iter()
-            .next()
-            .expect("the seat bound its tranche");
-        let before = model.order_view(id).expect("the OCO").intent.kind;
+    async fn an_ocos_leg_the_venue_cannot_move_is_re_placed_over_what_is_left() {
+        for (case, refuses, declared, left) in [
+            (
+                "the replace refused",
+                crate::arms::Refuses::Replace,
+                None,
+                d(100, 0),
+            ),
+            (
+                "partly filled as it was cancelled",
+                crate::arms::Refuses::PartialCancel(d(40, 0)),
+                Some(Declared::default()),
+                d(60, 0),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut model = model_over(dir.path(), refuses).await;
+            held_plan(&model).await;
+            model
+                .arm_plan("AMD", false, false)
+                .await
+                .expect("the plan arms");
+            let (_, id) = model
+                .read_state()
+                .tranches("AMD")
+                .into_iter()
+                .next()
+                .expect("the seat bound its tranche");
+            if let Some(declared) = declared {
+                model.declared = declared;
+            }
+            let before = model.order_view(id).expect("the OCO").intent.kind;
+            assert_eq!(before.qty(), d(100, 0), "{case}");
 
-        let answer = model
-            .reprice(id, Some((0, Leg::Take)), d(21800, 2), false, Actor::Human)
-            .await
-            .expect("the ask answers");
-        let RepriceAnswer::Fallback { intent_id: pair } = answer else {
-            panic!("{answer:?}")
-        };
-        let kind = model.order_view(pair).expect("the pair").intent.kind;
-        assert_eq!((kind.word(), kind.qty()), (OrderWord::Oco, before.qty()));
-        assert_eq!(
-            (kind.tranches()[0].take, &kind.tranches()[0].stop),
-            (Some(d(21800, 2)), &before.tranches()[0].stop)
-        );
-        assert_eq!(model.held("AMD"), d(100, 0));
-        assert!(!model.holds_pair(id), "the old OCO is cancelled");
+            let answer = model
+                .reprice(id, Some((0, Leg::Take)), d(21800, 2), false, Actor::Human)
+                .await
+                .expect("the ask answers");
+            let RepriceAnswer::Fallback { intent_id: pair } = answer else {
+                panic!("{case}: {answer:?}")
+            };
+            let kind = model.order_view(pair).expect("the pair").intent.kind;
+            assert_eq!((kind.word(), kind.qty()), (OrderWord::Oco, left), "{case}");
+            assert_eq!(
+                (kind.tranches()[0].take, &kind.tranches()[0].stop),
+                (Some(d(21800, 2)), &before.tranches()[0].stop),
+                "{case}"
+            );
+            assert_eq!(model.held("AMD"), left, "{case}");
+            assert!(!model.holds_pair(id), "{case}: the old OCO is cancelled");
+        }
     }
 
     /// The group's cancel lost to its entry's fill and the venue took the
@@ -33548,118 +33491,91 @@ mod tests {
         assert_eq!(buys(&model), 1, "no second entry");
     }
 
-    /// The venue took the pair's POST without saying so: the pair takes over
-    /// from the old order and the ask ends unresolved.
+    /// The venue took the pair's POST without saying so, or it was lost on the
+    /// network after it left and may rest: the pair takes over from the old
+    /// order, the ask ends unresolved, and the old terms are not re-placed.
     #[tokio::test]
-    async fn an_unconfirmed_pair_hands_over_unresolved() {
-        let dir = tempfile::tempdir().unwrap();
-        let (gate, ops) =
-            crate::arms::Refusing::gated(crate::arms::Refuses::UnconfirmedPlaceAt(d(21800, 2)));
-        gate.open.add_permits(64);
-        let model = launch(dir.path(), &ops).await;
-        held_plan(&model).await;
-        model
-            .arm_plan("AMD", false, false)
-            .await
-            .expect("the plan arms");
-        let (_, id) = model
-            .read_state()
-            .tranches("AMD")
-            .into_iter()
-            .next()
-            .expect("the seat bound its tranche");
+    async fn a_pair_that_may_rest_hands_over_unresolved_and_restores_nothing() {
+        for (case, refuses) in [
+            (
+                "unconfirmed",
+                crate::arms::Refuses::UnconfirmedPlaceAt(d(21800, 2)),
+            ),
+            ("lost", crate::arms::Refuses::LostPlaceAt(d(21800, 2))),
+        ] {
+            eprintln!("case: {case}");
+            let dir = tempfile::tempdir().unwrap();
+            let (gate, ops) = crate::arms::Refusing::gated(refuses);
+            gate.open.add_permits(64);
+            let model = launch(dir.path(), &ops).await;
+            held_plan(&model).await;
+            model
+                .arm_plan("AMD", false, false)
+                .await
+                .expect("the plan arms");
+            let (_, id) = model
+                .read_state()
+                .tranches("AMD")
+                .into_iter()
+                .next()
+                .expect("the seat bound its tranche");
 
-        let answer = model
-            .reprice(id, Some((0, Leg::Take)), d(21800, 2), false, Actor::Human)
-            .await
-            .expect("the ask answers");
+            let answer = model
+                .reprice(id, Some((0, Leg::Take)), d(21800, 2), false, Actor::Human)
+                .await
+                .expect("the ask answers");
 
-        assert!(
-            matches!(answer, RepriceAnswer::Unresolved { .. }),
-            "{answer:?}"
-        );
-        assert!(model.successor(id).is_some(), "the pair took over");
+            assert!(
+                matches!(answer, RepriceAnswer::Unresolved { .. }),
+                "{case}: {answer:?}"
+            );
+            assert!(model.successor(id).is_some(), "{case}: the pair took over");
+            let last = gate.sent.lock().unwrap().last().cloned().expect("a POST");
+            assert!(
+                last.tranches().iter().any(|t| t.take == Some(d(21800, 2))),
+                "{case}: no restore sent: {last:?}"
+            );
+        }
     }
 
-    /// The pair's POST lost on the network after it left may rest: it takes
-    /// over, the ask ends unresolved, and the old terms are not re-placed.
+    /// A seat's order is its seat's to move, and a venue whose order words hold
+    /// no OCO for the class cannot take the pair: the move is refused before
+    /// anything is cancelled or sent.
     #[tokio::test]
-    async fn a_lost_pair_hands_over_unresolved() {
-        let dir = tempfile::tempdir().unwrap();
-        let (gate, ops) =
-            crate::arms::Refusing::gated(crate::arms::Refuses::LostPlaceAt(d(21800, 2)));
-        gate.open.add_permits(64);
-        let model = launch(dir.path(), &ops).await;
-        held_plan(&model).await;
-        model
-            .arm_plan("AMD", false, false)
-            .await
-            .expect("the plan arms");
-        let (_, id) = model
-            .read_state()
-            .tranches("AMD")
-            .into_iter()
-            .next()
-            .expect("the seat bound its tranche");
+    async fn a_held_move_no_pair_may_carry_is_refused_before_the_cancel() {
+        for (case, refuses, source, words) in [
+            (
+                "a seat's exits",
+                crate::arms::Refuses::NotInPlace,
+                OrderSource::Seat("breakout".into()),
+                "placed by a strategy",
+            ),
+            (
+                "no pair over a position",
+                crate::arms::Refuses::NoOco,
+                OrderSource::Human,
+                "holds no take-and-stop pair over a position for equity",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (_, ops) = crate::arms::Refusing::arm(refuses);
+            let (mut model, _, id) = filled_bracket_of(dir.path(), &ops, source).await;
+            model.declared = Declared::default();
 
-        let answer = model
-            .reprice(id, Some((0, Leg::Take)), d(21800, 2), false, Actor::Human)
-            .await
-            .expect("the ask answers");
-
-        assert!(
-            matches!(answer, RepriceAnswer::Unresolved { .. }),
-            "{answer:?}"
-        );
-        assert!(model.successor(id).is_some(), "the pair took over");
-        let last = gate.sent.lock().unwrap().last().cloned().expect("a POST");
-        assert!(
-            last.tranches().iter().any(|t| t.take == Some(d(21800, 2))),
-            "no restore sent: {last:?}"
-        );
-    }
-
-    /// A seat's order is its seat's to move: nothing is sent.
-    #[tokio::test]
-    async fn a_seats_held_leg_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let (_, ops) = crate::arms::Refusing::arm(crate::arms::Refuses::NotInPlace);
-        let (mut model, _, id) =
-            filled_bracket_of(dir.path(), &ops, OrderSource::Seat("breakout".into())).await;
-        model.declared = Declared::default();
-
-        let err = model
-            .reprice(id, Some((0, Leg::Stop)), d(20100, 2), false, Actor::Human)
-            .await
-            .expect_err("a seat's exits");
-        assert!(
-            matches!(&err, TradingError::Refused(text) if text.contains("placed by a strategy")),
-            "{err:?}"
-        );
-        assert!(model.read_state().pending_legs.is_empty());
-        assert!(venue_orders_of(&ops).await.is_empty(), "nothing sent");
-    }
-
-    /// A venue whose order words hold no OCO for the class cannot take the
-    /// pair: the move is refused before anything is cancelled.
-    #[tokio::test]
-    async fn a_venue_sending_no_oco_refuses_the_held_move() {
-        let dir = tempfile::tempdir().unwrap();
-        let (_, ops) = crate::arms::Refusing::arm(crate::arms::Refuses::NoOco);
-        let (mut model, _, id) = filled_bracket(dir.path(), &ops).await;
-        model.declared = Declared::default();
-
-        let err = model
-            .reprice(id, Some((0, Leg::Stop)), d(20100, 2), false, Actor::Human)
-            .await
-            .expect_err("no pair over a position");
-        assert!(
-            matches!(&err, TradingError::Refused(text)
-                if text.contains("holds no take-and-stop pair over a position for equity")),
-            "{err:?}"
-        );
-        assert!(model.read_state().pending_legs.is_empty());
-        assert!(venue_orders_of(&ops).await.is_empty(), "nothing sent");
+            let err = model
+                .reprice(id, Some((0, Leg::Stop)), d(20100, 2), false, Actor::Human)
+                .await
+                .expect_err(case);
+            assert!(
+                matches!(&err, TradingError::Refused(text) if text.contains(words)),
+                "{case}: {err:?}"
+            );
+            assert!(model.read_state().pending_legs.is_empty(), "{case}");
+            assert!(
+                venue_orders_of(&ops).await.is_empty(),
+                "{case}: nothing sent"
+            );
+        }
     }
 
     /// A multibracket's leg the venue cannot move before its entry fills
@@ -33843,44 +33759,15 @@ mod tests {
         assert_eq!(sent_kinds(&model).len(), sent, "nothing placed");
     }
 
-    /// A partly filled OCO's cancel: the pair goes over what is left.
+    /// The entry filled and the venue still holds the exits: the bracket is a
+    /// row of the orders node, though it is no longer a line, and one of the
+    /// history a bounded `orders?` reads. A child fill comes back from reconcile
+    /// as the exit's own fill on the bracket's intent with the group's terminal,
+    /// and the venue's next listing no longer holds the group: the exits are
+    /// spent, so the bracket is no longer a row and its legs are no longer
+    /// addressable.
     #[tokio::test]
-    async fn a_partly_filled_ocos_cancel_re_places_the_rest() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut model = model_over(dir.path(), crate::arms::Refuses::PartialCancel(d(40, 0))).await;
-        held_plan(&model).await;
-        model
-            .arm_plan("AMD", false, false)
-            .await
-            .expect("the plan arms");
-        let (_, id) = model
-            .read_state()
-            .tranches("AMD")
-            .into_iter()
-            .next()
-            .expect("the seat bound its tranche");
-        model.declared = Declared::default();
-
-        let answer = model
-            .reprice(id, Some((0, Leg::Take)), d(21800, 2), false, Actor::Human)
-            .await
-            .expect("the ask answers");
-        let RepriceAnswer::Fallback { intent_id: pair } = answer else {
-            panic!("{answer:?}")
-        };
-        let kind = model.order_view(pair).expect("the pair").intent.kind;
-        assert_eq!(
-            (kind.word(), kind.qty(), kind.tranches()[0].take),
-            (OrderWord::Oco, d(60, 0), Some(d(21800, 2)))
-        );
-    }
-
-    /// A child fill comes back from reconcile as the exit's own fill on the
-    /// bracket's intent with the group's terminal, and the venue's next listing
-    /// no longer holds the group: the exits are spent, so the bracket is no
-    /// longer a row and its legs are no longer addressable.
-    #[tokio::test]
-    async fn a_filled_brackets_exits_leave_the_orders_node_when_a_child_fills() {
+    async fn a_filled_brackets_exits_are_rows_of_orders_until_a_child_fills() {
         use stadium::event::{EventKind, TerminalSource, TerminalState};
         use taji_brokerage::FillSource;
 
@@ -33897,7 +33784,49 @@ mod tests {
                 .find(|p| p["symbol"] == "AMD")
                 .map(|p| p["net"].clone())
         };
+        assert!(model.holds_leg_at(id, 0, Leg::Take, d(21000, 2)));
         assert_eq!(net(&model), Some(json!("1")));
+        let rows = model
+            .read(&format!("trading/{ACCOUNT}/orders"))
+            .expect("the orders node reads");
+        let [row] = rows.as_array().expect("an array").as_slice() else {
+            panic!("one row, got {rows}")
+        };
+        assert_eq!(row["intent_id"], id.to_string());
+        assert_eq!(row["state"], "PartiallyFilled");
+        assert_eq!(row["line_state"], Value::Null);
+        assert_eq!(
+            row["held"],
+            json!([
+                {"leg": "take", "tranche": null, "side": "SELL", "exec": "LMT", "price": "210.00", "adjust": null},
+                {"leg": "stop", "tranche": null, "side": "SELL", "exec": "STP", "price": "200.00", "adjust": null},
+            ]),
+        );
+        for tail in ["orders", "orders/history"] {
+            let rows = model
+                .read(&format!("trading/{ACCOUNT}/{tail}"))
+                .expect("the orders read");
+            let ids: Vec<&Value> = (rows.as_array().expect("an array").iter())
+                .map(|row| &row["intent_id"])
+                .collect();
+            assert_eq!(ids, [&json!(id)], "{tail}");
+        }
+        assert_eq!(
+            model
+                .describe(&format!("trading/{ACCOUNT}/orders/{id}"))
+                .as_deref(),
+            Some("AMD BUY LMT × 1 · PARTIALLYFILLED · holds take 210.00 · stop 200.00"),
+        );
+        assert_eq!(
+            model
+                .describe(&format!("trading/{ACCOUNT}/orders"))
+                .as_deref(),
+            Some("0 working orders · 1 brackets"),
+        );
+        assert_eq!(
+            model.describe(&format!("trading/{ACCOUNT}")).as_deref(),
+            Some(format!("{ACCOUNT} · sim · 0 working · no draft · no plan").as_str()),
+        );
         journal_all(
             &model,
             &journal,
@@ -34485,44 +34414,54 @@ mod tests {
     }
 
     /// The venue's end of a filled bracket's exits is journaled by the next
-    /// pass, so a close that sized itself before it counted them as working and
-    /// refused itself: the exits gone, the position open.
+    /// pass, so a close, or the one a reverse sends first, that sized itself
+    /// before it counted them as working and refused itself: the exits gone, the
+    /// position open.
     #[tokio::test(start_paused = true)]
-    async fn a_close_never_counts_the_exits_it_withdrew_as_still_working() {
-        let dir = tempfile::tempdir().unwrap();
-        let (model, gate, id) = bracketed(dir.path(), true).await;
-        let passes = gate.passes.write().await;
-        let intent_id = taji_types::ids::mint("intent");
-        let mut close = Box::pin(model.close_position("AMD", false, &Actor::Human, intent_id));
-        let early = tokio::time::timeout(std::time::Duration::from_secs(1), &mut close).await;
-        assert!(early.is_err(), "it answered before the pass: {early:?}");
-        assert_eq!(model.answer(id).as_deref(), Some("EXITS WITHDRAWN"));
-        assert_eq!(market_sells(&model), [], "nothing beside exits not ended");
+    async fn a_close_or_a_reverse_never_counts_the_exits_it_withdrew_as_still_working() {
+        for (case, reverse, sells, left) in [
+            ("a close, to flat", false, vec![d(3, 0)], Decimal::ZERO),
+            (
+                "a reverse, long three to short three",
+                true,
+                vec![d(3, 0), d(3, 0)],
+                d(-3, 0),
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let dir = tempfile::tempdir().unwrap();
+            let (model, gate, id) = bracketed(dir.path(), true).await;
+            let passes = gate.passes.write().await;
+            let intent_id = taji_types::ids::mint("intent");
+            let mut sent = Box::pin(async {
+                if reverse {
+                    (model.reverse_position("AMD", false, &Actor::Human, intent_id)).await
+                } else {
+                    (model.close_position("AMD", false, &Actor::Human, intent_id)).await
+                }
+            });
+            let early = tokio::time::timeout(std::time::Duration::from_secs(1), &mut sent).await;
+            assert!(
+                early.is_err(),
+                "{case}: it answered before the pass: {early:?}"
+            );
+            assert_eq!(
+                market_sells(&model),
+                [],
+                "{case}: nothing beside exits not ended"
+            );
+            assert_eq!(
+                model.answer(id).as_deref(),
+                Some("EXITS WITHDRAWN"),
+                "{case}"
+            );
 
-        drop(passes);
-        close.await.expect("it closes");
-        model.settle().await;
-        assert_eq!(market_sells(&model), [d(3, 0)]);
-        assert_eq!(model.held("AMD"), Decimal::ZERO, "flat");
-    }
-
-    /// [`a_close_never_counts_the_exits_it_withdrew_as_still_working`], for the
-    /// close a reverse sends first.
-    #[tokio::test(start_paused = true)]
-    async fn a_reverse_never_counts_the_exits_it_withdrew_as_still_working() {
-        let dir = tempfile::tempdir().unwrap();
-        let (model, gate, _) = bracketed(dir.path(), true).await;
-        let passes = gate.passes.write().await;
-        let intent_id = taji_types::ids::mint("intent");
-        let mut reverse = Box::pin(model.reverse_position("AMD", false, &Actor::Human, intent_id));
-        let early = tokio::time::timeout(std::time::Duration::from_secs(1), &mut reverse).await;
-        assert!(early.is_err(), "it answered before the pass: {early:?}");
-
-        drop(passes);
-        reverse.await.expect("it reverses");
-        model.settle().await;
-        assert_eq!(market_sells(&model), [d(3, 0), d(3, 0)]);
-        assert_eq!(model.held("AMD"), d(-3, 0), "long three to short three");
+            drop(passes);
+            sent.await.expect(case);
+            model.settle().await;
+            assert_eq!(market_sells(&model), sells, "{case}");
+            assert_eq!(model.held("AMD"), left, "{case}");
+        }
     }
 
     /// With no pass to read the venue, whether the exits a close withdrew ended
@@ -35690,17 +35629,13 @@ mod tests {
         ]
     }
 
-    #[test]
-    fn an_order_core_error_reads_as_it_did() {
-        for (e, text) in core_errors() {
-            assert_eq!(crate::error::core(e).to_string(), text);
-        }
-    }
-
     /// An ambiguous submit stays apart from every other core error, naming
     /// its intent: the place, close, reprice and seed paths match on it.
     #[test]
-    fn an_ambiguous_submit_keeps_its_intent() {
+    fn an_order_core_error_reads_as_it_did_and_an_ambiguous_submit_keeps_its_intent() {
+        for (e, text) in core_errors() {
+            assert_eq!(crate::error::core(e).to_string(), text);
+        }
         let asked = Uuid::from_u128(7);
         let err = crate::error::core(stadium::StadiumError::AmbiguousSubmit {
             intent_id: asked,
@@ -36162,85 +36097,64 @@ mod tests {
         }
     }
 
-    /// A position no pane marks closes on the VENUE's last print. A seat's
-    /// fill marks no chart, and `spot` alone left every close refusing
-    /// `ref_price must be > 0, got 0` — the position could not be closed at all.
+    /// A position no pane marks closes on the VENUE's last print, whichever one
+    /// venue quotes the hub. A seat's fill marks no chart, and `spot` alone left
+    /// every close refusing `ref_price must be > 0, got 0` — the position could
+    /// not be closed at all. A fill is a print: the symbol it filled on has a
+    /// price whoever placed it, no quote source needed for the next close.
     #[tokio::test]
-    async fn an_unmarked_position_closes_off_the_venue_quote() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
-        let mut model = launch(dir.path(), &ops).await;
-        model.quotes = Quoting::alpaca(d(19000, 2));
+    async fn an_unmarked_symbol_trades_off_the_venue_quote_and_its_fill_marks_it() {
+        for (case, quotes, px) in [
+            ("Alpaca's", Quoting::alpaca(d(19000, 2)), d(19000, 2)),
+            (
+                "TradeStation's",
+                Quoting::tradestation("190.25"),
+                d(19025, 2),
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("a temp state dir");
+            let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
+            let mut model = launch(dir.path(), &ops).await;
+            model.quotes = quotes;
+            model.write().spots.clear();
 
-        // The entry a seat places, on a symbol no pane ever showed.
-        model
-            .place_at_market(&item("equity:MPC"), Side::Buy, d(1, 0), false)
-            .await
-            .expect("the sim fills at market");
-        // A position, and nothing marking its symbol.
-        model.write().spots.clear();
+            // The entry a seat places, on a symbol no pane ever showed.
+            model
+                .place_at_market(&item("equity:MPC"), Side::Buy, d(1, 0), false)
+                .await
+                .expect(case);
+            assert_eq!(model.spot("MPC"), Some(px), "{case}: priced off the quote");
+            // A position, and nothing marking its symbol.
+            model.write().spots.clear();
 
-        model
-            .place_at_market(&item("equity:MPC"), Side::Sell, d(1, 0), false)
-            .await
-            .expect("the close");
+            model
+                .place_at_market(&item("equity:MPC"), Side::Sell, d(1, 0), false)
+                .await
+                .expect(case);
 
-        // The venue's list is newest-first, so this is a set: the entry and the
-        // close, both of one share.
-        let asked: Vec<(Side, Decimal)> = venue_orders_of(&ops)
-            .await
-            .iter()
-            .filter_map(|order| order.asked.as_ref())
-            .filter(|asked| asked.symbol == "MPC")
-            .map(|asked| (asked.side, asked.qty))
-            .collect();
-        assert_eq!(asked.len(), 2, "{asked:?}");
-        assert!(asked.contains(&(Side::Buy, d(1, 0))), "{asked:?}");
-        assert!(asked.contains(&(Side::Sell, d(1, 0))), "{asked:?}");
-        assert_eq!(
-            model.spot("MPC"),
-            Some(d(19000, 2)),
-            "the quote it was priced off marks the symbol"
-        );
-    }
+            // The venue's list is newest-first, so this is a set: the entry and the
+            // close, both of one share.
+            let asked: Vec<(Side, Decimal)> = venue_orders_of(&ops)
+                .await
+                .iter()
+                .filter_map(|order| order.asked.as_ref())
+                .filter(|asked| asked.symbol == "MPC")
+                .map(|asked| (asked.side, asked.qty))
+                .collect();
+            assert_eq!(asked.len(), 2, "{case}: {asked:?}");
+            assert!(asked.contains(&(Side::Buy, d(1, 0))), "{case}: {asked:?}");
+            assert!(asked.contains(&(Side::Sell, d(1, 0))), "{case}: {asked:?}");
+            assert_eq!(
+                model.spot("MPC"),
+                Some(px),
+                "{case}: the quote it was priced off marks the symbol"
+            );
 
-    /// A hub whose only quote provider is one venue prices an order no pane
-    /// marks off that venue's `Last`.
-    #[tokio::test]
-    async fn an_unmarked_order_prices_off_a_tradestation_quote() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
-        let mut model = launch(dir.path(), &ops).await;
-        model.quotes = Quoting::tradestation("190.25");
-        model.write().spots.clear();
-
-        model
-            .place_at_market(&item("equity:MPC"), Side::Buy, d(1, 0), false)
-            .await
-            .expect("priced off the quote");
-        assert_eq!(model.spot("MPC"), Some(d(19025, 2)));
-    }
-
-    /// The other half: a fill is a print, so the symbol it filled on has a
-    /// price whoever placed it — no quote source needed for the next close.
-    #[tokio::test]
-    async fn a_fill_marks_its_own_symbol() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let model = model(dir.path()).await;
-        model
-            .place_at_market(&item("equity:AMD"), Side::Buy, d(100, 0), false)
-            .await
-            .expect("the sim fills at market");
-
-        // The chart's mark gone — a relaunch with no pane on AMD.
-        model.write().spots.clear();
-        model.settle().await;
-
-        assert!(
-            model.spot("AMD").is_some_and(|px| px > Decimal::ZERO),
-            "the fill priced it: {:?}",
-            model.spot("AMD")
-        );
+            // The chart's mark gone: a relaunch with no pane on MPC.
+            model.write().spots.clear();
+            model.settle().await;
+            assert_eq!(model.spot("MPC"), Some(px), "{case}: the fill priced it");
+        }
     }
 
     /// A plane with one quoter, quoting every symbol with `.0` and answering
@@ -36649,55 +36563,89 @@ mod tests {
         }
     }
 
-    /// A place refused before the gate reads as a gate reject does: a node at
+    /// Nothing prices it and the refusal says which symbol, never a zero
+    /// `ref_price` sent to the gate. It reads as a gate reject does: a node at
     /// `orders/<id>` whose `answer` carries the words, named by the `failed`
     /// frame, never only `taji.log`.
     #[tokio::test]
-    async fn a_place_refused_before_the_gate_is_an_orders_node() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let mut model = model(dir.path()).await;
-        model.quotes = Quoting::nothing();
-        let mut heard = model.subscribe();
-
-        let err = model
-            .place_order(
-                btc_usd(),
+    async fn an_order_nothing_prices_is_refused_in_words_on_its_orders_node() {
+        for (case, held, instrument, words) in [
+            (
+                "an order as written",
                 None,
-                Actor::Human,
-                false,
-                None,
-                taji_types::ids::mint("intent"),
-            )
-            .await
-            .expect_err("nothing prices BTC/USD");
-        assert!(matches!(&err, TradingError::Refused(_)), "{err:?}");
+                json!({"Crypto": {"pair": "BTC-USD"}}),
+                "no price for BTC/USD",
+            ),
+            (
+                "a close at market",
+                Some(d(3, 0)),
+                json!({"Equity": {"symbol": "MPC"}}),
+                "no price for MPC",
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("a temp state dir");
+            let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
+            let mut model = match held {
+                None => model(dir.path()).await,
+                Some(_) => launch(dir.path(), &ops).await,
+            };
+            model.quotes = Quoting::nothing();
+            if let Some(net) = held {
+                hold_at_venue(&model, "MPC", net);
+            }
+            let mut heard = model.subscribe();
 
-        let prefix = format!("trading/{ACCOUNT}/orders/");
-        let frames: Vec<ModelEvent> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
-        let id = frames
-            .iter()
-            .find_map(|e| match e {
-                ModelEvent::Failed { path, err } if err.contains("no price for BTC/USD") => {
-                    path.strip_prefix(&prefix).map(str::to_string)
+            let placed = match held {
+                None => {
+                    model
+                        .place_order(
+                            btc_usd(),
+                            None,
+                            Actor::Human,
+                            false,
+                            None,
+                            taji_types::ids::mint("intent"),
+                        )
+                        .await
                 }
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("a failed frame on orders/<id>: {frames:?}"));
-        let node = model
-            .read(&format!("{prefix}{id}"))
-            .expect("the refusal reads as an order node");
-        assert_eq!(node["intent_id"], id);
-        assert_eq!(node["state"], "Rejected");
-        assert_eq!(
-            node["intent"]["kind"]["Order"]["instrument"]["Crypto"]["pair"],
-            "BTC-USD"
-        );
-        assert!(
-            node["answer"]
-                .as_str()
-                .is_some_and(|a| a.contains("no price for BTC/USD")),
-            "{node}"
-        );
+                Some(net) => {
+                    model
+                        .place_at_market(&item("equity:MPC"), Side::Sell, net, false)
+                        .await
+                }
+            };
+            let err = placed.expect_err(case);
+            assert!(
+                matches!(&err, TradingError::Refused(text) if text == words),
+                "{case}: {err:?}"
+            );
+
+            let prefix = format!("trading/{ACCOUNT}/orders/");
+            let failed = format!("refused: {words}");
+            let frames: Vec<ModelEvent> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
+            let id = frames
+                .iter()
+                .find_map(|e| match e {
+                    ModelEvent::Failed { path, err } if *err == failed => {
+                        path.strip_prefix(&prefix).map(str::to_string)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{case}: a failed frame on orders/<id>: {frames:?}"));
+            let node = model
+                .read(&format!("{prefix}{id}"))
+                .expect("the refusal reads as an order node");
+            assert_eq!(node["intent_id"], id, "{case}");
+            assert_eq!(node["state"], "Rejected", "{case}");
+            assert_eq!(
+                node["intent"]["kind"]["Order"]["instrument"], instrument,
+                "{case}"
+            );
+            assert!(
+                (node["answer"].as_str()).is_some_and(|a| a.contains(words)),
+                "{case}: {node}"
+            );
+        }
     }
 
     /// Keyless, with no pane and no venue quote: the store's newest close
@@ -36827,48 +36775,6 @@ mod tests {
         );
     }
 
-    /// A share's order is dated at its vendor print, not when it is composed.
-    #[tokio::test]
-    async fn a_quoted_order_is_dated_at_its_print() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let mut model = model(dir.path()).await;
-        let now = taji_types::clock::now().as_second();
-        model.quotes = Arc::new(Rowed(quote_row(d(101, 0), now, Some(now - 1))));
-
-        let order = model
-            .intent_of(at_market("AAPL"), None, &Actor::Human, Uuid::nil())
-            .await
-            .expect("priced");
-        assert_eq!(order.intent().ref_price, d(101, 0));
-        assert_eq!(
-            order.intent().ref_price_asof,
-            jiff::Timestamp::from_second(now - 1).unwrap()
-        );
-    }
-
-    /// A book 120 s old keeps its own instant beside a trade 1 s old: the mid
-    /// and the ask are the book's, the last the trade's.
-    #[tokio::test]
-    async fn a_stale_book_keeps_its_own_instant_beside_a_fresh_trade() {
-        let now = taji_types::clock::now().as_second();
-        let row = ticks_of(
-            taji_alpaca::provider(),
-            now,
-            Some((d(99, 0), Some(now - 1))),
-            Some((Some(d(100, 0)), Some(d(102, 0)), Some(now - 120))),
-        );
-        let quote = quote_now(&Rowed(row), "AAPL", None).await.expect("a quote");
-        let at = |s| Some(jiff::Timestamp::from_second(s).unwrap());
-        assert_eq!(
-            (quote.mid(), quote.ask, quote.last),
-            (
-                Some((d(101, 0), at(now - 120))),
-                Some((d(102, 0), at(now - 120))),
-                Some((d(99, 0), at(now - 1)))
-            )
-        );
-    }
-
     /// A plane answering a pin with that provider's pair alone, refused when
     /// it holds none, and an unpinned ask with its first pair.
     struct Pinned(Vec<Row>);
@@ -36899,12 +36805,21 @@ mod tests {
         }
     }
 
-    /// A quote pinned to a provider is that provider's bid, ask and last,
-    /// never the first one's; a pin to a provider with no quote is refused.
+    /// A quote is one provider's bid, ask and last, each at its own instant: a
+    /// book 120 s old keeps it beside a trade 1 s old, the mid the book's, and a
+    /// pin reads its provider alone, never the first one, refused where that
+    /// provider has no quote.
     #[tokio::test]
-    async fn a_pinned_quote_reads_only_its_provider() {
+    async fn a_quote_reads_one_provider_each_price_at_its_own_instant() {
+        type Plane<'a> = &'a dyn crate::hub::HistoryPlane;
         let now = taji_types::clock::now().as_second();
-        let plane = Pinned(vec![
+        let stale = Rowed(ticks_of(
+            taji_alpaca::provider(),
+            now,
+            Some((d(99, 0), Some(now - 1))),
+            Some((Some(d(100, 0)), Some(d(102, 0)), Some(now - 120))),
+        ));
+        let linked = Pinned(vec![
             ticks_of(
                 taji_alpaca::provider(),
                 now,
@@ -36918,23 +36833,50 @@ mod tests {
                 Some((Some(d(198, 0)), Some(d(202, 0)), Some(now - 2))),
             ),
         ]);
-        let at = |s| Some(jiff::Timestamp::from_second(s).unwrap());
-        let pinned = quote_now(&plane, "AAPL", Some(taji_tradestation::provider()))
-            .await
-            .expect("TradeStation's quote");
-        assert_eq!(
-            (pinned.bid, pinned.ask, pinned.last),
+        let ago = |px: i64, s: i64| {
+            Some((
+                d(px, 0),
+                Some(jiff::Timestamp::from_second(now - s).unwrap()),
+            ))
+        };
+        for (case, plane, pin, bid, mid, ask, last) in [
             (
-                Some((d(198, 0), at(now - 2))),
-                Some((d(202, 0), at(now - 2))),
-                Some((d(200, 0), at(now - 2)))
-            )
-        );
-        let unpinned = quote_now(&plane, "AAPL", None)
-            .await
-            .expect("the first quote");
-        assert_eq!(unpinned.bid, Some((d(99, 0), at(now - 1))));
-        quote_now(&plane, "AAPL", Some(taji_schwab::provider()))
+                "a stale book beside a fresh trade",
+                &stale as Plane<'_>,
+                None,
+                ago(100, 120),
+                ago(101, 120),
+                ago(102, 120),
+                ago(99, 1),
+            ),
+            (
+                "pinned to TradeStation",
+                &linked as Plane<'_>,
+                Some(taji_tradestation::provider()),
+                ago(198, 2),
+                ago(200, 2),
+                ago(202, 2),
+                ago(200, 2),
+            ),
+            (
+                "unpinned, the first",
+                &linked as Plane<'_>,
+                None,
+                ago(99, 1),
+                ago(100, 1),
+                ago(101, 1),
+                ago(100, 1),
+            ),
+        ] {
+            let quote =
+                (quote_now(plane, "AAPL", pin).await).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            assert_eq!(
+                (quote.bid, quote.mid(), quote.ask, quote.last),
+                (bid, mid, ask, last),
+                "{case}"
+            );
+        }
+        quote_now(&linked, "AAPL", Some(taji_schwab::provider()))
             .await
             .expect_err("Schwab quotes nothing here");
     }
@@ -36957,23 +36899,6 @@ mod tests {
             Err(TradingError::Refused(why)) => why,
             other => panic!("{other:?}"),
         }
-    }
-
-    /// Another provider's book, answered where Alpaca was pinned, stamps
-    /// nothing.
-    #[tokio::test]
-    async fn a_stamp_refuses_another_providers_book_under_its_pin() {
-        let now = taji_types::clock::now().as_second();
-        let theirs = ticks_of(
-            taji_tradestation::provider(),
-            now,
-            None,
-            Some((Some(d(99, 0)), Some(d(101, 0)), Some(now))),
-        );
-        assert_eq!(
-            unstamped(&Rowed(theirs), Some(taji_alpaca::provider())).await,
-            "no price for AAPL: tradestation answered where alpaca was pinned"
-        );
     }
 
     /// A source's order on an Alpaca account is pinned to Alpaca, so a
@@ -37005,105 +36930,61 @@ mod tests {
         );
     }
 
+    /// Another provider's book, answered where Alpaca was pinned, stamps
+    /// nothing; nor does one the vendor dates nothing for, with no print: it is
+    /// of unknown age and never takes the instant Taji read it at.
     #[tokio::test]
-    async fn a_stamp_refuses_a_halted_book() {
-        let mut row = alpaca_book(Some(d(99, 0)), Some(d(101, 0)));
-        row.0.as_mut().expect("a book").halted = Some(true);
-        assert_eq!(
-            unstamped(&Rowed(row), None).await,
-            "no price for AAPL: it is halted"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_stamp_refuses_a_delayed_book() {
-        let mut row = alpaca_book(Some(d(99, 0)), Some(d(101, 0)));
-        row.0.as_mut().expect("a book").delayed = Some(true);
-        assert_eq!(
-            unstamped(&Rowed(row), None).await,
-            "no price for AAPL: its feed is delayed"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_stamp_refuses_a_one_sided_book() {
-        let row = alpaca_book(None, Some(d(101, 0)));
-        assert_eq!(
-            unstamped(&Rowed(row), None).await,
-            "no price for AAPL: its book is one-sided"
-        );
-    }
-
-    /// A crossed book is refused; a locked one stamps.
-    #[tokio::test]
-    async fn a_stamp_refuses_a_crossed_book() {
-        let row = alpaca_book(Some(d(102, 0)), Some(d(101, 0)));
-        assert_eq!(
-            unstamped(&Rowed(row), None).await,
-            "no price for AAPL: its book is crossed"
-        );
-        let locked = alpaca_book(Some(d(101, 0)), Some(d(101, 0)));
-        stamp_book(&Rowed(locked), "AAPL", None)
-            .await
-            .expect("a locked book stamps");
-    }
-
-    /// A book the vendor dates nothing for, with no print, is of unknown age:
-    /// it never takes the instant Taji read it at.
-    #[tokio::test]
-    async fn a_stamp_refuses_an_undated_book_with_no_print() {
+    async fn a_stamp_refuses_a_book_it_cannot_trust_in_words() {
         let now = taji_types::clock::now().as_second();
-        let undated = ticks_of(
-            taji_alpaca::provider(),
-            now,
-            None,
-            Some((Some(d(99, 0)), Some(d(101, 0)), None)),
-        );
-        assert_eq!(
-            unstamped(&Rowed(undated), None).await,
-            "no price for AAPL: its book states no time"
-        );
-    }
-
-    /// A book 30 s old, read now, is dated 30 s ago.
-    #[tokio::test]
-    async fn a_stamp_is_dated_by_its_book_not_its_receipt() {
-        let now = taji_types::clock::now().as_second();
-        let row = ticks_of(
-            taji_alpaca::provider(),
-            now,
-            Some((d(100, 0), Some(now - 1))),
-            Some((Some(d(99, 0)), Some(d(101, 0)), Some(now - 30))),
-        );
-        let book = stamp_book(&Rowed(row), "AAPL", Some(taji_alpaca::provider()))
-            .await
-            .expect("a trusted book");
-        assert_eq!(
-            book,
-            Book {
-                bid: d(99, 0),
-                ask: d(101, 0),
-                last: Some(d(100, 0)),
-                at: jiff::Timestamp::from_second(now - 30).unwrap(),
-                provider: taji_alpaca::provider(),
-            }
-        );
-    }
-
-    /// An undated book beside a dated print is dated by that print.
-    #[tokio::test]
-    async fn an_undated_book_is_stamped_at_its_last_print() {
-        let now = taji_types::clock::now().as_second();
-        let row = ticks_of(
-            taji_tradestation::provider(),
-            now,
-            Some((d(100, 0), Some(now - 2))),
-            Some((Some(d(99, 0)), Some(d(101, 0)), None)),
-        );
-        let book = stamp_book(&Rowed(row), "AAPL", None)
-            .await
-            .expect("dated by its print");
-        assert_eq!(book.at, jiff::Timestamp::from_second(now - 2).unwrap());
+        let two_sided = || alpaca_book(Some(d(99, 0)), Some(d(101, 0)));
+        let (mut halted, mut delayed) = (two_sided(), two_sided());
+        halted.0.as_mut().expect("a book").halted = Some(true);
+        delayed.0.as_mut().expect("a book").delayed = Some(true);
+        for (case, row, pin, why) in [
+            (
+                "another provider's under its pin",
+                ticks_of(
+                    taji_tradestation::provider(),
+                    now,
+                    None,
+                    Some((Some(d(99, 0)), Some(d(101, 0)), Some(now))),
+                ),
+                Some(taji_alpaca::provider()),
+                "no price for AAPL: tradestation answered where alpaca was pinned",
+            ),
+            ("halted", halted, None, "no price for AAPL: it is halted"),
+            (
+                "delayed",
+                delayed,
+                None,
+                "no price for AAPL: its feed is delayed",
+            ),
+            (
+                "one-sided",
+                alpaca_book(None, Some(d(101, 0))),
+                None,
+                "no price for AAPL: its book is one-sided",
+            ),
+            (
+                "crossed",
+                alpaca_book(Some(d(102, 0)), Some(d(101, 0))),
+                None,
+                "no price for AAPL: its book is crossed",
+            ),
+            (
+                "undated with no print",
+                ticks_of(
+                    taji_alpaca::provider(),
+                    now,
+                    None,
+                    Some((Some(d(99, 0)), Some(d(101, 0)), None)),
+                ),
+                None,
+                "no price for AAPL: its book states no time",
+            ),
+        ] {
+            assert_eq!(unstamped(&Rowed(row), pin).await, why, "{case}");
+        }
     }
 
     /// A plane answering every quote with one option chain row, Alpaca's
@@ -37138,103 +37019,174 @@ mod tests {
         }
     }
 
-    /// An option quoted as a chain row stamps off that row's book, dated by
-    /// the vendor's quote time.
+    /// A stamp is its book as quoted, a locked one too, dated by the vendor's
+    /// quote time and never its receipt, else by its last print; an option
+    /// quoted as a chain row stamps off that row.
     #[tokio::test]
-    async fn an_option_chain_row_is_stamped_at_its_own_time() {
+    async fn a_stamp_is_dated_by_its_book_else_its_last_print() {
+        type Plane = Box<dyn crate::hub::HistoryPlane>;
+        let now = taji_types::clock::now().as_second();
+        let at = |ago: i64| jiff::Timestamp::from_second(now - ago).unwrap();
         let contract = "SPY261016P00500000";
-        let quoted =
-            jiff::Timestamp::from_second(taji_types::clock::now().as_second() - 3).unwrap();
-        let mut row = taji_brokerage::chain::ChainRow::listing("SPY", contract).expect("an OCC id");
-        (row.bid, row.ask, row.ts) = (Some(d(210, 2)), Some(d(220, 2)), Some(quoted));
-        let book = stamp_book(&Chained(row), contract, None)
-            .await
-            .expect("a chain row's book");
-        assert_eq!(
-            book,
-            Book {
-                bid: d(210, 2),
-                ask: d(220, 2),
-                last: None,
-                at: quoted,
-                provider: taji_alpaca::provider(),
-            }
-        );
+        let mut chained =
+            taji_brokerage::chain::ChainRow::listing("SPY", contract).expect("an OCC id");
+        (chained.bid, chained.ask, chained.ts) = (Some(d(210, 2)), Some(d(220, 2)), Some(at(3)));
+        for (case, plane, symbol, pin, want) in [
+            (
+                "a book 30 s old, read now",
+                Box::new(Rowed(ticks_of(
+                    taji_alpaca::provider(),
+                    now,
+                    Some((d(100, 0), Some(now - 1))),
+                    Some((Some(d(99, 0)), Some(d(101, 0)), Some(now - 30))),
+                ))) as Plane,
+                "AAPL",
+                Some(taji_alpaca::provider()),
+                Book {
+                    bid: d(99, 0),
+                    ask: d(101, 0),
+                    last: Some(d(100, 0)),
+                    at: at(30),
+                    provider: taji_alpaca::provider(),
+                },
+            ),
+            (
+                "an undated book beside a dated print",
+                Box::new(Rowed(ticks_of(
+                    taji_tradestation::provider(),
+                    now,
+                    Some((d(100, 0), Some(now - 2))),
+                    Some((Some(d(99, 0)), Some(d(101, 0)), None)),
+                ))) as Plane,
+                "AAPL",
+                None,
+                Book {
+                    bid: d(99, 0),
+                    ask: d(101, 0),
+                    last: Some(d(100, 0)),
+                    at: at(2),
+                    provider: taji_tradestation::provider(),
+                },
+            ),
+            (
+                "a locked book",
+                Box::new(Rowed(ticks_of(
+                    taji_alpaca::provider(),
+                    now,
+                    Some((d(100, 0), Some(now - 1))),
+                    Some((Some(d(101, 0)), Some(d(101, 0)), Some(now - 1))),
+                ))) as Plane,
+                "AAPL",
+                None,
+                Book {
+                    bid: d(101, 0),
+                    ask: d(101, 0),
+                    last: Some(d(100, 0)),
+                    at: at(1),
+                    provider: taji_alpaca::provider(),
+                },
+            ),
+            (
+                "an option chain row",
+                Box::new(Chained(chained)) as Plane,
+                contract,
+                None,
+                Book {
+                    bid: d(210, 2),
+                    ask: d(220, 2),
+                    last: None,
+                    at: at(3),
+                    provider: taji_alpaca::provider(),
+                },
+            ),
+        ] {
+            let book = stamp_book(plane.as_ref(), symbol, pin)
+                .await
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!(book, want, "{case}");
+        }
     }
 
-    /// A trade the vendor dates nothing for (a venue without
-    /// `TradeTime`) is no dated last: a contract buy prices off its ask alone,
-    /// as the hub took it, and a sell refuses.
+    /// An order is dated at the instant its vendor states for the price it reads,
+    /// never when it is composed: a share's at its last print, a contract buy's
+    /// at its ask, which the gate's window then ages. A price stated with no
+    /// instant is dated when the hub took its row, but an undated trade (a venue
+    /// without `TradeTime`) is no dated last: a contract buy prices off its ask
+    /// alone and a sell refuses.
     #[tokio::test]
-    async fn an_undated_last_never_prices_a_contract() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let mut model = model(dir.path()).await;
-        let taken = taji_types::clock::now().as_second() - 3;
-        model.quotes = Arc::new(Rowed(ticks_of(
-            taji_tradestation::provider(),
-            taken,
-            Some((d(150, 0), None)),
-            Some((None, Some(d(101, 0)), None)),
-        )));
-        let bought = model
-            .intent_of(contract_at_market(), None, &Actor::Human, Uuid::nil())
-            .await
-            .expect("priced off the ask");
-        assert_eq!(bought.intent().ref_price, d(101, 0));
-        let mut sell = contract_at_market();
-        if let OrderKind::Order { side, .. } = &mut sell {
+    async fn a_quoted_order_is_dated_at_its_prices_own_instant() {
+        let mut contract_sell = contract_at_market();
+        if let OrderKind::Order { side, .. } = &mut contract_sell {
             *side = Side::Sell;
         }
-        let refused = model
-            .intent_of(sell, None, &Actor::Human, Uuid::nil())
-            .await
-            .expect_err("no dated last");
-        assert!(refused.to_string().contains("no dated last"), "{refused}");
-    }
-
-    /// A contract buy's ask 120 s old beside a trade 1 s old is dated at the
-    /// ask's own instant, which the gate's window then ages.
-    #[tokio::test]
-    async fn a_stale_ask_dates_a_contract_buy_at_its_own_instant() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let mut model = model(dir.path()).await;
-        let now = taji_types::clock::now().as_second();
-        model.quotes = Arc::new(Rowed(ticks_of(
-            taji_alpaca::provider(),
-            now,
-            Some((d(99, 0), Some(now - 1))),
-            Some((None, Some(d(101, 0)), Some(now - 120))),
-        )));
-        let bought = model
-            .intent_of(contract_at_market(), None, &Actor::Human, Uuid::nil())
-            .await
-            .expect("priced off the ask");
-        assert_eq!(
-            (bought.intent().ref_price, bought.intent().ref_price_asof),
-            (d(101, 0), jiff::Timestamp::from_second(now - 120).unwrap())
-        );
-    }
-
-    /// A price the vendor states no instant for is dated when the hub took
-    /// its row, never at compose: the last of a share, the ask of a contract.
-    #[tokio::test]
-    async fn an_undated_price_is_dated_when_the_hub_took_it() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let mut model = model(dir.path()).await;
-        let taken = taji_types::clock::now().as_second() - 3;
-        model.quotes = Arc::new(Rowed(quote_row(d(101, 0), taken, None)));
-        let taken = jiff::Timestamp::from_second(taken).unwrap();
-
-        let share = model
-            .intent_of(at_market("AAPL"), None, &Actor::Human, Uuid::nil())
-            .await
-            .expect("priced off the last");
-        assert_eq!(share.intent().ref_price_asof, taken);
-        let contract = model
-            .intent_of(contract_at_market(), None, &Actor::Human, Uuid::nil())
-            .await
-            .expect("priced off the ask");
-        assert_eq!(contract.intent().ref_price_asof, taken);
+        // Each instant in seconds before now: the row taken, its last's print,
+        // its 101 ask's, and the one the order is dated at.
+        for (case, provider, taken, (last, printed), asked, orders) in [
+            (
+                "a share off a dated print",
+                taji_alpaca::provider(),
+                0,
+                (d(101, 0), Some(1)),
+                None,
+                vec![(at_market("AAPL"), Ok(1))],
+            ),
+            (
+                "a quote with no instant",
+                taji_alpaca::provider(),
+                3,
+                (d(101, 0), None),
+                None,
+                vec![(at_market("AAPL"), Ok(3)), (contract_at_market(), Ok(3))],
+            ),
+            (
+                "an ask 120 s old beside a trade 1 s old",
+                taji_alpaca::provider(),
+                0,
+                (d(99, 0), Some(1)),
+                Some(120),
+                vec![(contract_at_market(), Ok(120))],
+            ),
+            (
+                "an undated trade off its ask",
+                taji_tradestation::provider(),
+                3,
+                (d(150, 0), None),
+                None,
+                vec![
+                    (contract_at_market(), Ok(3)),
+                    (contract_sell, Err("no dated last")),
+                ],
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("a temp state dir");
+            let mut model = model(dir.path()).await;
+            let now = taji_types::clock::now().as_second();
+            model.quotes = Arc::new(Rowed(ticks_of(
+                provider,
+                now - taken,
+                Some((last, printed.map(|ago| now - ago))),
+                Some((None, Some(d(101, 0)), asked.map(|ago| now - ago))),
+            )));
+            for (kind, want) in orders {
+                let priced = model
+                    .intent_of(kind, None, &Actor::Human, Uuid::nil())
+                    .await;
+                match want {
+                    Ok(ago) => {
+                        let order = priced.unwrap_or_else(|e| panic!("{case}: {e}"));
+                        assert_eq!(
+                            (order.intent().ref_price, order.intent().ref_price_asof),
+                            (d(101, 0), jiff::Timestamp::from_second(now - ago).unwrap()),
+                            "{case}"
+                        );
+                    }
+                    Err(why) => {
+                        let refused = priced.expect_err(case);
+                        assert!(refused.to_string().contains(why), "{case}: {refused}");
+                    }
+                }
+            }
+        }
     }
 
     /// A person is not bounded by staleness (gate rules 1-6 bind seats
@@ -37279,38 +37231,6 @@ mod tests {
                 .await
                 .expect("placed, not refused stale");
         }
-    }
-
-    /// Nothing prices it and the refusal says which symbol — never a zero
-    /// ref_price sent to the gate.
-    #[tokio::test]
-    async fn a_close_with_no_price_at_all_refuses_in_words() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
-        let mut model = launch(dir.path(), &ops).await;
-        model.quotes = Quoting::nothing();
-        hold_at_venue(&model, "MPC", d(3, 0));
-        let mut heard = model.subscribe();
-
-        let err = model
-            .place_at_market(&item("equity:MPC"), Side::Sell, d(3, 0), false)
-            .await
-            .expect_err("nothing prices MPC");
-        assert!(
-            matches!(&err, TradingError::Refused(text) if text == "no price for MPC"),
-            "{err:?}"
-        );
-
-        // And the caller on the wire hears it on the refused order's node.
-        let orders = format!("trading/{ACCOUNT}/orders/");
-        let frames: Vec<ModelEvent> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
-        assert!(
-            frames.iter().any(|e| matches!(
-                e,
-                ModelEvent::Failed { path, err } if path.starts_with(&orders) && err == "refused: no price for MPC"
-            )),
-            "{frames:?}"
-        );
     }
 
     /// After hours a close is a market DAY the venue queues for the next open.
@@ -37511,55 +37431,91 @@ mod tests {
         );
     }
 
-    /// An omitted spread `ref_price` is the spread's own max loss per
-    /// share, not the underlying's spot, or an F vertical (spot 12.50, max loss
-    /// $35) is refused `RefPriceUnderstatesMaxLoss`.
+    /// An omitted spread `ref_price` is read per share, as one contract's
+    /// premium: an opening vertical's is its max loss, not the underlying's
+    /// spot, or an F vertical (spot 12.50, max loss $35) is refused
+    /// `RefPriceUnderstatesMaxLoss`, nor the combo's $50; an all-Close one's is
+    /// its own net, not refused as an unrecognized open shape before the gate.
     #[tokio::test]
-    async fn an_unpriced_vertical_is_priced_at_its_max_loss_per_share() {
-        use taji_brokerage::intent::{NetPrice, OptionRight};
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let config = config(dir.path());
-        let root = TradingRoot::boot(&config).await.expect("the sim arm");
-        let model = TradingModel::boot(&root, ACCOUNT);
-        model.mark("F", d(1250, 2), taji_types::clock::now());
-        let leg = |strike: i64, side: Side| intent::Leg {
+    async fn an_unpriced_vertical_is_priced_per_share_and_reaches_the_gate() {
+        use taji_brokerage::intent::{OptionRight, PositionIntentEffect};
+        let leg = |root: &str, expiry, strike, side, effect| intent::Leg {
             instrument: Instrument::Option {
-                root: "F".into(),
-                expiry: jiff::civil::date(2026, 12, 18),
-                strike: d(strike, 1),
+                root: root.into(),
+                expiry,
+                strike,
                 right: OptionRight::Call,
             },
             side,
             ratio: 1,
-            effect: Some(taji_brokerage::intent::PositionIntentEffect::Open),
+            effect: Some(effect),
         };
-        let kind = OrderKind::Spread {
-            legs: vec![leg(125, Side::Buy), leg(130, Side::Sell)],
-            qty: d(1, 0),
-            net: NetPrice::Debit(d(35, 2)),
-            tif: Tif::Day,
-            session: EquitySession::Regular,
-            constraints: None,
-            chase: None,
-            exits: vec![],
-        };
-
-        model
-            .place_order(
-                kind.clone(),
+        let december = jiff::civil::date(2026, 12, 18);
+        let october = jiff::civil::date(2026, 10, 16);
+        let (open, close) = (PositionIntentEffect::Open, PositionIntentEffect::Close);
+        for (case, spot, legs, net, ref_price, placed) in [
+            (
+                "opening, its max loss under the spot",
+                Some(d(1250, 2)),
+                vec![
+                    leg("F", december, d(125, 1), Side::Buy, open),
+                    leg("F", december, d(130, 1), Side::Sell, open),
+                ],
+                NetPrice::Debit(d(35, 2)),
+                d(35, 2),
+                true,
+            ),
+            (
+                "all-Close",
                 None,
-                Actor::Human,
+                vec![
+                    leg("F", october, d(125, 1), Side::Sell, close),
+                    leg("F", october, d(130, 1), Side::Buy, close),
+                ],
+                NetPrice::Credit(d(30, 2)),
+                d(30, 2),
+                true,
+            ),
+            (
+                "opening, one dollar wide",
+                None,
+                vec![
+                    leg("SPY", december, d(779, 0), Side::Buy, open),
+                    leg("SPY", december, d(780, 0), Side::Sell, open),
+                ],
+                NetPrice::Debit(d(50, 2)),
+                d(50, 2),
                 false,
-                None,
-                taji_types::ids::mint("intent"),
-            )
-            .await
-            .expect("the gate admits it");
-        let intent = model
-            .intent_of(kind, None, &Actor::Human, Uuid::nil())
-            .await
-            .expect("priced");
-        assert_eq!(intent.intent().ref_price, d(35, 2));
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("a temp state dir");
+            let root = TradingRoot::boot(&config(dir.path()))
+                .await
+                .expect("the sim arm");
+            let model = TradingModel::boot(&root, ACCOUNT);
+            if let Some(spot) = spot {
+                model.mark("F", spot, taji_types::clock::now());
+            }
+            let kind = combo(legs, net);
+            if placed {
+                model
+                    .place_order(
+                        kind.clone(),
+                        None,
+                        Actor::Human,
+                        false,
+                        None,
+                        taji_types::ids::mint("intent"),
+                    )
+                    .await
+                    .unwrap_or_else(|e| panic!("{case}: the gate admits it: {e}"));
+            }
+            let intent = model
+                .intent_of(kind, None, &Actor::Human, Uuid::nil())
+                .await
+                .unwrap_or_else(|e| panic!("{case}: priced: {e}"));
+            assert_eq!(intent.intent().ref_price, ref_price, "{case}");
+        }
     }
 
     /// A spread on `legs` at `net`, one combo.
@@ -37653,93 +37609,6 @@ mod tests {
         }
     }
 
-    /// An unpriced all-Close vertical is priced at its own net and admitted,
-    /// not refused as an unrecognized open shape before the gate.
-    #[tokio::test]
-    async fn an_unpriced_close_vertical_reaches_the_gate() {
-        use taji_brokerage::intent::{OptionRight, PositionIntentEffect};
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let config = config(dir.path());
-        let root = TradingRoot::boot(&config).await.expect("the sim arm");
-        let model = TradingModel::boot(&root, ACCOUNT);
-        let leg = |strike: i64, side: Side| intent::Leg {
-            instrument: Instrument::Option {
-                root: "F".into(),
-                expiry: jiff::civil::date(2026, 10, 16),
-                strike: d(strike, 1),
-                right: OptionRight::Call,
-            },
-            side,
-            ratio: 1,
-            effect: Some(PositionIntentEffect::Close),
-        };
-        let kind = OrderKind::Spread {
-            legs: vec![leg(125, Side::Sell), leg(130, Side::Buy)],
-            qty: d(1, 0),
-            net: NetPrice::Credit(d(30, 2)),
-            tif: Tif::Day,
-            session: EquitySession::Regular,
-            constraints: None,
-            chase: None,
-            exits: vec![],
-        };
-
-        let intent = model
-            .intent_of(kind.clone(), None, &Actor::Human, Uuid::nil())
-            .await
-            .expect("priced");
-        assert_eq!(intent.intent().ref_price, d(30, 2));
-        model
-            .place_order(
-                kind,
-                None,
-                Actor::Human,
-                false,
-                None,
-                taji_types::ids::mint("intent"),
-            )
-            .await
-            .expect("the gate admits it");
-    }
-
-    /// A 0.50-debit vertical's omitted `ref_price` is 0.50, as one contract's
-    /// premium, not the combo's $50.
-    #[tokio::test]
-    async fn an_unpriced_debit_vertical_reads_its_debit_per_share() {
-        use taji_brokerage::intent::{OptionRight, PositionIntentEffect};
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let config = config(dir.path());
-        let root = TradingRoot::boot(&config).await.expect("the sim arm");
-        let model = TradingModel::boot(&root, ACCOUNT);
-        let leg = |strike: i64, side: Side| intent::Leg {
-            instrument: Instrument::Option {
-                root: "SPY".into(),
-                expiry: jiff::civil::date(2026, 12, 18),
-                strike: d(strike, 0),
-                right: OptionRight::Call,
-            },
-            side,
-            ratio: 1,
-            effect: Some(PositionIntentEffect::Open),
-        };
-        let kind = OrderKind::Spread {
-            legs: vec![leg(779, Side::Buy), leg(780, Side::Sell)],
-            qty: d(1, 0),
-            net: NetPrice::Debit(d(50, 2)),
-            tif: Tif::Day,
-            session: EquitySession::Regular,
-            constraints: None,
-            chase: None,
-            exits: vec![],
-        };
-
-        let intent = model
-            .intent_of(kind, None, &Actor::Human, Uuid::nil())
-            .await
-            .expect("priced");
-        assert_eq!(intent.intent().ref_price, d(50, 2));
-    }
-
     /// A chased AMD buy limit at 200.00 on the sim row, walking 0.50 a second
     /// toward 201.00.
     async fn chased(model: &TradingModel, then: intent::ChaseEnd) -> Uuid {
@@ -37794,70 +37663,70 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(tenths * 100)).await;
     }
 
+    /// `cross` runs live on a spread only: a limit's rests at its cap, as
+    /// `hold` does.
     #[tokio::test(start_paused = true)]
-    async fn a_chased_limit_steps_each_interval_and_holds_at_its_cap() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model_at(dir.path(), Clock::Virtual(open_clock())).await;
-        let id = chased(&model, intent::ChaseEnd::Hold).await;
-        assert_eq!(chase_of(&model, id)["state"], "chasing");
-        assert_eq!(chase_of(&model, id)["steps"], 0);
-        seconds(15).await;
-        let one = chase_of(&model, id);
-        assert_eq!(
-            (one["steps"].clone(), one["price"].clone()),
-            (json!(1), json!("200.50")),
-            "{one}"
-        );
-        seconds(10).await;
-        let capped = chase_of(&model, id);
-        assert_eq!(capped["state"], "at_cap", "{capped}");
-        assert_eq!(capped["price"], "201.00", "{capped}");
-        assert_eq!(capped["next_at"], Value::Null, "{capped}");
-        assert_eq!(
-            model
-                .root
-                .read_model()
-                .order(ACCOUNT, id)
-                .unwrap()
-                .limit_now,
-            Some(d(20100, 2))
-        );
-        seconds(15).await;
-        assert_eq!(chase_of(&model, id)["steps"], 2, "nothing past the cap");
-        assert!(model.is_working(id), "a hold rests at the cap");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_chase_that_ends_in_cancel_cancels_one_interval_past_its_cap() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model_at(dir.path(), Clock::Virtual(open_clock())).await;
-        let id = chased(&model, intent::ChaseEnd::Cancel).await;
-        seconds(25).await;
-        assert_eq!(chase_of(&model, id)["state"], "at_cap");
-        assert!(model.is_working(id), "the cap itself rests one interval");
-        seconds(12).await;
-        model.settle().await;
-        assert!(!model.is_working(id), "cancelled one interval past the cap");
-        let ended = chase_of(&model, id);
-        assert_eq!(ended["state"], "ended", "{ended}");
-        assert_eq!(ended["note"], "chase ended: cancelled at cap", "{ended}");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_cross_chase_rests_at_its_cap_with_a_note() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model_at(dir.path(), Clock::Virtual(open_clock())).await;
-        let id = chased(&model, intent::ChaseEnd::Cross).await;
-        seconds(25).await;
-        let capped = chase_of(&model, id);
-        assert_eq!(capped["state"], "at_cap", "{capped}");
-        assert_eq!(
-            capped["note"], "then: cross runs live on a spread only; resting at cap",
-            "{capped}"
-        );
-        seconds(12).await;
-        model.settle().await;
-        assert!(model.is_working(id), "resting at the cap");
+    async fn a_chased_limit_steps_to_its_cap_then_rests_or_cancels_one_interval_past_it() {
+        for (then, note, ended) in [
+            (intent::ChaseEnd::Hold, Value::Null, None),
+            (
+                intent::ChaseEnd::Cross,
+                json!("then: cross runs live on a spread only; resting at cap"),
+                None,
+            ),
+            (
+                intent::ChaseEnd::Cancel,
+                Value::Null,
+                Some("chase ended: cancelled at cap"),
+            ),
+        ] {
+            eprintln!("case: {then:?}");
+            let dir = tempfile::tempdir().unwrap();
+            let model = model_at(dir.path(), Clock::Virtual(open_clock())).await;
+            let id = chased(&model, then).await;
+            assert_eq!(chase_of(&model, id)["state"], "chasing", "{then:?}");
+            assert_eq!(chase_of(&model, id)["steps"], 0, "{then:?}");
+            seconds(15).await;
+            let one = chase_of(&model, id);
+            assert_eq!(
+                (one["steps"].clone(), one["price"].clone()),
+                (json!(1), json!("200.50")),
+                "{then:?}: {one}"
+            );
+            seconds(10).await;
+            let capped = chase_of(&model, id);
+            assert_eq!(capped["state"], "at_cap", "{then:?}: {capped}");
+            assert_eq!(capped["price"], "201.00", "{then:?}: {capped}");
+            assert_eq!(capped["steps"], 2, "{then:?}: {capped}");
+            assert_eq!(
+                capped["next_at"].is_null(),
+                ended.is_none(),
+                "{then:?}: {capped}"
+            );
+            assert_eq!(capped["note"], note, "{then:?}: {capped}");
+            assert_eq!(limit_now(&model, id), Some(d(20100, 2)), "{then:?}");
+            assert!(
+                model.is_working(id),
+                "{then:?}: the cap itself rests one interval"
+            );
+            seconds(12).await;
+            model.settle().await;
+            if let Some(note) = ended {
+                assert!(!model.is_working(id), "cancelled one interval past the cap");
+                let ended = chase_of(&model, id);
+                assert_eq!(ended["state"], "ended", "{ended}");
+                assert_eq!(ended["note"], note, "{ended}");
+            } else {
+                assert!(model.is_working(id), "{then:?}: resting at the cap");
+                seconds(3).await;
+                assert_eq!(
+                    chase_of(&model, id),
+                    capped,
+                    "{then:?}: nothing past the cap"
+                );
+                assert!(model.is_working(id), "{then:?} rests at the cap");
+            }
+        }
     }
 
     /// The crossing vertical's legs.
@@ -37946,73 +37815,62 @@ mod tests {
             .limit_now
     }
 
+    /// Past its cap a crossing spread rests while no net quote reads and
+    /// resumes at its natural. The sim's spread keeps its id across a replace: a
+    /// natural that comes back to a price the order held earlier is journaled at
+    /// it.
     #[tokio::test(start_paused = true)]
-    async fn a_cross_chase_on_a_spread_follows_its_natural_past_the_cap() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model_at(dir.path(), Clock::Virtual(open_clock())).await;
-        let id = crossing(&model).await;
-        seconds(25).await;
-        let capped = chase_of(&model, id);
-        assert_eq!(
-            (capped["state"].clone(), capped["price"].clone()),
-            (json!("at_cap"), json!("2.20")),
-            "{capped}"
-        );
-        opened(&model, id).await;
-        natural(&model, 235).await;
-        seconds(15).await;
-        let crossed = chase_of(&model, id);
-        assert_eq!(
-            (crossed["price"].clone(), crossed["steps"].clone()),
-            (json!("2.35"), json!(3)),
-            "{crossed}"
-        );
-        assert_eq!(crossed["state"], "at_cap", "{crossed}");
-        assert_ne!(crossed["next_at"], Value::Null, "{crossed}");
-        assert_eq!(limit_now(&model, id), Some(d(235, 2)));
-        natural(&model, 240).await;
-        seconds(10).await;
-        assert_eq!(chase_of(&model, id)["price"], "2.4");
-        assert_eq!(limit_now(&model, id), Some(d(240, 2)));
-        assert!(model.is_working(id));
-    }
-
-    /// The sim's spread keeps its id across a replace: a natural that comes
-    /// back to a price the order held earlier is journaled at it.
-    #[tokio::test(start_paused = true)]
-    async fn a_cross_chase_back_to_an_earlier_natural_reads_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model_at(dir.path(), Clock::Virtual(open_clock())).await;
-        let id = crossing(&model).await;
-        seconds(25).await;
-        opened(&model, id).await;
-        for ask in [230, 235, 230] {
-            natural(&model, ask).await;
-            seconds(12).await;
-            assert_eq!(limit_now(&model, id), Some(d(ask, 2)), "natural {ask}");
+    async fn a_cross_chase_on_a_spread_rests_unquoted_then_follows_its_natural_past_the_cap() {
+        for (case, asks) in [
+            (
+                "a natural that climbs",
+                vec![(235, 15, "2.35"), (240, 10, "2.4")],
+            ),
+            (
+                "a natural that comes back",
+                vec![(230, 12, "2.3"), (235, 12, "2.35"), (230, 12, "2.3")],
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let dir = tempfile::tempdir().unwrap();
+            let model = model_at(dir.path(), Clock::Virtual(open_clock())).await;
+            let id = crossing(&model).await;
+            seconds(25).await;
+            let capped = chase_of(&model, id);
+            assert_eq!(
+                (capped["state"].clone(), capped["price"].clone()),
+                (json!("at_cap"), json!("2.20")),
+                "{case}: {capped}"
+            );
+            opened(&model, id).await;
+            let resting = chase_of(&model, id);
+            assert_eq!(resting["price"], "2.20", "{case}: {resting}");
+            assert_eq!(
+                resting["note"], "no net quote: no row yet",
+                "{case}: {resting}"
+            );
+            assert!(model.is_working(id), "{case}: {resting}");
+            assert_eq!(limit_now(&model, id), Some(d(220, 2)), "{case}");
+            for (steps, (ask, tenths, price)) in (3..).zip(asks) {
+                natural(&model, ask).await;
+                seconds(tenths).await;
+                let crossed = chase_of(&model, id);
+                assert_eq!(
+                    (crossed["price"].clone(), crossed["steps"].clone()),
+                    (json!(price), json!(steps)),
+                    "{case}, natural {ask}: {crossed}"
+                );
+                assert_eq!(crossed["state"], "at_cap", "{case}: {crossed}");
+                assert_ne!(crossed["next_at"], Value::Null, "{case}: {crossed}");
+                assert_eq!(crossed["note"], Value::Null, "{case}: {crossed}");
+                assert_eq!(
+                    limit_now(&model, id),
+                    Some(d(ask, 2)),
+                    "{case}, natural {ask}"
+                );
+            }
+            assert!(model.is_working(id), "{case}");
         }
-        assert!(model.is_working(id));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_cross_chase_with_no_net_quote_rests_and_resumes() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model_at(dir.path(), Clock::Virtual(open_clock())).await;
-        let id = crossing(&model).await;
-        opened(&model, id).await;
-        let resting = chase_of(&model, id);
-        assert_eq!(resting["price"], "2.20", "{resting}");
-        assert_eq!(resting["note"], "no net quote: no row yet", "{resting}");
-        assert!(model.is_working(id), "{resting}");
-        assert_eq!(limit_now(&model, id), Some(d(220, 2)));
-        natural(&model, 230).await;
-        crate::hub::tests::settle("the chase crossed to the natural", || {
-            chase_of(&model, id)["price"] == "2.3"
-        })
-        .await;
-        let crossed = chase_of(&model, id);
-        assert_eq!(crossed["note"], Value::Null, "{crossed}");
-        assert_eq!(limit_now(&model, id), Some(d(230, 2)));
     }
 
     #[tokio::test(start_paused = true)]
@@ -38847,34 +38705,50 @@ mod tests {
     }
 
     /// A placed spread draft's exits ride its order, and Taji supervises them.
+    /// The staleness rule never bounds a human's: its reference is its max loss
+    /// a share, dated when it was placed, never its legs' book.
     #[tokio::test]
-    async fn a_spread_draft_with_exits_places_and_is_supervised() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        model
-            .stage(vertical(
-                NetPrice::Credit(d(50, 2)),
+    async fn a_placed_spread_drafts_exits_are_supervised_and_its_reference_is_its_risk_now() {
+        for (case, qty, exits, stop, state) in [
+            (
+                "an unsized credit with a take and a stop",
                 Decimal::ZERO,
                 vec![pair(d(20, 2), d(100, 2))],
-            ))
-            .expect("a credit's exits");
-        let id = model.place(false).await.expect("the spread places");
-        model.settle().await;
-        let OrderKind::Spread { exits, .. } = model
-            .root
-            .read_model()
-            .order(ACCOUNT, id)
-            .unwrap()
-            .intent
-            .kind
-        else {
-            panic!("a spread");
-        };
-        assert_eq!(exits[0].stop.price, d(100, 2));
-        let row = model
-            .read(&format!("trading/{ACCOUNT}/orders/{id}"))
-            .expect("the row");
-        assert_eq!(row["exits"][0]["state"], "supervised", "{row}");
+                Some(d(100, 2)),
+                json!("supervised"),
+            ),
+            (
+                "one combo with no exits",
+                Decimal::ONE,
+                Vec::new(),
+                None,
+                Value::Null,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let model = model(dir.path()).await;
+            model
+                .stage(vertical(NetPrice::Credit(d(50, 2)), qty, exits))
+                .expect(case);
+            let before = taji_types::clock::now();
+            let id = model.place(false).await.expect(case);
+            model.settle().await;
+            let intent = model.root.read_model().order(ACCOUNT, id).unwrap().intent;
+            let OrderKind::Spread { exits, .. } = &intent.kind else {
+                panic!("{case}: a spread");
+            };
+            assert_eq!(exits.first().map(|e| e.stop.price), stop, "{case}");
+            let row = model
+                .read(&format!("trading/{ACCOUNT}/orders/{id}"))
+                .expect("the row");
+            assert_eq!(row["exits"][0]["state"], state, "{case}: {row}");
+            assert_eq!(intent.ref_price, d(450, 2), "{case}");
+            assert!(
+                intent.ref_price_asof >= before,
+                "{case}: {}",
+                intent.ref_price_asof
+            );
+        }
     }
 
     /// A draft leaving legs only Taji would hold places only with the opt-in:
@@ -38917,27 +38791,6 @@ mod tests {
         model
             .placing_check(&bracket, false)
             .expect("the row holds the pair on its entry");
-    }
-
-    /// A human's spread is unbounded by the staleness rule: its reference is
-    /// its max loss a share, dated when it was placed, never its legs' book.
-    #[tokio::test]
-    async fn a_human_spreads_reference_is_its_risk_dated_now() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        model
-            .stage(vertical(
-                NetPrice::Credit(d(50, 2)),
-                Decimal::ONE,
-                Vec::new(),
-            ))
-            .expect("a credit vertical");
-        let before = taji_types::clock::now();
-        let id = model.place(false).await.expect("the spread places");
-        model.settle().await;
-        let intent = model.root.read_model().order(ACCOUNT, id).unwrap().intent;
-        assert_eq!(intent.ref_price, d(450, 2));
-        assert!(intent.ref_price_asof >= before, "{}", intent.ref_price_asof);
     }
 
     /// The mid lands passively on the net's tick, toward −∞ signed: a debit
