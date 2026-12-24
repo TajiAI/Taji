@@ -18119,6 +18119,8 @@ const viewScene = (of: keyof typeof VIEWS, title: string, shown: number | null =
   return { ...tree, ...VIEW_READS, plugins: [...pluginRows, pluginRow("yahoo")], [`desk/${DESK}/layout`]: { ...layout, answers: [answer], shown } };
 };
 const VALUE_TITLE = "RKLB: what it is worth";
+/** An answer's sheet opened on the phone. */
+const VIEW_PHONE = { url: "?view=desk", book: PAPER, width: 390, height: 844, touch: true, phone: { booted: true }, press: ["Not now"], click: { at: '[data-eid="ph.answer.10"]' } } satisfies Partial<Scene>;
 SCENES.push(
   {
     id: "view-quotes",
@@ -18138,15 +18140,23 @@ SCENES.push(
   {
     id: "view-phone",
     title: "A valuation on the phone: three guesses to sweep, the fair value and its path under them, in the answer's sheet",
+    ...VIEW_PHONE,
+    get tree() { return viewScene("valuation", VALUE_TITLE); },
+  },
+  {
+    id: "view-high",
+    title: "A view answering over the chart: a symbol to pick, its price and day in a sentence, and its 120 daily candles under its 52-week high",
     url: "?view=desk",
     book: PAPER,
-    get tree() { return viewScene("valuation", VALUE_TITLE); },
-    width: 390,
-    height: 844,
-    touch: true,
-    phone: { booted: true },
-    press: ["Not now"],
-    click: { at: '[data-eid="ph.answer.10"]' },
+    quoteLate: VIEW_LATE,
+    get tree() { return viewScene("high", "Against its high"); },
+  },
+  {
+    id: "view-high-phone",
+    title: "The same on the phone, in the answer's sheet: the symbol a full touch target, the sentence wrapped, the candles the sheet's width",
+    ...VIEW_PHONE,
+    quoteLate: VIEW_LATE,
+    get tree() { return viewScene("high", "Against its high"); },
   },
   (() => {
     const route = `verb/desk/${DESK}/layout/add_pane`;

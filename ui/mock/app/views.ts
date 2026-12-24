@@ -2,7 +2,7 @@
 import type { SurfaceAnswer } from "@taji/kit/options/surface";
 import type { RowsBody } from "@taji/kit/state/rows";
 import type { ViewNode, ViewProps } from "../../../plugins/stock/ui/spec";
-import { EARNINGS, REPORT, VALUATION } from "../../../plugins/stock/ui/view.fake";
+import { EARNINGS, HIGH, REPORT, VALUATION } from "../../../plugins/stock/ui/view.fake";
 import type { Tree } from "./scenes";
 
 /** The scenes' now, Sep 30 2026 at 3:45 PM in New York (`scenes.ts`, which imports this file), and that day's open. */
@@ -50,8 +50,12 @@ const smile = (underlying: string, spot: number, step: number, low: number): Sur
   volume: [],
 });
 
-/** The sessions from Jul 20 to Sep 30, each at its day's midnight UTC as a daily bar is stamped. */
-const SESSIONS = Array.from({ length: 73 }, (_, i) => Date.UTC(2026, 6, 20 + i) / 1000).filter((at) => ![0, 6].includes(new Date(at * 1000).getUTCDay()) && at !== Date.UTC(2026, 8, 7) / 1000);
+const HOLIDAYS = ["2026-05-25", "2026-06-19", "2026-07-03", "2026-09-07"];
+/** The 120 sessions to Sep 30, each at its day's midnight UTC as a daily bar is stamped. */
+const SESSIONS = Array.from({ length: 180 }, (_, i) => new Date(Date.UTC(2026, 8, 30 - 179 + i)))
+  .filter((day) => ![0, 6].includes(day.getUTCDay()) && !HOLIDAYS.includes(day.toISOString().slice(0, 10)))
+  .slice(-120)
+  .map((day) => day.getTime() / 1000);
 const CLOSE = 20 * 3600;
 
 /** `symbol`'s daily bars from `from` on: a walk of `swing` a day back from `last`, over the prior close `prior`. */
@@ -62,9 +66,12 @@ function daily(symbol: string, last: number, prior: number, swing: number, seed:
   while (c.length < SESSIONS.length) c.push(c.at(-1)! / (1 + (next() - 0.485) * swing));
   const closes = c.reverse().map((one) => Number(one.toFixed(2)));
   const volumes = SESSIONS.map(() => Math.round(volume * (0.7 + next() * 0.8)));
+  const opens = closes.map((one, i) => Number(((closes[i - 1] ?? one) * (1 + Math.sin(i * 1.7) * 0.004)).toFixed(2)));
+  /** How far past its open and close bar `i` went. */
+  const past = (i: number, seed: number) => 0.002 + Math.abs(Math.sin(i * seed)) * 0.01;
   const cut = <T>(all: T[]) => all.filter((_, i) => SESSIONS[i]! >= from);
   const t = cut(SESSIONS);
-  const rows = { timeframe: "D", adjustment: "split", dataset_id: null, t, o: cut(closes), h: cut(closes.map((one) => Number((one * 1.008).toFixed(2)))), l: cut(closes.map((one) => Number((one * 0.991).toFixed(2)))), c: cut(closes), v: cut(volumes), knowable_utc: t.map((at) => at + CLOSE) };
+  const rows = { timeframe: "D", adjustment: "split", dataset_id: null, t, o: cut(opens), h: cut(closes.map((one, i) => Number((Math.max(one, opens[i]!) * (1 + past(i, 2.3))).toFixed(2)))), l: cut(closes.map((one, i) => Number((Math.min(one, opens[i]!) * (1 - past(i, 3.1))).toFixed(2)))), c: cut(closes), v: cut(volumes), knowable_utc: t.map((at) => at + CLOSE) };
   return { product: "bars", parts: [{ symbol, class: "equity", provider: "yahoo", source: "vendor", fetched_at_utc: NOW, through_utc: null, count: t.length, clamped: false, rows, error: null, cost_usd: null }], missing: [] };
 }
 
@@ -97,7 +104,7 @@ const QUOTES: ViewProps = { root: { type: "grid", columns: 2, children: [overvie
 const words = (symbol: string) => `symbols=equity:${symbol}`;
 const report = `from=${REPORT.from}&after=${REPORT.after}`;
 const barsOf = (symbol: string, ...walk: [last: number, prior: number, swing: number, seed: number, volume: number]) =>
-  Object.fromEntries(Object.values(SINCE).map((from) => [`get/bars?${words(symbol)}&timeframe=D&from=${from}`, daily(symbol, ...walk, Date.parse(from) / 1000)]));
+  Object.fromEntries([...Object.values(SINCE).map((from) => [`from=${from}`, Date.parse(from) / 1000] as const), ["limit=120", 0] as const].map(([span, from]) => [`get/bars?${words(symbol)}&timeframe=D&${span}`, daily(symbol, ...walk, from)]));
 /** NVDA's and AMD's by symbol, the valuation on any words. */
 export const VIEW_READS: Tree = {
   [`get/statistics?${words("NVDA")}&${report}`]: implied("NVDA", "0.0714"),
@@ -116,4 +123,4 @@ export const VIEW_READS: Tree = {
 };
 /** Both streamed fifteen minutes late, as keyless Yahoo's are. */
 export const VIEW_LATE = { NVDA: { provider: "yahoo", delay_s: 900 }, AMD: { provider: "yahoo", delay_s: 900 } };
-export const VIEWS = { earnings: EARNINGS, quotes: QUOTES, valuation: VALUATION };
+export const VIEWS = { earnings: EARNINGS, high: HIGH, quotes: QUOTES, valuation: VALUATION };

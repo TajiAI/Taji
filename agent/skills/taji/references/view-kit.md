@@ -50,16 +50,24 @@ Same import. Each reads its product itself (`of={{ product, words }}`, or a `val
 | Part | Reads |
 |---|---|
 | `Figure`, `Live` | One column of a product's latest row, or of a `row`; `quotes` streams. `Live` flashes its moves |
+| `Words` | `text` as one paragraph, `{last}` in it printed as `figures.last`, a `{value, format}`. One nobody serves reads `[no last]` |
 | `Listing` | Any product's rows, as a table that sorts; a row's click moves the linked chart |
 | `Each` | Any product's rows, its child drawn once a row |
 | `Lines` | A row a point, a number column a line: a path fan's percentiles |
+| `Candles` | One symbol's `bars`, the newest 260; `levels`, each `{label, tone, value}`, are lines named with their price |
 | `Histogram` | One number column over the rows |
 | `Profile` | The latest row's lists: `price`, then one or two of sizes, as long as it |
 | `Levels` | A price column and one per level; `LevelTable` takes figures already read |
 | `Payoff` | `options/payoff` |
 | `Smile` | `options/surface`; `tenors` adds the expiries |
 
-`Choice` picks a word and `Do` is a button with a note. `Show` moves the linked chart. `AskAgent` drafts a question and `DraftOrder` fills the ticket (it needs `[ui] trades` and `quotes`): the user sends both. `printed(value, format, zone, { item })` prints a figure as the parts do, a price at its item's decimals; `axisTicks(lo, hi, count)` gives an axis its round values.
+```tsx
+<SymbolInput label="Symbol" value={sym} onValueChange={setSym} />
+<Words text={`${textOf(sym)} last traded at {last}.`} figures={{ last: { value: { product: "quotes", words: { symbols: sym }, column: "last" }, format: "price" } }} />
+<Candles of={{ product: "bars", words: { symbols: sym, timeframe: "D", limit: "120" } }} levels={[{ label: "52-week high", tone: "accent", value: { product: "details", words: { symbols: sym }, column: "high_52w" } }]} />
+```
+
+`SymbolInput` shows an item (`equity:NVDA`) as its ticker and opens Taji's symbol search; `textOf` is `@taji/plugin`'s. `Choice` picks a word and `Do` is a button with a note. `Show` moves the linked chart. `AskAgent` drafts a question and `DraftOrder` fills the ticket (it needs `[ui] trades` and `quotes`): the user sends both. `printed(value, format, zone, { item })` prints a figure as the parts do, a price at its item's decimals; `axisTicks(lo, hi, count)` gives an axis its round values.
 
 ## The look
 
