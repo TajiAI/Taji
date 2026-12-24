@@ -4816,7 +4816,7 @@ pub(crate) mod tests {
                 if place {
                     let _ = model.place(false).await;
                 } else {
-                    model.clear_draft();
+                    model.clear_draft(&Actor::Human).expect("cleared");
                 }
                 assert!(model.draft().is_none(), "place {place}");
                 assert!(
@@ -5077,7 +5077,7 @@ pub(crate) mod tests {
                 if place {
                     let _ = model.place(false).await;
                 } else {
-                    model.clear_draft();
+                    model.clear_draft(&Actor::Human).expect("cleared");
                 }
                 assert!(model.draft().is_none(), "place {place}");
                 assert!(

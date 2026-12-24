@@ -29289,6 +29289,159 @@ async fn an_order_of_its_own_terms_never_writes_over_a_plan() {
     }
 }
 
+/// The ticket is the user's: an agent's stage, flip, clear or place of a draft the user or their
+/// pane staged is 409 `draft_occupied`, approvals on or off, the draft kept and nothing parked or
+/// sent. Its edit stands and leaves the draft theirs; an agent's own draft is any agent's.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_never_replaces_clears_or_places_the_users_draft() {
+    let pane = Actor::Pane(taji_trading::PaneRef {
+        plugin: "mine".into(),
+        version: "2".into(),
+        written: true,
+    });
+    let words = "the ticket holds the user's own draft; to place an order, give its terms as draft on draft/place";
+    let mut wrong = Vec::new();
+    for ((whose, actor), on) in [("the user's", Actor::Human), ("their pane's", pane)]
+        .into_iter()
+        .flat_map(|whose| [(whose.clone(), true), (whose, false)])
+    {
+        let (_dir, model, addr, _events) = approvals_wire(on).await;
+        let verb = format!("/verb/trading/{ACCOUNT}/draft");
+        let mut theirs = taji_trading::Draft::human(
+            "equity:RKLB".parse().expect("an item"),
+            Decimal::new(1240, 2),
+            Decimal::new(1260, 2),
+            taji_brokerage::intent::Side::Buy,
+        );
+        theirs.actor = actor.clone();
+        let minted = || taji_types::ids::mint("intent");
+        for (does, act, mut body) in [
+            ("stages over", "stage", json(STAGE)),
+            ("flips", "edit", json!({ "side": "sell" })),
+            ("clears", "clear", json!({})),
+            ("places", "place", json!({})),
+            ("places by id", "place", json!({ "intent_id": minted() })),
+        ] {
+            let rev = model.stage(theirs.clone()).expect("their draft seats");
+            let before = model.draft();
+            if ["edit", "place"].contains(&act) {
+                body["rev"] = json!(rev);
+            }
+            let (status, said) = post_as(addr, AGENT, &format!("{verb}/{act}"), &body.to_string());
+            let refusal = json!({ "error": "draft_occupied", "reason": words });
+            if (status, json(&said)) != (409, refusal) || model.draft() != before {
+                wrong.push(format!(
+                    "approvals {on}, an agent {does} {whose} draft: {status} {said}"
+                ));
+            }
+        }
+        let waiting = json(&get(addr, "/read/approvals").1);
+        if waiting != json!([]) || !book_window(addr).is_empty() {
+            wrong.push(format!(
+                "approvals {on}, {whose} draft was parked or sent: {waiting}"
+            ));
+        }
+
+        let rev = model.stage(theirs.clone()).expect("their draft seats");
+        let edit = json!({ "rev": rev, "qty": "7" }).to_string();
+        let (status, edited) = post_as(addr, AGENT, &format!("{verb}/edit"), &edit);
+        assert_eq!(status, 200, "an agent edits {whose} draft: {edited}");
+        let place = json!({ "rev": json(&edited)["rev"] }).to_string();
+        let placed = refused(addr, AGENT, &format!("{verb}/place"), &place);
+        if placed != (409, json!("draft_occupied")) {
+            wrong.push(format!(
+                "approvals {on}, an agent places {whose} draft it edited: {placed:?}"
+            ));
+        }
+        for (who, act) in [
+            (HAND, "clear"),
+            (AGENT, "stage"),
+            (AGENT, "stage"),
+            (AGENT, "clear"),
+            (AGENT, "stage"),
+            (HAND, "stage"),
+        ] {
+            let body = if act == "stage" { STAGE } else { "{}" };
+            let (status, said) = post_as(addr, who, &format!("{verb}/{act}"), body);
+            assert_eq!(status, 200, "approvals {on}, {who} {act}: {said}");
+        }
+        assert_eq!(model.draft().map(|draft| draft.actor), Some(Actor::Human));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An agent's draft that `replaces` an order is placed as the bridge sends it, its `rev` beside an
+/// `intent_id`, approved or not: moved in place the order keeps its id, else its successor goes out
+/// under the `intent_id`. Sent again, under that id or the next one the bridge mints, it sends nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replace_with_an_intent_id_is_sent_once() {
+    for (on, moved, in_place) in [
+        (true, json!({ "price": "12.40" }), true),
+        (true, json!({ "qty": "5" }), false),
+        (false, json!({ "price": "12.40" }), true),
+        (false, json!({ "qty": "5" }), false),
+    ] {
+        let what = format!("approvals {on}, {moved}");
+        let (_dir, model, addr, _events) = approvals_wire(on).await;
+        let verb = format!("/verb/trading/{ACCOUNT}/draft");
+        let place = format!("{verb}/place");
+        let send = |body: &Value| {
+            if on {
+                let id = agent_parks(addr, &place, &body.to_string());
+                post_as(addr, HAND, &approve(&id), "")
+            } else {
+                post_as(addr, AGENT, &place, &body.to_string())
+            }
+        };
+        let [first, second, third] = [(); 3].map(|()| taji_types::ids::mint("intent"));
+        let (status, sent) =
+            send(&json!({ "draft": own_terms(json!({ "tif": "GTC" })), "intent_id": first }));
+        assert_eq!(status, 202, "{what}: {sent}");
+        book_orders(addr, 1);
+
+        let mut terms = own_terms(moved);
+        terms["replaces"] = json!(first);
+        let (status, staged) = post_as(addr, AGENT, &format!("{verb}/stage"), &terms.to_string());
+        assert_eq!(status, 200, "{what}: {staged}");
+        let mut body = json!({ "rev": json(&staged)["rev"], "intent_id": second });
+        let (status, sent) = send(&body);
+        let now = if in_place { first } else { second };
+        assert_eq!(
+            (status, &json(&sent)["intent_id"]),
+            (202, &json!(now)),
+            "{what}: {sent}"
+        );
+
+        let (status, again) = post_as(addr, AGENT, &place, &body.to_string());
+        let (told, answer) = if in_place {
+            (
+                json(&again)["error"].clone(),
+                (409, json!("nothing_staged")),
+            )
+        } else {
+            (json(&again)["intent_id"].clone(), (200, json!(second)))
+        };
+        assert_eq!((status, told), answer, "{what}, sent again: {again}");
+        body["intent_id"] = json!(third);
+        assert_eq!(
+            refused(addr, AGENT, &place, &body.to_string()),
+            (409, json!("nothing_staged")),
+            "{what}, sent again under another id"
+        );
+        assert_eq!(model.draft(), None, "{what}: the draft is spent");
+        let rows = book_window(addr);
+        let working: Vec<_> = (rows.iter())
+            .filter(|row| row["line_state"] == "WORKING")
+            .map(|row| &row["intent_id"])
+            .collect();
+        assert_eq!(working, [&json!(now)], "{what}: {rows:?}");
+        assert_eq!(rows.len(), if in_place { 1 } else { 2 }, "{what}: {rows:?}");
+        let waiting = json(&get(addr, "/read/approvals").1);
+        let waits = (waiting.as_array().into_iter().flatten()).any(|row| row["state"] == "pending");
+        assert!(!waits, "{what}: {waiting}");
+    }
+}
+
 /// The agent's close or reverse parks naming the net it parked over (its own `expect` kept), so a position that grew
 /// before the approval is 409 `moved` and nothing is sent.
 #[tokio::test(flavor = "multi_thread")]
