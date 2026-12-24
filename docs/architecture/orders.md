@@ -83,9 +83,10 @@ An order asked for again, by its `intent_id` or its staged draft's `rev`, is tha
 
 Approved, the held call is sent under the token that parked it, and its own checks run then: a draft's `rev`, a plan's `plan_rev`, `live`, funds. What a `draft/place` sends, at once or approved, is also judged again as it goes, and so is a raw place's approval against what its card said. It is refused where:
 
-- It reduced the position as its card was made and would not now, counting the other entries still working on its side, or what the account holds is not known: `409 moved`.
+- It reduced the position as its card was made and would not now, counting the other orders still working on its side but its stops, which go with the position, or what the account holds is not known: `409 moved`.
 - It sells a call that what the account holds no longer covers, counting the calls already working to be sold, and its card did not say the loss is unlimited: `409 moved`.
-- It is a `draft/place`'s and the market is past its stop (an exit's only once bid and ask both are), a spread's net past its exit's, or past a market entry's take: `409 through_market`. The quote is the symbol's live stream, else one waited on for 2 s; with none, a delayed one or one over a minute old, the venue judges.
+- The symbol's live stream is past the stop it waits at: `409 through_market`, for a trader's order too.
+- It is a `draft/place` of its own terms and the market is past an exit's stop (only once bid and ask both are) or a market entry's take, off that stream, or a spread's net is past its exit's: `409 through_market`. A delayed quote or one over a minute old judges nothing, and neither does an order that waits for the open: the venue does.
 
 A refusal is the approval's `result`, the caller's answer and one notice, all in the same words, and nothing is sent. Where the order was to replace one already cancelled by then, the words say that too.
 

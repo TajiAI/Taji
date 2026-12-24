@@ -3975,6 +3975,34 @@ fn rklb_book() -> taji_brokerage::QuoteTick {
     }
 }
 
+/// RKLB's quote stream open on `hub` at [`rklb_book`] while the feed is held.
+async fn rklb_streams(
+    hub: &taji_trading::hub::Hub,
+    ticks: &std::sync::Mutex<Option<taji_trading::hub::TickTx>>,
+) -> taji_trading::hub::Feed {
+    let ask = taji_brokerage::StreamAsk {
+        product: taji_brokerage::DataProduct::Quotes,
+        symbols: vec![crate::it("equity:RKLB")],
+        timeframe: None,
+        since_utc: None,
+        session: Some(taji_brokerage::EquitySession::H24),
+        words: BTreeMap::new(),
+    };
+    let policy = taji_brokerage::Policy {
+        lagged: true,
+        ..taji_brokerage::Policy::default()
+    };
+    let feed = hub.stream(&ask, &policy).expect("RKLB's quotes stream");
+    let sent = ticks.lock().expect("the slot").as_ref().is_some_and(|tx| {
+        tx.send(taji_trading::hub::TickEvent::Quote(rklb_book()))
+            .is_ok()
+    });
+    assert!(sent, "the upstream opened");
+    let item = crate::it("equity:RKLB");
+    until_async("RKLB's quote live", || hub.live_quote(&item).is_some()).await;
+    feed
+}
+
 /// The sim row over a quiet hub, its wire and `/ws/live`; with `streamed`
 /// RKLB's quote stream is open on [`rklb_book`], held by the feed returned.
 async fn stop_sim(
@@ -3990,30 +4018,10 @@ async fn stop_sim(
     let hub = taji_trading::hub::Hub::quiet(tokio::runtime::Handle::current());
     let ticks = hub.serve_ticks();
     let (dir, root, model) = crate::tree::tests::sim_root_on(ACCOUNT, Some(hub.clone())).await;
-    let feed = streamed.then(|| {
-        let ask = taji_brokerage::StreamAsk {
-            product: taji_brokerage::DataProduct::Quotes,
-            symbols: vec![crate::it("equity:RKLB")],
-            timeframe: None,
-            since_utc: None,
-            session: Some(taji_brokerage::EquitySession::H24),
-            words: BTreeMap::new(),
-        };
-        let policy = taji_brokerage::Policy {
-            lagged: true,
-            ..taji_brokerage::Policy::default()
-        };
-        hub.stream(&ask, &policy).expect("RKLB's quotes stream")
-    });
-    if streamed {
-        let sent = ticks.lock().expect("the slot").as_ref().is_some_and(|tx| {
-            tx.send(taji_trading::hub::TickEvent::Quote(rklb_book()))
-                .is_ok()
-        });
-        assert!(sent, "the upstream opened");
-        let item = crate::it("equity:RKLB");
-        until_async("RKLB's quote live", || hub.live_quote(&item).is_some()).await;
-    }
+    let feed = match streamed {
+        true => Some(rklb_streams(&hub, &ticks).await),
+        false => None,
+    };
     let id = desk_id();
     let changes = Stamper::booted();
     let addr = linked_wire(
@@ -26395,8 +26403,7 @@ fn refusals_told(model: &TradingModel) -> Vec<Value> {
 }
 
 /// A place refused at the last moment answers why, never a 202: a staged draft's, an order's own
-/// and one with exits, which never writes over a plan, on a symbol nothing streams too. Where it
-/// waited, its approval's `result` is that answer, and the book's notices say it once in the same
+/// and one with exits, which never writes over a plan. Where it waited, its approval's `result` is that answer, and the book's notices say it once in the same
 /// words. One whose answer was lost was sent.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_place_refused_at_the_last_moment_is_its_approvals_refusal() {
@@ -26415,7 +26422,7 @@ async fn a_place_refused_at_the_last_moment_is_its_approvals_refusal() {
     };
     let stop = || own_terms(json!({ "order_type": "stop", "price": "12.55", "spot": "12.50" }));
     let halted = "trading is halted";
-    let under = format!("{THROUGH}: a buy stop at 12.55 is under the ask 12.6");
+    let under = format!("{THROUGH}: a buy stop at 12.55 is under the ask 12.60");
     // Whether its terms are staged first, and what refuses it by then: a halt, a plan the trader
     // opened, or the market.
     let rows = [
@@ -26441,7 +26448,7 @@ async fn a_place_refused_at_the_last_moment_is_its_approvals_refusal() {
             market("20.00", "25.00", "15.00"),
             By::Market,
             Some(
-                "the stop at 15.00 is not under the ask 12.6: it would be stopped out at once; nothing was sent",
+                "the stop at 15.00 is not under the ask 12.60: it would be stopped out at once; nothing was sent",
             ),
         ),
         (
@@ -26450,7 +26457,7 @@ async fn a_place_refused_at_the_last_moment_is_its_approvals_refusal() {
             market("12.00", "12.40", "11.00"),
             By::Market,
             Some(
-                "the take at 12.40 is not over the bid 12.5: it would be taken at once; nothing was sent",
+                "the take at 12.40 is not over the bid 12.50: it would be taken at once; nothing was sent",
             ),
         ),
         (
@@ -26483,8 +26490,10 @@ async fn a_place_refused_at_the_last_moment_is_its_approvals_refusal() {
         }
         for on in [true, false] {
             let what = format!("{what}, approvals {on}");
+            let hub = taji_trading::hub::Hub::quiet(tokio::runtime::Handle::current());
+            let ticks = hub.serve_ticks();
             let (_dir, model, addr, _events) = if by == By::Market {
-                let (dir, model, addr) = unwatched_wire(on).await;
+                let (dir, model, addr) = approvals_wire_on(on, &hub).await;
                 (dir, model, addr, None)
             } else {
                 let (dir, model, addr, events) = approvals_wire(on).await;
@@ -26504,6 +26513,7 @@ async fn a_place_refused_at_the_last_moment_is_its_approvals_refusal() {
             };
             let held = on.then(|| agent_parks(addr, &place, &body));
             let plans = || get(addr, &format!("/read/trading/{ACCOUNT}/plans")).1;
+            let mut _feed = None;
             match by {
                 By::Halt => {
                     model.seed_halt(false, "disk full").await;
@@ -26517,7 +26527,7 @@ async fn a_place_refused_at_the_last_moment_is_its_approvals_refusal() {
                         assert_eq!(status, 200, "{what}, {act}: {said}");
                     }
                 }
-                By::Market => {}
+                By::Market => _feed = Some(rklb_streams(&hub, &ticks).await),
             }
             let planned = (by == By::Plan).then(plans);
             if on && by == By::Plan {
@@ -26572,7 +26582,8 @@ async fn a_place_refused_at_the_last_moment_is_its_approvals_refusal() {
                 assert_eq!(plans(), before, "{what}: the plan stands");
             }
             // One refused as it is asked was never an order to say it of.
-            let at_the_door = by == By::Plan && !on;
+            let own_stop = !staged && terms["order_type"] == "stop";
+            let at_the_door = !on && (by == By::Plan || own_stop);
             let told = match refused {
                 Some(_) if !at_the_door => vec![json!(["rejected", reason])],
                 _ => Vec::new(),
@@ -26596,14 +26607,12 @@ async fn a_place_refused_at_the_last_moment_is_its_approvals_refusal() {
     assert_eq!(said.status, 202, "its answer was lost");
 }
 
-/// The wire of [`approvals_wire`] over a hub no stream of RKLB is open on, whose vendor answers
-/// its quote at [`rklb_book`].
-async fn unwatched_wire(on: bool) -> (tempfile::TempDir, TradingModel, SocketAddr) {
-    let hub = taji_trading::hub::Hub::quiet(tokio::runtime::Handle::current());
-    let mut book = rklb_book();
-    book.ts_event = Some(book.ts_init);
-    hub.answer_quotes(Some(book), None);
-    let (dir, _root, model) = crate::tree::tests::sim_root_on(ACCOUNT, Some(hub)).await;
+/// The wire of [`approvals_wire`] over `hub`.
+async fn approvals_wire_on(
+    on: bool,
+    hub: &Arc<taji_trading::hub::Hub>,
+) -> (tempfile::TempDir, TradingModel, SocketAddr) {
+    let (dir, _root, model) = crate::tree::tests::sim_root_on(ACCOUNT, Some(hub.clone())).await;
     model.mark("RKLB", Decimal::new(1260, 2), taji_types::clock::now());
     let addr = wire(approvals_app(on, &model), Stamper::booted());
     (dir, model, addr)
