@@ -1941,17 +1941,18 @@ impl Installed {
     }
 
     /// `files` held to a write's bounds and `m`, their manifest, [`admit`]ted
-    /// for `id`.
+    /// for `id`, its `taji` range one this kernel is in: asked here alone,
+    /// never of a version already stored.
     ///
     /// # Errors
     /// 400 `bad_args` ([`Files::parse`]); 409 `manifest` for files or a
-    /// manifest [`admit`] refuses.
+    /// manifest [`admit`] refuses, or a range this kernel is outside.
     fn parsed(&self, id: &str, files: Vec<File>) -> Result<(Files, Manifest), Reply> {
         let files = Files::parse(files).map_err(|why| Reply::refusal(Code::BadArgs, why))?;
-        let m =
-            admit(id, &files, &self.registry).map_err(|why| Reply::refusal(Code::Manifest, why))?;
-        self.hosted(&m, &files)
-            .map_err(|why| Reply::refusal(Code::Manifest, why))?;
+        let refused = |why| Reply::refusal(Code::Manifest, why);
+        let m = admit(id, &files, &self.registry).map_err(refused)?;
+        m.runs_on(taji_plugin::API).map_err(refused)?;
+        self.hosted(&m, &files).map_err(refused)?;
         Ok((files, m))
     }
 
@@ -2721,6 +2722,19 @@ hosts = [{hosts}]
             ["package-abababababab"],
             "nothing stored"
         );
+    }
+
+    /// [`rules`], which a boot holds a stored version to.
+    #[test]
+    fn every_releases_manifest_is_admitted() {
+        for (release, dir) in crate::made::releases() {
+            for tool in ["pane", "python", "typescript"] {
+                let files = Files::read(&dir.join(tool)).unwrap();
+                let id = Manifest::try_parse(files.manifest()).map(|m| m.id);
+                let admitted = id.and_then(|id| rules(&id, &files));
+                assert_eq!(admitted.err(), None, "made/{release}/{tool}");
+            }
+        }
     }
 
     #[test]
@@ -3923,7 +3937,7 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             edited(
                 &rig,
                 1,
-                |text| text.replace(">=0.4, <0.5", ">=0.1, <0.2"),
+                |text| text.replace("\"main.ts\"", "\"gone.ts\""),
                 true,
             );
             rig.reboot();
@@ -3944,6 +3958,51 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             assert!(record(&rig).enabled, "held, not disabled");
             assert_eq!(versions(&rig, "mine")["seated"], 1);
             assert!(toml.is_file(), "its version stays");
+        }
+
+        /// A `taji` range this kernel is outside, as a later API leaves one stored under an earlier.
+        fn earlier(text: String) -> String {
+            text.replace(">=0.4, <0.5", ">=0.1, <0.2")
+        }
+
+        #[test]
+        fn a_stored_version_is_never_asked_its_range_again_and_a_write_is() {
+            let pane = || {
+                vec![
+                    file(
+                        MANIFEST,
+                        "id = \"mine\"\nname = \"Mine\"\nversion = \"0.1.0\"\nabout = \"one\"\ntaji = \">=0.4, <0.5\"\n\n[ui]\n[[ui.panes]]\nkind = \"mine.board\"\nlabel = \"Board\"\n",
+                    ),
+                    file("ui/plugin.tsx", ""),
+                ]
+            };
+            for files in [described("one"), pane()] {
+                let mut rig = Rig::new();
+                let parsed = Files::parse(files.clone()).unwrap();
+                let m = Manifest::try_parse(parsed.manifest()).unwrap();
+                (rig.installed.store("mine", &parsed, &m, "", None)).unwrap();
+                let dir = rig.state().join("plugins/mine/1/.pane");
+                std::fs::create_dir(&dir).unwrap();
+                std::fs::write(dir.join("plugin.js"), "").unwrap();
+                edited(&rig, 1, earlier, true);
+                seat(&rig, "mine", 1, true).expect("seated on what its write asked");
+                rig.reboot();
+                assert_eq!(serving(&rig, "mine").as_deref(), Some("one"), "launched");
+                assert_eq!(lock(&rig.installed.refused).get("mine"), None);
+
+                let sent = (files.into_iter())
+                    .map(|f| file(&f.path, &earlier(f.text.clone())))
+                    .collect();
+                let (status, error, body) = refused(write(&rig, "mine", Some(1), sent));
+                assert_eq!((status, error.as_str()), (409, "manifest"));
+                assert_eq!(
+                    body["reason"],
+                    format!(
+                        "its taji-plugin.toml asks for taji `>=0.1, <0.2`; this kernel speaks {}",
+                        taji_plugin::API
+                    )
+                );
+            }
         }
 
         /// `mine`'s held refusal at boot, which must be [`Held::Refused`]:

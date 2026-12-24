@@ -374,10 +374,10 @@ reads = ["/get/screener"]
         let dir = tempfile::tempdir().unwrap();
         let write = |text: &str| std::fs::write(dir.path().join("taji-plugin.toml"), text).unwrap();
         write(TOY);
-        assert!(super::super::manifest(dir.path()).is_ok());
+        assert!(super::super::manifest(dir.path(), taji_host::Kind::Dev).is_ok());
         write("id = \"toy\"\nname = \"Toy\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n");
         assert_eq!(
-            super::super::manifest(dir.path()).unwrap_err(),
+            super::super::manifest(dir.path(), taji_host::Kind::Dev).unwrap_err(),
             "FAIL manifest: taji-plugin.toml has no [process] table and no [[ui.panes]] — add [process] run = [\"<its binary>\"], or [[ui.panes]] for a window-only plugin"
         );
     }

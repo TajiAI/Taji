@@ -764,7 +764,7 @@ fn figure(text: Option<&String>) -> Option<Decimal> {
 /// Whether figures of `measure` can be `event`'s: a level is no percent. A
 /// source that does not say is taken at its name.
 fn measures(event: &Event, measure: Option<Measure>) -> bool {
-    measure.is_none_or(|m| (m == Measure::Count) == ones(event.unit).is_some())
+    measure.is_none_or(|m| (m != Measure::Percent) == ones(event.unit).is_some())
 }
 
 /// One headline release on one date: the calendar's instant, or the values
@@ -822,7 +822,10 @@ async fn rows(
             let stated = stated(text)?;
             Some(per.map_or(stated, |per| (stated / per).normalize()))
         };
-        let unit = |m: Measure| headline.map_or(m.word(), |event| event.unit);
+        let unit = |m: Measure| match headline {
+            Some(event) => Some(event.unit),
+            None => (m != Measure::Level).then(|| m.word()),
+        };
         let figures = [&e.actual, &e.estimate, &e.prior, &e.revised_from];
         let places = (figures.into_iter())
             .filter_map(|text| stated(text.as_ref()))
@@ -867,7 +870,7 @@ async fn rows(
                 prior_revised_from: value(e.revised_from.as_ref()),
                 headline: Some(matched.is_some()),
                 values: ask.calendar.map(|(p, _)| p.wire().into()),
-                unit: e.measure.map(|m| unit(m).into()),
+                unit: e.measure.and_then(unit).map(Into::into),
                 decimals: (e.measure)
                     .and_then(|_| headline.map_or(places, |event| Some(event.decimals))),
                 ..economic::Row::default()
@@ -1662,6 +1665,51 @@ mod tests {
         let unsaid: Vec<_> = (rows.iter()).filter(|row| row.unit.is_none()).collect();
         assert_eq!(unsaid.len(), 1, "a source that states no unit");
         assert_eq!(unsaid[0].actual, Some(dec("0.6")));
+    }
+
+    /// A level whose source does not say what it is of (FMP's UK trade balance in
+    /// `B`) is served in ones with no unit; as a headline event's it is in that
+    /// event's own.
+    #[tokio::test]
+    async fn a_level_of_no_stated_kind_has_a_headline_events_unit_or_none() {
+        let stated = |name: &str, country: &str, [prior, actual]: [&str; 2]| releases::Event {
+            actual: Some(actual.into()),
+            prior: Some(prior.into()),
+            measure: Some(Measure::Level),
+            ..yahoo(name, country, CPI_AT, "Sep")
+        };
+        let events = [
+            stated("Balance of Trade", "GB", ["-61200000000", "-60000000000"]),
+            stated(
+                "International Trade $",
+                "US",
+                ["-59100000000", "-68900000000"],
+            ),
+        ];
+        let rows = rows_of(None, &events, &ask("2026-10-12", "2026-10-19", &[])).await;
+        let of = |event: &str| {
+            let row = (rows.iter()).find(|row| row.event == event).unwrap();
+            let text = |v: Option<Decimal>| v.unwrap().to_string();
+            (
+                text(row.prior),
+                text(row.actual),
+                row.unit.as_deref(),
+                row.decimals,
+            )
+        };
+        assert_eq!(
+            of("gb.balance_of_trade"),
+            ("-61200000000".into(), "-60000000000".into(), None, Some(0))
+        );
+        assert_eq!(
+            of("trade.balance"),
+            (
+                "-59100".into(),
+                "-68900".into(),
+                Some("usd_millions"),
+                Some(0)
+            )
+        );
     }
 
     #[tokio::test]

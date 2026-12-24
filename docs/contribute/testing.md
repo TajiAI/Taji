@@ -91,6 +91,16 @@ It rewrites `engine/crates/taji/tests/fixtures/wire/*.json`, `schema/wire.json`,
 2. `make type-check` catches a client a changed type breaks.
 3. Commit them with it.
 
+## Freeze a release's tools
+
+`this_version_left_its_tools` (`cargo test -p taji --lib made::`) fails, naming the fix, when the version moved and left no tools for later releases to open:
+
+```sh
+cargo test -p taji --lib made::write_this_releases_tools -- --ignored
+```
+
+It copies `engine/crates/taji/tests/fixtures/made/next/` to `made/<version>/`, with its pane's bundle and `SHA256SUMS`, and refuses a folder that exists. Commit it with the version. `next/` is the one folder you edit: a new part of a view, or a new name a written pane may import, is used there in the same change ([what the folders hold](../reference/compatibility.md#what-you-made-in-taji)).
+
 ## What CI covers
 
 [`ci.yml`](../../.github/workflows/ci.yml) runs on Linux on every pull request into `main` (what its changed files can break) and on every push to `main` (everything); [`platforms.yml`](../../.github/workflows/platforms.yml) tests macOS and Windows and builds the packages nightly, and runs Windows clippy and TypeScript on every push to `main`. [How Taji is built, tested and released](ci.md) holds the triggers, the narrowing, the test rules, the caches and the release; this table says which job runs which check.

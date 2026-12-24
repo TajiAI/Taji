@@ -1,0 +1,26 @@
+id = "madets"
+name = "Made level"
+version = "0.1.0"
+taji = ">=0.4, <0.5"
+
+[process]
+run = ["main.ts"]
+
+[process.bun]
+
+[grants]
+reads = ["bars"]
+
+[[sources]]
+id = "madets"
+reads = [{ class = "equity", product = "madets.level", span = "history" }]
+
+[[products]]
+name = "level"
+description = "One fixed level."
+shape = "values"
+needs = [{ product = "bars", span = "history" }]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "level", type = "float" },
+]

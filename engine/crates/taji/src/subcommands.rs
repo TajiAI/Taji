@@ -1770,7 +1770,7 @@ mod tests {
         let dir = tmp.path().to_str().unwrap();
         plugin(&words(&["new", "toy-one", "--feature", "--dir", dir])).unwrap();
         let root = tmp.path().join("toy-one");
-        let manifest = crate::plugin_check::manifest(&root).unwrap();
+        let manifest = crate::plugin_check::manifest(&root, taji_host::Kind::Dev).unwrap();
         let fixtures = crate::plugin_check::fixtures(&root, &manifest).unwrap();
         let batches = &fixtures.0["chains"].batches;
         assert!(!batches.is_empty());

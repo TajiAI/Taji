@@ -53622,6 +53622,16 @@
               "string",
               "null"
             ]
+          },
+          "v": {
+            "default": null,
+            "description": "The version of this shape; 1 when unset.",
+            "format": "uint32",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [

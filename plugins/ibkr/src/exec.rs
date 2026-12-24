@@ -52,8 +52,8 @@ use taji_plugin::vendor::brokerage::{
 use tokio::sync::{broadcast, mpsc};
 
 use crate::contract::{
-    Resolver, details_by_conid, future_option_spelling, ib_symbol, occ_of, spell, taji_symbol,
-    untyped,
+    Resolver, as_quoted, details_by_conid, future_option_spelling, ib_symbol, occ_of, spell,
+    taji_symbol, untyped,
 };
 use crate::{IbkrError, OrderEvent, Tws};
 use ibapi::subscriptions::SubscriptionItem;
@@ -851,9 +851,9 @@ impl IbkrBroker {
         // names its future, which also lists the standard class.
         let contract = match holding.filter(|_| fop) {
             Some((_, conid)) => {
-                details_by_conid(&*self.tws, conid, SecurityType::FuturesOption)
-                    .await?
-                    .contract
+                let details =
+                    details_by_conid(&*self.tws, conid, SecurityType::FuturesOption).await?;
+                as_quoted(&details)
             }
             None => self.resolver.resolve(&untyped(&req.contract)?).await?,
         };
@@ -5154,6 +5154,45 @@ mod tests {
         assert_eq!(basis, [None, Some(px(11_250))]);
     }
 
+    /// A held corn call goes to its exercise at the 450 its chain lists: IB takes
+    /// no strike in its details' dollars.
+    #[tokio::test]
+    async fn a_corn_option_is_exercised_at_its_chains_strike() {
+        let (fake, broker) = broker().await;
+        let row = crate::source::fake::corn_call();
+        *fake.by_conid.lock().unwrap() = vec![row.clone()];
+        *fake.positions.lock().unwrap() = Some(Ok(vec![Position {
+            account: ACCOUNT.into(),
+            contract: row.contract,
+            position: 1.0,
+            average_cost: 400.0,
+        }]));
+        let held = broker.positions("", "").await.unwrap();
+        fake.exercise_frames
+            .lock()
+            .unwrap()
+            .push(Ok(SubscriptionItem::Data(
+                ibapi::orders::PlaceOrder::OrderStatus(ibapi::orders::OrderStatus {
+                    order_id: 160,
+                    status: OrderStatusKind::PreSubmitted,
+                    ..ibapi::orders::OrderStatus::default()
+                }),
+            )));
+        let req = ExerciseRequest {
+            account: ACCOUNT.into(),
+            contract: held[0].instrument_id.clone(),
+            qty: None,
+            action: ExerciseAction::Exercise,
+            force: false,
+        };
+        ExecutionOps::exercise(&broker, "", &req).await.unwrap();
+        let asked = fake.exercised.lock().unwrap().clone();
+        assert_eq!(
+            (asked[0].0.contract_id, asked[0].0.strike),
+            (100_007, Some(450.0))
+        );
+    }
+
     /// Two accounts on one Gateway session share its order ids: each group
     /// takes its ids in one run and goes before the next asks, so IB never
     /// sees a lower id after a higher one.
@@ -8931,9 +8970,9 @@ mod tests {
         .unwrap();
         let asked = fake.exercised.lock().unwrap().clone();
         assert_eq!(asked.len(), 1);
-        let (conid, action, qty, account, ovrd) = &asked[0];
+        let (contract, action, qty, account, ovrd) = &asked[0];
         assert_eq!(
-            (*conid, *qty, account.as_str(), *ovrd),
+            (contract.contract_id, *qty, account.as_str(), *ovrd),
             (900_200, 2, ACCOUNT, true)
         );
         assert!(matches!(action, IbExercise::Lapse));
@@ -10321,7 +10360,9 @@ mod tests {
         }
         let asked = fake.exercised.lock().unwrap().clone();
         assert_eq!(
-            asked.iter().map(|a| (a.0, a.2)).collect::<Vec<_>>(),
+            (asked.iter())
+                .map(|a| (a.0.contract_id, a.2))
+                .collect::<Vec<_>>(),
             [(880_100, 2), (880_200, 1), (880_300, 1), (880_400, 1)]
         );
         assert!(matches!(asked[0].1, IbExercise::Lapse));

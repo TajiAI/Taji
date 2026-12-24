@@ -29,6 +29,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - A fund's Financials are its **Holdings** by weight and its **Dividends**, and its Details show the ten largest. Plugin SDK, unversioned while 0.x: `reference.showFinancials@1` takes the tabs `Forecast` and `Holdings`.
 - Three products your agent and plugins read. Wire 0.13.0, additive: `GET /get/estimates`, `/get/ratings` and `/get/transcripts`, and `constituents` answers a fund's holdings by its symbol. `data/coverage/<class>` lists a product no provider holds a past of, as `today`.
 - Plugin SDK, unversioned while 0.x: `taji-plugin`'s `releases::Event` carries `measure` (a figure's unit, `Measure`), with `Event::counted` and `events_asked`; `filings` gains `insider_kind`, `untitled_role`, `holdings_change`, `disclosed_kind` and `person`, the words an insider's or a member of Congress's trade is served in.
+- What you or your agent make in Taji from this release on (a view, a pane, a backend, an indicator, a playbook, a desk) opens in every later one: every build is tested on the ones each release left. A plugin your agent wrote is asked for its `taji` range at its write alone, so no update stops one already stored; a view of a later Taji is kept as it is, and its pane says so. Wire 0.13.0, additive: a view's props take `v`.
 
 ### Changed
 
@@ -41,7 +42,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - The ladder streams its book from the provider you pick for it, and says why where that one cannot stream depth; where nothing you linked can, it says so beside **Link a source**.
 - A chart's source card says which bars its own are built from (15-minute bars from 5-minute ones). Wire 0.13.0, additive: a bars `status` carries `built_from`.
 - A plain field, menu or button in a plugin's pane takes Taji's look, where it was a bare web page's; any style of the pane's own wins.
-- `GET /get/details` states what each figure counts (`unit` on its field), so a market cap reads `$3.32T` with no format given. Wire 0.13.0, additive.
+- `GET /get/details` states what a figure counts (`unit` on its field), so a market cap reads `$3.32T` with no format given. Wire 0.13.0, additive.
 - Popovers open on the press, `@taji/plugin/kit`'s `Popover` too; the search keeps its rows while you type on.
 - A symbol change no longer flies the old legend's figures to the new one's.
 - The window draws its outline at once, before its page; a kernel that stops answering offers Restart.
@@ -85,6 +86,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - A read from before what a provider keeps, such as earnings past Robinhood's eight quarters, goes on to your next provider: it answered as if there were none. A read a provider cut short says so beside the rows it has: only bars did.
 - `political_trades` keeps to the `kinds` and `politician` you ask for: it took both words and ignored them.
 - The economic calendar's figures from Yahoo are on one scale: housing starts read 1.19 beside FRED's 1,190 thousand. When no calendar answers, each is named with its reason.
+- A future quoted in cents or in percent of par states what one point of its price is worth: corn's reads $50 a contract on Interactive Brokers and Databento, where it read $5,000, and the 10-year note's $1,000 on Databento, where it read $100,000. On Interactive Brokers corn's tick is a quarter of a cent, and an option on it is asked for at the strike its chain lists, 450 and not 4.5.
 
 ### Security
 

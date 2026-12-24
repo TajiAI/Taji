@@ -1,7 +1,7 @@
 // Ejecting a view: its props as TSX, which `tsc` takes against a pane's own declarations with the kernel's
 // checks on, and which the kernel's bundler (`pane.js`) turns into one module.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ejectViewToTsx, labelOf, readsOf, tradesOf, viewId } from "./eject";
@@ -156,13 +156,9 @@ test("words in a view stay words in its code: none runs, and none makes an eleme
 });
 
 // `engine/crates/taji-host/src/lint.rs`'s config for a pane: its declarations in the repo in place of the laid copies.
-test("tsc takes every ejected view as the kernel checks a pane", async () => {
+async function checked(files: string[]): Promise<string> {
   const pane = (name: string) => [join(REPO, `packages/plugin/pane/${name}.d.ts`)];
   const react = join(REPO, "plugins/node_modules/@types/react");
-  const files = Object.entries(VIEWS).map(([name, props]) => {
-    writeFileSync(join(dir, `${name}.tsx`), ejectViewToTsx(props));
-    return `${name}.tsx`;
-  });
   const compilerOptions = {
     strict: true, noEmit: true, target: "es2024", lib: ["es2024", "dom", "dom.iterable"], types: [], jsx: "react-jsx", module: "preserve", moduleResolution: "bundler",
     noUnusedLocals: true, noUnusedParameters: true, skipLibCheck: true,
@@ -170,8 +166,23 @@ test("tsc takes every ejected view as the kernel checks a pane", async () => {
   };
   writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions, files }));
   const run = Bun.spawn([join(REPO, "plugins/node_modules/.bin/tsc"), "-p", dir], { stdout: "pipe" });
-  expect(await new Response(run.stdout).text()).toBe("");
-  expect(await run.exited).toBe(0);
+  const [said, code] = await Promise.all([new Response(run.stdout).text(), run.exited]);
+  return `${said}exit ${code}`;
+}
+
+test("tsc takes every ejected view as the kernel checks a pane", async () => {
+  const files = Object.entries(VIEWS).map(([name, props]) => {
+    writeFileSync(join(dir, `${name}.tsx`), ejectViewToTsx(props));
+    return `${name}.tsx`;
+  });
+  expect(await checked(files)).toBe("exit 0");
+}, 60_000);
+
+test("tsc takes every release's pane", async () => {
+  const made = join(REPO, "engine/crates/taji/tests/fixtures/made");
+  const panes = readdirSync(made).map((release) => join(made, release, "pane/ui/plugin.tsx"));
+  expect(panes.length).toBeGreaterThan(0);
+  expect(await checked(panes)).toBe("exit 0");
 }, 60_000);
 
 test("the kernel's bundler makes one module of each reference view", async () => {

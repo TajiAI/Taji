@@ -254,10 +254,13 @@ pub struct ContractFrame {
 }
 
 /// A dated future's option chain: the future IB listed and the option classes
-/// it lists on it.
+/// it lists on it. `price_magnifier` is the future's, `None` where the frame was
+/// kept without it.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct FopFrame {
     pub future: Contract,
+    #[serde(default)]
+    pub price_magnifier: Option<i32>,
     pub classes: Vec<Secdef>,
 }
 
@@ -667,7 +670,9 @@ pub async fn chain_root_raw(
 /// # Errors
 /// As [`data::future_option_classes`].
 pub async fn fop_chain_raw(tws: &dyn Tws, future: &Subject) -> Result<Raw, IbkrError> {
-    let (listed, classes) = data::future_option_classes(tws, future).await?;
+    let (details, classes) = data::future_option_classes(tws, future).await?;
+    let price_magnifier = Some(details.price_magnifier);
+    let listed = details.contract;
     let request = vec![
         call("reqContractDetails", contract_words(&listed)),
         call(
@@ -681,6 +686,7 @@ pub async fn fop_chain_raw(tws: &dyn Tws, future: &Subject) -> Result<Raw, IbkrE
         request,
         &FopFrame {
             future: listed,
+            price_magnifier,
             classes,
         },
     )

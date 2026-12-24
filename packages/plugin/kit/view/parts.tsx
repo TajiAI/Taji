@@ -25,24 +25,29 @@ export type Source = { product: string; words?: Record<string, string> };
 export type Binding = { product?: string; words?: Record<string, string>; row?: Row; column: string };
 
 /** The view's own words: a caption, a read under way, an empty answer. */
-const NOTE: CSSProperties = { margin: 0, fontSize: "var(--fs-dense)", lineHeight: "var(--lh-dense)", color: "var(--ink-2)" };
+export const NOTE: CSSProperties = { margin: 0, fontSize: "var(--fs-dense)", lineHeight: "var(--lh-dense)", color: "var(--ink-2)" };
 
 type Read<T> = { data: T | undefined; error: Error | null; pending: boolean };
 
-/** Why a read's answer is only the last known, in the kernel's words: its reread failed. Null where it did not, or no answer stands. */
-function lapseOf({ data, error }: Read<unknown>): string | null {
-  if (data === undefined || !error) return null;
+/** Why a read failed, in the kernel's words. */
+export function whyOf(error: Error): string {
   if (!(error instanceof Refused)) return error.message;
   const body = error.body as { missing?: { error: unknown }[] } | null;
   return said(body?.missing?.[0]?.error ?? body);
 }
+
+/** Why a read's answer is only the last known: its reread failed. Null where it did not, or no answer stands. */
+const lapseOf = ({ data, error }: Read<unknown>) => (data === undefined || !error ? null : whyOf(error));
+
+/** The symbols a read is of: those asked for and those its sums name in their brackets (`quotes[symbols=equity:NVDA&at=…].last`). */
+const itemsOf = ({ symbols = "", calc = "" }: Record<string, string> = {}) => [symbols, ...[...calc.matchAll(/\bsymbols=([^&\]]*)/g)].map(([, items]) => items)].join();
 
 /** `read`, or while `of`'s new words are unanswered the last answer it had for the same symbols: `held` says it is that one. An answer stands
  *  over a reread that failed, `lapsed` the reason. */
 function useHeld<T>(of: Source | null, { data, error, pending }: Read<T>): Read<T> & { held: boolean; lapsed: string | null } {
   // A provider's name may arrive after its figures.
   useProviders();
-  const name = `${of?.product}?${of?.words?.symbols ?? ""}`;
+  const name = `${of?.product}?${itemsOf(of?.words)}`;
   const last = useRef<{ name: string; data: T } | null>(null);
   if (data !== undefined) last.current = { name, data };
   else if (error) last.current = null;
@@ -271,9 +276,8 @@ export function Served(whose: Whose) {
 /** An item as the kernel spells it (`equity:NVDA`, `index:$SPX`): its kind and no space. */
 const ITEM = /^(equity|index|future|option|crypto|future_option|forex|continuous|parent|spread|series):\S+$/;
 
-/** The kit's card, saying once at its foot whose its parts' figures are, and beside its title, which no scroll hides first, that any
- *  is late; one titled with an item reads its symbol. */
-export function Card({ title, aside, children, ...rest }: CardProps) {
+/** What the parts under a `Footed` hand it: `of` whose their figures are, null while none says. */
+function useTold(): { hand: (part: string, whose: string | null) => void; of: Whose[] | null } {
   const [told, tell] = useState<ReadonlyMap<string, string>>(() => new Map());
   const hand = useCallback((part: string, whose: string | null) => {
     tell((was) => {
@@ -284,17 +288,39 @@ export function Card({ title, aside, children, ...rest }: CardProps) {
       return next;
     });
   }, []);
-  const of = useMemo(() => joined([...told.values()].map((one) => JSON.parse(one) as Whose)), [told]);
-  const late = latestDelay(of.map((one) => one.delay));
-  const mark = late && <DelayedChip eid="view.card.delayed" delay={late} short />;
+  const of = useMemo(() => (told.size > 0 ? joined([...told.values()].map((one) => JSON.parse(one) as Whose)) : null), [told]);
+  return { hand, of };
+}
+
+/** `children` over the one line that says whose all their figures are. */
+function Footed({ hand, of, children }: ReturnType<typeof useTold> & { children: ReactNode }) {
   return (
-    <KitCard {...rest} title={typeof title === "string" && ITEM.test(title) ? textOf(title) : title} aside={mark && aside != null ? <>{mark} {aside}</> : (mark ?? aside)}>
+    <>
       <Foot value={hand}>{children}</Foot>
-      {told.size > 0 && (
+      {of && (
         <p className="vw-by" data-eid="view.by">
           <WhoseWords of={of} />
         </p>
       )}
+    </>
+  );
+}
+
+/** A part of several figures over the one line that says whose they all are, which in a card is the card's foot. */
+export function Joined({ children }: { children: ReactNode }) {
+  const told = useTold();
+  return <Stack gap="s">{useContext(Foot) ? children : <Footed {...told}>{children}</Footed>}</Stack>;
+}
+
+/** The kit's card, saying once at its foot whose its parts' figures are, and beside its title, which no scroll hides first, that any
+ *  is late; one titled with an item reads its symbol. */
+export function Card({ title, aside, children, ...rest }: CardProps) {
+  const told = useTold();
+  const late = latestDelay((told.of ?? []).map((one) => one.delay));
+  const mark = late && <DelayedChip eid="view.card.delayed" delay={late} short />;
+  return (
+    <KitCard {...rest} title={typeof title === "string" && ITEM.test(title) ? textOf(title) : title} aside={mark && aside != null ? <>{mark} {aside}</> : (mark ?? aside)}>
+      <Footed {...told}>{children}</Footed>
     </KitCard>
   );
 }
@@ -354,6 +380,9 @@ function served({ data, error, pending, held }: ReturnType<typeof useSource>, bi
   return { value: from?.[column] ?? null, error, pending, whose, lapsed: data?.lapsed ?? null, ...field, item: rowItem(from?.symbol, row ? (told?.symbols ?? "") : binding.words?.symbols), held, day: undefined };
 }
 
+/** Whether a figure is a size, with no direction for a plus to say: a part of one, or a symbol's detail (a market cap). */
+export const isSize = ({ product }: Binding, format?: Format) => format === "fraction" || product === "details";
+
 /** A figure with its change, a sum's formula its tip, and outside a card who served it and when. A day's last trading past its session is that session's
  *  close, the price its change is of, over the extended price and move. */
 export function Figure({ label, value, format, delta, deltaFormat }: { label: string; value: Binding; format?: Format; delta?: Binding; deltaFormat?: Format }) {
@@ -364,8 +393,7 @@ export function Figure({ label, value, format, delta, deltaFormat }: { label: st
   const day = figure.day?.session_close != null && figure.day.session_change !== null ? figure.day : null;
   const lapsed = figure.lapsed ?? change.lapsed;
   const own = !figure.carded && figure.whose && !saysNothing(figure.whose) ? figure.whose : null;
-  // A symbol's details are sizes: a market cap has no direction for a plus to say.
-  const text = figure.pending ? "…" : viewText(day ? day.session_close : figure.value, format, zone, figure, format === "fraction" || value.product === "details");
+  const text = figure.pending ? "…" : viewText(day ? day.session_close : figure.value, format, zone, figure, isSize(value, format));
   return (
     <Stat
       label={label}
@@ -409,14 +437,7 @@ export function Live({ value, format }: { value: Binding; format?: Format }) {
 /** `of`'s figures handed to `children` in its order, each read by a hook of its own. */
 export function Figures({ of: [first, ...rest], read = [], children }: { of: Binding[]; read?: ReturnType<typeof useFigure>[]; children: (figures: ReturnType<typeof useFigure>[]) => ReactNode }): ReactNode {
   const figure = useFigure(first ?? NOTHING);
-  const lapsed = read.find((one) => one.lapsed !== null)?.lapsed ?? null;
-  if (!first)
-    return (
-      <div className={read.some((one) => one.held) ? "vw-held" : undefined} style={{ width: "100%" }}>
-        {children(read)}
-        {lapsed !== null && <OffChip eid="view.off" lapsed why={lapsed} />}
-      </div>
-    );
+  if (!first) return children(read);
   return (
     <Figures of={rest} read={[...read, figure]}>
       {children}
@@ -438,11 +459,11 @@ const PLOT = 160;
 const AXIS = 16;
 
 /** What stands where `of` has nothing to draw yet: why, that it is being read, or that it is empty. A part of `charts` is
- *  read at the height it will take, `lines` of words about them, the last of them the one a card says itself. */
-export function Waiting({ label, of, error, pending, charts = 0, lines = 0, empty = emptyOf(of) }: { label: string; of: Source; error: Error | null; pending: boolean; charts?: number; lines?: number; empty?: string }) {
+ *  read at the height it will take, each `plot` px, `lines` of words about them, the last of them the one a card says itself. */
+export function Waiting({ label, of, error, pending, charts = 0, plot = PLOT, lines = 0, empty = emptyOf(of) }: { label: string; of: Source; error: Error | null; pending: boolean; charts?: number; plot?: number; lines?: number; empty?: string }) {
   const carded = useFoot(pending ? PENDING : null);
   if (error) return <Unserved label={label} product={of.product} error={error} />;
-  const minHeight = pending && charts ? `calc(${charts * (PLOT + AXIS + 4)}px + ${charts}*var(--sp-4) + ${carded ? lines - 1 : lines}*(var(--lh-dense) + var(--sp-8)))` : undefined;
+  const minHeight = pending && charts ? `calc(${charts * (plot + AXIS + 4)}px + ${charts}*var(--sp-4) + ${carded ? lines - 1 : lines}*(var(--lh-dense) + var(--sp-8)))` : undefined;
   return (
     <p style={{ ...NOTE, minHeight }} role="status">
       {pending ? `Reading ${label.toLowerCase()}…` : empty}
@@ -484,20 +505,20 @@ export function Each({ of, children }: { of: Source; children: (row: Row) => Rea
 const SERIES = [0x6494f2ff, 0xd667a3ff, 0xb48cffff, 0xaa9200ff, 0xc27ad8ff];
 
 /** `[lo, hi]` over `values`, `room` of itself wider at each end, opened where they are all one. */
-function spanOf(values: number[], room = 0): [number, number] {
+export function spanOf(values: number[], room = 0): [number, number] {
   const [lo, hi] = values.reduce(([lo, hi], v) => [Math.min(lo, v), Math.max(hi, v)], [Infinity, -Infinity]);
   const pad = lo === hi ? Math.abs(lo) * 0.05 || 1 : (hi - lo) * room;
   return [lo - pad, hi + pad];
 }
 
-/** A chart in its box with round values along both axes, or the ones given. */
-function Axes({ x, y, xText, yText, across = axisTicks(...x, 5), up = ticksBy(roundStep((y[1] - y[0]) / 4), ...y), children }: { x: [number, number]; y: [number, number]; xText: (v: number) => string; yText: (v: number) => string; across?: number[]; up?: number[]; children: ReactNode }) {
+/** A chart in its box, `plot` px high, with round values along both axes, or the ones given. */
+export function Axes({ x, y, xText, yText, across = axisTicks(...x, 5), up = ticksBy(roundStep((y[1] - y[0]) / 4), ...y), plot = PLOT, children }: { x: [number, number]; y: [number, number]; xText: (v: number) => string; yText: (v: number) => string; across?: number[]; up?: number[]; plot?: number; children: ReactNode }) {
   const at = (v: number, [lo, hi]: [number, number]) => ((v - lo) / (hi - lo)) * 100;
   // A label is centred on its value, and slides inside the plot over the last 8% at either end.
   const inside = (percent: number) => 50 + (Math.min(0, percent - 8) + Math.max(0, percent - 92)) * 6.25;
   const tick: CSSProperties = { position: "absolute", fontSize: "var(--fs-micro)", color: "var(--ink-2)", whiteSpace: "nowrap" };
   return (
-    <div className="num" style={{ display: "grid", gridTemplate: `${PLOT}px ${AXIS}px / auto minmax(0, 1fr)`, gap: "var(--sp-4) var(--sp-8)", marginTop: "var(--sp-4)" }}>
+    <div className="num" style={{ display: "grid", gridTemplate: `${plot}px ${AXIS}px / auto minmax(0, 1fr)`, gap: "var(--sp-4) var(--sp-8)", marginTop: "var(--sp-4)" }}>
       <div aria-hidden data-eid="view.axis" style={{ position: "relative", width: `${Math.max(...up.map((v) => yText(v).length))}ch`, fontSize: "var(--fs-micro)" }}>
         {up.map((v) => (
           <span key={v} style={{ ...tick, right: 0, top: `${100 - at(v, y)}%`, transform: "translateY(-50%)" }}>
@@ -589,6 +610,32 @@ function Curves({ label, curves, xText, yText, acrossText = xText, upText = yTex
 
 export type Column = { column: string; label?: string; format?: Format };
 
+/** How a chart of `rows`, in the order served, words when each is from, its `times`: `over` its caption's first to last, `xText` a row's
+ *  own and `acrossText` the axis's, at the rows `across`. */
+export function timesOf(rows: Row[], zone: string) {
+  const times = rows.map((row) => decimalNumber(row.ts_utc) ?? decimalNumber(row.start_dt));
+  const known = times.filter((at) => at !== null);
+  const [first, last] = [known[0], known.at(-1)];
+  const own = dayZone(known, zone);
+  const day = (at: number) => dayText(at, own);
+  // Within one day it is the clock that tells two rows apart.
+  const word = first !== undefined && last !== undefined && first !== last && day(first) === day(last) ? (at: number) => clockIn(own)(at * 1000) : day;
+  const at = (word: (ts: number) => string) => (row: number) => {
+    const ts = times[row] ?? null;
+    return ts !== null ? word(ts) : Number.isInteger(row) && rows[row] ? String(row + 1) : "";
+  };
+  const end = rows.length - 1;
+  return {
+    times,
+    over: first === undefined || last === undefined ? null : first === last ? word(first) : `${word(first)} to ${word(last)}`,
+    xText: at(word),
+    // The dates in full are the caption's: a plot three abreast has room for two short ones.
+    acrossText: at(word === day ? (ts) => axisDay(ts, own, last! - first!) : word),
+    // Dates are wide: the first, the last, and the row between them that is halfway, or near enough.
+    across: [...new Set(end % 2 && end < 8 ? [0, end] : [0, Math.round(end / 2), end])],
+  };
+}
+
 /** Columns of `of`'s rows as lines, in the order served. */
 export function Lines({ of, columns }: { of: Source; columns: Column[] }) {
   const zone = useDisplayTz();
@@ -597,23 +644,9 @@ export function Lines({ of, columns }: { of: Source; columns: Column[] }) {
   const unit = data?.fields?.[columns[0]?.column ?? ""]?.unit;
   const drawn = useMemo(() => {
     const rows = data?.rows ?? [];
-    const times = rows.map((row) => decimalNumber(row.ts_utc) ?? decimalNumber(row.start_dt));
-    const known = times.filter((at) => at !== null);
-    const [first, last] = [known[0], known.at(-1)];
-    const own = dayZone(known, zone);
-    const day = (at: number) => dayText(at, own);
-    // Within one day it is the clock that tells two rows apart.
-    const word = first !== undefined && last !== undefined && first !== last && day(first) === day(last) ? (at: number) => clockIn(own)(at * 1000) : day;
-    const at = (word: (ts: number) => string) => (row: number) => {
-      const ts = times[row] ?? null;
-      return ts !== null ? word(ts) : Number.isInteger(row) && rows[row] ? String(row + 1) : "";
-    };
     return {
       curves: columns.map(({ column, label }) => ({ label: label ?? wordsOf(column), points: rows.flatMap((row, i): [number, number][] => (decimalNumber(row[column]) === null ? [] : [[i, decimalNumber(row[column])!]])) })),
-      over: first === undefined || last === undefined ? null : first === last ? word(first) : `${word(first)} to ${word(last)}`,
-      xText: at(word),
-      // The dates in full are the caption's: a plot three abreast has room for two short ones.
-      acrossText: at(word === day ? (ts) => axisDay(ts, own, last! - first!) : word),
+      ...timesOf(rows, zone),
     };
   }, [data, zone, columns]);
   const item = rowItem(data?.rows.at(-1)?.symbol, of.words?.symbols);
@@ -622,13 +655,10 @@ export function Lines({ of, columns }: { of: Source; columns: Column[] }) {
   const label = drawn.curves.map((curve) => curve.label).join(", ");
   // Several lines are named by their own key.
   const caption = [drawn.curves.length === 1 && label, drawn.over].filter(Boolean).join(", ");
-  // Dates are wide: the first, the last, and the row between them that is halfway, or near enough.
-  const last = data.rows.length - 1;
-  const across = [...new Set(last % 2 && last < 8 ? [0, last] : [0, Math.round(last / 2), last])];
   return (
     <Drawn held={held} whose={whoseOf(data)}>
       {caption && <p style={NOTE}>{caption}</p>}
-      <Curves label={label} curves={drawn.curves} xText={drawn.xText} yText={yText} acrossText={drawn.acrossText} upText={(v) => axisText(v, format, unit)} across={across} empty={emptyOf(of, label)} ends />
+      <Curves label={label} curves={drawn.curves} xText={drawn.xText} yText={yText} acrossText={drawn.acrossText} upText={(v) => axisText(v, format, unit)} across={drawn.across} empty={emptyOf(of, label)} ends />
     </Drawn>
   );
 }

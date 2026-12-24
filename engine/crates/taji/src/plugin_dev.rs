@@ -112,7 +112,7 @@ fn run(
     log: &mut Option<PathBuf>,
     ready: &mut Option<u32>,
 ) -> Result<(), String> {
-    let manifest = manifest(dir)?;
+    let manifest = manifest(dir, taji_host::Kind::Dev)?;
     let process = manifest
         .process
         .as_ref()
@@ -241,7 +241,8 @@ fn run(
     let products: Vec<String> = (manifest.products.iter())
         .map(|product| format!("{}.{}", manifest.id, product.name))
         .collect();
-    let replay = crate::plugin_check::manifest(&dev.join("plugins/taji-replay"))?;
+    let replay =
+        crate::plugin_check::manifest(&dev.join("plugins/taji-replay"), taji_host::Kind::Dev)?;
     let declared = rows::declared(&[&manifest, &replay]);
     // A declared fill is read pinned to its source: at now where the source
     // reads the product at `history`, else streamed.
@@ -712,7 +713,7 @@ mod tests {
     #[test]
     fn plugin_dev_lays_the_keyless_sources_off_before_boot() {
         let gex = Path::new(env!("TAJI_CHECKOUT")).join("plugins/taji-gex");
-        let manifest = manifest(&gex).unwrap();
+        let manifest = manifest(&gex, taji_host::Kind::Dev).unwrap();
         let recording = Recording::of(&fixtures(&gex, &manifest).unwrap()).unwrap();
         let dev = tempfile::tempdir().unwrap();
         let program = gex.join("taji-plugin.toml");

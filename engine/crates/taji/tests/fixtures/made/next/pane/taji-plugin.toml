@@ -1,0 +1,14 @@
+id = "madepane"
+name = "Made"
+version = "0.1.0"
+taji = ">=0.4, <0.5"
+
+[grants]
+reads = ["bars", "chains", "quotes"]
+
+[ui]
+trades = true
+
+[[ui.panes]]
+kind = "madepane.board"
+label = "Made"

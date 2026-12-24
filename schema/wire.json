@@ -3650,7 +3650,7 @@
         "type": "object"
       },
       "Anchor": {
-        "description": "A point or interval the annotation is pinned to in chart space. Choose the variant by `kind`: `time_price` (a point at a time AND a price), `price_only` (a price level, any time), `time_only` (a moment in time, any price), or `time_range` (a time interval). `time` values are UTC seconds; `price` values are in the symbol's quote currency.",
+        "description": "A point or interval the annotation is pinned to in chart space. Choose the variant by `kind`: `time_price` (a point at a time AND a price), `price_only` (a price level, any time), `time_only` (a moment in time, any price), or `time_range` (a time interval). `time` values are UTC seconds; `price` values are as the symbol is quoted.",
         "oneOf": [
           {
             "description": "Anchored to both a time and a price (e.g. a trendline endpoint).",
@@ -3660,7 +3660,7 @@
                 "type": "string"
               },
               "price": {
-                "description": "Price component, in the symbol's quote currency. Bounded to [0, 1e12]; strictly-positive enforcement is applied by the ingest gate.",
+                "description": "Price component, as the symbol is quoted. Bounded to [0, 1e12]; strictly-positive enforcement is applied by the ingest gate.",
                 "format": "double",
                 "maximum": 1000000000000.0,
                 "minimum": 0.0,
@@ -3710,7 +3710,7 @@
                 "type": "string"
               },
               "price": {
-                "description": "Price, in the symbol's quote currency. Bounded to [0, 1e12]; strictly-positive enforcement is applied by the ingest gate.",
+                "description": "Price, as the symbol is quoted. Bounded to [0, 1e12]; strictly-positive enforcement is applied by the ingest gate.",
                 "format": "double",
                 "maximum": 1000000000000.0,
                 "minimum": 0.0,
@@ -15251,7 +15251,7 @@
                     "description": "Horizontal price line — spans the full visible time range at a fixed price.\n`anchor` is a `price_only` anchor.",
                     "properties": {
                       "anchor": {
-                        "description": "The price level the line sits at, as a price-only anchor (`{\"kind\":\"price_only\",\"price\":123.45}`). The price is in the symbol's quote currency. The line spans the full visible time range.",
+                        "description": "The price level the line sits at, as a price-only anchor (`{\"kind\":\"price_only\",\"price\":123.45}`). The price is as the symbol is quoted. The line spans the full visible time range.",
                         "oneOf": [
                           {
                             "description": "Anchored to both a time and a price (e.g. a trendline endpoint).",
@@ -15379,7 +15379,7 @@
                     "description": "Trendline — a segment between two anchors, optionally extended past either\nendpoint to the viewport edge. `a` / `b` are `time_price` anchors.",
                     "properties": {
                       "a": {
-                        "description": "The first endpoint, as a time/price anchor (`{\"kind\":\"time_price\",\"time\":<utc_seconds>,\"price\":<price>}`). `time` is UTC seconds; `price` is in the symbol's quote currency.",
+                        "description": "The first endpoint, as a time/price anchor (`{\"kind\":\"time_price\",\"time\":<utc_seconds>,\"price\":<price>}`). `time` is UTC seconds; `price` is as the symbol is quoted.",
                         "oneOf": [
                           {
                             "description": "Anchored to both a time and a price (e.g. a trendline endpoint).",
@@ -16579,12 +16579,12 @@
                         "type": "string"
                       },
                       "stop": {
-                        "description": "The stop price, in the symbol's quote currency: below the entry for a long, above it for a short.",
+                        "description": "The stop price, as the symbol is quoted: below the entry for a long, above it for a short.",
                         "format": "double",
                         "type": "number"
                       },
                       "target": {
-                        "description": "The target price, in the symbol's quote currency: above the entry for a long, below it for a short.",
+                        "description": "The target price, as the symbol is quoted: above the entry for a long, below it for a short.",
                         "format": "double",
                         "type": "number"
                       }
@@ -16626,7 +16626,7 @@
                       "points": {
                         "description": "The tool's points in drawing order, each a time/price anchor (`{\"kind\":\"time_price\",\"time\":<utc_seconds>,\"price\":<price>}`); as many as the tool takes.",
                         "items": {
-                          "description": "A point or interval the annotation is pinned to in chart space. Choose the variant by `kind`: `time_price` (a point at a time AND a price), `price_only` (a price level, any time), `time_only` (a moment in time, any price), or `time_range` (a time interval). `time` values are UTC seconds; `price` values are in the symbol's quote currency.",
+                          "description": "A point or interval the annotation is pinned to in chart space. Choose the variant by `kind`: `time_price` (a point at a time AND a price), `price_only` (a price level, any time), `time_only` (a moment in time, any price), or `time_range` (a time interval). `time` values are UTC seconds; `price` values are as the symbol is quoted.",
                           "oneOf": [
                             {
                               "description": "Anchored to both a time and a price (e.g. a trendline endpoint).",
@@ -22505,7 +22505,7 @@
         "properties": {
           "anchor": {
             "$ref": "#/components/schemas/Anchor",
-            "description": "The price level the line sits at, as a price-only anchor (`{\"kind\":\"price_only\",\"price\":123.45}`). The price is in the symbol's quote currency. The line spans the full visible time range."
+            "description": "The price level the line sits at, as a price-only anchor (`{\"kind\":\"price_only\",\"price\":123.45}`). The price is as the symbol is quoted. The line spans the full visible time range."
           }
         },
         "required": [
@@ -35606,12 +35606,12 @@
             "description": "`long` or `short`; fixed once drawn."
           },
           "stop": {
-            "description": "The stop price, in the symbol's quote currency: below the entry for a long, above it for a short.",
+            "description": "The stop price, as the symbol is quoted: below the entry for a long, above it for a short.",
             "format": "double",
             "type": "number"
           },
           "target": {
-            "description": "The target price, in the symbol's quote currency: above the entry for a long, below it for a short.",
+            "description": "The target price, as the symbol is quoted: above the entry for a long, below it for a short.",
             "format": "double",
             "type": "number"
           }
@@ -47678,7 +47678,7 @@
         "properties": {
           "a": {
             "$ref": "#/components/schemas/Anchor",
-            "description": "The first endpoint, as a time/price anchor (`{\"kind\":\"time_price\",\"time\":<utc_seconds>,\"price\":<price>}`). `time` is UTC seconds; `price` is in the symbol's quote currency."
+            "description": "The first endpoint, as a time/price anchor (`{\"kind\":\"time_price\",\"time\":<utc_seconds>,\"price\":<price>}`). `time` is UTC seconds; `price` is as the symbol is quoted."
           },
           "b": {
             "$ref": "#/components/schemas/Anchor",
@@ -48057,7 +48057,7 @@
         "oneOf": [
           {
             "const": "price",
-            "description": "A price in the item's quote currency.",
+            "description": "A price as the item is quoted: corn's in cents.",
             "type": "string"
           },
           {
@@ -50291,6 +50291,16 @@
             "description": "The head's words; the kind's label when unset.",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "v": {
+            "default": null,
+            "description": "The version of this shape; 1 when unset.",
+            "format": "uint32",
+            "minimum": 1,
+            "type": [
+              "integer",
               "null"
             ]
           }

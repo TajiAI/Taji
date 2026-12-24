@@ -17,6 +17,7 @@ use taji_plugin::vendor::brokerage::data_request::{dated_future_parts, is_occ};
 use taji_plugin::vendor::brokerage::{
     EquitySession, Instrument, InstrumentClass, OptionRight, Subject,
 };
+use taji_plugin::vendor::types::px;
 
 use crate::{IbkrError, Tws};
 
@@ -115,6 +116,53 @@ pub(crate) fn expiry_text(expiry: Option<&Expiry>) -> String {
 /// states none.
 pub(crate) fn multiplier_text(c: &Contract) -> String {
     c.multiplier.map(|m| m.to_string()).unwrap_or_default()
+}
+
+/// How many units of a contract's quote make one of its currency, never below 1:
+/// 100 for corn, quoted in cents. IB states the strike and ticks of a contract's
+/// details in the currency, and a quote, a bar, a chain's strikes and the strike of
+/// an ask as quoted, which is how Taji serves a price (ibapi's
+/// `docs/wire-facts/contracts.md`, "Price magnifier units").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Magnifier(Decimal);
+
+impl Magnifier {
+    /// Off IB's `priceMagnifier`, 0 where it sent none.
+    #[must_use]
+    pub fn new(stated: i32) -> Self {
+        Self(Decimal::from(stated.max(1)))
+    }
+
+    #[must_use]
+    pub fn of(details: &ContractDetails) -> Self {
+        Self::new(details.price_magnifier)
+    }
+
+    /// A minimum tick, a market rule's edge or increment, or a strike of the
+    /// details, as quoted.
+    #[must_use]
+    pub fn price(self, stated: f64) -> Option<Decimal> {
+        Some(px::from_f64(stated)?.checked_mul(self.0)?.normalize())
+    }
+
+    /// IB's multiplier as money per 1.0 of the quoted price, `None` where it
+    /// states none.
+    #[must_use]
+    pub fn multiplier(self, stated: &str) -> Option<Decimal> {
+        let stated: Decimal = stated.parse().ok()?;
+        (stated > Decimal::ZERO).then(|| (stated / self.0).normalize())
+    }
+}
+
+/// The details' contract as IB takes it in an ask: its strike as quoted (a corn
+/// option at the details' own 4.5 draws 200, and 450 is the one its chain lists).
+#[must_use]
+pub fn as_quoted(details: &ContractDetails) -> Contract {
+    let of = Magnifier::of(details);
+    Contract {
+        strike: (details.contract.strike).map(|stated| of.price(stated).map_or(stated, px::to_f64)),
+        ..details.contract.clone()
+    }
 }
 
 /// IB's expiry text as the field: empty is none, and text that reads as no
@@ -270,7 +318,8 @@ fn off_usd(symbol: &str) -> bool {
 /// A future option's Taji spelling off IB's own row for it, never the
 /// option's expiry: CL's LO Dec26 expires in November on CLZ26, and NQ's
 /// weekly Q1A in October trades on NQZ26. The future's month is the row's
-/// `contract_month`, its class token the row's class. The row is asked by
+/// `contract_month`, its class token the row's class and its strike the row's
+/// as quoted, the one its chain lists. The row is asked by
 /// conid, else by the contract IB sent; paper answers both and refuses the
 /// fields on no exchange 200 (`held_future_option_lookups`, 2026-10-01).
 ///
@@ -335,7 +384,7 @@ pub async fn future_option_spelling(tws: &dyn Tws, option: &Contract) -> Result<
     };
     Ok(format!(
         "{future} {right}{}{}",
-        option.strike.unwrap_or_default(),
+        as_quoted(&row).strike.or(option.strike).unwrap_or_default(),
         class_token(&own)
     ))
 }
@@ -582,7 +631,8 @@ impl Resolver {
         if let Some(held) = self.lock().get(&key) {
             return Ok(held.contract.clone());
         }
-        let details = listing(self.tws.as_ref(), item).await?;
+        let mut details = listing(self.tws.as_ref(), item).await?;
+        details.contract = as_quoted(&details);
         let contract = details.contract.clone();
         self.lock().insert(key, details);
         Ok(contract)
@@ -597,7 +647,8 @@ impl Resolver {
         if let Some(held) = self.lock().get(&key) {
             return Ok(held.contract.clone());
         }
-        let details = listed(self.tws.as_ref(), &key, instrument_contract(instrument)?).await?;
+        let mut details = listed(self.tws.as_ref(), &key, instrument_contract(instrument)?).await?;
+        details.contract = as_quoted(&details);
         let contract = details.contract.clone();
         self.lock().insert(key, details);
         Ok(contract)
@@ -649,6 +700,14 @@ impl Resolver {
 pub async fn listing(tws: &dyn Tws, item: &Subject) -> Result<ContractDetails, IbkrError> {
     let ask = contract_of(item, EquitySession::Regular)?;
     listed(tws, &item.key(), ask).await
+}
+
+/// [`listing`]'s contract as IB takes it in an ask ([`as_quoted`]).
+///
+/// # Errors
+/// As [`listing`].
+pub async fn listed_contract(tws: &dyn Tws, item: &Subject) -> Result<Contract, IbkrError> {
+    Ok(as_quoted(&listing(tws, item).await?))
 }
 
 /// [`listing`] of `ask`, `key` the spelling its refusals name.
@@ -1131,6 +1190,48 @@ mod tests {
         );
         // Without IB, LO's own month code still names CL's future.
         assert_eq!(spell(&rows[0].contract), format!("{} C80 LO", q.id("CL")));
+    }
+
+    /// A held corn option is the contract its chain lists, whichever unit IB
+    /// states a position's strike in, and is asked at that strike: IB draws 200 on
+    /// its details' own 4.5.
+    #[tokio::test]
+    async fn a_corn_option_is_held_and_asked_at_its_chains_strike() {
+        let row = crate::source::fake::corn_call();
+        let fake = Arc::new(FakeTws::default());
+        *fake.by_conid.lock().unwrap() = vec![row.clone()];
+        for strike in [4.5, 450.0] {
+            let held = Contract {
+                strike: Some(strike),
+                ..row.contract.clone()
+            };
+            assert_eq!(
+                future_option_spelling(fake.as_ref(), &held).await.unwrap(),
+                "ZCH27 C450 OZC",
+                "{strike}"
+            );
+        }
+        let item = it("future_option:ZCH27 C450 OZC");
+        let asked = contract_of(&item, EquitySession::Regular).unwrap();
+        *fake.option_details.lock().unwrap() = vec![(crate::fake::option_key(&asked), vec![row])];
+        let resolver = Resolver::new(fake.clone());
+        let Subject::Instrument(instrument) = &item else {
+            panic!("{item}")
+        };
+        for contract in [
+            listed_contract(fake.as_ref(), &item).await.unwrap(),
+            resolver.resolve(&item).await.unwrap(),
+            Resolver::new(fake.clone())
+                .contract(instrument)
+                .await
+                .unwrap(),
+        ] {
+            assert_eq!(
+                (contract.contract_id, contract.strike, contract.multiplier),
+                (100_007, Some(450.0), Some(5000.0)),
+                "IB's own multiplier goes back to it"
+            );
+        }
     }
 
     /// `NQZ26 C30500 Q1A` asks FOP in the Q1A class alone, and a Q1A row

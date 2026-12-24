@@ -91,9 +91,9 @@
 .vw-range:disabled{opacity:.4;cursor:default}
 
 .vw-number{display:flex;align-items:center;gap:var(--sp-8)}
-.vw-number .num{flex:1;min-width:0;width:100%;height:34px;padding:0 var(--sp-8);border:1px solid var(--line-control);border-radius:var(--r-field);
+.vw-number :is(.num,.select){flex:1;min-width:0;width:100%;height:34px;padding:0 var(--sp-8);border:1px solid var(--line-control);border-radius:var(--r-field);
   background:var(--well);color:var(--ink);font:inherit;font-size:var(--fs-ui);font-variant-numeric:tabular-nums}
-.vw-number .num:focus-visible{border-color:var(--ink-3)}
+.vw-number :is(.num,.select):focus-visible{border-color:var(--ink-3)}
 .vw-number .num[aria-invalid="true"]{border-color:var(--down)}
 .vw-number .num:disabled{opacity:.4;cursor:default}
 .vw-why{font-size:var(--fs-dense);line-height:var(--lh-dense);color:var(--ink)}
@@ -101,7 +101,7 @@
 
 @media (pointer:coarse){
   .vw-range{height:44px;--thumb:24px}
-  .vw-number .num{height:44px;font-size:var(--fs-title)}
+  .vw-number :is(.num,.select){height:44px;font-size:var(--fs-title)}
 }
 /* forced colours drop the thumb's fill and the track's inks */
 @media (forced-colors:active){

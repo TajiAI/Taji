@@ -2116,7 +2116,7 @@ impl ColumnType {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Unit {
-    /// A price in the item's quote currency.
+    /// A price as the item is quoted: corn's in cents.
     Price,
     /// US dollars.
     Usd,
