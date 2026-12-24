@@ -254,7 +254,7 @@ jobs:
           echo "0fef4c11fde986d04134bd59d9bb241226170c84fd14c5285811ca27ee0c6dbc  $RUNNER_TEMP/jsign_7.6_all.deb" | sha256sum -c -
           sudo apt-get install -y --no-install-recommends "$RUNNER_TEMP/jsign_7.6_all.deb"
       # package.sh fetches its Trusted Signing token from this session.
-      - uses: Azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+      - uses: Azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
