@@ -67378,12 +67378,68 @@
                     "rev": "01a241ad-34c0-7053-986f-9c8e00000001"
                   },
                   "by": null,
+                  "client": null,
                   "expires_at": 1796401800,
                   "id": "01a241ad-34c0-7b9e-8ddf-2d0500000001",
+                  "item": "equity:SPY",
                   "origin": [],
                   "pane": null,
                   "parked_at": 1796398200,
-                  "preview": null,
+                  "preview": {
+                    "account": "taji_sim",
+                    "alias": "sim",
+                    "contract": {
+                      "min_qty": "1",
+                      "multiplier": "1",
+                      "qty_step": "1",
+                      "ticks": [
+                        {
+                          "from": "0",
+                          "increment": "0.0001"
+                        },
+                        {
+                          "from": "1",
+                          "increment": "0.01"
+                        }
+                      ]
+                    },
+                    "fee": "0",
+                    "feed": null,
+                    "fill": null,
+                    "greeks": null,
+                    "live": false,
+                    "natural": null,
+                    "net": null,
+                    "notional": "141.28",
+                    "payoff": null,
+                    "rows": [
+                      {
+                        "account": "taji_sim",
+                        "alias": "sim",
+                        "cost": {
+                          "all_in": "0.00",
+                          "basis": "fees $0.00; no stop, no exit slippage",
+                          "fees": "0.00",
+                          "fill_rate": null,
+                          "fills": 0,
+                          "limits": 0,
+                          "paper": true,
+                          "slippage": null
+                        },
+                        "fee": "0",
+                        "reason": null,
+                        "verdict": "chosen"
+                      }
+                    ],
+                    "rule": "named",
+                    "venue": {
+                      "unsupported": "taji_sim has no preview"
+                    },
+                    "warnings": [
+                      "no provider answers 1m bars for SPY: no fill"
+                    ],
+                    "why": "account named: taji_sim"
+                  },
                   "result": null,
                   "route": "trading/taji_sim/draft/place",
                   "stakes": {
@@ -67414,7 +67470,7 @@
                     "notional": "141.28",
                     "rationale": null,
                     "risk": null,
-                    "sentence": "Buy 1 SPY at market · about $141.28 · no stop",
+                    "sentence": "Buy 1 SPY at market on sim · about $141.28 · no stop",
                     "side": "sim",
                     "standing": false,
                     "stops": [],

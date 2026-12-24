@@ -32299,7 +32299,7 @@ async fn a_stale_plan_rev_arms_nothing() {
 
 /// A target no core row and no plugin verb binds is 404 `unknown_route` on every
 /// token, the app hearing none of them: an invented verb, two verbs no plugin
-/// claims, a playbook run's own and the two `draft/place` asks in process.
+/// claims, a playbook run's own and the three asks of an order in process.
 #[test]
 fn an_unlisted_verb_is_404_before_the_app_hears_it() {
     use taji_plugin::Scope;
@@ -32308,6 +32308,7 @@ fn an_unlisted_verb_is_404_before_the_app_hears_it() {
     let succeed = format!("desk/{}/answers/7/succeed", uuid::Uuid::from_u128(1));
     let build = format!("trading/{ACCOUNT}/draft/build");
     let place_built = format!("trading/{ACCOUNT}/draft/place_built");
+    let stands = format!("trading/{ACCOUNT}/draft/stands");
     for target in [
         "nope/nope",
         "nope/held",
@@ -32315,6 +32316,7 @@ fn an_unlisted_verb_is_404_before_the_app_hears_it() {
         &succeed,
         &build,
         &place_built,
+        &stands,
     ] {
         for scope in [Scope::Local, Scope::Agent, Scope::Page, Scope::Sheet] {
             let (status, body) = post_as(addr, tokens.of(scope), &format!("/verb/{target}"), "{}");
