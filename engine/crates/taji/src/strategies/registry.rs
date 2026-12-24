@@ -1101,26 +1101,6 @@ mod tests {
     }
 
     #[test]
-    fn an_edited_armed_row_loads_disarmed() {
-        let state = tempfile::tempdir().expect("a state dir");
-        let vault = minted(state.path());
-        let key = key();
-        armed(state.path(), &vault, &key, Side::Sim);
-        let held = one(state.path(), Some(&vault), plugin(), &key);
-        assert_eq!(held.verified, Verified::Armed);
-
-        let path = key.dir(state.path()).join(ROW);
-        let mut edited: Value =
-            serde_json::from_slice(&fs::read(&path).expect("a row")).expect("json");
-        edited["gate"]["notional_cap"] = json!("1000000");
-        fs::write(&path, serde_json::to_vec(&edited).expect("json")).expect("edited");
-
-        let loaded = one(state.path(), Some(&vault), plugin(), &key);
-        assert_eq!(loaded.verified, Verified::Disarmed(FAILED));
-        assert!(loaded.holds.is_empty());
-    }
-
-    #[test]
     fn a_locked_vault_holds_a_live_row() {
         let state = tempfile::tempdir().expect("a state dir");
         let vault = minted(state.path());
@@ -1140,7 +1120,7 @@ mod tests {
     }
 
     #[test]
-    fn an_added_row_file_arms_nothing() {
+    fn a_row_file_the_vault_did_not_sign_arms_nothing() {
         let state = tempfile::tempdir().expect("a state dir");
         let vault = minted(state.path());
         let key = key();
@@ -1168,6 +1148,16 @@ mod tests {
         }
         let armed = one(state.path(), Some(&vault), plugin(), &key);
         assert_eq!(armed.verified, Verified::Armed);
+
+        // The signed row itself, its cap raised.
+        let path = key.dir(state.path()).join(ROW);
+        let mut edited: Value =
+            serde_json::from_slice(&fs::read(&path).expect("a row")).expect("json");
+        edited["gate"]["notional_cap"] = json!("1000000");
+        fs::write(&path, serde_json::to_vec(&edited).expect("json")).expect("edited");
+        let loaded = one(state.path(), Some(&vault), plugin(), &key);
+        assert_eq!(loaded.verified, Verified::Disarmed(FAILED));
+        assert!(loaded.holds.is_empty());
     }
 
     /// A row naming the copies it was consented on arms only those: a
