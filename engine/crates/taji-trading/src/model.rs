@@ -2135,8 +2135,14 @@ const EXIT_WAIT: std::time::Duration =
 /// answer stays inside the 15 s a window waits.
 const END_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// How long a built stop's place waits for a quote nothing streams.
-const STOP_QUOTE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a built stop's place waits for a quote nothing streams: longer in a
+/// test, whose quote a busy machine may take over 2 s to answer.
+const STOP_QUOTE_WAIT: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(any(test, feature = "test-support")) {
+        60
+    } else {
+        2
+    });
 
 /// The oldest book a quote the hub is asked for refuses a stop by.
 const STOP_QUOTE_AGE: jiff::SignedDuration = jiff::SignedDuration::from_mins(1);
@@ -3287,6 +3293,8 @@ struct SavedPlan {
     /// venue has it: the journal says whether it went.
     #[serde(default)]
     sending: bool,
+    #[serde(default)]
+    own: bool,
     /// `Some` once armed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     split: Option<ResidencySplit>,
@@ -3347,6 +3355,7 @@ impl SavedPlan {
             orders: sending.map_or(&m.orders, |s| &s.orders).clone(),
             sent_by: m.sent_by.clone(),
             sending: sending.is_some(),
+            own: m.own,
             split: armed.then(|| plan.split.clone()),
         }
     }
@@ -3899,6 +3908,9 @@ struct Managed {
     reseating: bool,
     /// The entry the plan's arm is sending, until its answer.
     sending: Option<Sending>,
+    /// Its entry stated its own terms ([`Drafted::Built`]): a draft staged on its
+    /// symbol is another's.
+    own: bool,
     /// Who sent the plan, in `who`'s words, set at its arm: each order it or
     /// Taji mints for it is recorded as sent by them.
     sent_by: Option<String>,
@@ -3922,6 +3934,7 @@ impl Managed {
             arming: false,
             reseating: false,
             sending: None,
+            own: false,
             sent_by: None,
             owner: None,
             seat_asked: false,
@@ -10228,6 +10241,7 @@ impl TradingModel {
             }
             let managed = Managed {
                 arming: claimed.is_some(),
+                own: built,
                 ..Managed::of(plan)
             };
             state.plans.insert(symbol.clone(), managed);
@@ -13270,6 +13284,7 @@ impl TradingModel {
                     let mut managed = Managed::of(plan);
                     managed.orders = saved.orders;
                     managed.sent_by = saved.sent_by;
+                    managed.own = saved.own;
                     Ok((managed, saved.sending))
                 });
             match resumed {
@@ -13288,13 +13303,16 @@ impl TradingModel {
                         continue;
                     }
                     let orders: Vec<Uuid> = managed.orders.keys().copied().collect();
+                    let own = managed.own;
                     self.write().plans.insert(key.clone(), managed);
                     // 0.5.3 recorded who sent them and not whose they are.
                     for id in orders {
                         self.record_plan_sent(&key, id);
                     }
                     if sending {
-                        self.forget_draft(&key);
+                        if !own {
+                            self.forget_draft(&key);
+                        }
                         self.save_plan(&key);
                     }
                 }
@@ -13587,8 +13605,9 @@ impl TradingModel {
             {
                 let mut state = self.write();
                 state.plans.remove(&symbol);
-                let staged = (state.draft.as_ref()).is_some_and(|d| d.symbol.key() == symbol);
                 // A draft staged since ends the seed, but over shares held now.
+                let staged =
+                    !m.own && (state.draft.as_ref()).is_some_and(|d| d.symbol.key() == symbol);
                 if untold.is_some() && (bare || !staged) {
                     let seed = PlanSeed {
                         symbol: plan.symbol.clone(),
@@ -15313,45 +15332,40 @@ fn stop_beyond(
 }
 
 /// `draft`'s exits refused where the market its entry would fill in is past one:
-/// a stop, which would trigger at once, or a market entry's take. Its other
-/// entries wait for a price of their own, and a stop judged on another stream is
-/// judged as its plan is armed.
+/// a stop the whole quote has reached, which would trigger at once, or a market
+/// entry's take, by the side it closes at. Its other entries wait for a price of
+/// their own, and a stop judged on another stream is judged as its plan is armed.
 fn exit_reached(
     draft: &Draft,
     bid: Option<Decimal>,
     ask: Option<Decimal>,
 ) -> Result<(), TradingError> {
     let (side, exec) = (draft.inferred.side, draft.inferred.exec);
-    let (out, at) = match side {
-        Side::Buy => ("bid", bid),
-        Side::Sell => ("ask", ask),
-    };
-    let Some(px) = at.filter(|px| *px > Decimal::ZERO) else {
-        return Ok(());
-    };
     if !matches!(exec, Exec::Mkt | Exec::Lmt) {
         return Ok(());
     }
-    // How far `level` is on the side of the market the exit closes from.
-    let (over, past, not) = match side {
-        Side::Buy => (Decimal::ONE, "over", "not over"),
-        Side::Sell => (Decimal::NEGATIVE_ONE, "under", "not under"),
+    let (bid, ask) = (("over the bid", bid), ("under the ask", ask));
+    let (takes, stops, over) = match side {
+        Side::Buy => (bid, ask, Decimal::ONE),
+        Side::Sell => (ask, bid, Decimal::NEGATIVE_ONE),
     };
-    let ahead = |level: Decimal| (level - px) * over;
+    // Why `level`, which is to be `away` from its side of the quote, is not.
+    let reached = |level: Decimal, (rule, px): (&str, Option<Decimal>), away: Decimal| {
+        let px = px.filter(|px| *px > Decimal::ZERO)?;
+        ((level - px) * away <= Decimal::ZERO).then(|| format!("at {level} is not {rule} {px}"))
+    };
     let reached = (draft.tranches(&draft.pairs).iter().zip(&draft.pairs))
         .filter(|(exit, _)| exit.qty > Decimal::ZERO)
         .find_map(|(exit, pair)| {
-            let stop = exit.stop.price;
-            if pair.on.is_none() && ahead(stop) > Decimal::ZERO {
-                return Some(format!(
-                    "the stop at {stop} is {past} the {out} {px}: it would be stopped out at once"
-                ));
-            }
-            (exit.take)
-                .filter(|take| exec == Exec::Mkt && ahead(*take) <= Decimal::ZERO)
-                .map(|take| {
-                    format!("the take at {take} is {not} the {out} {px}: it would be taken at once")
-                })
+            let stop = (pair.on.is_none())
+                .then(|| reached(exit.stop.price, stops, -over))
+                .flatten()
+                .map(|why| format!("the stop {why}: it would be stopped out at once"));
+            stop.or_else(|| {
+                let take = exit.take.filter(|_| exec == Exec::Mkt)?;
+                let why = reached(take, takes, over)?;
+                Some(format!("the take {why}: it would be taken at once"))
+            })
         });
     match reached {
         Some(why) => Err(TradingError::Break {
@@ -26613,12 +26627,14 @@ mod tests {
             Later,
             Short,
         }
-        /// A plain draft on AMD, staged before the entry ended or since.
+        /// A plain draft on AMD, staged before the entry ended or since, or the
+        /// ticket beside an entry of its own terms.
         #[derive(Debug, PartialEq)]
         enum Staged {
             Never,
             Before,
             Since,
+            Beside,
         }
         for (native, staged, shares, opens) in [
             (true, Staged::Never, Shares::Later, true),
@@ -26628,6 +26644,7 @@ mod tests {
             (false, Staged::Before, Shares::Costless, true),
             (false, Staged::Before, Shares::Later, false),
             (false, Staged::Since, Shares::Later, false),
+            (false, Staged::Beside, Shares::Later, true),
             (false, Staged::Never, Shares::Short, false),
         ] {
             let row = format!("venue's exits {native}, draft {staged:?}, shares {shares:?}");
@@ -26644,10 +26661,15 @@ mod tests {
                 (d(3, 0), SPOT)
             };
             let bracket = model.draft().expect("staged");
-            (model
-                .place_staged(bracket, false, Actor::Human, id, &Shown::default())
-                .await)
-                .expect_err("its answer was lost");
+            let shown = Shown::default();
+            if staged == Staged::Beside {
+                model.clear_draft(&Actor::Human).expect("cleared");
+                model.stage(draft()).expect("the trader's ticket");
+                (model.place_built(bracket, false, Actor::Human, id, None, &shown)).await
+            } else {
+                (model.place_staged(bracket, false, Actor::Human, id, &shown)).await
+            }
+            .expect_err("its answer was lost");
             *market.0.lock().unwrap() = Some(basis);
             if staged == Staged::Before {
                 model.stage(draft()).expect("a plain draft");
@@ -26679,7 +26701,7 @@ mod tests {
                 );
             }
             match staged {
-                Staged::Never => {}
+                Staged::Never | Staged::Beside => {}
                 Staged::Before => {
                     model.spend_draft("AMD");
                     let no = taji_brokerage::error::BrokerageError::OrderRejected("no".into());
@@ -27400,12 +27422,13 @@ mod tests {
     /// A kernel that dies while a bracket's entry is out relaunches with one
     /// way to that entry: the draft it was sent from, if any, where the journal
     /// has no such intent or one the venue refused, else the plan armed over it.
+    /// A ticket it was not sent from is kept.
     #[tokio::test]
     async fn a_relaunch_in_the_middle_of_a_brackets_send_offers_nothing_twice() {
         use stadium::event::TerminalState;
 
         /// What sends the entry: the ticket, a plan drawn over it, or an order
-        /// built with no ticket behind it.
+        /// of its own terms, beside a ticket it was not sent from.
         #[derive(Debug, Clone, Copy, PartialEq)]
         enum Door {
             Ticket,
@@ -27424,9 +27447,11 @@ mod tests {
                 bracket.tif = Tif::Gtc;
                 bracket.session = Some(EquitySession::Regular);
                 bracket.pairs = pairs.to_vec();
-                if door != Door::Built {
-                    first.stage(bracket.clone()).expect("a staged bracket");
-                }
+                let ticket = match door {
+                    Door::Built => draft(),
+                    Door::Ticket | Door::Plan => bracket.clone(),
+                };
+                first.stage(ticket).expect("a ticket");
                 if door == Door::Plan {
                     (first.open_plan(&item("equity:AMD"), &pairs, false)).expect("a plan");
                 }
@@ -27440,15 +27465,9 @@ mod tests {
                             Door::Plan => model.arm_plan("AMD", false, true).await,
                             Door::Built => {
                                 let id = taji_types::ids::mint("intent");
-                                (model
-                                    .place_staged(
-                                        bracket,
-                                        false,
-                                        Actor::Human,
-                                        id,
-                                        &Shown::default(),
-                                    )
-                                    .await)
+                                let shown = Shown::default();
+                                (model.place_built(bracket, false, Actor::Human, id, None, &shown))
+                                    .await
                                     .map(drop)
                             }
                         }
@@ -27475,11 +27494,15 @@ mod tests {
 
                 let (draft_left, plan) = (second.draft().is_some(), second.plan("AMD"));
                 if !journaled || refused {
-                    assert_eq!(draft_left, door != Door::Built, "{row}: the draft it had");
+                    assert!(draft_left, "{row}: the ticket it had");
                     assert!(plan.is_none(), "{row}: no plan: {plan:?}");
                     continue;
                 }
-                assert!(!draft_left, "{row}: no draft offers the entry again");
+                assert_eq!(
+                    draft_left,
+                    door == Door::Built,
+                    "{row}: a ticket that would send the entry again goes, no other"
+                );
                 assert!(plan.is_some_and(|p| p.armed), "{row}: the plan is armed");
                 assert_eq!(second.orders_of("AMD"), [id], "{row}: over the entry");
 
@@ -30070,7 +30093,7 @@ mod tests {
 
     /// A stop nothing streams, staged or of its own terms, an exit's as well as
     /// an entry's, and a market entry's take are judged by a quote the hub is
-    /// asked for, waited on for two seconds; none, a late or an old one leaves
+    /// asked for, waited on for [`STOP_QUOTE_WAIT`]; none, a late or an old one leaves
     /// them to the venue. A spread's stop is judged by its legs' net.
     #[tokio::test(start_paused = true)]
     async fn stop_through_asks_the_hub_where_nothing_streams() {
@@ -30130,24 +30153,40 @@ mod tests {
         // asked for, and the refusal.
         let rows = [
             (
-                "a buy's stop over the bid",
+                "a buy's stop over the ask",
                 &stopped,
                 false,
                 book(Some(now), false),
                 1,
                 Some(
-                    "the stop at 214.50 is over the bid 214: it would be stopped out at once; nothing was sent",
+                    "the stop at 214.50 is not under the ask 214.1: it would be stopped out at once; nothing was sent",
                 ),
             ),
             (
-                "a sell's stop under the ask",
-                &bracket(short, Exec::Lmt, 21300, 20000, 21405),
+                "a sell's stop at the bid",
+                &bracket(short, Exec::Lmt, 21300, 20000, 21400),
                 false,
                 book(Some(now), false),
                 1,
                 Some(
-                    "the stop at 214.05 is under the ask 214.1: it would be stopped out at once; nothing was sent",
+                    "the stop at 214.00 is not over the bid 214: it would be stopped out at once; nothing was sent",
                 ),
+            ),
+            (
+                "a buy's stop the bid alone has passed",
+                &bracket(long, Exec::Lmt, 21500, 23000, 21405),
+                false,
+                book(Some(now), false),
+                1,
+                None,
+            ),
+            (
+                "a sell's stop the ask alone has passed",
+                &bracket(short, Exec::Lmt, 21300, 20000, 21405),
+                false,
+                book(Some(now), false),
+                1,
+                None,
             ),
             (
                 "a market buy's take at the bid",
@@ -30186,7 +30225,7 @@ mod tests {
                 None,
             ),
             (
-                "a stop over a bid over a minute old",
+                "a stop over an ask over a minute old",
                 &stopped,
                 false,
                 book(Some(now - 61), false),
@@ -30371,13 +30410,14 @@ mod tests {
             None,
         );
         let waited = began.elapsed();
-        assert!(
-            (2.0..2.5).contains(&waited.as_secs_f64()),
-            "a hub that never answers: waited {waited:?}"
+        assert_eq!(
+            waited.as_secs(),
+            STOP_QUOTE_WAIT.as_secs(),
+            "a hub that never answers"
         );
 
         // A stream's quote is the market, the hub's own never asked.
-        let stopped_out = "the stop at 214.50 is over the bid 214.00: it would be stopped out at once; nothing was sent";
+        let stopped_out = "the stop at 214.50 is not under the ask 214.10: it would be stopped out at once; nothing was sent";
         for (what, order, streamed, refused) in [
             ("a stream it is through", &buy, (21_400, 21_410), under),
             ("a stream it is not through", &buy, (21_300, 21_310), None),

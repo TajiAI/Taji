@@ -29523,12 +29523,12 @@ async fn a_place_refused_at_the_last_moment_is_its_approvals_refusal() {
             Some("RKLB has a plan; nothing was sent"),
         ),
         (
-            "a stop over the bid",
+            "a stop over the ask",
             false,
             market("20.00", "25.00", "15.00"),
             By::Market,
             Some(
-                "the stop at 15.00 is over the bid 12.5: it would be stopped out at once; nothing was sent",
+                "the stop at 15.00 is not under the ask 12.6: it would be stopped out at once; nothing was sent",
             ),
         ),
         (

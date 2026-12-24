@@ -4569,9 +4569,12 @@ fn acts_of(agent: &str, tool: &str, call: &Value, kernel: Arc<Kernel>) -> Option
                     acts["ends"] = json!({ "at": ends.at, "missed": ends.missed("allowed") });
                 }
                 if let Some(built) = &order.built {
-                    let reduces = built.stands.reduces(&built.kind);
-                    if !reduces.is_empty() {
-                        acts["reduces"] = json!(reduces);
+                    let shown = built.stands.shown(&built.kind);
+                    if !shown.reduces.is_empty() {
+                        acts["reduces"] = json!(shown.reduces);
+                    }
+                    if shown.limited && taji_trading::sells_calls(&built.kind) {
+                        acts["limited"] = json!(true);
                     }
                 }
                 if let Some(net) = order.closes {
@@ -4600,15 +4603,17 @@ fn acts_of(agent: &str, tool: &str, call: &Value, kernel: Arc<Kernel>) -> Option
 }
 
 /// Why the order of a card allowed now is not sent: the position its `acts`
-/// showed it reduce or close is no longer that one, or cannot be read. `None`
-/// where it stands, and for a card that showed neither. Waits on the kernel:
-/// call it off every lock.
+/// showed it reduce or close is no longer that one, nothing covers the call they
+/// showed no unlimited loss on, or it cannot be read. `None` where it stands, and
+/// for a card that showed none of these. Waits on the kernel: call it off every
+/// lock.
 fn moved(acts: &Value, input: &Value, kernel: Arc<Kernel>) -> Option<String> {
     let reduced: Vec<&str> = (acts["reduces"].as_array().into_iter().flatten())
         .filter_map(Value::as_str)
         .collect();
     let closed: Option<Decimal> = acts["closes"].as_str().and_then(|net| net.parse().ok());
-    if reduced.is_empty() && closed.is_none() {
+    let limited = acts["limited"] == true;
+    if reduced.is_empty() && closed.is_none() && !limited {
         return None;
     }
     let asked = input.clone();
@@ -4616,6 +4621,10 @@ fn moved(acts: &Value, input: &Value, kernel: Arc<Kernel>) -> Option<String> {
     let now = now.unwrap_or_default();
     let on = now.account.as_deref().unwrap_or_default();
     let why = match (&now.built, now.closes, closed) {
+        (Some(built), ..) if limited && built.stands.naked == Some(true) => format!(
+            "{} sold on {on} is not covered now, so this could lose without limit, which its card did not say",
+            built.kind.instrument().id()
+        ),
         (Some(built), ..) => {
             let still = built.stands.reduces(&built.kind);
             let gone = (reduced.iter()).find(|symbol| !still.iter().any(|now| now == *symbol))?;
@@ -8489,14 +8498,15 @@ cat >> '{log}'"#,
         }
     }
 
-    /// An allow is held to the position its card showed: an order said to reduce it that no longer
-    /// does, and a close or a reverse of another net, send nothing and say why, the agent told no.
+    /// An allow is held to what its card showed: an order said to reduce a position that no longer
+    /// does, a call sold that nothing covers now, and a close or a reverse of another net, send
+    /// nothing and say why, the agent told no.
     #[cfg(unix)]
     #[test]
     fn an_allow_is_held_to_the_position_its_card_showed() {
         let host = Host::new(true, true, "exit 1").with_cli("codex");
-        // What is held, and what a sell already working has left.
-        let book = Arc::new(Mutex::new((0i64, None::<i64>)));
+        // What is held, what a sell already working has left, and for a call sold whether it is naked.
+        let book = Arc::new(Mutex::new((0i64, None::<i64>, None::<bool>)));
         let answering = Arc::new(std::sync::OnceLock::<Arc<Chat>>::new());
         let agent = host.agent(tempfile::tempdir().unwrap().keep()).kernel({
             let (book, answering) = (book.clone(), answering.clone());
@@ -8505,7 +8515,7 @@ cat >> '{log}'"#,
                 if let Some(chat) = answering.get() {
                     drop(chat.held.pending.lock().unwrap());
                 }
-                let (net, working) = *book.lock().unwrap();
+                let (net, working, naked) = *book.lock().unwrap();
                 let answer = match (method, path) {
                     ("GET", "/read/link/accounts") => {
                         json!([{ "id": "a1", "brokerage": "alpaca", "approvals": false }])
@@ -8514,7 +8524,12 @@ cat >> '{log}'"#,
                         json!({ "positions": [position("AAPL", net)] })
                     }
                     ("POST", "/verb/trading/a1/draft/build") => {
-                        let mut build = built(draft("AAPL", Side::Sell, 100, 185));
+                        let mut order = draft("AAPL", Side::Sell, 100, 185);
+                        if naked.is_some() {
+                            order.symbol = "option:AAPL271217C00200000".parse().unwrap();
+                        }
+                        let mut build = built(order);
+                        build["stands"]["naked"] = json!(naked);
                         let working: Vec<_> = working.iter().map(i64::to_string).collect();
                         build["stands"]["moves"] = json!([{ "held": net.to_string(),
                             "side": "Sell", "qty": "100", "working": working }]);
@@ -8547,35 +8562,66 @@ cat >> '{log}'"#,
         for (route, shown, now, why) in [
             (
                 "draft/place",
-                (100, None),
-                (40, None),
+                (100, None, None),
+                (40, None, None),
                 Some("AAPL on a1 is now 40: this would take it to -60, not reduce it as shown"),
             ),
             (
                 "draft/place",
-                (100, None),
-                (100, Some(30)),
+                (100, None, None),
+                (100, Some(30), None),
                 Some(
                     "AAPL on a1 is now 100: with what already works on it, this would take it to -30, not reduce it as shown",
                 ),
             ),
-            ("draft/place", (100, None), (140, None), None),
+            ("draft/place", (100, None, None), (140, None, None), None),
             // Its card said it opens a short.
-            ("draft/place", (40, None), (0, None), None),
+            ("draft/place", (40, None, None), (0, None, None), None),
             (
                 "positions/AAPL/close",
-                (100, None),
-                (40, None),
+                (100, None, None),
+                (40, None, None),
                 Some("AAPL on a1 is now 40, not 100 as shown"),
             ),
             (
                 "positions/AAPL/reverse",
-                (100, None),
-                (-100, None),
+                (100, None, None),
+                (-100, None, None),
                 Some("AAPL on a1 is now -100, not 100 as shown"),
             ),
-            ("positions/AAPL/close", (100, None), (0, None), Some(flat)),
-            ("positions/AAPL/close", (100, None), (100, None), None),
+            (
+                "positions/AAPL/close",
+                (100, None, None),
+                (0, None, None),
+                Some(flat),
+            ),
+            (
+                "positions/AAPL/close",
+                (100, None, None),
+                (100, None, None),
+                None,
+            ),
+            (
+                "draft/place",
+                (0, None, Some(false)),
+                (0, None, Some(true)),
+                Some(
+                    "AAPL271217C00200000 sold on a1 is not covered now, so this could lose without limit, which its card did not say",
+                ),
+            ),
+            (
+                "draft/place",
+                (0, None, Some(false)),
+                (0, None, Some(false)),
+                None,
+            ),
+            // Its card said so.
+            (
+                "draft/place",
+                (0, None, Some(true)),
+                (0, None, Some(true)),
+                None,
+            ),
         ] {
             let what = format!("{route}, {shown:?} shown, now {now:?}");
             *book.lock().unwrap() = shown;
