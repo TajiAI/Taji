@@ -206,19 +206,47 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_name_is_the_latest_and_at_n_pins() {
-        let (c, d) = (Customs::default(), Some(DeskId::new()));
-        c.insert(d, version("foo", 2, "two"));
-        c.insert(d, version("foo", 1, "one"));
-        c.insert(d, version("foo", 3, "three"));
-        assert_eq!(&*c.resolve(d, "foo").unwrap().source, "three");
-        assert_eq!(&*c.latest(d, "foo").unwrap().source, "three");
-        assert_eq!(&*c.resolve(d, "foo@1").unwrap().source, "one");
-        assert_eq!(c.resolve(d, "foo@2").unwrap().definition(), "foo@2");
-        for none in [
-            "foo@4", "foo@0", "foo@01", "foo@+1", "foo@x", "foo@", "foo@1@1", "bar", "@1", "",
+    fn a_bare_name_is_the_desks_seated_else_latest_version_and_at_n_pins() {
+        for order in [
+            [(2, "two"), (1, "one"), (3, "three")],
+            [(1, "one"), (2, "two"), (3, "three")],
         ] {
-            assert!(c.resolve(d, none).is_none(), "{none}");
+            let c = Customs::default();
+            let (d, other) = (Some(DeskId::new()), Some(DeskId::new()));
+            for (n, source) in order {
+                c.insert(d, version("foo", n, source));
+            }
+            c.insert(other, version("foo", 1, "other"));
+            let source =
+                |desk, definition: &str| c.resolve(desk, definition).unwrap().source.clone();
+            assert_eq!(&*source(d, "foo"), "three", "{order:?}");
+            assert_eq!(&*c.latest(d, "foo").unwrap().source, "three", "{order:?}");
+            assert_eq!(c.current(d, "foo").unwrap().n, 3, "{order:?}");
+            assert_eq!(&*source(d, "foo@1"), "one", "{order:?}");
+            assert_eq!(c.resolve(d, "foo@2").unwrap().definition(), "foo@2");
+            for none in [
+                "foo@4", "foo@0", "foo@01", "foo@+1", "foo@x", "foo@", "foo@1@1", "bar", "@1", "",
+            ] {
+                assert!(c.resolve(d, none).is_none(), "{none}");
+            }
+            assert_eq!(&*source(other, "foo"), "other", "another desk's bare name");
+            assert_eq!(&*source(other, "foo@1"), "other", "another desk's pin");
+            assert!(
+                c.resolve(Some(DeskId::new()), "foo").is_none(),
+                "a desk holding none"
+            );
+
+            assert!(c.seat(d, "foo", Some(1)));
+            assert_eq!(&*source(d, "foo"), "one", "seated, {order:?}");
+            assert_eq!(&*c.current(d, "foo").unwrap().source, "one", "{order:?}");
+            assert_eq!(&*c.latest(d, "foo").unwrap().source, "three", "{order:?}");
+            assert_eq!(&*source(d, "foo@2"), "two", "{order:?}");
+            assert_eq!(&*source(d, "foo@3"), "three", "{order:?}");
+            let all: Vec<_> = c.current_all(d).iter().map(|v| v.definition()).collect();
+            assert_eq!(all, ["foo@1"], "{order:?}");
+            assert!(c.seat(d, "foo", None));
+            assert_eq!(&*source(d, "foo"), "three", "unseated, {order:?}");
+            assert_eq!(&*c.current(d, "foo").unwrap().source, "three", "{order:?}");
         }
     }
 
@@ -241,23 +269,15 @@ mod tests {
     }
 
     #[test]
-    fn inserts_out_of_order_stay_sorted() {
+    fn an_insert_keeps_versions_sorted_and_a_number_already_held_as_it_was() {
         let (c, d) = (Customs::default(), Some(DeskId::new()));
-        for n in [3, 1, 2] {
-            c.insert(d, version("foo", n, "s"));
-        }
-        let held = c.read();
-        let ns: Vec<_> = held[&d]["foo"].versions.iter().map(|v| v.n).collect();
-        assert_eq!(ns, [1, 2, 3]);
-    }
-
-    #[test]
-    fn a_duplicate_n_answers_the_held_version() {
-        let (c, d) = (Customs::default(), Some(DeskId::new()));
-        let first = c.insert(d, version("foo", 1, "first"));
+        let [_, first, _] = [3, 1, 2].map(|n| c.insert(d, version("foo", n, "first")));
         let again = c.insert(d, version("foo", 1, "second"));
         assert!(Arc::ptr_eq(&first, &again));
         assert_eq!(&*c.resolve(d, "foo@1").unwrap().source, "first");
+        let held = c.read();
+        let ns: Vec<_> = held[&d]["foo"].versions.iter().map(|v| v.n).collect();
+        assert_eq!(ns, [1, 2, 3]);
     }
 
     #[test]
@@ -273,37 +293,6 @@ mod tests {
         let held: Vec<_> = c.current_all(d).iter().map(|v| v.definition()).collect();
         assert_eq!(held, ["bar@1", "foo@1", "zed@1"]);
         assert!(c.current_all(Some(DeskId::new())).is_empty());
-    }
-
-    #[test]
-    fn desks_are_isolated() {
-        let c = Customs::default();
-        let (a, b) = (Some(DeskId::new()), Some(DeskId::new()));
-        c.insert(a, version("foo", 1, "a"));
-        c.insert(b, version("foo", 1, "b"));
-        assert_eq!(&*c.resolve(a, "foo@1").unwrap().source, "a");
-        assert_eq!(&*c.resolve(b, "foo").unwrap().source, "b");
-        assert!(c.resolve(Some(DeskId::new()), "foo").is_none());
-    }
-
-    #[test]
-    fn a_bare_name_resolves_to_the_seated_version_and_name_at_n_still_pins() {
-        let (c, d) = (Customs::default(), Some(DeskId::new()));
-        c.insert(d, version("foo", 1, "one"));
-        c.insert(d, version("foo", 2, "two"));
-        c.insert(d, version("foo", 3, "three"));
-        assert_eq!(c.current(d, "foo").unwrap().n, 3);
-        assert!(c.seat(d, "foo", Some(1)));
-        assert_eq!(&*c.resolve(d, "foo").unwrap().source, "one");
-        assert_eq!(&*c.current(d, "foo").unwrap().source, "one");
-        assert_eq!(&*c.latest(d, "foo").unwrap().source, "three");
-        assert_eq!(&*c.resolve(d, "foo@2").unwrap().source, "two");
-        assert_eq!(&*c.resolve(d, "foo@3").unwrap().source, "three");
-        let all: Vec<_> = c.current_all(d).iter().map(|v| v.definition()).collect();
-        assert_eq!(all, ["foo@1"]);
-        assert!(c.seat(d, "foo", None));
-        assert_eq!(&*c.resolve(d, "foo").unwrap().source, "three");
-        assert_eq!(&*c.current(d, "foo").unwrap().source, "three");
     }
 
     #[test]

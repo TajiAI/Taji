@@ -893,98 +893,177 @@ mod tests {
     }
 
     #[test]
-    fn a_source_word_splits_off_the_rest() {
-        let (rest, s) = split(Some(def("ema")), &json!({"period": 9, "source": "hl2"})).unwrap();
-        assert_eq!(rest, json!({"period": 9}));
-        assert_eq!(s.source, Some(Src::Field(Source::Hl2)));
-        assert_eq!((s.calc, s.origin), (None, None));
-    }
-
-    #[test]
-    fn a_plot_source_splits() {
-        let (rest, s) = split(
-            Some(def("ema")),
-            &json!({"source": {"binding": "x", "plot": "obv"}}),
-        )
-        .unwrap();
-        assert_eq!(rest, json!({}));
-        assert_eq!(
-            s.source,
-            Some(Src::Plot {
-                binding: "x".into(),
-                plot: "obv".into()
-            })
-        );
-    }
-
-    #[test]
-    fn calc_and_origin_split() {
-        let (rest, s) = split(
-            Some(def("ema")),
-            &json!({"calc": "1h", "origin": 1_700_000_000}),
-        )
-        .unwrap();
-        assert_eq!(rest, json!({}));
-        assert_eq!(s.calc, Timeframe::from_word("1h"));
-        assert_eq!(s.origin, Some(1_700_000_000));
+    fn split_takes_each_setting_off_the_params() {
+        let (ema, custom) = (Some(def("ema")), None);
+        let none = Settings::default;
+        let styled = |style: Style| Settings {
+            style: Some(style),
+            ..none()
+        };
+        let lowered = PlotStyle {
+            color: Some("#aabbcc".into()),
+            width: Some(2),
+            ..PlotStyle::default()
+        };
+        for (case, of, params, rest, want) in [
+            (
+                "a source word",
+                ema,
+                json!({"period": 9, "source": "hl2"}),
+                json!({"period": 9}),
+                Settings {
+                    source: Some(Src::Field(Source::Hl2)),
+                    ..none()
+                },
+            ),
+            (
+                "a plot source",
+                ema,
+                json!({"source": {"binding": "x", "plot": "obv"}}),
+                json!({}),
+                Settings {
+                    source: Some(Src::Plot {
+                        binding: "x".into(),
+                        plot: "obv".into(),
+                    }),
+                    ..none()
+                },
+            ),
+            (
+                "calc and origin",
+                ema,
+                json!({"calc": "1h", "origin": 1_700_000_000}),
+                json!({}),
+                Settings {
+                    calc: Some(Timeframe::OneHour),
+                    origin: Some(1_700_000_000),
+                    ..none()
+                },
+            ),
+            (
+                "a custom's own source input",
+                custom,
+                json!({"source": "close", "calc": "1h"}),
+                json!({"source": "close"}),
+                Settings {
+                    calc: Some(Timeframe::OneHour),
+                    ..none()
+                },
+            ),
+            (
+                "bars, no setting",
+                ema,
+                json!({"period": 20, "bars": "chart"}),
+                json!({"period": 20, "bars": "chart"}),
+                none(),
+            ),
+            (
+                "offset and calc_closes",
+                ema,
+                json!({"period": 9, "offset": -3, "calc_closes": false}),
+                json!({"period": 9}),
+                Settings {
+                    offset: Some(-3),
+                    calc_closes: Some(false),
+                    ..none()
+                },
+            ),
+            (
+                "a custom's offset and calc_closes",
+                custom,
+                json!({"offset": 500, "calc_closes": true}),
+                json!({}),
+                Settings {
+                    offset: Some(500),
+                    calc_closes: Some(true),
+                    ..none()
+                },
+            ),
+            (
+                "a style, its colour lowered",
+                ema,
+                json!({"period": 9, "style": {"plots": {"ema": {"color": "#AABBCC", "width": 2}}}}),
+                json!({"period": 9}),
+                styled(Style {
+                    plots: BTreeMap::from([("ema".into(), lowered)]),
+                    ..Style::default()
+                }),
+            ),
+            (
+                "a custom's style",
+                custom,
+                json!({"length": 3, "style": {"precision": 2}}),
+                json!({"length": 3}),
+                styled(Style {
+                    precision: Some(2),
+                    ..Style::default()
+                }),
+            ),
+            (
+                "a style's switches for the graphic objects",
+                custom,
+                json!({"style": {"show": {"boxes": false, "labels": false}}}),
+                json!({}),
+                styled(Style {
+                    show: ShowStyle {
+                        boxes: Some(false),
+                        labels: Some(false),
+                        ..ShowStyle::default()
+                    },
+                    ..Style::default()
+                }),
+            ),
+        ] {
+            assert_eq!(split(of, &params), Ok((rest, want)), "{case}");
+        }
     }
 
     #[test]
     fn split_refuses_with_the_message() {
-        let err = |d, v| split(d, &v).unwrap_err();
-        assert_eq!(
-            err(Some(def("ichimoku")), json!({"source": "close"})),
-            "ichimoku reads no source"
-        );
-        assert_eq!(
-            err(Some(def("ema")), json!({"source": "hlc"})),
-            SOURCE_REFUSAL
-        );
-        assert_eq!(
-            err(Some(def("ema")), json!({"source": {"binding": "x"}})),
-            SOURCE_REFUSAL
-        );
-        assert_eq!(
-            err(Some(def("ema")), json!({"calc": "7x"})),
-            format!("calc 7x: {INTERVAL_WORDS}")
-        );
-        assert_eq!(
-            err(Some(def("ema")), json!({"origin": "a"})),
-            "origin: UTC seconds, an integer"
-        );
+        let calc = format!("calc 7x: {INTERVAL_WORDS}");
+        let offset = "offset: bars, an integer from -500 to 500";
+        for (name, params, want) in [
+            (
+                "ichimoku",
+                json!({"source": "close"}),
+                "ichimoku reads no source",
+            ),
+            ("ema", json!({"source": "hlc"}), SOURCE_REFUSAL),
+            ("ema", json!({"source": {"binding": "x"}}), SOURCE_REFUSAL),
+            ("ema", json!({"calc": "7x"}), calc.as_str()),
+            (
+                "ema",
+                json!({"origin": "a"}),
+                "origin: UTC seconds, an integer",
+            ),
+            ("ema", json!({"offset": 501}), offset),
+            ("ema", json!({"offset": 1.5}), offset),
+            (
+                "ema",
+                json!({"calc_closes": 1}),
+                "calc_closes: true or false",
+            ),
+        ] {
+            let err = split(Some(def(name)), &params).unwrap_err();
+            assert_eq!(err, want, "{name} {params}");
+        }
     }
 
     #[test]
-    fn bars_is_no_setting_and_validate_refuses_it() {
-        let params = json!({"period": 20, "bars": "chart"});
-        let (rest, _) = split(Some(def("ema")), &params).unwrap();
-        assert_eq!(rest, params);
-        let err = validate(def("ema"), &params).unwrap_err();
-        assert!(err.contains("bars"), "{err}");
-    }
-
-    #[test]
-    fn a_custom_keeps_its_own_source() {
-        let (rest, s) = split(None, &json!({"source": "close", "calc": "1h"})).unwrap();
-        assert_eq!(rest, json!({"source": "close"}));
-        assert_eq!(s.source, None);
-        assert!(s.calc.is_some());
-    }
-
-    #[test]
-    fn exactly_the_defs_that_print_a_source_read_one() {
-        assert!(reads_source(def("ema")));
-        assert!(reads_source(def("vwap")));
-        assert!(!reads_source(def("ichimoku")));
-    }
-
-    #[test]
-    fn the_schema_carries_the_settings_the_def_takes() {
+    fn the_schema_carries_titles_and_orders_the_settings_the_def_takes() {
+        for (name, reads) in [("ema", true), ("vwap", true), ("ichimoku", false)] {
+            assert_eq!(reads_source(def(name)), reads, "{name}");
+            let properties = &schema(def(name))["properties"];
+            assert_eq!(properties["source"].is_null(), !reads, "{name}");
+            assert!(properties["calc"].is_object(), "{name}");
+        }
         let ema = schema(def("ema"));
         for key in RESERVED {
             assert!(ema["properties"][key].is_object(), "{key}");
         }
         assert_eq!(ema["properties"]["source"]["default"], json!("close"));
+        assert_eq!(ema["properties"]["source"]["format"], "source");
+        assert_eq!(ema["properties"]["calc_closes"]["default"], json!(true));
         assert!(
             ema["required"]
                 .as_array()
@@ -992,13 +1071,38 @@ mod tests {
                 .iter()
                 .all(|k| !RESERVED.contains(&k.as_str().unwrap()))
         );
-        let ichimoku = schema(def("ichimoku"));
-        assert!(ichimoku["properties"]["source"].is_null());
-        assert!(ichimoku["properties"]["calc"].is_object());
+        for (key, title) in [
+            ("source", "Source"),
+            ("calc", "Timeframe"),
+            ("calc_closes", "Wait for timeframe closes"),
+            ("offset", "Offset"),
+        ] {
+            assert_eq!(ema["properties"][key]["title"], title, "{key}");
+        }
+        assert_eq!(
+            ema["x-order"],
+            json!([
+                "period",
+                "source",
+                "offset",
+                "ma_type",
+                "ma_length",
+                "bb_mult",
+                "calc",
+                "calc_closes"
+            ])
+        );
+        assert_eq!(
+            schema(def("ichimoku"))["x-order"]
+                .as_array()
+                .unwrap()
+                .first(),
+            Some(&json!("conversion_length"))
+        );
     }
 
     #[test]
-    fn a_style_schema_lists_the_outputs_and_checks_a_style() {
+    fn a_style_schema_lists_the_outputs_titles_each_plot_style_and_checks_a_style() {
         let macd = schema(def("macd"));
         let style = &macd["properties"]["style"];
         let plots: Vec<_> = style["properties"]["plots"]["properties"]
@@ -1007,6 +1111,25 @@ mod tests {
             .keys()
             .collect();
         assert_eq!(plots, ["hist", "macd", "signal"]);
+        let kind = &style["properties"]["plots"]["properties"]["macd"]["properties"]["kind"];
+        let (words, titles) = (
+            kind["enum"].as_array().unwrap(),
+            kind["x-titles"].as_array().unwrap(),
+        );
+        assert_eq!(words.len(), 11);
+        assert_eq!(
+            (&words[1], &titles[1]),
+            (&json!("line_breaks"), &json!("Line with breaks"))
+        );
+        assert_eq!(
+            (&words[4], &titles[4]),
+            (&json!("step_diamonds"), &json!("Step line with diamonds"))
+        );
+        assert_eq!(titles.len(), words.len());
+        let show = &style["properties"]["show"]["properties"];
+        for key in ["lines", "boxes", "labels", "tables"] {
+            assert!(show.get(key).is_some(), "{key}");
+        }
         let validator = jsonschema::validator_for(style).unwrap();
         let fine = json!({
             "plots": {"hist": {"colors": ["up", "down", "#ABCDEF", "#abcdef80"], "width": 3}, "macd": {"kind": "step_breaks", "price_line": true, "line": "dotted"}},
@@ -1034,39 +1157,111 @@ mod tests {
     }
 
     #[test]
-    fn a_custom_schema_is_built_from_its_manifest() {
-        let manifest: Manifest = serde_json::from_value(json!({
-            "name": "X",
-            "pane": "own",
-            "inputs": [
-                ["n", {"kind": "int", "default": 5, "min": 1, "max": 50}],
-                ["k", {"kind": "float", "default": 2.0}],
-                ["on", {"kind": "bool", "default": true}],
-                ["mode", {"kind": "choice", "default": "a", "options": ["a", "b"]}],
-                ["src", {"kind": "source", "default": "hl2"}],
-                ["per", {"kind": "anchor", "default": "session"}],
-            ],
-            "plots": [["v", {"kind": "line"}], ["levels", {"kind": "levels", "values": [0.0]}]],
-        }))
-        .unwrap();
-        let custom = custom_schema(&manifest);
+    fn a_custom_schema_serves_each_input_by_its_kind_and_dialog_options() {
+        let rows = [
+            (
+                "n",
+                json!({"kind": "int", "default": 5, "min": 1, "max": 50}),
+                json!({"type": "integer", "default": 5, "minimum": 1, "maximum": 50}),
+            ),
+            (
+                "k",
+                json!({"kind": "float", "default": 2.0}),
+                json!({"type": "number", "default": 2.0}),
+            ),
+            (
+                "flag",
+                json!({"kind": "bool", "default": true}),
+                json!({"type": "boolean", "default": true}),
+            ),
+            (
+                "mode",
+                json!({"kind": "choice", "default": "a", "options": ["a", "b"]}),
+                json!({"type": "string", "enum": ["a", "b"], "default": "a"}),
+            ),
+            (
+                "per",
+                json!({"kind": "anchor", "default": "session"}),
+                json!({"type": "string", "enum": Period::WORDS, "default": "session"}),
+            ),
+            (
+                "on",
+                json!({"kind": "bool", "default": true, "title": "Show", "group": "Look", "tooltip": "Draws it."}),
+                json!({"type": "boolean", "default": true, "title": "Show", "x-group": "Look", "x-tooltip": "Draws it."}),
+            ),
+            (
+                "label",
+                json!({"kind": "text", "default": "hi", "title": "Label", "group": "Look", "inline": "row", "active": "on"}),
+                json!({"type": "string", "default": "hi", "title": "Label", "x-group": "Look", "x-inline": "row", "x-active": "on"}),
+            ),
+            (
+                "hue",
+                json!({"kind": "color", "default": "#ff0000", "group": "Look", "inline": "row"}),
+                json!({"type": "string", "format": "color", "default": "#ff0000", "x-group": "Look", "x-inline": "row"}),
+            ),
+            (
+                "hours",
+                json!({"kind": "session", "default": "0930-1600"}),
+                json!({"type": "string", "format": "session", "default": "0930-1600"}),
+            ),
+            (
+                "tf",
+                json!({"kind": "interval", "default": "1h", "title": "Timeframe"}),
+                json!({"type": "string", "format": "interval", "default": "1h", "title": "Timeframe"}),
+            ),
+            (
+                "sym",
+                json!({"kind": "symbol", "default": "SPY"}),
+                json!({"type": "string", "format": "symbol", "default": "SPY"}),
+            ),
+            // An `input.time` (UNIX ms) and an `input.price` with `confirm`: with no default they serve none.
+            (
+                "start",
+                json!({"kind": "time", "confirm": true, "title": "Start", "inline": "p"}),
+                json!({"type": "integer", "format": "timestamp", "description": "UTC milliseconds", "title": "Start", "x-inline": "p", "x-confirm": true}),
+            ),
+            (
+                "level",
+                json!({"kind": "price", "confirm": true, "inline": "p"}),
+                json!({"type": "number", "format": "price", "description": "A price", "x-inline": "p", "x-confirm": true}),
+            ),
+            (
+                "since",
+                json!({"kind": "time", "default": 1_700_000_000_000_i64}),
+                json!({"type": "integer", "format": "timestamp", "description": "UTC milliseconds", "default": 1_700_000_000_000_i64}),
+            ),
+            (
+                "stop",
+                json!({"kind": "price", "default": 99.5}),
+                json!({"type": "number", "format": "price", "description": "A price", "default": 99.5}),
+            ),
+        ];
+        let mut inputs: Vec<Value> = (rows.iter())
+            .map(|(name, input, _)| json!([name, input]))
+            .collect();
+        inputs.push(json!(["src", {"kind": "source", "default": "hl2"}]));
+        inputs.push(json!(["anchor", {"kind": "anchor", "default": "time", "at": "start"}]));
+        let served = |inputs: Value, plots: Value| {
+            let manifest: Manifest = serde_json::from_value(
+                json!({"name": "X", "pane": "own", "inputs": inputs, "plots": plots}),
+            )
+            .unwrap();
+            custom_schema(&manifest)
+        };
+        let outputs = |schema: &Value| {
+            schema["properties"]["style"]["properties"]["plots"]["properties"].clone()
+        };
+        let custom = served(
+            json!(inputs),
+            json!([["v", {"kind": "line"}], ["levels", {"kind": "levels", "values": [0.0]}]]),
+        );
         let p = &custom["properties"];
-        assert_eq!(
-            p["n"],
-            json!({"type": "integer", "default": 5, "minimum": 1, "maximum": 50})
-        );
-        assert_eq!(p["k"], json!({"type": "number", "default": 2.0}));
-        assert_eq!(p["on"], json!({"type": "boolean", "default": true}));
-        assert_eq!(
-            p["mode"],
-            json!({"type": "string", "enum": ["a", "b"], "default": "a"})
-        );
+        for (name, _, want) in &rows {
+            assert_eq!(&p[name], want, "{name}");
+        }
         assert_eq!(p["src"]["format"], "source");
         assert_eq!(p["src"]["default"], "hl2");
-        assert_eq!(
-            p["per"]["enum"].as_array().map(Vec::len),
-            Some(Period::WORDS.len())
-        );
+        assert_eq!(p["anchor"]["enum"][7], "time");
         for key in ["calc", "calc_closes", "offset", "origin", "style"] {
             assert!(p[key].is_object(), "{key}");
         }
@@ -1075,113 +1270,34 @@ mod tests {
             json!([
                 "n",
                 "k",
-                "on",
+                "flag",
                 "mode",
-                "src",
                 "per",
-                "offset",
-                "calc",
-                "calc_closes"
-            ])
-        );
-        let plots = p["style"]["properties"]["plots"]["properties"]
-            .as_object()
-            .unwrap();
-        assert_eq!(plots.keys().collect::<Vec<_>>(), ["v"]);
-        assert_eq!(
-            schema(def("ema"))["properties"]["source"]["format"],
-            "source"
-        );
-    }
-
-    #[test]
-    fn a_custom_serves_the_dialect_from_its_options_and_new_kinds() {
-        let manifest: Manifest = serde_json::from_value(json!({
-            "name": "X",
-            "pane": "own",
-            "inputs": [
-                ["on", {"kind": "bool", "default": true, "title": "Show", "group": "Look", "tooltip": "Draws it."}],
-                ["label", {"kind": "text", "default": "hi", "title": "Label", "group": "Look", "inline": "row", "active": "on"}],
-                ["hue", {"kind": "color", "default": "#ff0000", "group": "Look", "inline": "row"}],
-                ["hours", {"kind": "session", "default": "0930-1600"}],
-                ["tf", {"kind": "interval", "default": "1h", "title": "Timeframe"}],
-                ["sym", {"kind": "symbol", "default": "SPY"}],
-            ],
-            "plots": [["v", {"kind": "line"}]],
-        }))
-        .unwrap();
-        let custom = custom_schema(&manifest);
-        let p = &custom["properties"];
-        assert_eq!(
-            p["on"],
-            json!({"type": "boolean", "default": true, "title": "Show", "x-group": "Look", "x-tooltip": "Draws it."})
-        );
-        assert_eq!(
-            p["label"],
-            json!({"type": "string", "default": "hi", "title": "Label", "x-group": "Look", "x-inline": "row", "x-active": "on"})
-        );
-        assert_eq!(
-            p["hue"],
-            json!({"type": "string", "format": "color", "default": "#ff0000", "x-group": "Look", "x-inline": "row"})
-        );
-        assert_eq!(
-            p["hours"],
-            json!({"type": "string", "format": "session", "default": "0930-1600"})
-        );
-        assert_eq!(
-            p["tf"],
-            json!({"type": "string", "format": "interval", "default": "1h", "title": "Timeframe"})
-        );
-        assert_eq!(
-            p["sym"],
-            json!({"type": "string", "format": "symbol", "default": "SPY"})
-        );
-        assert_eq!(
-            custom["x-order"],
-            json!([
                 "on",
                 "label",
                 "hue",
                 "hours",
                 "tf",
                 "sym",
+                "start",
+                "level",
+                "since",
+                "stop",
+                "src",
+                "anchor",
                 "offset",
                 "calc",
                 "calc_closes"
             ])
         );
         assert_dialect("X", &custom);
-    }
-
-    /// An `input.time` (UNIX ms) and an `input.price` with `confirm`:
-    /// a confirm input with no default serves none.
-    #[test]
-    fn a_custom_serves_time_price_and_confirm() {
-        let manifest: Manifest = serde_json::from_value(json!({
-            "name": "X", "pane": "price", "plots": [["v", {"kind": "line"}]],
-            "inputs": [
-                ["start", {"kind": "time", "confirm": true, "title": "Start", "inline": "p"}],
-                ["level", {"kind": "price", "confirm": true, "inline": "p"}],
-                ["since", {"kind": "time", "default": 1_700_000_000_000_i64}],
-                ["stop", {"kind": "price", "default": 99.5}],
-                ["anchor", {"kind": "anchor", "default": "time", "at": "start"}],
-            ],
-        }))
-        .unwrap();
-        let custom = custom_schema(&manifest);
-        let p = &custom["properties"];
+        let styled = outputs(&custom);
         assert_eq!(
-            p["start"],
-            json!({"type": "integer", "format": "timestamp", "description": "UTC milliseconds", "title": "Start", "x-inline": "p", "x-confirm": true})
+            styled.as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["v"]
         );
-        assert_eq!(
-            p["level"],
-            json!({"type": "number", "format": "price", "description": "A price", "x-inline": "p", "x-confirm": true})
-        );
-        assert_eq!(p["since"]["default"], 1_700_000_000_000_i64);
-        assert_eq!(p["stop"]["default"], 99.5);
-        assert_eq!(p["anchor"]["enum"][7], "time");
-        assert_dialect("X", &custom);
+        let plotless = served(json!([]), json!([]));
+        assert_eq!(outputs(&plotless), json!({}), "a zero-plot custom");
     }
 
     /// `manifest.rs` keeps its own interval grammar (its wasm build cannot take `taji-types`): it must read what `Timeframe` reads.
@@ -1217,74 +1333,56 @@ mod tests {
     }
 
     #[test]
-    fn a_zero_plot_custom_style_has_no_plots_keys() {
-        let manifest = Manifest {
-            name: "X".into(),
-            pane: taji_indicators::manifest::ManifestPane::Own,
-            inputs: vec![],
-            data: vec![],
-            computed: false,
-            plots: vec![],
-            fills: vec![],
-            max_lines: 50,
-            max_labels: 50,
-            max_boxes: 50,
-            max_polylines: 50,
+    fn validate_takes_what_the_def_reads_and_names_what_it_refuses() {
+        let over = |name: &str, given: Value| {
+            let mut params = (def(name).defaults)();
+            for (key, value) in given.as_object().unwrap() {
+                params[key] = value.clone();
+            }
+            params
         };
-        let style = &custom_schema(&manifest)["properties"]["style"];
-        assert_eq!(style["properties"]["plots"]["properties"], json!({}));
-    }
-
-    #[test]
-    fn validate_accepts_the_defaults() {
-        let ema = def("ema");
-        assert_eq!(validate(ema, &(ema.defaults)()), Ok(()));
-    }
-
-    #[test]
-    fn validate_accepts_each_setting() {
-        let ema = def("ema");
-        let mut params = (ema.defaults)();
-        params["source"] = json!("hl2");
-        params["calc"] = json!("1h");
-        params["origin"] = json!(1_700_000_000);
-        assert_eq!(validate(ema, &params), Ok(()));
-    }
-
-    #[test]
-    fn validate_refuses_an_unknown_key() {
-        let err = validate(def("ema"), &json!({"period": 20, "nope": 1})).unwrap_err();
-        assert!(err.contains("nope"), "{err}");
-    }
-
-    #[test]
-    fn validate_refuses_a_schema_violation() {
-        let err = validate(def("ema"), &json!({"period": 0})).unwrap_err();
-        assert!(err.contains("period"), "{err}");
-    }
-
-    #[test]
-    fn offset_and_calc_closes_split_and_refuse() {
-        let (rest, s) = split(
-            Some(def("ema")),
-            &json!({"period": 9, "offset": -3, "calc_closes": false}),
-        )
-        .unwrap();
-        assert_eq!(rest, json!({"period": 9}));
-        assert_eq!((s.offset, s.calc_closes), (Some(-3), Some(false)));
-        let (rest, s) = split(None, &json!({"offset": 500, "calc_closes": true})).unwrap();
-        assert_eq!(rest, json!({}));
-        assert_eq!((s.offset, s.calc_closes), (Some(500), Some(true)));
-        let err = |v| split(Some(def("ema")), &v).unwrap_err();
-        assert_eq!(
-            err(json!({"offset": 501})),
-            "offset: bars, an integer from -500 to 500"
-        );
-        assert_eq!(
-            err(json!({"offset": 1.5})),
-            "offset: bars, an integer from -500 to 500"
-        );
-        assert_eq!(err(json!({"calc_closes": 1})), "calc_closes: true or false");
+        for (name, given) in [
+            ("ema", json!({})),
+            (
+                "ema",
+                json!({"source": "hl2", "calc": "1h", "origin": 1_700_000_000}),
+            ),
+            (
+                "macd",
+                json!({"style": {"plots": {"hist": {"colors": ["up", "down", "up", "down"]}}, "levels": [{"color": "#ABCDEF"}]}}),
+            ),
+        ] {
+            let taken = validate(def(name), &over(name, given.clone()));
+            assert_eq!(taken, Ok(()), "{name} {given}");
+        }
+        for (name, style, want) in [
+            (
+                "macd",
+                json!({"plots": {"hist": {"colors": ["up"]}}}),
+                "style: plots.hist.colors: 4 colours",
+            ),
+            (
+                "ichimoku",
+                json!({"fills": [{"colors": ["up"]}]}),
+                "style: fills[0].colors: 2 colours",
+            ),
+        ] {
+            let refused = validate(def(name), &over(name, json!({"style": style})));
+            assert_eq!(refused, Err(want.into()), "{name}");
+        }
+        for (case, params, named) in [
+            ("an unknown key", json!({"period": 20, "nope": 1}), "nope"),
+            (
+                "bars, no setting",
+                json!({"period": 20, "bars": "chart"}),
+                "bars",
+            ),
+            ("under the minimum", json!({"period": 0}), "period"),
+            ("a word for a number", json!({"period": "x"}), "period"),
+        ] {
+            let err = validate(def("ema"), &params).unwrap_err();
+            assert!(err.contains(named), "{case}: {err}");
+        }
     }
 
     #[test]
@@ -1304,65 +1402,6 @@ mod tests {
             let order = schema["x-order"].as_array().unwrap();
             assert_eq!(order.iter().filter(|k| *k == "offset").count(), 1, "{name}");
         }
-    }
-
-    #[test]
-    fn the_dialect_titles_the_reserved_properties_and_orders_them() {
-        let ema = schema(def("ema"));
-        let title = |key: &str| {
-            ema["properties"][key]["title"]
-                .as_str()
-                .unwrap()
-                .to_string()
-        };
-        assert_eq!(title("source"), "Source");
-        assert_eq!(title("calc"), "Timeframe");
-        assert_eq!(title("calc_closes"), "Wait for timeframe closes");
-        assert_eq!(title("offset"), "Offset");
-        assert_eq!(
-            ema["x-order"],
-            json!([
-                "period",
-                "source",
-                "offset",
-                "ma_type",
-                "ma_length",
-                "bb_mult",
-                "calc",
-                "calc_closes"
-            ])
-        );
-        assert_eq!(ema["properties"]["calc_closes"]["default"], json!(true));
-        assert_eq!(
-            schema(def("ichimoku"))["x-order"]
-                .as_array()
-                .unwrap()
-                .first(),
-            Some(&json!("conversion_length"))
-        );
-    }
-
-    #[test]
-    fn a_compiled_validator_accepts_the_x_keys() {
-        let schema = json!({
-            "type": "object",
-            "x-order": ["mode", "length"],
-            "properties": {
-                "mode": {
-                    "type": "string",
-                    "enum": ["a", "b"],
-                    "x-titles": ["Alpha", "Beta"],
-                    "title": "Mode",
-                    "x-tooltip": "Which.",
-                    "x-group": "Inputs",
-                    "x-inline": "row",
-                },
-                "length": {"type": "integer", "x-inline": "row"},
-            },
-        });
-        let validator = jsonschema::validator_for(&schema).expect("x- keys compile");
-        assert!(validator.is_valid(&json!({"mode": "a", "length": 3})));
-        assert!(!validator.is_valid(&json!({"mode": "c"})));
     }
 
     /// The dialect's well-formedness over one served schema.
@@ -1440,28 +1479,14 @@ mod tests {
     }
 
     #[test]
-    fn every_served_schema_is_a_well_formed_dialect() {
+    fn every_served_schema_is_a_well_formed_dialect_serving_each_x_settings_key() {
         for def in taji_indicators::defs::DEFS {
-            assert_dialect(def.name, &schema(def));
-        }
-    }
-
-    #[test]
-    fn plot_defaults_serve_the_defs_widths() {
-        let widths =
-            |name: &str| -> Vec<u8> { plot_defaults(def(name)).iter().map(|d| d.0).collect() };
-        assert_eq!(widths("median"), [3, 1, 1, 1]);
-        assert_eq!(widths("ma_cross"), [1, 1, 4]);
-    }
-
-    #[test]
-    fn every_x_settings_key_is_a_served_setting_holding_group_tooltip_or_title() {
-        for def in taji_indicators::defs::DEFS {
+            let served = schema(def);
+            assert_dialect(def.name, &served);
             let own = (def.schema)();
             let Some(overlay) = own.get("x-settings") else {
                 continue;
             };
-            let served = schema(def);
             for (key, keys) in overlay.as_object().expect("an object") {
                 assert!(RESERVED.contains(&key.as_str()), "{}: {key}", def.name);
                 assert!(served["properties"][key].is_object(), "{}: {key}", def.name);
@@ -1477,19 +1502,19 @@ mod tests {
     }
 
     #[test]
-    fn empty_and_null_params_validate_for_every_built_in() {
+    fn plot_defaults_serve_the_defs_widths() {
+        let widths =
+            |name: &str| -> Vec<u8> { plot_defaults(def(name)).iter().map(|d| d.0).collect() };
+        assert_eq!(widths("median"), [3, 1, 1, 1]);
+        assert_eq!(widths("ma_cross"), [1, 1, 4]);
+    }
+
+    #[test]
+    fn empty_and_null_params_validate_and_key_alike_for_every_built_in() {
         for def in taji_indicators::defs::DEFS {
             for params in [json!({}), Value::Null] {
                 assert_eq!(validate(def, &params), Ok(()), "{} {params}", def.name);
             }
-        }
-        let err = validate(def("ema"), &json!({"period": "x"})).unwrap_err();
-        assert!(err.contains("period"), "{err}");
-    }
-
-    #[test]
-    fn empty_and_null_params_key_alike() {
-        for def in taji_indicators::defs::DEFS {
             let key = |params: Value| {
                 let (rest, settings) = split(Some(def), &params).unwrap();
                 (filled(def, rest), settings)
@@ -1500,22 +1525,6 @@ mod tests {
 
     fn style_err(params: Value) -> String {
         split(Some(def("macd")), &json!({ "style": params })).unwrap_err()
-    }
-
-    #[test]
-    fn style_splits_off_lowered_for_built_ins_and_customs() {
-        let given =
-            json!({"period": 9, "style": {"plots": {"ema": {"color": "#AABBCC", "width": 2}}}});
-        let (rest, s) = split(Some(def("ema")), &given).unwrap();
-        assert_eq!(rest, json!({"period": 9}));
-        let plot = &s.style.unwrap().plots["ema"];
-        assert_eq!(
-            (plot.color.as_deref(), plot.width),
-            (Some("#aabbcc"), Some(2))
-        );
-        let (rest, s) = split(None, &json!({"length": 3, "style": {"precision": 2}})).unwrap();
-        assert_eq!(rest, json!({"length": 3}));
-        assert_eq!(s.style.unwrap().precision, Some(2));
     }
 
     #[test]
@@ -1547,26 +1556,6 @@ mod tests {
             (level.color.as_deref(), level.value, level.line.as_deref()),
             (Some("#787b8680"), Some(55.5), Some("dotted"))
         );
-    }
-
-    #[test]
-    fn the_style_schema_titles_each_plot_style() {
-        let style = &schema(def("macd"))["properties"]["style"];
-        let kind = &style["properties"]["plots"]["properties"]["macd"]["properties"]["kind"];
-        let (words, titles) = (
-            kind["enum"].as_array().unwrap(),
-            kind["x-titles"].as_array().unwrap(),
-        );
-        assert_eq!(words.len(), 11);
-        assert_eq!(
-            (&words[1], &titles[1]),
-            (&json!("line_breaks"), &json!("Line with breaks"))
-        );
-        assert_eq!(
-            (&words[4], &titles[4]),
-            (&json!("step_diamonds"), &json!("Step line with diamonds"))
-        );
-        assert_eq!(titles.len(), words.len());
     }
 
     #[test]
@@ -1693,7 +1682,7 @@ mod tests {
     }
 
     #[test]
-    fn style_check_refuses_each_case() {
+    fn style_check_takes_a_style_that_fits_the_definition_and_refuses_each_other() {
         let plots = [
             ("macd", "line", 0, false),
             ("hist", "columns", 4, false),
@@ -1751,48 +1740,10 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(fine.check(&plots, &[2], 1), Ok(()));
-    }
-
-    #[test]
-    fn show_takes_the_graphic_objects_switches() {
-        let s: Style =
-            serde_json::from_value(json!({"show": {"boxes": false, "labels": false}})).unwrap();
-        assert_eq!(
-            (s.show.boxes, s.show.labels, s.show.tables),
-            (Some(false), Some(false), None)
-        );
-        let props = &style_schema(&[], 0, 0)["properties"]["show"]["properties"];
-        for key in ["lines", "boxes", "labels", "tables"] {
-            assert!(props.get(key).is_some(), "{key}");
-        }
-    }
-
-    #[test]
-    fn a_zero_output_custom_takes_show_and_visibility_alone() {
-        let s: Style = serde_json::from_value(json!({"show": {"values": false}, "visibility": {"days": false}, "fills": [], "levels": []})).unwrap();
-        assert_eq!(s.check(&[], &[], 0), Ok(()));
-        let s: Style = serde_json::from_value(json!({"plots": {"v": {}}})).unwrap();
-        assert_eq!(s.check(&[], &[], 0), Err("style: no output v".into()));
-    }
-
-    #[test]
-    fn validate_checks_a_built_ins_style() {
-        let macd = def("macd");
-        let mut params = (macd.defaults)();
-        params["style"] = json!({"plots": {"hist": {"colors": ["up"]}}});
-        assert_eq!(
-            validate(macd, &params),
-            Err("style: plots.hist.colors: 4 colours".into())
-        );
-        params["style"] = json!({"plots": {"hist": {"colors": ["up", "down", "up", "down"]}}, "levels": [{"color": "#ABCDEF"}]});
-        assert_eq!(validate(macd, &params), Ok(()));
-        let ichimoku = def("ichimoku");
-        let mut params = (ichimoku.defaults)();
-        params["style"] = json!({"fills": [{"colors": ["up"]}]});
-        assert_eq!(
-            validate(ichimoku, &params),
-            Err("style: fills[0].colors: 2 colours".into())
-        );
+        let looks: Style = serde_json::from_value(json!({"show": {"values": false}, "visibility": {"days": false}, "fills": [], "levels": []})).unwrap();
+        assert_eq!(looks.check(&[], &[], 0), Ok(()), "a zero-output custom");
+        let plot: Style = serde_json::from_value(json!({"plots": {"v": {}}})).unwrap();
+        assert_eq!(plot.check(&[], &[], 0), Err("style: no output v".into()));
     }
 
     #[test]
