@@ -3,147 +3,220 @@
 //! Includes the pre-epoch negative-time correctness check that validates the
 //! chart-space-not-pixel-space design's f64 keying.
 //!
-//! [`SpatialIndex::update`] is for atomic remove+reinsert
-//! during `ChartObject::manipulate()` (Move/Resize) — see the 3 `spatial_update_*`
-//! tests at the bottom.
+//! [`SpatialIndex::update`] is the atomic remove+reinsert of a geometry edit.
 
 use taji_chart_objects::{ChartAabb, ObjectId, SpatialEntry, SpatialIndex, SpatialIndexError};
+
+fn mk_aabb(t_min: f64, t_max: f64, p_min: f64, p_max: f64) -> ChartAabb {
+    ChartAabb {
+        time_min: t_min,
+        time_max: t_max,
+        price_min: p_min,
+        price_max: p_max,
+    }
+}
 
 fn mk_entry(t_min: f64, t_max: f64, p_min: f64, p_max: f64) -> SpatialEntry {
     SpatialEntry {
         id: ObjectId::new(),
-        aabb: ChartAabb {
-            time_min: t_min,
-            time_max: t_max,
-            price_min: p_min,
-            price_max: p_max,
-        },
+        aabb: mk_aabb(t_min, t_max, p_min, p_max),
     }
 }
 
+/// A full-width horizontal line, its time unbounded both ways (see
+/// `Annotation::aabb`).
+fn mk_line(price: f64) -> SpatialEntry {
+    mk_entry(f64::NEG_INFINITY, f64::INFINITY, price, price)
+}
+
+/// Eight lines overflow an R-tree node, whose reinsertion takes each envelope's
+/// center: NaN for an infinite extent, and a panic in rstar 0.13. The clamp in
+/// spatial.rs keeps it finite.
+fn mk_overflowing_lines() -> Vec<SpatialEntry> {
+    [28.55, 27.75, 30.60, 32.50, 24.10, 26.80, 29.95, 31.20]
+        .map(mk_line)
+        .to_vec()
+}
+
+/// Year 1900 UTC (≈ -2_208_988_800 sec) and 2023: chart space is f64 seconds, so
+/// a time before 1970 is negative.
+fn mk_ancient_and_modern() -> Vec<SpatialEntry> {
+    vec![
+        mk_entry(-2_208_988_800.0, -2_208_988_700.0, 0.0, 1.0),
+        mk_entry(1_700_000_000.0, 1_700_000_100.0, 0.0, 1.0),
+    ]
+}
+
+fn index_of(entries: &[SpatialEntry]) -> SpatialIndex {
+    let mut idx = SpatialIndex::new();
+    for entry in entries {
+        idx.insert(entry.clone());
+    }
+    assert_eq!(idx.len(), entries.len());
+    idx
+}
+
 #[test]
-fn spatial_empty_index_returns_no_candidates() {
-    let idx = SpatialIndex::new();
+fn an_entry_is_counted_and_found_only_while_it_is_in_the_index() {
+    let mut idx = SpatialIndex::new();
     assert_eq!(idx.len(), 0);
     assert!(idx.is_empty());
     assert!(idx.objects_near([0.0, 0.0], 100.0).is_empty());
-}
 
-#[test]
-fn spatial_insert_then_objects_near() {
-    let mut idx = SpatialIndex::new();
-    let near = mk_entry(0.0, 1.0, 0.0, 1.0); // AABB centered near origin
-    let far = mk_entry(1000.0, 1001.0, 1000.0, 1001.0); // AABB far from origin
-    let near_id = near.id;
-    idx.insert(near);
-    idx.insert(far);
-    let found = idx.objects_near([0.5, 0.5], 1.0);
-    assert_eq!(found.len(), 1, "only the near entry should match radius 1");
-    assert_eq!(found[0], near_id);
-}
-
-#[test]
-fn spatial_objects_in_region() {
-    let mut idx = SpatialIndex::new();
-    let mut ids = Vec::new();
-    for i in 0..10 {
-        let t = f64::from(i) * 10.0;
-        let entry = mk_entry(t, t + 1.0, 0.0, 1.0);
-        ids.push(entry.id);
-        idx.insert(entry);
-    }
-    let region = ChartAabb {
-        time_min: 25.0,
-        time_max: 55.0,
-        price_min: 0.0,
-        price_max: 2.0,
-    };
-    let found = idx.objects_in_region(region);
-    // Entries 3, 4, 5 have time_min ∈ {30, 40, 50} all within [25, 55].
-    assert_eq!(found.len(), 3, "exactly 3 entries should intersect region");
-}
-
-#[test]
-fn spatial_remove_drops_entry() {
-    let mut idx = SpatialIndex::new();
-    let entry = mk_entry(0.0, 1.0, 0.0, 1.0);
-    let entry_id = entry.id;
-    idx.insert(entry);
-    assert_eq!(idx.len(), 1);
-    idx.remove(entry_id);
-    assert_eq!(idx.len(), 0);
-    assert!(idx.objects_near([0.5, 0.5], 1.0).is_empty());
-}
-
-#[test]
-fn spatial_pre_epoch_negative_time_works() {
-    // The R-tree is keyed in chart-space using f64 — supports negative time
-    // (e.g., annotations on a pre-1970 historical chart). Verify that
-    // `time_secs` < 0 works in both insert and query.
-    let mut idx = SpatialIndex::new();
-    // Year 1900 UTC ≈ -2_208_988_800 sec; well-defined as f64.
-    let ancient = mk_entry(-2_208_988_800.0, -2_208_988_700.0, 0.0, 1.0);
-    let modern = mk_entry(1_700_000_000.0, 1_700_000_100.0, 0.0, 1.0);
-    let ancient_id = ancient.id;
-    idx.insert(ancient);
-    idx.insert(modern);
-    let near_ancient = idx.objects_near([-2_208_988_750.0, 0.5], 100.0);
-    assert_eq!(near_ancient.len(), 1);
-    assert_eq!(near_ancient[0], ancient_id);
-
-    let region = ChartAabb {
-        time_min: -2_208_988_900.0,
-        time_max: 0.0,
-        price_min: 0.0,
-        price_max: 2.0,
-    };
-    let found = idx.objects_in_region(region);
-    assert_eq!(
-        found.len(),
-        1,
-        "only ancient entry should intersect pre-epoch region"
-    );
-    assert_eq!(found[0], ancient_id);
-}
-
-#[test]
-fn spatial_insert_then_remove_then_reinsert() {
-    // Regression: ensure the index correctly handles churn
-    // (insert / remove / re-insert).
-    let mut idx = SpatialIndex::new();
     let entry = mk_entry(0.0, 1.0, 0.0, 1.0);
     let entry_id = entry.id;
     idx.insert(entry.clone());
     assert_eq!(idx.len(), 1);
+
     idx.remove(entry_id);
     assert_eq!(idx.len(), 0);
+    assert!(idx.objects_near([0.5, 0.5], 1.0).is_empty());
+
     idx.insert(entry);
-    assert_eq!(idx.len(), 1);
+    assert_eq!(idx.len(), 1, "a removed entry goes back in");
+    assert_eq!(idx.objects_near([0.5, 0.5], 1.0), [entry_id]);
 }
 
 #[test]
-fn spatial_update_replaces_aabb_for_existing_id() {
-    // atomic remove+reinsert preserves identity, shifts envelope.
-    let mut idx = SpatialIndex::new();
-    let entry = mk_entry(0.0, 1.0, 0.0, 1.0);
-    let entry_id = entry.id;
-    idx.insert(entry);
-    // Old query hits the original location, misses the new one.
-    assert_eq!(idx.objects_near([0.5, 0.5], 0.1).len(), 1);
-    assert_eq!(idx.objects_near([10.5, 10.5], 0.1).len(), 0);
+fn objects_near_returns_the_entry_within_the_radius_and_no_other() {
+    // Each row's first entry is the one in reach.
+    for (case, entries, point, radius) in [
+        (
+            "one by the origin, one far off",
+            vec![
+                mk_entry(0.0, 1.0, 0.0, 1.0),
+                mk_entry(1000.0, 1001.0, 1000.0, 1001.0),
+            ],
+            [0.5, 0.5],
+            1.0,
+        ),
+        (
+            "one before 1970, one after",
+            mk_ancient_and_modern(),
+            [-2_208_988_750.0, 0.5],
+            100.0,
+        ),
+        (
+            "full-width lines, which price alone tells apart",
+            mk_overflowing_lines(),
+            [1_700_000_000.0, 28.55],
+            0.01,
+        ),
+    ] {
+        let found = index_of(&entries).objects_near(point, radius);
+        assert_eq!(found, [entries[0].id], "{case}");
+    }
+}
 
-    let new_aabb = ChartAabb {
-        time_min: 10.0,
-        time_max: 11.0,
-        price_min: 10.0,
-        price_max: 11.0,
-    };
-    idx.update(entry_id, new_aabb).expect("entry exists");
+#[test]
+fn objects_in_region_returns_every_entry_the_region_meets_and_no_other() {
+    for (case, entries, region, met) in [
+        (
+            "ten along the time axis",
+            (0..10)
+                .map(|i| {
+                    let t = f64::from(i) * 10.0;
+                    mk_entry(t, t + 1.0, 0.0, 1.0)
+                })
+                .collect::<Vec<_>>(),
+            mk_aabb(25.0, 55.0, 0.0, 2.0),
+            vec![3_usize, 4, 5],
+        ),
+        (
+            "a region before 1970",
+            mk_ancient_and_modern(),
+            mk_aabb(-2_208_988_900.0, 0.0, 0.0, 2.0),
+            vec![0],
+        ),
+        (
+            "full-width lines, which price alone tells apart",
+            mk_overflowing_lines(),
+            mk_aabb(1_600_000_000.0, 1_700_000_000.0, 28.0, 31.0),
+            vec![0, 2, 6],
+        ),
+        (
+            "a price band over all time",
+            vec![
+                mk_entry(0.0, 100.0, 50.0, 51.0),
+                mk_entry(1_700_000_000.0, 1_700_000_100.0, 50.0, 51.0),
+                mk_entry(1_700_000_000.0, 1_700_000_100.0, 90.0, 91.0),
+            ],
+            mk_aabb(f64::NEG_INFINITY, f64::INFINITY, 49.0, 52.0),
+            vec![0, 1],
+        ),
+    ] {
+        let mut found = index_of(&entries).objects_in_region(region);
+        found.sort();
+        let mut expected: Vec<ObjectId> = met.iter().map(|&i| entries[i].id).collect();
+        expected.sort();
+        assert_eq!(found, expected, "{case}");
+    }
+}
 
-    // After update: old location misses, new location hits, count unchanged.
-    assert_eq!(idx.len(), 1);
-    assert_eq!(idx.objects_near([0.5, 0.5], 0.1).len(), 0);
-    assert_eq!(idx.objects_near([10.5, 10.5], 0.1).len(), 1);
+#[test]
+fn update_moves_its_entry_and_leaves_the_others_where_they_were() {
+    // Each of `others` comes with a point it is found at.
+    for (case, target, others, new_aabb, old_point, new_point, radius) in [
+        (
+            "an entry alone",
+            mk_entry(0.0, 1.0, 0.0, 1.0),
+            vec![],
+            mk_aabb(10.0, 11.0, 10.0, 11.0),
+            [0.5, 0.5],
+            [10.5, 10.5],
+            0.1,
+        ),
+        (
+            "an entry beside another",
+            mk_entry(0.0, 1.0, 0.0, 1.0),
+            vec![(mk_entry(100.0, 101.0, 100.0, 101.0), [100.5, 100.5])],
+            mk_aabb(50.0, 51.0, 50.0, 51.0),
+            [0.5, 0.5],
+            [50.5, 50.5],
+            0.1,
+        ),
+        (
+            "a full-width line among enough to overflow a node",
+            mk_line(28.55),
+            [27.75, 30.60, 32.50, 24.10, 26.80, 29.95, 31.20]
+                .map(|price| (mk_line(price), [0.0, price]))
+                .to_vec(),
+            mk_aabb(f64::NEG_INFINITY, f64::INFINITY, 40.00, 40.00),
+            [0.0, 28.55],
+            [0.0, 40.00],
+            0.01,
+        ),
+    ] {
+        let target_id = target.id;
+        let mut idx = SpatialIndex::new();
+        idx.insert(target);
+        for (other, _) in &others {
+            idx.insert(other.clone());
+        }
+        assert_eq!(idx.len(), 1 + others.len(), "{case}");
+        assert_eq!(idx.objects_near(old_point, radius), [target_id], "{case}");
+        assert!(idx.objects_near(new_point, radius).is_empty(), "{case}");
+
+        idx.update(target_id, new_aabb).expect("entry exists");
+
+        assert_eq!(idx.len(), 1 + others.len(), "{case}: count unchanged");
+        assert!(
+            idx.objects_near(old_point, radius).is_empty(),
+            "{case}: gone from the old location"
+        );
+        assert_eq!(
+            idx.objects_near(new_point, radius),
+            [target_id],
+            "{case}: found at the new location"
+        );
+        for (other, point) in &others {
+            assert_eq!(
+                idx.objects_near(*point, radius),
+                [other.id],
+                "{case}: the entry at {point:?} stays"
+            );
+        }
+    }
 }
 
 #[test]
@@ -164,135 +237,4 @@ fn spatial_update_missing_id_returns_not_found() {
     }
     // No silent insert: index still empty.
     assert_eq!(idx.len(), 0);
-}
-
-#[test]
-fn spatial_unbounded_horizontals_survive_node_overflow() {
-    // Regression: full-width horizontal
-    // lines carry time_min/max = ±∞ in their ChartAabb (see Annotation::aabb).
-    // An infinite extent makes Envelope::center() compute (-∞ + ∞)/2 = NaN,
-    // which in rstar 0.13 panicked on partial_cmp(NaN).unwrap() inside
-    // get_nodes_for_reinsertion (rstar 0.14 uses total order, and the clamp
-    // keeps split/reinsertion heuristics finite).
-    // The envelope clamp in spatial.rs keeps this
-    // sequence well-behaved; 8 inserts here guarantees the overflow path runs.
-    let mut idx = SpatialIndex::new();
-    let mut ids = Vec::new();
-    // First four prices reproduce the panic (28.55 / 27.75 / 30.60 / 32.50).
-    for price in [28.55, 27.75, 30.60, 32.50, 24.10, 26.80, 29.95, 31.20] {
-        let entry = mk_entry(f64::NEG_INFINITY, f64::INFINITY, price, price);
-        ids.push(entry.id);
-        idx.insert(entry); // must not panic at any insert
-    }
-    assert_eq!(idx.len(), 8);
-
-    // The index still narrows correctly: a cursor at any time coordinate
-    // sits inside the (clamped) all-time envelope, so only price decides.
-    let hits = idx.objects_near([1_700_000_000.0, 28.55], 0.01);
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0], ids[0]);
-
-    // Region query: prices 28.55, 29.95, 30.60 lie within [28, 31].
-    let region = ChartAabb {
-        time_min: 1_600_000_000.0,
-        time_max: 1_700_000_000.0,
-        price_min: 28.0,
-        price_max: 31.0,
-    };
-    let found = idx.objects_in_region(region);
-    assert_eq!(
-        found.len(),
-        3,
-        "exactly the 3 in-range horizontals intersect"
-    );
-}
-
-#[test]
-fn spatial_unbounded_region_query_clamps_safely() {
-    // Inverse of the overflow test: the UNBOUNDED side is the query region
-    // ("everything at this price band, any time"). The clamp must apply to
-    // the region envelope too — no panic, and the band still selects by
-    // price alone across arbitrarily distant times.
-    let mut idx = SpatialIndex::new();
-    let near_epoch = mk_entry(0.0, 100.0, 50.0, 51.0);
-    let modern = mk_entry(1_700_000_000.0, 1_700_000_100.0, 50.0, 51.0);
-    let out_of_band = mk_entry(1_700_000_000.0, 1_700_000_100.0, 90.0, 91.0);
-    let near_epoch_id = near_epoch.id;
-    let modern_id = modern.id;
-    idx.insert(near_epoch);
-    idx.insert(modern);
-    idx.insert(out_of_band);
-
-    let region = ChartAabb {
-        time_min: f64::NEG_INFINITY,
-        time_max: f64::INFINITY,
-        price_min: 49.0,
-        price_max: 52.0,
-    };
-    let mut found = idx.objects_in_region(region);
-    found.sort();
-    let mut expected = vec![near_epoch_id, modern_id];
-    expected.sort();
-    assert_eq!(
-        found, expected,
-        "all-time band selects both in-band entries"
-    );
-}
-
-#[test]
-fn spatial_update_on_unbounded_entry_moves_price_level() {
-    // The SetPrice manipulate path on a horizontal: update() replaces one
-    // unbounded AABB with another. Must survive churn past node capacity.
-    let mut idx = SpatialIndex::new();
-    let target = mk_entry(f64::NEG_INFINITY, f64::INFINITY, 28.55, 28.55);
-    let target_id = target.id;
-    idx.insert(target);
-    for price in [27.75, 30.60, 32.50, 24.10, 26.80, 29.95, 31.20] {
-        idx.insert(mk_entry(f64::NEG_INFINITY, f64::INFINITY, price, price));
-    }
-
-    let new_aabb = ChartAabb {
-        time_min: f64::NEG_INFINITY,
-        time_max: f64::INFINITY,
-        price_min: 40.00,
-        price_max: 40.00,
-    };
-    idx.update(target_id, new_aabb).expect("entry exists");
-
-    assert_eq!(idx.len(), 8);
-    assert!(idx.objects_near([0.0, 28.55], 0.01).is_empty());
-    let hits = idx.objects_near([0.0, 40.00], 0.01);
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0], target_id);
-}
-
-#[test]
-fn spatial_update_preserves_other_entries() {
-    // updating one entry doesn't disturb adjacent entries.
-    let mut idx = SpatialIndex::new();
-    let target = mk_entry(0.0, 1.0, 0.0, 1.0);
-    let target_id = target.id;
-    let bystander = mk_entry(100.0, 101.0, 100.0, 101.0);
-    let bystander_id = bystander.id;
-    idx.insert(target);
-    idx.insert(bystander);
-    assert_eq!(idx.len(), 2);
-
-    let new_aabb = ChartAabb {
-        time_min: 50.0,
-        time_max: 51.0,
-        price_min: 50.0,
-        price_max: 51.0,
-    };
-    idx.update(target_id, new_aabb).expect("entry exists");
-
-    assert_eq!(idx.len(), 2);
-    // Bystander still at original location.
-    let bystander_hits = idx.objects_near([100.5, 100.5], 0.1);
-    assert_eq!(bystander_hits.len(), 1);
-    assert_eq!(bystander_hits[0], bystander_id);
-    // Target at new location.
-    let target_hits = idx.objects_near([50.5, 50.5], 0.1);
-    assert_eq!(target_hits.len(), 1);
-    assert_eq!(target_hits[0], target_id);
 }
