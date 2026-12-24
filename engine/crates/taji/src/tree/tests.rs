@@ -2663,20 +2663,22 @@ mod drawing_values {
         );
     }
 
+    /// `anchors` move a stored drawing by its `id`, for that read alone, or
+    /// draw an unsaved one by its `tool`, over the bars they span.
     #[test]
-    fn an_id_with_anchors_answers_that_drawing_with_the_override() {
+    fn anchors_answer_a_stored_drawing_by_its_id_and_an_unsaved_one_by_its_tool() {
         let tree = with_drawings();
         let bars = &tree.charts[0].bars;
-        let one = read(
-            &tree,
-            &format!("drawings/values?id={}&anchors={},{}", id(1), at(0), at(3)),
-        )
-        .unwrap();
-        let drawings = one["drawings"].as_array().unwrap();
-        assert_eq!(drawings.len(), 1);
+        let one = |query: &str| {
+            let read = read(&tree, &format!("drawings/values?{query}")).expect(query);
+            let drawings = read["drawings"].as_array().unwrap();
+            assert_eq!(drawings.len(), 1, "{query}");
+            drawings[0].clone()
+        };
+        let moved = one(&format!("id={}&anchors={},{}", id(1), at(0), at(3)));
         let closes: Vec<f64> = bars[0..=3].iter().map(|b| b.close).collect();
         assert_eq!(
-            drawings[0]["base"],
+            moved["base"],
             json!(
                 regression(&closes, REGRESSION_DEVIATION)
                     .unwrap()
@@ -2684,64 +2686,42 @@ mod drawing_values {
                     .map(|p| p.to_string())
             )
         );
-        assert_eq!(drawings[0]["from"], T0);
-
-        // Release: no override reads the stored anchors again.
-        let stored = read(&tree, &format!("drawings/values?id={}", id(1))).unwrap();
-        assert_eq!(stored["drawings"][0]["from"], T0 + 600);
-    }
-
-    #[test]
-    fn a_tool_with_anchors_answers_an_unsaved_drawing_over_the_bars_they_span() {
-        let tree = with_drawings();
-        let bars = &tree.charts[0].bars;
-        let unsaved = read(
-            &tree,
-            &format!("drawings/values?tool=anchored_vwap&anchors={}", at(70)),
-        )
-        .unwrap();
-        let drawing = &unsaved["drawings"][0];
+        assert_eq!(moved["from"], T0);
+        let stored = one(&format!("id={}", id(1)));
         assert_eq!(
-            (&drawing["id"], &drawing["tool"]),
+            stored["from"],
+            T0 + 600,
+            "no override reads the stored anchors again"
+        );
+
+        let unsaved = one(&format!("tool=anchored_vwap&anchors={}", at(70)));
+        assert_eq!(
+            (&unsaved["id"], &unsaved["tool"]),
             (&Value::Null, &json!("anchored_vwap"))
         );
-        assert_eq!(drawing["t"].as_array().unwrap().len(), bars.len() - 70);
-
-        let first = read(
-            &tree,
-            &format!("drawings/values?tool=anchored_vwap&anchors={}", at(-5)),
-        )
-        .unwrap();
+        assert_eq!(unsaved["t"].as_array().unwrap().len(), bars.len() - 70);
+        let first = one(&format!("tool=anchored_vwap&anchors={}", at(-5)));
         assert_eq!(
-            first["drawings"][0]["from"], T0,
+            first["from"], T0,
             "an anchor before the bars clamps to the first"
         );
-        let empty = read(
-            &tree,
-            &format!(
-                "drawings/values?tool=regression_trend&anchors={},{}",
-                at(-9),
-                at(-5)
-            ),
-        )
-        .unwrap();
-        let drawing = &empty["drawings"][0];
+        let empty = one(&format!(
+            "tool=regression_trend&anchors={},{}",
+            at(-9),
+            at(-5)
+        ));
         assert_eq!(
-            (&drawing["from"], &drawing["base"], &drawing["pearson_r"]),
+            (&empty["from"], &empty["base"], &empty["pearson_r"]),
             (&Value::Null, &Value::Null, &Value::Null),
             "both anchors before the bars span none"
         );
-        let one_bar = read(
-            &tree,
-            &format!(
-                "drawings/values?tool=regression_trend&anchors={},{}",
-                at(4),
-                at(4)
-            ),
-        )
-        .unwrap();
+        let one_bar = one(&format!(
+            "tool=regression_trend&anchors={},{}",
+            at(4),
+            at(4)
+        ));
         assert_eq!(
-            one_bar["drawings"][0]["base"],
+            one_bar["base"],
             Value::Null,
             "one bar is under a regression's two"
         );

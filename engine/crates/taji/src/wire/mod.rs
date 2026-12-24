@@ -13037,28 +13037,24 @@ steps = [
         serde_json::from_slice(&reply.body).unwrap()
     }
 
+    /// `flow/hand` asks the flow's own prompt and records the chat it opened;
+    /// the agent's refusal passes through, and what cannot be handed asks
+    /// nothing: neither records a chat.
     #[test]
-    fn flow_hand_asks_the_flows_prompt_records_the_chat_and_passes_refusals_through() {
+    fn flow_hand_asks_the_flows_prompt_and_records_the_chat_or_refuses_and_records_none() {
+        let started = || Reply::json(200, &json!({ "session": "s1" }));
         let prompt = plain_flows(false)["plain"]["prompt"]
             .as_str()
             .unwrap()
             .to_string();
-        let (reply, seen, recorded) = hand(
-            r#"{"flow":"plain"}"#,
-            false,
-            Reply::json(200, &json!({ "session": "s1" })),
-        );
+        let (reply, seen, recorded) = hand(r#"{"flow":"plain"}"#, false, started());
         assert_eq!(
             (reply.status, said(&reply)),
             (200, json!({ "opened": true, "session": "s1" }))
         );
         assert_eq!(seen, Some(prompt.clone()));
         assert_eq!(recorded, Some(("plain".into(), "s1".into())));
-        let (_, seen, _) = hand(
-            r#"{"flow":"plain","agent":"codex"}"#,
-            false,
-            Reply::json(200, &json!({ "session": "s1" })),
-        );
+        let (_, seen, _) = hand(r#"{"flow":"plain","agent":"codex"}"#, false, started());
         assert_eq!(seen, Some(format!("{prompt} @codex")));
 
         for word in [Code::Busy, Code::BadAgent, Code::NoDesk] {
@@ -13070,38 +13066,30 @@ steps = [
             );
             assert!(recorded.is_none(), "{recorded:?}");
         }
-    }
-
-    #[test]
-    fn flow_hand_refuses_what_it_cannot_hand() {
-        let refused = |body: &str, carried: bool| {
-            let started = Reply::json(200, &json!({ "session": "s1" }));
-            let (reply, seen, recorded) = hand(body, carried, started);
-            assert!(seen.is_none(), "{seen:?}");
-            assert!(recorded.is_none(), "{recorded:?}");
+        for (body, carried, status, error) in [
+            ("not json", false, 400, "bad_ask"),
+            ("{}", false, 400, "bad_ask"),
             (
-                reply.status,
-                said(&reply)["error"].as_str().map(str::to_string),
-            )
-        };
-        let word = |status: u16, word: &str| (status, Some(word.to_string()));
-        assert_eq!(refused("not json", false), word(400, "bad_ask"));
-        assert_eq!(refused("{}", false), word(400, "bad_ask"));
-        assert_eq!(
-            refused(r#"{"flow":"plain","platform":"agent"}"#, false),
-            word(400, "bad_ask")
-        );
-        assert_eq!(
-            refused(r#"{"flow":"plain","agent":""}"#, false),
-            word(400, "bad_ask")
-        );
-        assert_eq!(
-            refused(r#"{"flow":"plain","agent":7}"#, false),
-            word(400, "bad_ask")
-        );
-        assert_eq!(refused(r#"{"flow":"nope"}"#, false), word(404, "flow"));
-        // A carried field leaves nothing for an agent: `prompt` is null.
-        assert_eq!(refused(r#"{"flow":"plain"}"#, true), word(404, "flow"));
+                r#"{"flow":"plain","platform":"agent"}"#,
+                false,
+                400,
+                "bad_ask",
+            ),
+            (r#"{"flow":"plain","agent":""}"#, false, 400, "bad_ask"),
+            (r#"{"flow":"plain","agent":7}"#, false, 400, "bad_ask"),
+            (r#"{"flow":"nope"}"#, false, 404, "flow"),
+            // A carried field leaves nothing for an agent: `prompt` is null.
+            (r#"{"flow":"plain"}"#, true, 404, "flow"),
+        ] {
+            let (reply, seen, recorded) = hand(body, carried, started());
+            assert!(seen.is_none(), "{body}: {seen:?}");
+            assert!(recorded.is_none(), "{body}: {recorded:?}");
+            assert_eq!(
+                (reply.status, said(&reply)["error"].as_str()),
+                (status, Some(error)),
+                "{body}"
+            );
+        }
     }
 
     #[test]
