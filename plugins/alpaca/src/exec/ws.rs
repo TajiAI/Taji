@@ -669,6 +669,7 @@ mod tests {
         assert_eq!(update.filled_qty, Decimal::ONE);
         assert_eq!(update.avg_fill_price, Some(Decimal::new(1050, 2)));
         assert_eq!(update.instrument_id.as_deref(), Some("F"));
+        assert_eq!(update.ts.as_second(), 1767366001);
 
         let mut no_price = fixture_trade_update();
         no_price.order.filled_avg_price = None;
@@ -690,11 +691,13 @@ mod tests {
         assert_eq!(u.state, OrderState::Acked);
         assert_eq!(u.filled_qty, Decimal::ZERO);
 
-        let mut no_ts = fixture_trade_update();
-        no_ts.timestamp = None;
-        let update = trade_update_to_order_update(ACCOUNT_ID, &no_ts, received_at)
-            .expect("a missing timestamp is NOT critical -- must still produce an update");
-        assert_eq!(update.ts, received_at);
+        for timestamp in [None, Some("not-a-timestamp".to_string())] {
+            let mut undated = fixture_trade_update();
+            undated.timestamp = timestamp;
+            let update = trade_update_to_order_update(ACCOUNT_ID, &undated, received_at)
+                .expect("a missing timestamp is NOT critical -- must still produce an update");
+            assert_eq!(update.ts, received_at);
+        }
     }
 
     #[test]
@@ -752,10 +755,18 @@ mod tests {
         assert_eq!(map_alpaca_status("SomeBrandNewStatus"), None);
     }
 
-    /// A frame that is no trade update sends none and panics nothing, though it carry a
-    /// fill's own data under another stream; the fill on `trade_updates` is sent.
+    /// A frame's payload is its bytes, binary or text, and a control frame has none. One that is
+    /// no trade update sends none and panics nothing, though it carry a fill's own data under
+    /// another stream; the fill on `trade_updates` is sent.
     #[test]
     fn a_frame_off_the_trade_updates_stream_or_malformed_sends_no_update() {
+        let bin = Message::Binary(b"{}".to_vec().into());
+        assert_eq!(frame_payload(&bin), Some(b"{}".as_ref()));
+        let txt = Message::Text("{}".to_string().into());
+        assert_eq!(frame_payload(&txt), Some(b"{}".as_ref()));
+        let ping = Message::Ping(Vec::new().into());
+        assert_eq!(frame_payload(&ping), None);
+
         let on = |stream: &str| FILL_FIXTURE.replace("trade_updates", stream);
         for (case, frame, sent) in [
             ("no JSON", "not json".to_string(), None),
@@ -773,22 +784,5 @@ mod tests {
             handle_frame(frame.as_bytes(), ACCOUNT_ID, &tx);
             assert_eq!(rx.try_recv().ok().map(|u| u.state), sent, "{case}");
         }
-    }
-
-    #[test]
-    fn frame_payload_extracts_binary_and_text_ignores_control_frames() {
-        let bin = Message::Binary(b"{}".to_vec().into());
-        assert_eq!(frame_payload(&bin), Some(b"{}".as_ref()));
-        let txt = Message::Text("{}".to_string().into());
-        assert_eq!(frame_payload(&txt), Some(b"{}".as_ref()));
-        let ping = Message::Ping(Vec::new().into());
-        assert_eq!(frame_payload(&ping), None);
-    }
-
-    #[test]
-    fn parse_timestamp_roundtrips_the_fixture_timestamp() {
-        let ts = parse_timestamp("2026-01-02T15:00:01.000000000Z").expect("must parse");
-        assert_eq!(ts.as_second(), 1767366001);
-        assert!(parse_timestamp("not-a-timestamp").is_none());
     }
 }

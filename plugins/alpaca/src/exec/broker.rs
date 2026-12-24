@@ -1991,13 +1991,44 @@ mod tests {
         assert_eq!(effect("us_equity", "buy_to_open"), None);
     }
 
-    /// Every member of a bracket is a named leg of its parent: the entry, the
-    /// canceled take with no executions, and the filled stop with its own. Its live
-    /// exits terminal, nothing is left to cancel, a replaced leg still in `legs` or not.
+    /// A bracket's parent names every member as a leg, with its own executions: the entry, whose
+    /// price is `asked` and so not on the leg, and each child with the price it rests at. It reads
+    /// cancelable while a child rests, here the stop after the take part filled; once the stop
+    /// filled and the take is canceled with it, nothing is left to cancel, a replaced leg still
+    /// in `legs` or not.
     #[test]
-    fn a_finished_bracket_names_its_entry_take_and_stop_and_is_not_cancelable() {
-        let order: AlpacaOrder = serde_json::from_str(BRACKET_STOP_FILLED_FIXTURE).unwrap();
-        let done = snap(&order).unwrap();
+    fn a_bracket_names_its_members_and_is_cancelable_while_an_exit_rests() {
+        let read = |fixture: &str| {
+            let order: AlpacaOrder = serde_json::from_str(fixture).unwrap();
+            snap(&order).unwrap()
+        };
+
+        let resting = read(BRACKET_CHILD_FILLED_FIXTURE);
+        assert_eq!(resting.state, "filled");
+        assert!(resting.cancelable, "the stop child is still new");
+        let [entry, take, _stop] = resting.legs.as_slice() else {
+            panic!("the entry and both children: {:?}", resting.legs)
+        };
+        assert_eq!(entry.side, Side::Buy);
+        assert_eq!(take.side, Side::Sell);
+        assert_eq!(take.instrument_id, "AAPL");
+        let [ex] = take.executions.as_slice() else {
+            panic!("one execution: {:?}", take.executions)
+        };
+        assert_eq!(ex.execution_id.as_deref(), Some("child-tp"));
+        assert_eq!(ex.quantity, Decimal::from(5));
+        assert_eq!(ex.price, Decimal::from(200));
+        let prices: Vec<_> = resting.legs.iter().map(|l| (l.role, l.price)).collect();
+        assert_eq!(
+            prices,
+            [
+                (Some(LegRole::Entry), None),
+                (Some(LegRole::Take), Some(Decimal::from(200))),
+                (Some(LegRole::Stop), Some(Decimal::from(90))),
+            ]
+        );
+
+        let done = read(BRACKET_STOP_FILLED_FIXTURE);
         assert!(!done.cancelable);
         let [entry, take, stop] = done.legs.as_slice() else {
             panic!("the entry and both children: {:?}", done.legs)
@@ -2031,43 +2062,7 @@ mod tests {
             .replacen(stop, replaced, 1)
             .replace(r#""status":"filled""#, r#""status":"replaced""#);
         let fixture = BRACKET_STOP_FILLED_FIXTURE.replacen(stop, &format!("{old_leg},{stop}"), 1);
-        let order: AlpacaOrder = serde_json::from_str(&fixture).unwrap();
-        assert!(
-            !snap(&order).unwrap().cancelable,
-            "a replaced leg is listed"
-        );
-    }
-
-    /// A bracket parent carries its children's executions as its own legs, and
-    /// reads cancelable while any child rests. Each child leg carries the price it
-    /// rests at; the parent's own leg does not (its price is `asked`).
-    #[test]
-    fn a_filled_bracket_carries_its_childrens_executions_and_prices() {
-        let order: AlpacaOrder = serde_json::from_str(BRACKET_CHILD_FILLED_FIXTURE).unwrap();
-        let snap = snap(&order).unwrap();
-        assert_eq!(snap.state, "filled");
-        assert!(snap.cancelable, "the stop child is still new");
-        let [entry, exit, _stop] = snap.legs.as_slice() else {
-            panic!("the entry and both children: {:?}", snap.legs)
-        };
-        assert_eq!(entry.side, Side::Buy);
-        assert_eq!(exit.side, Side::Sell);
-        assert_eq!(exit.instrument_id, "AAPL");
-        let [ex] = exit.executions.as_slice() else {
-            panic!("one execution: {:?}", exit.executions)
-        };
-        assert_eq!(ex.execution_id.as_deref(), Some("child-tp"));
-        assert_eq!(ex.quantity, Decimal::from(5));
-        assert_eq!(ex.price, Decimal::from(200));
-        let prices: Vec<_> = snap.legs.iter().map(|l| (l.role, l.price)).collect();
-        assert_eq!(
-            prices,
-            [
-                (Some(LegRole::Entry), None),
-                (Some(LegRole::Take), Some(Decimal::from(200))),
-                (Some(LegRole::Stop), Some(Decimal::from(90))),
-            ]
-        );
+        assert!(!read(&fixture).cancelable, "a replaced leg is listed");
     }
 
     /// A terminal parent has nothing left to cancel, so its cancel goes to the children still
@@ -2209,19 +2204,31 @@ mod tests {
 
     const FAN_COID: &str = "taji-0198f6c1-3333-7abc-8def-0123456789ab";
 
+    /// A fan-out is one order to its caller at every step: placed as one bracket per tranche
+    /// under one ack, listed as one parent (a foreign `-1` coid stays its own order), and
+    /// repriced on the member of the tranche the caller names. No PATCH moves every member's
+    /// entry, so a reprice that names no tranche is refused unsent.
     #[tokio::test]
-    async fn a_multibracket_posts_one_bracket_per_tranche_under_one_ack() {
+    async fn a_fan_out_is_placed_listed_and_repriced_as_one_order() {
+        let m0 = member_fixture("m0", &format!("{FAN_COID}-0"));
+        let m1 = member_fixture("m1", &format!("{FAN_COID}-1"));
+        let foreign = SIMPLE_NO_LEGS_FIXTURE
+            .replace("parent-1", "f-1")
+            .replace("taji-9d1f", "abc-1");
         let server = MockServer::start(vec![
-            json(200, &member_fixture("m0", &format!("{FAN_COID}-0"))),
-            json(200, &member_fixture("m1", &format!("{FAN_COID}-1"))),
+            json(200, &m0),
+            json(200, &m1),
+            json(200, &format!("[{m1},{m0},{foreign}]")),
+            json(200, &m1),
+            json(200, REPLACEMENT_FIXTURE),
         ])
         .await;
-        let ack = server
-            .broker()
+        let broker = server.broker();
+
+        let ack = broker
             .place_order("tok", &multibracket_intent())
             .await
             .expect("both members rest");
-
         assert_eq!(
             server.request_lines(),
             vec!["POST /v2/orders HTTP/1.1", "POST /v2/orders HTTP/1.1"]
@@ -2246,35 +2253,45 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert!(ack.legs.iter().all(|l| l.order_id.is_some()));
-    }
 
-    #[tokio::test]
-    async fn a_listing_folds_a_fan_outs_members_into_one_parent() {
-        let foreign = SIMPLE_NO_LEGS_FIXTURE
-            .replace("parent-1", "f-1")
-            .replace("taji-9d1f", "abc-1");
-        let body = format!(
-            "[{},{},{foreign}]",
-            member_fixture("m1", &format!("{FAN_COID}-1")),
-            member_fixture("m0", &format!("{FAN_COID}-0")),
-        );
-        let server = MockServer::start(vec![json(200, &body)]).await;
         let since: jiff::Timestamp = "2026-08-01T00:00:00Z".parse().unwrap();
-        let out = server
-            .broker()
+        let out = broker
             .orders_since("tok", "acct-test", since)
             .await
             .unwrap();
         let ids: Vec<_> = out.iter().map(|o| o.order_id.as_str()).collect();
-        assert_eq!(
-            ids,
-            vec!["f-1", "fan:m0,m1"],
-            "a foreign `-1` coid is its own order"
-        );
+        assert_eq!(ids, vec!["f-1", "fan:m0,m1"], "listed");
         let parent = &out[1];
         assert_eq!(parent.ref_id.as_deref(), Some(FAN_COID));
         assert_eq!(parent.state, "new");
         assert_eq!(parent.legs.len(), 6);
+        let before = server.request_lines().len();
+
+        let mut req =
+            ReplaceRequest::new(Some(PlanLeg::Stop), None, Some(Decimal::new(85, 0))).unwrap();
+        req.tranche = Some(1);
+        broker
+            .replace_order("tok", "fan:m0,m1", &req)
+            .await
+            .expect("tranche 1's stop moves");
+        assert_eq!(
+            server.request_lines().split_off(before),
+            vec![
+                "GET /v2/orders/m1?nested=true HTTP/1.1",
+                "PATCH /v2/orders/m1-stop HTTP/1.1",
+            ]
+        );
+        let whole = ReplaceRequest::new(None, Some(Decimal::new(99, 0)), None).unwrap();
+        let err = broker
+            .replace_order("tok", "fan:m0,m1", &whole)
+            .await
+            .expect_err("no PATCH moves every member's entry");
+        assert!(matches!(err, BrokerageError::Unsupported(_)), "{err:?}");
+        assert_eq!(
+            server.request_lines().len(),
+            before + 2,
+            "the refusal sent nothing"
+        );
     }
 
     /// A paper shape with generated values: a 5-share PFE buy filled 4, then was repriced. Alpaca listed
@@ -2586,41 +2603,17 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_fan_outs_reprice_routes_to_its_tranches_member() {
-        let server = MockServer::start(vec![
-            json(200, &member_fixture("m1", &format!("{FAN_COID}-1"))),
-            json(200, REPLACEMENT_FIXTURE),
-        ])
-        .await;
-        let mut req =
-            ReplaceRequest::new(Some(PlanLeg::Stop), None, Some(Decimal::new(85, 0))).unwrap();
-        req.tranche = Some(1);
-        server
-            .broker()
-            .replace_order("tok", "fan:m0,m1", &req)
-            .await
-            .expect("tranche 1's stop moves");
-        assert_eq!(
-            server.request_lines(),
-            vec![
-                "GET /v2/orders/m1?nested=true HTTP/1.1",
-                "PATCH /v2/orders/m1-stop HTTP/1.1",
-            ]
-        );
-
-        let whole = ReplaceRequest::new(None, Some(Decimal::new(99, 0)), None).unwrap();
-        let err = server
-            .broker()
-            .replace_order("tok", "fan:m0,m1", &whole)
-            .await
-            .expect_err("no PATCH moves every member's entry");
-        assert!(matches!(err, BrokerageError::Unsupported(_)), "{err:?}");
-        assert_eq!(server.request_lines().len(), 2, "the refusal sent nothing");
-    }
-
+    /// The broker of one account, and what it declares of each asset class. Equity trades with
+    /// its data, compiles to a NATIVE PAIR at depth 1 and is replaced by a PATCH; an option takes
+    /// index and multi-leg orders, compiles RESTING-ONLY and is never REPLACED: the ladder's path
+    /// is cancel-then-recreate under a new intent, and `No` lets a caller route without probing.
+    /// Crypto trades a coin's own words. What no class declares reads `Unverified`, never a
+    /// silent `No`.
     #[test]
-    fn broker_id_is_alpaca() {
+    fn the_broker_declares_what_each_asset_class_takes() {
+        use taji_plugin::vendor::brokerage::residency::tier;
+        use taji_plugin::vendor::brokerage::{SupervisedCause, Tier};
+
         let http = AlpacaHttpClient::new(
             "https://paper-api.alpaca.markets".to_string(),
             crate::test_login(),
@@ -2629,55 +2622,14 @@ mod tests {
         )
         .unwrap();
         let broker = AlpacaEquityBroker::new(http, "acct-1");
+        assert_eq!(BROKER_ID, "alpaca");
         assert_eq!(broker.broker_id(), "alpaca");
-    }
+        assert_eq!(broker.account_id(), "acct-1");
+        assert_eq!(broker.http().base_url(), "https://paper-api.alpaca.markets");
+        let cloned = broker.clone();
+        assert_eq!(cloned.account_id(), broker.account_id());
 
-    /// The declaration is the venue's, and the residency compiler is what
-    /// reads it: equity compiles NATIVE-PAIR at depth 1, option RESTING-ONLY.
-    /// Overriding IS the declaration, so this asserts the compiled consequence
-    /// rather than restating the literal.
-    #[test]
-    fn protection_declares_native_pair_equity_and_resting_only_option() {
-        use taji_plugin::vendor::brokerage::residency::tier;
-        use taji_plugin::vendor::brokerage::{InstrumentClass, SupervisedCause, Tier};
-
-        let http = AlpacaHttpClient::new(
-            "https://paper-api.alpaca.markets".to_string(),
-            crate::test_login(),
-            30,
-            Arc::new(RateLimits::new()),
-        )
-        .unwrap();
-        let declared = AlpacaEquityBroker::new(http, "acct-1").protection();
-        assert_eq!(
-            tier(declared.get(InstrumentClass::Equity)),
-            Tier::NativePair
-        );
-        assert_eq!(
-            tier(declared.get(InstrumentClass::Option)),
-            Tier::RestingOnly
-        );
-        for class in [InstrumentClass::Future, InstrumentClass::Crypto] {
-            assert_eq!(
-                tier(declared.get(class)),
-                Tier::SupervisedOnly {
-                    cause: SupervisedCause::Unverified
-                },
-                "an undeclared class reads Unverified, never No: {class:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn capabilities_report_equity_trade_and_data_plus_multi_leg_index_options() {
-        let http = AlpacaHttpClient::new(
-            "https://paper-api.alpaca.markets".to_string(),
-            crate::test_login(),
-            30,
-            Arc::new(RateLimits::new()),
-        )
-        .unwrap();
-        let cap = AlpacaEquityBroker::new(http, "acct-1").capabilities();
+        let cap = broker.capabilities();
         assert!(cap.equity.trade);
         assert!(cap.equity.data);
         assert!(!cap.equity.multi_leg);
@@ -2701,6 +2653,28 @@ mod tests {
             (SessionSet::regular_only(), SessionSet::all())
         );
         assert!(cap.crypto.orders.notional && cap.crypto.orders.fractional);
+
+        let declared = broker.protection();
+        assert_eq!(
+            tier(declared.get(InstrumentClass::Equity)),
+            Tier::NativePair
+        );
+        assert_eq!(
+            tier(declared.get(InstrumentClass::Option)),
+            Tier::RestingOnly
+        );
+        assert_eq!(broker.supports_replace(InstrumentClass::Equity), Tri::Yes);
+        assert_eq!(broker.supports_replace(InstrumentClass::Option), Tri::No);
+        for class in [InstrumentClass::Future, InstrumentClass::Crypto] {
+            assert_eq!(
+                tier(declared.get(class)),
+                Tier::SupervisedOnly {
+                    cause: SupervisedCause::Unverified
+                },
+                "an undeclared class reads Unverified, never No: {class:?}"
+            );
+            assert_eq!(broker.supports_replace(class), Tri::Unverified, "{class:?}");
+        }
     }
 
     /// Every offline guard runs before the wire. Against a port that refuses the connection an
@@ -2742,70 +2716,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// A 2xx ack is an order at the venue, whatever the read after it says: a
-    /// filled crypto ack whose fills are throttled must not read as a 429 that
-    /// created nothing.
-    #[tokio::test]
-    async fn a_crypto_ack_whose_fills_are_throttled_is_unconfirmed() {
-        let server = MockServer::start(vec![json(200, CRYPTO_BUY), json(429, "slow down")]).await;
-        let intent = OrderIntent {
-            kind: OrderKind::Order {
-                instrument: Instrument::Crypto {
-                    pair: "BTC/USD".into(),
-                },
-                side: Side::Buy,
-                qty: Decimal::new(3, 3),
-                entry: Some(Exec::Market),
-                exits: vec![],
-                tif: Tif::Gtc,
-                session: EquitySession::Regular,
-                notional: None,
-                effect: None,
-                constraints: None,
-                chase: None,
-            },
-            ..human_intent(taji_plugin::ids::mint("intent"))
-        };
-        let err = server
-            .broker_on(Arc::new(RateLimits::new()))
-            .place_order("tok", &intent)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::AckedUnconfirmed(_)),
-            "{err:?}"
-        );
-    }
-
-    /// A place the venue took the bytes of and never answered: the POST may
-    /// have landed, so `AckedUnconfirmed`.
-    #[tokio::test]
-    async fn a_read_timeout_on_place_is_acked_unconfirmed() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let silent = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 4096];
-            while socket.read(&mut buf).await.unwrap_or(0) > 0 {}
-        });
-        let http = AlpacaHttpClient::new(
-            format!("http://{addr}"),
-            crate::test_login(),
-            1,
-            Arc::new(RateLimits::new()),
-        )
-        .unwrap();
-        let err = AlpacaEquityBroker::new(http, "acct-test")
-            .place_order("tok", &human_intent(taji_plugin::ids::mint("intent")))
-            .await
-            .unwrap_err();
-        silent.abort();
-        assert!(
-            matches!(err, BrokerageError::AckedUnconfirmed(_)),
-            "{err:?}"
-        );
     }
 
     /// A Human-sourced equity market order on DELL. Two of these differ ONLY
@@ -3086,13 +2996,18 @@ mod tests {
         snapshot_from_alpaca_order(&order, &Executions::from([(order.id.clone(), rows)]))
     }
 
-    /// The crypto buy read back: its executions are the venue's two FILL
-    /// rows, gross, and a second read answers from the memo.
+    /// An order read back carries what the venue executed. A crypto order's are its FILL
+    /// activities, gross, which a second read answers from the memo; an equity order's is the
+    /// aggregate its own row states, and its activities are never asked for.
     #[tokio::test]
     async fn order_status_carries_the_venues_executions() {
         let id = "00000000-0000-0000-0000-000000000374";
-        let server =
-            MockServer::start(vec![json(200, CRYPTO_BUY), json(200, CRYPTO_BUY_FILLS)]).await;
+        let server = MockServer::start(vec![
+            json(200, CRYPTO_BUY),
+            json(200, CRYPTO_BUY_FILLS),
+            json(200, FILLED_COMPLETE_ILMN),
+        ])
+        .await;
         let broker = server.broker();
         let snap = broker.order_status("", id).await.unwrap();
         let rows = |snap: &OrderSnapshot| {
@@ -3128,6 +3043,26 @@ mod tests {
         assert!(
             lines[1].starts_with(&format!("GET /v2/account/activities/FILL?order_id={id}")),
             "{lines:?}"
+        );
+
+        let equity = broker
+            .order_status("", "00000000-0000-0000-0000-000000000381")
+            .await
+            .unwrap();
+        let [e] = equity.legs[0].executions.as_slice() else {
+            panic!("one execution: {:?}", equity.legs[0].executions)
+        };
+        assert_eq!(
+            (e.execution_id.as_deref(), e.quantity),
+            (
+                Some("00000000-0000-0000-0000-000000000381"),
+                Decimal::new(12, 0)
+            )
+        );
+        assert_eq!(
+            server.request_lines().len(),
+            3,
+            "the equity order's own GET alone"
         );
 
         // The broker keeps its memo on a server that knows only the order: an
@@ -3310,27 +3245,6 @@ mod tests {
             ),
             "{lines:?}"
         );
-    }
-
-    #[tokio::test]
-    async fn an_equity_order_keeps_its_aggregate_and_reads_no_activities() {
-        let server = MockServer::start(vec![json(200, FILLED_COMPLETE_ILMN)]).await;
-        let snap = server
-            .broker()
-            .order_status("", "00000000-0000-0000-0000-000000000381")
-            .await
-            .unwrap();
-        let [e] = snap.legs[0].executions.as_slice() else {
-            panic!("one execution: {:?}", snap.legs[0].executions)
-        };
-        assert_eq!(
-            (e.execution_id.as_deref(), e.quantity),
-            (
-                Some("00000000-0000-0000-0000-000000000381"),
-                Decimal::new(12, 0)
-            )
-        );
-        assert_eq!(server.request_lines().len(), 1);
     }
 
     // ---- terminal partials ----
@@ -3688,14 +3602,18 @@ mod tests {
         }
     }
 
-    /// A resubmit of one intent stakes the same coid: byte-identical POSTs.
+    /// A POST's coid is its intent's: a resubmit of one intent is the same POST to the byte, and
+    /// a seat's market buy then market sell of one symbol on one day stake two, each
+    /// `taji-{intent_id}` (measured: the second was refused `client_order_id must be unique`).
     #[tokio::test]
-    async fn place_order_resubmit_stakes_the_same_coid() {
+    async fn a_resubmit_stakes_the_same_coid_and_each_new_intent_its_own() {
         let expected_coid = "taji-0198f6c1-4444-7abc-8def-0123456789ab";
-        let ok_body = format!(
+        let dell = format!(
             r#"{{"id":"srv-ord-1","client_order_id":"{expected_coid}","symbol":"DELL","qty":"10","filled_qty":"0","filled_avg_price":null,"side":"buy","type":"market","time_in_force":"cls","status":"accepted","limit_price":null,"created_at":"2026-06-29T20:58:00Z","submitted_at":"2026-06-29T20:58:00Z","filled_at":null,"canceled_at":null,"expired_at":null,"failed_at":null}}"#
         );
-        let server = MockServer::start(vec![json(200, &ok_body)]).await;
+        let aapl = r#"{"id":"srv-ord-1","client_order_id":"x","symbol":"AAPL","qty":"1","filled_qty":"0","filled_avg_price":null,"side":"buy","type":"market","time_in_force":"day","status":"accepted","limit_price":null,"created_at":"2026-10-07T14:00:00Z","submitted_at":"2026-10-07T14:00:00Z","filled_at":null,"canceled_at":null,"expired_at":null,"failed_at":null}"#;
+        let server =
+            MockServer::start(vec![json(200, &dell), json(200, &dell), json(200, aapl)]).await;
         let broker = server.broker();
 
         let mut intent = equity_intent("2026-06-30T01:15:00Z");
@@ -3716,16 +3634,7 @@ mod tests {
             bodies[0]
         );
         assert_eq!(bodies[0], bodies[1], "resubmit POST body is byte-identical");
-    }
 
-    /// A seat's market buy then market sell of one symbol on one day:
-    /// two POSTs, two coids, each `taji-{intent_id}` (measured: the second
-    /// was refused `client_order_id must be unique`).
-    #[tokio::test]
-    async fn a_seats_round_trip_stakes_one_coid_per_intent() {
-        let ok_body = r#"{"id":"srv-ord-1","client_order_id":"x","symbol":"AAPL","qty":"1","filled_qty":"0","filled_avg_price":null,"side":"buy","type":"market","time_in_force":"day","status":"accepted","limit_price":null,"created_at":"2026-10-07T14:00:00Z","submitted_at":"2026-10-07T14:00:00Z","filled_at":null,"canceled_at":null,"expired_at":null,"failed_at":null}"#;
-        let server = MockServer::start(vec![json(200, ok_body)]).await;
-        let broker = server.broker();
         let leg = |side, asof: &str| OrderIntent {
             hedge_ref: None,
             intent_id: taji_plugin::ids::mint("intent"),
@@ -3753,8 +3662,8 @@ mod tests {
         let sell = leg(Side::Sell, "2026-10-07T14:05:00Z");
         broker.place_order("tok", &buy).await.unwrap();
         broker.place_order("tok", &sell).await.unwrap();
-        let bodies = server.request_bodies();
-        assert_eq!(bodies.len(), 2, "two POSTs captured");
+        let bodies = server.request_bodies().split_off(2);
+        assert_eq!(bodies.len(), 2, "two more POSTs captured");
         for (body, intent) in bodies.iter().zip([&buy, &sell]) {
             let want = format!("\"client_order_id\":\"taji-{}\"", intent.intent_id);
             assert!(body.contains(&want), "want {want} in {body}");
@@ -3764,40 +3673,77 @@ mod tests {
     // --- place_order end-to-end error mapping through submit_order ---
 
     /// Only a definitive refusal is a reject. A duplicate coid means the venue holds an order
-    /// under it, and whether one landed before a 429 is unknown: `OrderRejected` would desync
-    /// either, so both are `AckedUnconfirmed`, retained for reconciliation. The duplicate's
-    /// lookup, refused too, cannot find it; the 429 holds the trading budget, which its lookup
-    /// then never passes.
+    /// under it, whether one landed before a 429 is unknown, and a 2xx ack is an order at the
+    /// venue whatever the read of its fills says: `OrderRejected`, or a 429 that created nothing,
+    /// would desync each, so all are `AckedUnconfirmed`, retained for reconciliation. The
+    /// duplicate's lookup, refused too, cannot find it; a 429 holds the trading budget, which a
+    /// lookup then never passes.
     #[tokio::test]
     async fn a_place_is_rejected_by_a_definitive_refusal_alone() {
-        for (case, reply, rejected, asked, held) in [
+        let dell = || equity_intent("2026-06-30T01:15:00Z");
+        let coin = OrderIntent {
+            kind: OrderKind::Order {
+                instrument: Instrument::Crypto {
+                    pair: "BTC/USD".into(),
+                },
+                side: Side::Buy,
+                qty: Decimal::new(3, 3),
+                entry: Some(Exec::Market),
+                exits: vec![],
+                tif: Tif::Gtc,
+                session: EquitySession::Regular,
+                notional: None,
+                effect: None,
+                constraints: None,
+                chase: None,
+            },
+            ..human_intent(taji_plugin::ids::mint("intent"))
+        };
+        for (case, intent, replies, rejected, asked, held) in [
             (
                 "insufficient buying power",
-                json(
+                dell(),
+                vec![json(
                     403,
                     r#"{"code":40310000,"message":"insufficient buying power"}"#,
-                ),
+                )],
                 true,
                 1,
                 false,
             ),
             (
                 "a duplicate coid",
-                json(
+                dell(),
+                vec![json(
                     422,
                     r#"{"code":40010001,"message":"client_order_id must be unique"}"#,
-                ),
+                )],
                 false,
                 2,
                 false,
             ),
-            ("a 429", json(429, "slow down"), false, 1, true),
+            (
+                "a 429",
+                dell(),
+                vec![json(429, "slow down")],
+                false,
+                1,
+                true,
+            ),
+            (
+                "a filled crypto ack whose fills are throttled",
+                coin,
+                vec![json(200, CRYPTO_BUY), json(429, "slow down")],
+                false,
+                2,
+                true,
+            ),
         ] {
-            let server = MockServer::start(vec![reply]).await;
+            let server = MockServer::start(replies).await;
             let limits = Arc::new(RateLimits::new());
             let err = server
                 .broker_on(limits.clone())
-                .place_order("tok", &equity_intent("2026-06-30T01:15:00Z"))
+                .place_order("tok", &intent)
                 .await
                 .unwrap_err();
             let lines = server.request_lines();
@@ -3854,24 +3800,41 @@ mod tests {
         }
     }
 
-    /// A place whose POST never answers ends at the write bound and is settled by its
-    /// lookup by `coid`, inside the call's budget.
+    /// A place whose POST the venue took and never answered ends at the write bound, inside the
+    /// call's budget. It may have landed, so it is looked up by its `coid`; while neither the
+    /// lookup nor the one resend confirms it, it is `AckedUnconfirmed`.
     #[tokio::test]
     async fn a_place_the_venue_never_answers_is_looked_up_by_its_coid() {
-        let server = MockServer::start(vec![Reply::Hang, json(404, "order not found")]).await;
-        let mut broker = server.broker();
-        broker.http.write_timeout = std::time::Duration::from_millis(100);
-        let _ = broker
-            .place_order("tok", &equity_intent("2026-06-30T01:02:24Z"))
-            .await;
-        assert!(
-            server
-                .request_lines()
-                .iter()
-                .any(|l| l.contains("by_client_order_id")),
-            "the coid lookup must run: {:?}",
-            server.request_lines()
-        );
+        for (case, intent, replies) in [
+            (
+                "nothing is ever answered",
+                human_intent(taji_plugin::ids::mint("intent")),
+                vec![Reply::Hang],
+            ),
+            (
+                "the lookup finds none and the resend is refused",
+                equity_intent("2026-06-30T01:02:24Z"),
+                vec![Reply::Hang, json(404, "order not found")],
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let server = MockServer::start(replies).await;
+            let mut broker = server.broker();
+            broker.http.write_timeout = std::time::Duration::from_millis(100);
+            let err = broker.place_order("tok", &intent).await.unwrap_err();
+            assert!(
+                matches!(err, BrokerageError::AckedUnconfirmed(_)),
+                "{case}: {err:?}"
+            );
+            assert!(
+                server
+                    .request_lines()
+                    .iter()
+                    .any(|l| l.contains("by_client_order_id")),
+                "{case}: the coid lookup must run: {:?}",
+                server.request_lines()
+            );
+        }
     }
 
     /// The whole call ends at its budget, not its first request alone: an acked place whose
@@ -4006,12 +3969,17 @@ mod tests {
         }
     }
 
-    /// A trading budget in debt still admits a cancel: its GET and its DELETE
-    /// are both writes, which only a hold refuses.
+    /// A write leaves unless its budget is held. A trading budget in debt refuses a read and
+    /// still admits a cancel, whose GET and DELETE are both writes; under a hold a place never
+    /// leaves: `NotAdmitted` at the client, `RateLimited` to the caller.
     #[tokio::test]
-    async fn the_cancel_get_is_admitted_as_a_write() {
-        let server =
-            MockServer::start(vec![json(200, SIMPLE_NO_LEGS_FIXTURE), json(204, "")]).await;
+    async fn a_hold_refuses_the_write_a_debt_still_admits() {
+        let server = MockServer::start(vec![
+            json(200, SIMPLE_NO_LEGS_FIXTURE),
+            json(204, ""),
+            json(200, OPG_FIXTURE),
+        ])
+        .await;
         let limits = Arc::new(RateLimits::new());
         for _ in 0..201 {
             limits
@@ -4030,11 +3998,8 @@ mod tests {
                 .is_err(),
             "the budget is in debt"
         );
-        server
-            .broker_on(limits)
-            .cancel_order("tok", "parent-1")
-            .await
-            .unwrap();
+        let broker = server.broker_on(limits.clone());
+        broker.cancel_order("tok", "parent-1").await.unwrap();
         let lines = server.request_lines();
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].starts_with("GET /v2/orders/parent-1"), "{lines:?}");
@@ -4042,18 +4007,10 @@ mod tests {
             lines[1].starts_with("DELETE /v2/orders/parent-1"),
             "{lines:?}"
         );
-    }
 
-    /// A place the key's budget holds never leaves: `NotAdmitted` at the
-    /// client, `RateLimited` to the caller, zero requests.
-    #[tokio::test]
-    async fn a_place_refused_by_a_hold_is_not_sent() {
-        let server = MockServer::start(vec![json(200, OPG_FIXTURE)]).await;
-        let limits = Arc::new(RateLimits::new());
         limits
             .budget(Scope::Trading)
             .hold(tokio::time::Instant::now() + std::time::Duration::from_secs(60));
-        let broker = server.broker_on(limits);
         let sent = broker.http().submit_order(&serde_json::json!({})).await;
         assert!(
             matches!(
@@ -4067,57 +4024,46 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, BrokerageError::RateLimited { .. }), "{err:?}");
-        assert!(server.request_lines().is_empty());
+        assert_eq!(server.request_lines(), lines, "the held place sent nothing");
     }
 
     // --- orders_since mapping + since window ---
 
+    /// A listing is every order created since the time asked, each under its ref: it asks the
+    /// venue for every status, so an ended order is listed too, under the ref `expected_ref`
+    /// staked, which is why `lists_every_placed_ref` is declared.
     #[tokio::test]
-    async fn orders_since_maps_and_windows_by_since() {
-        // Two orders: one created before `since`, one after. Only the after-since
-        // one is returned, mapped to a neutral snapshot.
-        let before = r#"{"id":"old","client_order_id":"taji-00000001-0000-4000-8000-000000000001","symbol":"DELL","qty":"10","filled_qty":"0","filled_avg_price":null,"side":"buy","type":"market","time_in_force":"cls","status":"canceled","limit_price":null,"created_at":"2026-01-01T15:00:00Z","submitted_at":"2026-01-01T15:00:00Z","filled_at":null,"canceled_at":"2026-01-01T21:00:00Z","expired_at":null,"failed_at":null}"#;
-        let after = r#"{"id":"new","client_order_id":"taji-00000002-0000-4000-8000-000000000002","symbol":"DELL","qty":"10","filled_qty":"0","filled_avg_price":null,"side":"buy","type":"market","time_in_force":"cls","status":"accepted","limit_price":null,"created_at":"2026-06-29T20:58:00Z","submitted_at":"2026-06-29T20:58:00Z","filled_at":null,"canceled_at":null,"expired_at":null,"failed_at":null}"#;
-        let body = format!("[{before},{after}]");
-        let server = MockServer::start(vec![json(200, &body)]).await;
-        let since: jiff::Timestamp = "2026-06-01T00:00:00Z".parse().unwrap();
-        let out = server
-            .broker()
-            .orders_since("tok", "acct-test", since)
-            .await
-            .unwrap();
-        assert_eq!(out.len(), 1, "only the after-since order is in-window");
-        assert_eq!(out[0].order_id, "new");
-        assert_eq!(
-            out[0].ref_id.as_deref(),
-            Some("taji-00000002-0000-4000-8000-000000000002")
-        );
-        assert_eq!(out[0].state, "accepted");
-    }
-
-    /// Why `lists_every_placed_ref` is declared: the listing asks every status,
-    /// so an ended order is listed, under the ref `expected_ref` staked.
-    #[tokio::test]
-    async fn an_ended_order_is_listed_under_its_staked_ref() {
+    async fn orders_since_lists_every_order_of_its_window_under_its_ref() {
         let intent = equity_intent("2026-06-29T20:57:00Z");
         let coid = coid_of(&intent).unwrap();
-        let row = format!(
-            r#"[{{"id":"gone","client_order_id":"{coid}","symbol":"DELL","qty":"10","filled_qty":"0","filled_avg_price":null,"side":"buy","type":"market","time_in_force":"day","status":"canceled","limit_price":null,"created_at":"2026-06-29T20:58:00Z","submitted_at":"2026-06-29T20:58:00Z","filled_at":null,"canceled_at":"2026-06-29T20:58:01Z","expired_at":null,"failed_at":null}}]"#
+        let before = r#"{"id":"old","client_order_id":"taji-00000001-0000-4000-8000-000000000001","symbol":"DELL","qty":"10","filled_qty":"0","filled_avg_price":null,"side":"buy","type":"market","time_in_force":"cls","status":"canceled","limit_price":null,"created_at":"2026-01-01T15:00:00Z","submitted_at":"2026-01-01T15:00:00Z","filled_at":null,"canceled_at":"2026-01-01T21:00:00Z","expired_at":null,"failed_at":null}"#;
+        let after = r#"{"id":"new","client_order_id":"taji-00000002-0000-4000-8000-000000000002","symbol":"DELL","qty":"10","filled_qty":"0","filled_avg_price":null,"side":"buy","type":"market","time_in_force":"cls","status":"accepted","limit_price":null,"created_at":"2026-06-29T20:58:00Z","submitted_at":"2026-06-29T20:58:00Z","filled_at":null,"canceled_at":null,"expired_at":null,"failed_at":null}"#;
+        let gone = format!(
+            r#"{{"id":"gone","client_order_id":"{coid}","symbol":"DELL","qty":"10","filled_qty":"0","filled_avg_price":null,"side":"buy","type":"market","time_in_force":"day","status":"canceled","limit_price":null,"created_at":"2026-06-29T20:58:00Z","submitted_at":"2026-06-29T20:58:00Z","filled_at":null,"canceled_at":"2026-06-29T20:58:01Z","expired_at":null,"failed_at":null}}"#
         );
-        let server = MockServer::start(vec![json(200, &row)]).await;
+        let body = format!("[{before},{after},{gone}]");
+        let server = MockServer::start(vec![json(200, &body)]).await;
         let broker = server.broker();
-        let since: jiff::Timestamp = "2026-06-29T20:57:00Z".parse().unwrap();
-        let out = broker
-            .orders_since("tok", "acct-test", since)
-            .await
-            .unwrap();
+        for since in ["2026-06-01T00:00:00Z", "2026-06-29T20:57:00Z"] {
+            let out = broker
+                .orders_since("tok", "acct-test", since.parse().unwrap())
+                .await
+                .unwrap();
+            let ids: Vec<_> = out.iter().map(|o| o.order_id.as_str()).collect();
+            assert_eq!(ids, ["new", "gone"], "{since}: `old` was created before it");
+            assert_eq!(
+                out[0].ref_id.as_deref(),
+                Some("taji-00000002-0000-4000-8000-000000000002")
+            );
+            assert_eq!(out[0].state, "accepted");
+            assert_eq!(out[1].ref_id, broker.expected_ref(&intent), "{since}");
+        }
         assert!(broker.lists_every_placed_ref());
         assert!(
             server.request_lines()[0].contains("status=all"),
             "{:?}",
             server.request_lines()
         );
-        assert_eq!(out[0].ref_id, broker.expected_ref(&intent));
     }
 
     /// RACE DISCIPLINE. `order_status` and `orders_since` must derive the SAME state from the SAME row. If only
@@ -4215,29 +4161,6 @@ mod tests {
     }
 
     // --- replace_order (the 2026-09-01 amend verb) ---
-
-    /// A declaration rather than a probe: the equity `Yes` is what
-    /// `PATCH /v2/orders/{id}` documents and a paper drill measures. Option is `No` --
-    /// this adapter routes mleg orders but will not REPLACE one; the ladder's
-    /// path is cancel-then-recreate under a new intent, and `No` is what lets a
-    /// caller route without probing. Future and crypto are not routed at all, so
-    /// they may read nothing but `Unverified` -- never a silent `No`.
-    #[test]
-    fn supports_replace_declares_equity_yes_option_no_and_the_rest_unverified() {
-        let http = AlpacaHttpClient::new(
-            "https://paper-api.alpaca.markets".to_string(),
-            crate::test_login(),
-            30,
-            Arc::new(RateLimits::new()),
-        )
-        .unwrap();
-        let broker = AlpacaEquityBroker::new(http, "acct-1");
-        assert_eq!(broker.supports_replace(InstrumentClass::Equity), Tri::Yes);
-        assert_eq!(broker.supports_replace(InstrumentClass::Option), Tri::No);
-        for class in [InstrumentClass::Future, InstrumentClass::Crypto] {
-            assert_eq!(broker.supports_replace(class), Tri::Unverified, "{class:?}");
-        }
-    }
 
     /// Exercise and do-not-exercise are one bodiless POST each on the held
     /// contract; a named quantity is refused before the wire, and a 403 is the
@@ -4352,9 +4275,11 @@ mod tests {
     /// named the group parent and never had to know the child id -- vendor sequencing, below the
     /// boundary. A bracket's stop is its STOP child, not the take-profit child and not the
     /// parent; dragged once already, the successor that drag minted, the replaced stop
-    /// (`replaced_by` set) still listed ahead of it. An OCO's take-profit is its parent.
+    /// (`replaced_by` set) still listed ahead of it. An OCO's take-profit is its parent. A leg
+    /// the group does not hold is refused after the GET: a PATCH against a guessed id is exactly
+    /// the wire action this exists to not take.
     #[tokio::test]
-    async fn replace_order_patches_the_working_leg_it_names() {
+    async fn replace_order_patches_the_working_leg_it_names_or_nothing() {
         let stop = r#"{"id":"child-stop","#;
         let replaced = r#"{"id":"child-stop-old","replaced_by":"child-stop","#;
         let start = BRACKET_NESTED_FIXTURE.find(stop).unwrap();
@@ -4369,68 +4294,50 @@ mod tests {
             ReplaceRequest::new(Some(PlanLeg::Stop), None, Some(Decimal::new(9500, 2))).unwrap();
         let to_210 =
             ReplaceRequest::new(Some(PlanLeg::Take), Some(Decimal::new(21000, 2)), None).unwrap();
-        for (case, group, req, target, patch) in [
+        for (case, group, req, moved) in [
             (
                 "a bracket's stop",
                 BRACKET_NESTED_FIXTURE,
                 &to_95,
-                "child-stop",
-                "PATCH /v2/orders/child-stop HTTP/1.1",
+                Some(("child-stop", "PATCH /v2/orders/child-stop HTTP/1.1")),
             ),
             (
                 "a stop dragged once already",
                 &dragged,
                 &to_95,
-                "child-stop",
-                "PATCH /v2/orders/child-stop HTTP/1.1",
+                Some(("child-stop", "PATCH /v2/orders/child-stop HTTP/1.1")),
             ),
             (
                 "an OCO's take",
                 OCO_NESTED_FIXTURE,
                 &to_210,
-                "parent-1",
-                "PATCH /v2/orders/parent-1 HTTP/1.1",
+                Some(("parent-1", "PATCH /v2/orders/parent-1 HTTP/1.1")),
+            ),
+            (
+                "a stop the group has none of",
+                SIMPLE_NO_LEGS_FIXTURE,
+                &to_95,
+                None,
             ),
         ] {
             let server =
                 MockServer::start(vec![json(200, group), json(200, REPLACEMENT_FIXTURE)]).await;
-            let ack = server
-                .broker()
-                .replace_order("tok", "parent-1", req)
-                .await
-                .unwrap_or_else(|e| panic!("{case}: {e}"));
-            assert_eq!(
-                server.request_lines(),
-                vec!["GET /v2/orders/parent-1?nested=true HTTP/1.1", patch],
-                "{case}"
-            );
-            assert_eq!(ack.replaced_order_id, target, "{case}");
-            assert_eq!(ack.new_order_id, "child-stop-2", "{case}");
+            let got = server.broker().replace_order("tok", "parent-1", req).await;
+            let mut asked = vec!["GET /v2/orders/parent-1?nested=true HTTP/1.1"];
+            asked.extend(moved.map(|(_, patch)| patch));
+            assert_eq!(server.request_lines(), asked, "{case}");
+            match (got, moved) {
+                (Ok(ack), Some((target, _))) => {
+                    assert_eq!(ack.replaced_order_id, target, "{case}");
+                    assert_eq!(ack.new_order_id, "child-stop-2", "{case}");
+                }
+                (Err(BrokerageError::Unsupported(why)), None) => assert!(
+                    why.contains("Stop") && why.contains("parent-1"),
+                    "{case}: names what was asked and what the group holds: {why}"
+                ),
+                (got, _) => panic!("{case}: {got:?}"),
+            }
         }
-    }
-
-    /// A leg the group does not hold is refused, and the refusal makes NO
-    /// request beyond the GET: a PATCH against a guessed id is exactly the wire
-    /// action this arm exists to not take.
-    #[tokio::test]
-    async fn replace_order_refuses_a_missing_child_without_patching_anything() {
-        let server = MockServer::start(vec![json(200, SIMPLE_NO_LEGS_FIXTURE)]).await;
-        let req =
-            ReplaceRequest::new(Some(PlanLeg::Stop), None, Some(Decimal::new(9500, 2))).unwrap();
-        let err = server
-            .broker()
-            .replace_order("tok", "parent-1", &req)
-            .await
-            .expect_err("a group with no stop child cannot serve a stop replace");
-        assert!(
-            matches!(err, BrokerageError::Unsupported(ref m) if m.contains("Stop") && m.contains("parent-1")),
-            "the refusal names what was asked and what the group holds: {err:?}"
-        );
-        assert_eq!(
-            server.request_lines(),
-            vec!["GET /v2/orders/parent-1?nested=true HTTP/1.1"],
-            "zero requests beyond the GET"
-        );
     }
 
     /// The error a PATCH answered `status` and `body` comes back as, sent once: a PATCH

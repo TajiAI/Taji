@@ -1064,14 +1064,6 @@ fn now_utc() -> i64 {
 mod tests {
     use super::*;
 
-    /// A place the login failed after its send may have reached the venue: it
-    /// is `Ambiguous`, never `NotSent`.
-    #[test]
-    fn a_place_lost_in_the_send_is_ambiguous() {
-        let lost = unplaced(Sent::Lost("connection closed".into()));
-        assert!(matches!(lost, SubmitError::Ambiguous { .. }), "{lost:?}");
-    }
-
     #[tokio::test]
     async fn warm_sends_only_the_clock_get() {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
@@ -1123,13 +1115,25 @@ mod tests {
         );
     }
 
-    /// Whether an order landed is unknown after a transport failure, a 5xx, a 408 or a 429, so none is
-    /// a terminal reject. A duplicate is known by its message, never its code: the two codes Alpaca
-    /// answered one with on paper (in sequence, in a race) also carry other refusals.
+    /// Whether an order landed is unknown after a transport failure (a place the login lost after
+    /// its send among them, never `NotSent`), a 5xx, a 408 or a 429, so none is a terminal reject.
+    /// A duplicate is known by its message, never its code: the two codes Alpaca answered one with
+    /// on paper (in sequence, in a race) also carry other refusals. Each error's words carry what
+    /// the venue or the transport said.
     #[test]
     fn classify_submit_failure_rejects_only_what_the_venue_refused() {
-        let err = classify_submit_failure(Some("operation timed out"), None, "");
-        assert!(matches!(err, SubmitError::Ambiguous { .. }), "{err}");
+        let transport = |why: &str| classify_submit_failure(Some(why), None, "");
+        for (err, says) in [
+            (
+                unplaced(Sent::Lost("connection closed".into())),
+                "connection closed",
+            ),
+            (transport("operation timed out"), "operation timed out"),
+            (transport("timeout"), "timeout"),
+        ] {
+            assert!(matches!(err, SubmitError::Ambiguous { .. }), "{err:?}");
+            assert!(err.to_string().contains(says), "{err}");
+        }
         for (status, body) in [
             (500, "upstream error"),
             (502, "upstream error"),
@@ -1153,6 +1157,7 @@ mod tests {
                 matches!(err, SubmitError::Duplicate { .. }),
                 "{body}: {err}"
             );
+            assert!(err.to_string().contains(body), "{err}");
         }
         for (refused, body) in [
             (422, r#"{"code":40010001,"message":"qty must be > 0"}"#),
@@ -1169,6 +1174,9 @@ mod tests {
                 matches!(err, SubmitError::DefinitiveReject { status, .. } if status == refused),
                 "{body}: {err}"
             );
+            let words = err.to_string();
+            assert!(words.contains(&refused.to_string()), "{words}");
+            assert!(words.contains(body), "{words}");
         }
     }
 
@@ -1195,27 +1203,6 @@ mod tests {
         ] {
             assert_eq!(is_recognized_reject_body(body), known, "{body}");
         }
-    }
-
-    #[test]
-    fn display_includes_discriminating_info() {
-        let dup = SubmitError::Duplicate {
-            body: "client_order_id must be unique".into(),
-        };
-        assert!(dup.to_string().contains("client_order_id must be unique"));
-
-        let def = SubmitError::DefinitiveReject {
-            status: 422,
-            body: "qty must be > 0".into(),
-        };
-        let s = def.to_string();
-        assert!(s.contains("422"));
-        assert!(s.contains("qty must be > 0"));
-
-        let amb = SubmitError::Ambiguous {
-            detail: "timeout".into(),
-        };
-        assert!(amb.to_string().contains("timeout"));
     }
 
     fn http_client(server: &wiremock::MockServer) -> AlpacaHttpClient {
