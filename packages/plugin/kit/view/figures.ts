@@ -51,6 +51,9 @@ const separated = (text: string) => minus(text.replace(/^-?\d+/, (whole) => whol
 /** The unit words a column's field states, as the kernel spells them (`taji_plugin`'s `Unit`). */
 const UNITS: ReadonlySet<string> = new Set<Unit>(["price", "usd", "shares", "contracts", "ratio", "percent", "count"]);
 
+/** The units of what is counted, short enough under 100,000 to print in full. */
+const COUNTS: ReadonlySet<string> = new Set<Unit>(["shares", "contracts", "count"]);
+
 /** Past a round value's last digit is a float's own noise alone. */
 const ROUND = new Intl.NumberFormat("en-US", { maximumFractionDigits: 10 });
 const AXIS_DOLLARS = new Intl.NumberFormat("en-US", { notation: "compact", style: "currency", currency: "USD", minimumFractionDigits: 0, maximumFractionDigits: 2 });
@@ -124,6 +127,7 @@ export function printed(value: unknown, format: Format | null | undefined, zone:
   if (n === null || format === "text") return String(value);
   if (!format && unit === "usd") return minus(USD.format(n));
   if (!format && unit === "ratio" && Math.abs(n) < 1) return minus(PART.format(n));
+  if (!format && unit && COUNTS.has(unit) && Math.abs(n) < 100_000) return plain(n);
   if (!format && unit && UNITS.has(unit)) return cellText(n, unit as Unit, (v) => priceText(v, item));
   if (!format) return typeof value === "number" ? plain(n) : decimal ? separated(String(value)) : minus(String(value));
   if (format === "price") return priceText(n, item);
@@ -139,6 +143,17 @@ export const viewText = (value: unknown, format: Format | null | undefined, zone
   const text = printed(value, format, zone, of);
   return sized ? (text?.replace(/^\+/, "") ?? null) : text;
 };
+
+/** How `column` of an answer's `rows` prints in `format`: as `viewText` does, but dates that differ by their day alone print the day, a daily
+ *  bar's the one it is stamped. */
+export function columnText(rows: Record<string, unknown>[], column: string, format: Format | null | undefined, zone: string): (value: unknown, of?: Of, sized?: boolean) => string | null {
+  const times = format === "date" ? rows.map((row) => decimalNumber(row[column])).filter((at) => at !== null) : [];
+  const day = onlyDays(times, zone) ? dayZone(times, zone) : null;
+  return (value, of, sized) => {
+    const at = decimalNumber(value);
+    return day !== null && at !== null ? dayText(at, day) : viewText(value, format, zone, of, sized);
+  };
+}
 
 /** The round step nearest `raw`: 1, 2 or 5 by a power of ten. */
 export function roundStep(raw: number): number {

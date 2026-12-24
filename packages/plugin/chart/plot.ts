@@ -23,7 +23,8 @@ export type Path = { d: string; fill?: string; stroke?: string; width?: number; 
 export type Block = Box & { lines: string[]; px: number | null; start: boolean };
 
 const MAX_RECTS = 5_000;
-const MAX_POINTS = 10_000;
+/** The points of lines, areas, bands and scatter one chart draws. */
+export const MAX_POINTS = 10_000;
 const DOT_RADIUS = 4;
 const SIZES = [22, 16, 12, 10];
 

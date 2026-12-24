@@ -68,7 +68,7 @@ export function Words(p: { text: string; figures?: Record<string, { value: Bindi
 export function Each(p: { of: Source; children: (row: Row) => ReactNode }): ReactElement;
 /** Rows as a sortable table, every column where `columns` is empty; a row's click shows its symbol. `sort` is the first sort, the sort itself beside an `onSort`. */
 export function Listing(p: { of: Source; columns: Column[]; sort?: Sort | null; onSort?(to: Sort | null): void; onShow?(symbol: string): unknown }): ReactElement;
-/** Columns of a product's rows as lines, a path fan's percentiles say, in the order served. */
+/** Columns of a product's rows as lines, a path fan's percentiles say, oldest to newest. */
 export function Lines(p: { of: Source; columns: Column[] }): ReactElement;
 /** One symbol's `bars` as candles, the newest 260, each level a line named with its price over them. */
 export function Candles(p: { of: Source; levels?: { label: string; tone?: Tone; value: Binding }[] }): ReactElement;

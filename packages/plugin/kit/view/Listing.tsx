@@ -3,8 +3,8 @@
 import { useState } from "react";
 import { rowItem } from "@taji/kit/state/item";
 import KitTable, { type Columns, type Sort } from "@taji/kit/table/Table";
-import { decimalNumber, textOf, useDisplayTz } from "../../index";
-import { dayText, dayZone, onlyDays, printed, viewText, wordsOf, type Format } from "./figures";
+import { decimalNumber, textOf, useDisplayTz, useRows, useTape } from "../../index";
+import { columnText, printed, wordsOf, type Format } from "./figures";
 import { Drawn, showOnChart, useSource, Waiting, whoseOf, type Column, type Row, type Source } from "./parts";
 import "./listing.css";
 
@@ -17,6 +17,7 @@ export function Listing({ of, columns, sort: given = null, onSort, onShow = show
   const zone = useDisplayTz();
   const [own, setOwn] = useState<Sort | null>(given);
   const { data, error, pending, held } = useSource(of);
+  useTape(of, useRows(of.product as Parameters<typeof useRows>[0], new URLSearchParams(of.words).toString()).reread);
   if (!data?.rows.length) return <Waiting label="The table" of={of} error={error} pending={pending} />;
   const names = Object.keys(data.rows[0] ?? {}).filter((name) => !STAMPS.includes(name));
   const named = data.rows.some((row) => row.symbol);
@@ -24,16 +25,7 @@ export function Listing({ of, columns, sort: given = null, onSort, onShow = show
   const asked = of.words?.symbols;
   const led = named && !(asked && !asked.includes(",") && data.rows.every((row) => textOf(String(row.symbol ?? "")) === textOf(asked)));
   const wanted: Column[] = columns.length ? columns.filter(({ column }) => !named || column !== "symbol") : names.map((column) => ({ column, format: /_(utc|dt)$/.test(column) ? ("date" as Format) : undefined }));
-  const daysIn = new Map(
-    wanted.flatMap(({ column, format }) => {
-      const times = format === "date" ? data.rows.map((row) => decimalNumber(row[column])).filter((at) => at !== null) : [];
-      return onlyDays(times, zone) ? [[column, dayZone(times, zone)] as const] : [];
-    }),
-  );
-  const textIn = (row: Row, column: string, format?: Format) => {
-    const [day, at] = [daysIn.get(column), decimalNumber(row[column])];
-    return format === "date" && day && at !== null ? dayText(at, day) : viewText(row[column], format, zone, { ...data.fields?.[column], item: rowItem(row.symbol, asked) });
-  };
+  const texts = wanted.map(({ column, format }) => columnText(data.rows, column, format, zone));
   const tipOf = (row: Row) => {
     const [as, known] = [printed(row.ts_utc, "date", zone), printed(row.knowable_utc, "date", zone)];
     return [as && `As of ${as}`, known && `Known at ${known}`].filter(Boolean).join("\n");
@@ -46,7 +38,7 @@ export function Listing({ of, columns, sort: given = null, onSort, onShow = show
       // Text sorts as served: a day's words would sort by their month's name.
       accessorFn: (row) => decimalNumber(row[column]) ?? printed(row[column], "text", zone),
       cell: ({ row }) => {
-        const text = textIn(row.original, column, format);
+        const text = texts[i]!(row.original[column], { ...data.fields?.[column], item: rowItem(row.original.symbol, asked) });
         return text === null ? null : (
           <span tabIndex={0} data-tip={tipOf(row.original)}>
             {text}

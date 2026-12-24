@@ -4,14 +4,14 @@ import { OffChip } from "@taji/kit/ui/DelayedChip";
 import Tick from "@taji/kit/ui/Tick";
 import Tipped from "@taji/kit/ui/Tipped";
 import { decimalNumber, useDisplayTz } from "../../index";
-import { viewText, wordsOf, type Format } from "./figures";
-import { Figures, isSize, Joined, whyOf, type Binding, type useFigure } from "./parts";
+import { wordsOf, type Format } from "./figures";
+import { Figures, figureText, isSize, Joined, whyOf, type Binding, type useFigure } from "./parts";
 
 type Named = { value: Binding; format?: Format };
 
 /** One figure as its column serves it, an ellipsis until the words it stands in are the ones answered; one with no value says so in brackets, the kernel's reason its tip: a dash could read as true. */
 function Printed({ value, format, figure }: Named & { figure: ReturnType<typeof useFigure> }) {
-  const text = viewText(figure.value, format, useDisplayTz(), figure, isSize(value, format));
+  const text = figureText(figure, value.column, format, useDisplayTz(), isSize(value, format));
   if (figure.pending || figure.held) return "…";
   if (text === null) return <Tipped tip={figure.error ? whyOf(figure.error) : undefined}>[no {wordsOf(value.column).toLowerCase()}]</Tipped>;
   return (

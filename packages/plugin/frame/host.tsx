@@ -16,12 +16,14 @@ import "@taji/kit/frame.css";
 import { wantsWebGL } from "@taji/kit/art/gl";
 import { forwardKey } from "@taji/kit/shell/keys";
 import Act from "@taji/kit/ui/Act";
+import { useProviders } from "@taji/kit/link/forms";
 import { run, type Commands } from "../plugin";
 import { openSocket, type Greeting, type Header } from "../state/socket";
 import { framesAt, paneVerb, paneVerbOnLeave, pluginUrl, read, Refused, verb } from "../state/wire";
 import { send } from "../trade/acts";
 import { setSymbol } from "../ui/acts";
 import { STATE_MAX } from "../state/paneState";
+import { useTapes } from "../state/tapes";
 import { asked, bound, noteLine, pickSymbol, usePickedAccount, usePicks, type Ask } from "../ui/host";
 import { useOverlay } from "../ui/overlays";
 import { API, connect, Gone, type Channel } from "./channel";
@@ -409,13 +411,17 @@ export function Framed(p: Framing & { seat: string }): ReactElement {
   );
 }
 
-/** One frame of a `Framed`: `next` while it loads unseen, `onSettled` once its `mount` answers or it takes a sentence. */
+/** One frame of a `Framed`: `next` while it loads unseen, `onSettled` once its `mount` answers or it takes a sentence. With its props it is
+ *  handed, as `providers` and `tapes`, what it may not read `plugins` for: each provider's name, and which of its reads are live-only tapes. */
 function Frame(p: Framing & { kept: Holding; next: boolean; onSettled?: () => void }): ReactElement {
   const el = useRef<HTMLIFrameElement>(null);
   const onSettled = useRef(p.onSettled);
   onSettled.current = p.onSettled;
   const settle = () => onSettled.current?.();
-  const given = useMemo(() => (p.hidden ? { ...p.props, hidden: true } : p.props), [p.props, p.hidden]);
+  const tapes = useTapes(p.grant.reads.length > 0);
+  // By what they say: a reread of `plugins` that changed none of it tells the frame nothing.
+  const told = JSON.stringify({ providers: [...useProviders().values()].map(({ id, name }) => ({ id, name })), tapes: tapes.filter((tape) => p.grant.reads.includes(tape)) });
+  const given = useMemo((): Record<string, unknown> => ({ ...p.props, ...(p.hidden && { hidden: true }), ...JSON.parse(told) }), [p.props, p.hidden, told]);
   const props = useRef(given);
   props.current = given;
   // Null once this mount's frame has drawn.

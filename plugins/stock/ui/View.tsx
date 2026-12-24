@@ -4,12 +4,11 @@
 // written (`onParam`) its controls work and what acts past it waits. Eject (`eject.ts`) opens
 // the same view as a written pane's TSX.
 import type { LayoutNode } from "@taji/kit/shell/layout";
-import { Act, act, IconAct, say, sayRefused, setPaneProps, setSymbol, refusalLine, useNode, useRows, verb, type PaneProps } from "@taji/plugin";
+import { Act, act, IconAct, say, sayRefused, setPaneProps, setSymbol, refusalLine, useNode, verb, type PaneProps } from "@taji/plugin";
 import { AskAgent, Candles, Card, Choice, Do, DraftOrder, Each, Figure, Grid, Histogram, Levels, Lines, Listing, Live, NumberInput, Payoff, Profile, Said, Section, Show, Slider, Smile, Stack, Switch, SymbolInput, useSaid, Words, type Binding, type Column, type Source } from "@taji/plugin/kit";
 import { CodeXml } from "lucide-react";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { filled, setWords, spoken, stepOf, viewOf, type ParamValue, type ViewAction, type ViewBinding, type ViewColumn, type ViewNode, type ViewParam, type ViewProps, type ViewSource, type ViewSymbol } from "./spec";
-import { useTape } from "./Table";
 import "./view.css";
 
 /** What a node draws with: the pane it is in, the view's props, how they change, and the row of the repeat it stands in. */
@@ -163,10 +162,9 @@ function Part({ node, scope }: { node: ViewNode; scope: Scope }): ReactNode {
   }
 }
 
-/** Its sort is the view's own, posted with it; a tape kept only while shown streams. */
+/** Its sort is the view's own, posted with it. */
 function Rows({ node, scope }: { node: Extract<ViewNode, { type: "table" }>; scope: Scope }) {
   const of = sourceOf(node.source, scope);
-  useTape(of, useRows(of.product as Parameters<typeof useRows>[0], new URLSearchParams(of.words).toString()).reread);
   return (
     <Acts scope={scope}>
       <Listing

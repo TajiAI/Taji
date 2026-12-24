@@ -133,7 +133,7 @@ test("a host serving no state still mounts", async () => {
   host.close();
 });
 
-test("a body told it is hidden reads usePaneShown false, is not handed the prop, and keeps its own state", async () => {
+test("a body told it is hidden reads usePaneShown false, is not handed that prop, nor the names and tapes its frame is, and keeps its own state", async () => {
   const Shown = (props: object) => {
     const [first] = useState(() => mounts++);
     return <p>{[usePaneShown(), Object.keys(props).join(), first].join(" ")}</p>;
@@ -143,7 +143,7 @@ test("a body told it is hidden reads usePaneShown false, is not handed the prop,
   const text = () => document.getElementById("root")!.textContent;
   await mounted(host, "shown");
   expect(text()).toBe("true  0");
-  void host.call("props", { chart: null, hidden: true });
+  void host.call("props", { chart: null, hidden: true, providers: [], tapes: [] });
   await until(() => text() !== "true  0");
   expect(text()).toBe("false chart 0");
   void host.call("props", { chart: null });

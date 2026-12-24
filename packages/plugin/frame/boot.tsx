@@ -7,6 +7,7 @@
 // A fault goes to the host, marked `render` where the module or the body threw and nothing of the pane is left drawn.
 import { useEffect, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
+import { setProviders, type Provider } from "@taji/kit/link/forms";
 import { forwards } from "@taji/kit/shell/keys";
 import Tip from "@taji/kit/shell/Tip";
 import Contained from "../contained";
@@ -15,6 +16,7 @@ import { Realm, watchInput } from "../realm";
 import { bindPaneState, dropPaneState, scrollRestored } from "../state/paneState";
 import { loadSettings } from "../state/settings";
 import { connect as live, queryClient } from "../state/store";
+import { Tapes } from "../state/tapes";
 import { setTransport } from "../state/transport";
 import { NO_ANSWER, Refused, type verb } from "../state/wire";
 import { say, type Answer } from "../ui/host";
@@ -31,6 +33,12 @@ export function offerOf(plugin: Plugin): Offer {
   return { id: plugin.id, panes: (plugin.panes ?? []).map((pane) => pane.kind).sort(), items: (plugin.items ?? []).map((item) => `${item.slot}/${item.id}`).sort() };
 }
 
+/** `props` less the provider names handed with them (`host.tsx`'s `Frame`), which this frame's own table takes. */
+function named({ providers, ...props }: Record<string, unknown>): Record<string, unknown> {
+  if (providers) setProviders(providers as Provider[]);
+  return props;
+}
+
 /** What the frame answers the host: `mount` draws a region's body once `ready` and answers once it has drawn (`drawn`), `props` draws it again (heard before the
  *  body is drawn, they take the place of `mount`'s), `closeTopmost` its Esc,
  *  `item` runs the plugin's item `<slot>`/`<id>` with the slot's payload object (`MenuAt` for `chart.menu@1`, `{arg, at}` for
@@ -41,16 +49,16 @@ export function served(plugin: Plugin | Promise<Plugin>, draw: (body: Body | nul
   let newest: Record<string, unknown> = {};
   return {
     async mount(region: Region, id: string, props: Record<string, unknown>) {
-      newest = props;
+      newest = named(props);
       await ready;
       body = region === "home" ? null : bodyOf(await plugin, id);
       await draw(body, newest);
       await drawn();
     },
     async props(next: Record<string, unknown>) {
-      newest = next;
+      const given = (newest = named(next));
       await ready;
-      if (body) void draw(body, next);
+      if (body) void draw(body, given);
     },
     closeTopmost: () => closeTopmost(),
     async item(slot: string, id: string, payload: unknown) {
@@ -170,7 +178,7 @@ async function start(source: Plugin | Loader, port: MessagePort): Promise<void> 
     if (Shown === null) return Promise.resolve();
     if (Shown !== shown) [shown, mounts] = [Shown, mounts + 1];
     last = props;
-    const { hidden, ...given } = props;
+    const { hidden, tapes, ...given } = props;
     const { promise, resolve } = Promise.withResolvers<void>();
     waiting.push(resolve);
     root.render(
@@ -178,7 +186,9 @@ async function start(source: Plugin | Loader, port: MessagePort): Promise<void> 
         <Tip />
         <Contained key={mounts} report={contained}>
           <PaneShown value={hidden !== true}>
-            <Shown {...given} />
+            <Tapes value={(tapes as string[] | undefined) ?? []}>
+              <Shown {...given} />
+            </Tapes>
           </PaneShown>
         </Contained>
         <Committed done={committed} />

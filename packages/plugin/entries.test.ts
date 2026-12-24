@@ -61,12 +61,12 @@ const INDEX = [
     "asOfIn", "ask", "bookAccountOf", "bookPath", "classOf", "clockIn", "compactNumber", "decimalNumber", "definePlugin", "detailsOf", "draft", "fieldPatch",
     "getProduct", "getRows", "invalidate", "itemOf", "items", "keep", "keepPane", "keepPaneOwn", "lastSeq", "late", "markNote", "marksNote",
     "mention", "onFrame", "onSettings", "paneKey", "paneSetting", "pickSymbol", "positionOf", "positionsRefusalOf",
-    "providerName", "read", "refusalLine", "rereadChain", "rereadSearches", "rereadWhere", "rowsBodyOf", "rowsFromArrow", "run", "runsBefore", "say", "sayRefused",
+    "providerName", "read", "refusalLine", "rereadChain", "rereadSearches", "rereadWhere", "rowKeys", "rowsBodyOf", "rowsFromArrow", "run", "runsBefore", "say", "sayRefused",
     "schedule", "searchQuery", "seatAt", "seatSaid", "setChartSymbol", "setPaneProps", "setSymbol", "setView", "setting", "settled", "subscribeBars", "switchDesk", "textOf",
     "trackTerms", "tradingSettings", "unservedWords", "useBars", "useBarsEach", "useBarsPick", "useBook", "useChain", "useChainEach", "useChartBars",
     "useConnection", "useDayQuote", "useDetails", "useDisplayTz", "useNode", "useNodes", "useOverlay", "usePaneShown", "usePaneState", "usePickedAccount", "usePin", "usePinnedNode", "usePositions",
     "useProduct", "useProductEach", "useQuote", "useQuotes", "useRows", "useRowsEach", "useScrollRegion", "useStage", "useStageFailure",
-    "useStyledBars", "useTicks", "useTicksEach", "useTradingSettings", "verb", "verbOnLeave", "wallParts", "wallUtc", "wantsWebGL",
+    "useStyledBars", "useTape", "useTicks", "useTicksEach", "useTradingSettings", "verb", "verbOnLeave", "wallParts", "wallUtc", "wantsWebGL",
     "whenSeen", "written",
 ];
 

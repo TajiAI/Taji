@@ -14,8 +14,10 @@ import Tick from "@taji/kit/ui/Tick";
 import Tipped from "@taji/kit/ui/Tipped";
 import { Card as KitCard, Grid, Stack, Stat, TakeawayRow, type CardProps } from "@taji/kit/ui/view/index";
 import { Chart } from "../../chart/index";
+import { MAX_POINTS } from "../../chart/plot";
 import { Act, ask, classOf, decimalNumber, DelayedChip, draft, INDICATIVE, providerName, QUOTED, Refused, rereadWhere, say, sayRefused, setChartSymbol, STAGE_LOADING, TAJI, textOf, trackTerms, Unserved, useDisplayTz, usePaneShown, usePickedAccount, usePin, usePinnedNode, useQuotes, useRows, useStage, type RowsBody } from "../../index";
-import { axisDay, axisText, axisTicks, dayText, dayZone, plain, priceText, printed, roundStep, roundText, ticksBy, viewText, whenText, wordsOf, type Format } from "./figures";
+import { axisDay, axisText, axisTicks, columnText, dayText, dayZone, plain, priceText, printed, roundStep, roundText, ticksBy, viewText, whenText, wordsOf, type Format } from "./figures";
+import { latestRow, newestFirst, rowKeys } from "./rows";
 
 export type Row = Record<string, unknown>;
 
@@ -354,14 +356,14 @@ export function Drawn({ held, whose, children }: { held: boolean; whose: Whose; 
 }
 
 /** The row a figure reads: the latest, or where `after` asks `statistics` for an implied move, that one and no other statistic. */
-const figureRow = (rows: Row[], { product, words }: Binding) => (product === "statistics" && words?.after ? rows.findLast((row) => row.stat === "implied_move") : rows.at(-1));
+const figureRow = (rows: Row[], { product, words }: Binding) => (product === "statistics" && words?.after ? rows.findLast((row) => row.stat === "implied_move") : latestRow(rows, { product, words }));
 
-/** Of the rows a part stands on, an `Each`'s, whose own line says how late they are: the items asked for and what their columns count. */
-type Told = { symbols: string; fields: RowsBody["fields"] };
+/** Of the rows a part stands on, an `Each`'s, whose own line says how late they are: all of them, the items asked for and what their columns count. */
+type Told = { rows: Row[]; symbols: string; fields: RowsBody["fields"] };
 /** Null outside an `Each`. */
 const Told = createContext<Told | null>(null);
 
-/** `binding`'s value as served, with who served it and when, handed to the card it is in (`carded`); `lapsed` why it is only the last known. */
+/** `binding`'s value as served, with who served it and when, handed to the card it is in (`carded`); `lapsed` why it is only the last known, `rows` its answer's. */
 export function useFigure(binding: Binding) {
   const { product = "", words = {}, row, column } = binding;
   const symbol = words.symbols ?? "";
@@ -383,7 +385,7 @@ function streamed(quote: ReturnType<typeof useQuotes>[number], column: string, i
   const who = delay?.provider ?? quote?.provider;
   const by = who ? providerName(who) : at === null ? null : "Quote";
   const lapsed = quote?.lapsed ?? null;
-  return { value, error: value === null && quote?.refused ? new Error(said({ reason: quote.refused })) : null, pending: !quote, whose: { by, at, delay, lapsed, streamed: true } as Whose, lapsed, unit: undefined, calc: undefined, decimal: true, item, held: false, day: column === "last" ? quote : undefined };
+  return { value, error: value === null && quote?.refused ? new Error(said({ reason: quote.refused })) : null, pending: !quote, whose: { by, at, delay, lapsed, streamed: true } as Whose, lapsed, unit: undefined, calc: undefined, decimal: true, item, rows: [] as Row[], held: false, day: column === "last" ? quote : undefined };
 }
 
 function served({ data, error, pending, held }: ReturnType<typeof useSource>, binding: Binding, told: Told | null) {
@@ -395,8 +397,12 @@ function served({ data, error, pending, held }: ReturnType<typeof useSource>, bi
   // A sum on a provider's row is off every provider read, not that row's alone.
   const own = field?.calc ? null : (sourcesOf(from).find((one) => one.column === column)?.provider ?? from?.provider);
   const whose: Whose | null = !all ? null : row ? { by: null, at: null, delay: told === null ? all.delay : null } : { ...all, by: typeof own === "string" ? quotedBy(providerName(own), feedsOf(body)) : all.by };
-  return { value: from?.[column] ?? null, error, pending, whose, lapsed: data?.lapsed ?? null, ...field, item: rowItem(from?.symbol, row ? (told?.symbols ?? "") : binding.words?.symbols), held, day: undefined };
+  return { value: from?.[column] ?? null, error, pending, whose, lapsed: data?.lapsed ?? null, ...field, item: rowItem(from?.symbol, row ? (told?.symbols ?? "") : binding.words?.symbols), rows: (row ? told?.rows : data?.rows) ?? [], held, day: undefined };
 }
+
+/** `figure`, of `column`, as a table prints it. */
+export const figureText = (figure: Pick<ReturnType<typeof useFigure>, "value" | "rows" | "unit" | "decimal" | "item">, column: string, format: Format | undefined, zone: string, sized?: boolean) =>
+  columnText(figure.rows, column, format, zone)(figure.value, figure, sized);
 
 /** Whether a figure is a size, with no direction for a plus to say: a part of one, or a symbol's detail (a market cap). */
 export const isSize = ({ product }: Binding, format?: Format) => format === "fraction" || product === "details";
@@ -411,7 +417,7 @@ export function Figure({ label, value, format, delta, deltaFormat }: { label: st
   const day = figure.day?.session_close != null && figure.day.session_change !== null ? figure.day : null;
   const lapsed = figure.lapsed ?? change.lapsed;
   const own = !figure.carded && figure.whose && !saysNothing(figure.whose) ? figure.whose : null;
-  const text = figure.pending ? "…" : viewText(day ? day.session_close : figure.value, format, zone, figure, isSize(value, format));
+  const text = figure.pending ? "…" : figureText(day ? { ...figure, value: day.session_close } : figure, value.column, format, zone, isSize(value, format));
   return (
     <Stat
       label={label}
@@ -445,7 +451,7 @@ export function Live({ value, format }: { value: Binding; format?: Format }) {
   return (
     <span className={figure.held ? "num vw-held" : "num"} style={{ fontSize: "var(--fs-title)", fontWeight: 600 }}>
       <Tipped tip={figure.calc}>
-        <Tick key={figure.item} value={decimalNumber(figure.value)}>{figure.pending ? "…" : (viewText(figure.value, format, zone, figure) ?? "—")}</Tick>
+        <Tick key={figure.item} value={decimalNumber(figure.value)}>{figure.pending ? "…" : (figureText(figure, value.column, format, zone) ?? "—")}</Tick>
       </Tipped>
       {figure.lapsed !== null ? <OffChip eid="view.off" lapsed why={figure.lapsed} short /> : !figure.carded && figure.whose?.delay && <DelayedChip eid="view.delayed" delay={figure.whose.delay} short />}
     </span>
@@ -491,6 +497,14 @@ export function Waiting({ label, of, error, pending, charts = 0, plot = PLOT, li
 
 const MOST_ROWS = 24;
 
+/** That a part draws `n` rows at one `end` of the `of` served; nothing where that is all of them. */
+const Cut = ({ end, n, of }: { end: "first" | "latest"; n: number; of: number }) =>
+  of > n && (
+    <p style={NOTE}>
+      The {end} {plain(n)} of {plain(of)} rows
+    </p>
+  );
+
 /** `children` once per row `of` serves. */
 export function Each({ of, children }: { of: Source; children: (row: Row) => ReactNode }) {
   const { data, error, pending, held } = useSource(of);
@@ -498,23 +512,20 @@ export function Each({ of, children }: { of: Source; children: (row: Row) => Rea
   const carded = useContext(Foot) !== null;
   if (!data || rows.length === 0) return <Waiting label="The list" of={of} error={error} pending={pending} />;
   const whose = whoseOf(data);
-  const told = { symbols: of.words?.symbols ?? "", fields: data.fields };
+  const told = { rows, symbols: of.words?.symbols ?? "", fields: data.fields };
+  const keys = rowKeys(rows);
   return (
     <Drawn held={held} whose={whose}>
       {/* Its line may be a scroll away under the last row. */}
       {!carded && whose.delay && <DelayedChip eid="view.rows.delayed" delay={whose.delay} />}
       <Grid min={200}>
         {rows.slice(0, MOST_ROWS).map((row, i) => (
-          <TakeawayRow key={`${row.symbol}@${row.ts_utc ?? i}`} row={String(row.symbol ?? i + 1)}>
+          <TakeawayRow key={keys[i]} row={String(row.symbol ?? i + 1)}>
             <Told value={told}>{children(row)}</Told>
           </TakeawayRow>
         ))}
       </Grid>
-      {rows.length > MOST_ROWS && (
-        <p style={NOTE}>
-          The first {MOST_ROWS} of {rows.length} rows
-        </p>
-      )}
+      <Cut end="first" n={MOST_ROWS} of={rows.length} />
     </Drawn>
   );
 }
@@ -628,7 +639,7 @@ function Curves({ label, curves, xText, yText, acrossText = xText, upText = yTex
 
 export type Column = { column: string; label?: string; format?: Format };
 
-/** How a chart of `rows`, in the order served, words when each is from, its `times`: `over` its caption's first to last, `xText` a row's
+/** How a chart of `rows`, oldest first, words when each is from, its `times`: `over` its caption's first to last, `xText` a row's
  *  own and `acrossText` the axis's, at the rows `across`. */
 export function timesOf(rows: Row[], zone: string) {
   const times = rows.map((row) => decimalNumber(row.ts_utc) ?? decimalNumber(row.start_dt));
@@ -654,20 +665,25 @@ export function timesOf(rows: Row[], zone: string) {
   };
 }
 
-/** Columns of `of`'s rows as lines, in the order served. */
+/** Columns of `of`'s rows as lines, oldest to newest: the latest rows alone where a chart draws no more. */
 export function Lines({ of, columns }: { of: Source; columns: Column[] }) {
   const zone = useDisplayTz();
   const { data, error, pending, held } = useSource(of);
   const format = columns[0]?.format;
   const unit = data?.fields?.[columns[0]?.column ?? ""]?.unit;
+  const reversed = newestFirst(data?.rows ?? [], of);
   const drawn = useMemo(() => {
-    const rows = data?.rows ?? [];
+    const served = data?.rows ?? [];
+    // Each line ends in a dot, one more point.
+    const rows = (reversed ? served.toReversed() : served).slice(-Math.floor(MAX_POINTS / columns.length - 1));
     return {
+      n: rows.length,
+      last: rows.at(-1),
       curves: columns.map(({ column, label }) => ({ label: label ?? wordsOf(column), points: rows.flatMap((row, i): [number, number][] => (decimalNumber(row[column]) === null ? [] : [[i, decimalNumber(row[column])!]])) })),
       ...timesOf(rows, zone),
     };
-  }, [data, zone, columns]);
-  const item = rowItem(data?.rows.at(-1)?.symbol, of.words?.symbols);
+  }, [data, zone, columns, reversed]);
+  const item = rowItem(drawn.last?.symbol, of.words?.symbols);
   const yText = useMemo(() => (v: number) => viewText(v, format, zone, { unit, item }) ?? "", [format, zone, unit, item]);
   if (!data?.rows.length) return <Waiting label="The chart" of={of} error={error} pending={pending} charts={1} lines={columns.length > 1 ? 3 : 2} />;
   const label = drawn.curves.map((curve) => curve.label).join(", ");
@@ -677,6 +693,7 @@ export function Lines({ of, columns }: { of: Source; columns: Column[] }) {
     <Drawn held={held} whose={whoseOf(data)}>
       {caption && <p style={NOTE}>{caption}</p>}
       <Curves label={label} curves={drawn.curves} xText={drawn.xText} yText={yText} acrossText={drawn.acrossText} upText={(v) => axisText(v, format, unit)} across={drawn.across} empty={emptyOf(of, label)} ends />
+      <Cut end="latest" n={drawn.n} of={data.rows.length} />
     </Drawn>
   );
 }

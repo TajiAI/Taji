@@ -6,8 +6,8 @@
 // A stored table's column head opens a menu that adds the column to the watchlist; one a Desk custom computed says "yours".
 import { Menu } from "@base-ui/react/menu";
 import { AtSign, Ellipsis } from "lucide-react";
-import { useEffect, useMemo, useRef } from "react";
-import { act, decimalNumber, mention, Refused, providerName, setPaneProps, setSymbol, TAJI, Unserved, useDisplayTz, useNode, useProduct, useTicks, verb, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
+import { useMemo } from "react";
+import { act, decimalNumber, mention, Refused, providerName, rowKeys, setPaneProps, setSymbol, TAJI, Unserved, useDisplayTz, useNode, useProduct, useTape, verb, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
 import { printed, type Format } from "@taji/plugin/kit";
 import { asOfIn } from "@taji/kit/state/time";
 import { useProviders } from "@taji/kit/link/forms";
@@ -99,18 +99,15 @@ function productGrid(body: RowsBody, symbols: string | undefined, wanted: TableP
   const columns = picked(served, wanted);
   const from = body.provider ? servedBy(body.provider) : body.computed_by ? `Computed by ${body.computed_by.plugin} ${body.computed_by.version}` : null;
   let at: number | null = null;
-  const seen = new Map<string, number>();
+  const keys = rowKeys(body.rows);
   const rows = body.rows.map((row, i) => {
     const symbol = typeof row.symbol === "string" ? row.symbol : null;
     const ts = typeof row.ts_utc === "number" ? row.ts_utc : null;
     const known = typeof row.knowable_utc === "number" ? row.knowable_utc : null;
     if (known !== null) at = Math.max(at ?? known, known);
     const stamp = [typeof row.provider === "string" ? servedBy(row.provider) : from, ts === null ? null : `As of ${asOf(ts)}`, known === null ? null : `Known at ${asOf(known)}`];
-    const base = `${symbol ?? ""}@${ts ?? i}`;
-    const nth = (seen.get(base) ?? 0) + 1;
-    seen.set(base, nth);
     return {
-      key: nth === 1 ? base : `${base}~${nth}`,
+      key: keys[i]!,
       symbol,
       cells: columns.map(({ column }): Cell => {
         const value = row[column.name];
@@ -167,33 +164,6 @@ function Line({ values, label }: { values: number[]; label: string }) {
       <path className="stk-stroke" d={path} />
     </svg>
   );
-}
-
-const TAPE_REREAD_MS = 1000;
-
-/** While shown, a live-only tape (a `marks` product no source reads with history) streams, since the kernel records it only
- *  then; each push rereads the table's GET, at most once a second: the kernel's read stays the only source of rows. */
-export function useTape(product: { product: string; words?: Record<string, string> } | null, reread: () => void): void {
-  const listed = useNode(product ? "plugins" : null).data;
-  const own = listed?.flatMap((plugin) => plugin.products ?? []).find((one) => one.product === product?.product);
-  const live = own?.shape === "marks" && own.spans.length > 0 && !own.spans.includes("history");
-  const { rows } = useTicks((product?.product ?? "") as Parameters<typeof useTicks>[0], live ? (product?.words?.symbols ?? null) : null);
-  const again = useRef(reread);
-  again.current = reread;
-  const last = useRef(0);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => {
-    if (rows.length === 0) return;
-    const go = () => {
-      timer.current = undefined;
-      last.current = Date.now();
-      again.current();
-    };
-    const wait = last.current + TAPE_REREAD_MS - Date.now();
-    if (wait <= 0) go();
-    else timer.current ??= setTimeout(go, wait);
-  }, [rows]);
-  useEffect(() => () => clearTimeout(timer.current), []);
 }
 
 export default function StockTable(pane: PaneProps) {

@@ -126,6 +126,8 @@ const eid = (host: HTMLElement, name: string) => host.querySelector<HTMLInputEle
 const stat = (host: HTMLElement, label: string) => [...host.querySelectorAll(".vw-stat")].find((one) => one.querySelector("dt")!.textContent === label)!.querySelector(".vw-stat-v")!.textContent;
 /** The line under each part that says whose it is. */
 const whose = (host: HTMLElement) => [...host.querySelectorAll('[data-eid="view.by"]')].map((line) => line.textContent);
+/** The paragraph that begins so. */
+const said = (host: HTMLElement, start: string) => [...host.querySelectorAll("p")].map((p) => p.textContent!).find((text) => text.startsWith(start));
 const curves = (host: HTMLElement) => [...host.querySelectorAll("path[aria-label]")].map((path) => path.getAttribute("aria-label"));
 /** The control moved to `to` and let go. */
 async function set(input: HTMLInputElement, to: number) {
@@ -973,6 +975,21 @@ test("dates at one clock time print the day alone, a daily bar's the day it is s
   expect(await cells([NOW - 86_460, NOW])).toEqual(["Sun, Sep 20 · 12:59 PM", "Mon, Sep 21 · 1:00 PM"]);
 });
 
+test("a daily bar's date in a stat, a tick and a sentence is the day it is stamped, a repeated row's by every row's", async () => {
+  const day = Date.UTC(2026, 8, 21) / 1000;
+  serve("bars", SPY, [{ start_dt: day - 3 * 86_400 }, { start_dt: day }]);
+  serve("a.closes", SPY, [{ symbol: "SPY", at: NOW - 86_400 }, { symbol: "SPY", at: NOW }]);
+  const value = { ...of("bars"), column: "start_dt" };
+  const host = await mount(root({ type: "stack", children: [
+    { type: "stat", label: "Bar", value, format: "date" },
+    { type: "tick", value, format: "date" },
+    { type: "text", text: "The last bar is {day}.", figures: { day: { value, format: "date" } } },
+    { type: "repeat", source: of("a.closes"), template: { type: "stat", label: "At", value: { column: "at" }, format: "date" } },
+  ] }));
+  expect([stat(host, "Bar"), host.querySelector(".tick")!.textContent, said(host, "The last bar is")]).toEqual(["Sep 21", "Sep 21", "The last bar is Sep 21."]);
+  expect([...host.querySelectorAll(".vw-stat-v")].slice(1).map((one) => one.textContent)).toEqual(["Sep 20", "Sep 21"]);
+});
+
 test("a line of daily closes says what it is over which days, dotted at its last alone", async () => {
   const midnight = Date.UTC(2026, 8, 21) / 1000;
   serve("bars", SPY, Array.from({ length: 40 }, (_, i) => ({ start_dt: midnight - (39 - i) * 86_400, knowable: midnight - (39 - i) * 86_400 + 72_000, provider: "yahoo", close: String(180 + i) })), { provider: null });
@@ -983,6 +1000,19 @@ test("a line of daily closes says what it is over which days, dotted at its last
   expect([seen.length, seen.filter(Boolean).length, seen.at(-1)]).toEqual([40, 1, true]);
   // Today's bar is known at the close, still to come.
   expect(whose(host)).toEqual(["Yahoo Finance · Sep 20"]);
+});
+
+test("two lines over more rows than a chart draws are the newest that fit, and say so", async () => {
+  const start = Date.UTC(2026, 8, 1) / 1000;
+  const minutes = (n: number) => serve("bars", SPY, Array.from({ length: n }, (_, i) => ({ start_dt: start + i * 60, high: String(100 + i), low: String(99 + i) })));
+  const paths = root({ type: "paths", source: of("bars"), columns: [{ column: "high" }, { column: "low" }] });
+  const drawn = (host: HTMLElement) => [host.querySelector(".chart-said")?.textContent, curves(host), /The latest .* rows/.exec(host.textContent!)?.[0]];
+  minutes(5_000);
+  const host = await mount(paths);
+  expect(drawn(host)).toEqual([undefined, ["High", "Low"], "The latest 4,999 of 5,000 rows"]);
+  expect(host.querySelector(".vw-drawn p")!.textContent).toBe("Aug 31 to Sep 4");
+  minutes(4_999);
+  expect(drawn(await mount(paths))).toEqual([undefined, ["High", "Low"], undefined]);
 });
 
 test("a refused chart and a refused list each name themselves as one thing", async () => {
@@ -1125,6 +1155,26 @@ test("several curves are named over their plot, which a short pane cuts at its f
   expect(over(await mount(root({ type: "payoff", source: { product: "options/payoff", words: SPY } })), "At expiry")).toBe(true);
 });
 
+test("a figure of a product served newest first is its newest row's, and a line of one ends at it", async () => {
+  const at = (day: number) => Date.UTC(2026, 8, day) / 1000 + 50_000;
+  const served: [product: string, rows: Record<string, unknown>[]][] = [
+    ["ratings", [{ knowable_utc: at(18), n: "3" }, { knowable_utc: at(10), n: "2" }, { knowable_utc: at(1), n: "1" }]],
+    ["earnings", [{ report_date: "2026-08-20", n: "3" }, { report_date: "2026-05-20", n: "2" }]],
+    ["acme.days", [{ ts_utc: at(18), n: "3" }, { ts_utc: at(17), n: "2" }]],
+    // Oldest first, as most are, and one whose rows no time puts in order.
+    ["bars", [{ start_dt: at(17), n: "2" }, { start_dt: at(18), n: "3" }]],
+    ["chains", [{ knowable_utc: at(18), n: "2" }, { knowable_utc: at(17), n: "3" }]],
+  ];
+  for (const [product, rows] of served) {
+    serve(product, SPY, rows.map((row) => ({ symbol: "SPY", ...row })));
+    const value = { ...of(product), column: "n" };
+    const host = await mount(root({ type: "stack", children: [{ type: "stat", label: "N", value, delta: value }, { type: "text", text: "It is {n}.", figures: { n: { value } } }] }));
+    expect([product, stat(host, "N"), host.querySelector(".vw-stat-d")?.textContent, said(host, "It is")]).toEqual([product, "3", "+3", "It is 3."]);
+  }
+  const line = await mount(root({ type: "paths", source: of("acme.days"), columns: [{ column: "n" }] }));
+  expect(line.querySelector(".vw-drawn p")!.textContent).toBe("N, Sep 17 to Sep 18");
+});
+
 test("a figure of no format prints in its column's unit, else a decimal with separators and text as served", async () => {
   const fields = { market_cap: { unit: "usd", decimal: true }, float: { unit: "shares", decimal: true }, eps_ttm: { unit: "price", decimal: true }, enterprise_value: { decimal: true } } as const;
   const row = { symbol: "SPY", market_cap: "3318000123904", float: "24350000000", eps_ttm: "6.1", enterprise_value: "-3318000123904.0123456789", employees: 164000, cik: "0000320193", fiscal_year_end: "2026" };
@@ -1147,6 +1197,14 @@ test("a ratio of no format keeps four decimals under 1, where a volatility's and
   serve("a.ratios", SPY, [row], { fields: Object.fromEntries(Object.keys(row).map((column) => [column, { unit: "ratio", decimal: true as const }])) });
   const host = await mount(root({ type: "table", source: { product: "a.ratios", words: SPY }, columns: Object.keys(row).map((column) => ({ column })) }));
   expect([...host.querySelectorAll("tbody td")].map((td) => td.textContent)).toEqual(["0.3214", "−0.0451", "−0.0421", "0.90", "28.43"]);
+});
+
+test("a count of no format prints in full under 100,000 and in K, M and B from there", async () => {
+  const row = { size: "0.0083", lots: "2.7", volume: "1234", oi: "99999.5", held: "-12345", past: "100000", float: "24350000000" };
+  const units = { size: "shares", lots: "contracts", volume: "shares", oi: "contracts", held: "count", past: "count", float: "shares" } as const;
+  serve("a.sizes", SPY, [row], { fields: Object.fromEntries(Object.entries(units).map(([column, unit]) => [column, { unit, decimal: true as const }])) });
+  const host = await mount(root({ type: "table", source: { product: "a.sizes", words: SPY }, columns: Object.keys(row).map((column) => ({ column })) }));
+  expect([...host.querySelectorAll("tbody td")].map((td) => td.textContent)).toEqual(["0.0083", "2.7", "1,234", "99,999.5", "−12,345", "100.00K", "24.35B"]);
 });
 
 test("a streamed figure of no format has its separators", async () => {
@@ -1175,6 +1233,34 @@ test("a repeat past its cap says how many it leaves out", async () => {
   expect(host.querySelectorAll(".vw-stat")).toHaveLength(24);
   expect(host.textContent).toContain("The first 24 of 30 rows");
 });
+
+const LINES: ViewProps = {
+  params: { n: { type: "number", default: 2, min: 1, max: 2, step: 1 } },
+  root: { type: "stack", children: [{ type: "slider", param: "n" }, { type: "repeat", source: { product: "mine.lines", words: { n: "$n" } }, template: { type: "stat", label: "Line", value: { column: "line" } } }] },
+};
+for (const [how, Body] of [["the view", View], ["the pane it ejects as", ejected(LINES)]] as const)
+  test(`a repeat's rows of one symbol and instant are a card each, and none of an old answer's stays: ${how}`, async () => {
+    const rows = [NOW - 86_400, NOW].flatMap((ts_utc, i) => ["a", "b", "c"].map((line) => ({ symbol: "NVDA", ts_utc, line: `${line}${i + 1}` })));
+    serve("mine.lines", { n: "2" }, rows);
+    serve("mine.lines", { n: "1" }, rows.slice(3));
+    const host = await mount(LINES, { Body });
+    const drawn = () => [...host.querySelectorAll(".vw-stat-v")].map((one) => one.textContent);
+    expect(drawn()).toEqual(["a1", "b1", "c1", "a2", "b2", "c2"]);
+    await set(eid(host, "view.param.n"), 1);
+    await answered(queryClient);
+    expect(drawn()).toEqual(["a2", "b2", "c2"]);
+  });
+
+/** A table of a tape the kernel records only while it streams; a symbol a case, since two parts share a stream. */
+const PRINTS = (symbols: string) => root({ type: "table", source: { product: "acme.prints", words: { symbols } }, columns: [{ column: "price", format: "price" }] });
+for (const [how, Body, symbol] of [["the view", View, "equity:QQQ"], ["the pane it ejects as", ejected(PRINTS("equity:IWM")), "equity:IWM"]] as const)
+  test(`a table of a live-only tape streams it: ${how}`, async () => {
+    node("plugins", [{ id: "acme", products: [{ product: "acme.prints", shape: "marks", spans: ["live"] }] }]);
+    serve("acme.prints", { symbols: symbol }, [{ symbol: symbol.slice(7), ts_utc: NOW - 60, price: "600.10" }]);
+    const host = await mount(PRINTS(symbol), { Body });
+    expect(host.querySelector("tbody td")!.textContent).toBe("600.10");
+    expect(sent.filter((one) => one.type === "stream" && one.product === "acme.prints").map((one) => one.symbols)).toEqual([[symbol]]);
+  });
 
 test("Eject posts the view's TSX as a provisional pane on the desk, and says a refusal", async () => {
   const host = await mount(GAMMA, { Body: ViewTools as unknown as typeof View });

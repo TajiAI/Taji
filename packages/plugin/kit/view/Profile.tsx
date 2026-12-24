@@ -8,6 +8,7 @@ import { rowItem } from "@taji/kit/state/item";
 import { decimalNumber, Unserved } from "../../index";
 import { priceText } from "./figures";
 import { emptyOf, Served, useSource, whoseOf, type Row, type Source } from "./parts";
+import { latestRow } from "./rows";
 import "./profile.css";
 
 type Column = { column: string; label?: string; format?: "price" | "dollars" | "text" };
@@ -37,8 +38,8 @@ export function Profile({ of, columns, marks: marked, line, title }: ProfileProp
   const marks = useSource(marked ?? null);
   const curve = useSource(line ?? null);
   const error = source.error ?? marks.error ?? curve.error;
-  const snap = source.data?.rows.at(-1);
-  const values = marks.data?.rows.at(-1);
+  const snap = latestRow(source.data?.rows ?? [], of);
+  const values = latestRow(marks.data?.rows ?? [], marked ?? {});
   const prices = list(snap, "price");
   const item = rowItem(snap?.symbol, of.words?.symbols);
   const chart = usePrices(of.words?.symbols ?? null);
@@ -99,7 +100,7 @@ export function Profile({ of, columns, marks: marked, line, title }: ProfileProp
   const extra = aside ? decimalNumber(values?.[aside.column]) : null;
   const flipAt = decimalNumber(values?.[marked?.columns.find((c) => c.column === "flip")?.column ?? ""]);
   const flip = flipAt === null ? null : { at: flipAt };
-  const curveRow = curve.data?.rows.at(-1);
+  const curveRow = latestRow(curve.data?.rows ?? [], line ?? {});
   const ys = line ? list(curveRow, "price") : [];
   const ls = line ? list(curveRow, line.column) : [];
   const reach = Math.max(1e-12, ...ls.map(Math.abs));
@@ -134,7 +135,7 @@ export function Profile({ of, columns, marks: marked, line, title }: ProfileProp
           )}
           {flip && <i className="pf-flip" data-eid="stock.profile.flip" style={{ top: top(flip.at) }} />}
           {shown.map((m) => (
-            <span key={m.price} className={`pf-mark pf-${m.tone}`} data-eid="pane.anchor" data-price={m.price} style={{ top: top(m.at) }}>
+            <span key={`${m.word}@${m.price}`} className={`pf-mark pf-${m.tone}`} data-eid="pane.anchor" data-price={m.price} style={{ top: top(m.at) }}>
               {m.word}
             </span>
           ))}

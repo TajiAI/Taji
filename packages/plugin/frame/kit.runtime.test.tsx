@@ -53,6 +53,7 @@ const VIEW: ViewProps = {
     type: "stack",
     children: [
       { type: "table", source: { product: "movers" }, columns: [{ column: "last", format: "price" }] },
+      { type: "table", source: { product: "acme.prints", words: QRV } },
       { type: "payoff", source: { product: "options/payoff", words: QRV } },
       { type: "levels", price: { product: "acme.levels", words: QRV, column: "spot" }, levels: [{ label: "Wall", tone: "up", value: { product: "acme.levels", words: QRV, column: "wall" } }] },
       { type: "profile", source: { product: "acme.bars", words: QRV }, columns: ["puts", "calls"] },
@@ -109,6 +110,7 @@ export default { ...view, panes: [...view.panes, ${RELEASES.map((release, i) => 
       if (path === "/ws/market") on.opened();
       return {
         send(ask: { type: string; id: string; product: string }) {
+          if (ask.type === "stream") calls.push(["stream", ask.product]);
           if (ask.type !== "get") return;
           calls.push(["get", ask.product]);
           on.frame({ type: "json", id: ask.id, body: { rows: ROWS[ask.product] ?? [], ...(ask.product === "chains" && { expiries: [] }), provider: "acme", lapsed: null, lost: 0 } }, null);
@@ -128,19 +130,25 @@ export default { ...view, panes: [...view.panes, ${RELEASES.map((release, i) => 
   await until(() => calls.length > 0 || faults.length > 0);
   const mount = async (kind: string) => {
     let mounted = false;
-    const mounting = host.call("mount", "panes", kind, {}).then(() => void (mounted = true));
+    const mounting = host.call("mount", "panes", kind, { providers: [{ id: "acme", name: "Acme Data" }], tapes: ["acme.prints"] }).then(() => void (mounted = true));
     await until(() => mounted || faults.length > 0);
     expect([kind, faults]).toEqual([kind, []]);
     await mounting;
   };
   await mount("view-test.pane");
 
-  expect([...new Set(heard("get").flat())].sort()).toEqual(["acme.bars", "acme.levels", "movers", "quotes"]);
+  expect([...new Set(heard("get").flat())].sort()).toEqual(["acme.bars", "acme.levels", "acme.prints", "movers", "quotes"]);
+  expect(heard("stream").flat()).toContain("acme.prints");
   expect(heard("read").flat()).toContain("options/payoff?symbols=equity%3AQRV");
   expect([...root.querySelectorAll(".listing tbody td")].map((td) => td.textContent)).toEqual(["QRV", "412.30"]);
   expect(root.querySelector(".lvl-table tbody")!.textContent).toBe("Wall+10.00110.00");
   expect(root.querySelectorAll(".pf-row")).toHaveLength(3);
   expect(root.textContent).toContain("Max gain+$50.00");
+  const named = () => root.querySelector('.vw-drawn [data-eid="view.by"]')!.textContent;
+  expect(named()).toBe("Acme Data");
+  await host.call("props", { providers: [{ id: "acme", name: "Acme" }], tapes: ["acme.prints"] });
+  await until(() => named() !== "Acme Data");
+  expect([named(), heard("read").flat().filter((path) => path === "plugins")]).toEqual(["Acme", []]);
 
   for (const eid of ["view.set_symbol", "view.ask_draft", "view.stage_draft"]) await press(root.querySelector(`[data-eid="${eid}"]`)!);
   await press(root.querySelector(".listing tbody tr")!);

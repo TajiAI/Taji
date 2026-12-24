@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { mountIn, registerDom } from "@taji/kit/test/dom";
+import { mountIn, registerDom, until } from "@taji/kit/test/dom";
 import type { ProfileProps } from "./Profile";
 
 registerDom();
+const { act } = await import("react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { default: Profile } = await import("./Profile");
 
@@ -53,6 +54,34 @@ test("a mark with no label and the words of every mark are prices at the instrum
   expect(host.querySelector(".pf-foot b")!.textContent).toBe("1.08525");
 });
 
+test("a mark that leaves the price it shared with another is drawn at its new one alone", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false, staleTime: Infinity } } });
+  const walls = (call_wall: string) => client.setQueryData(["read", "get/taji-gex.levels?symbols=future%3ANQZ26"], body([{ ts_utc: 1, call_wall, put_wall: "21450" }]));
+  client.setQueryData(["read", "ui"], { display_tz: null });
+  client.setQueryData(["read", "get/taji-gex.strikes?symbols=future%3ANQZ26"], STRIKES);
+  walls("21450");
+  const host = await mountIn(
+    <QueryClientProvider client={client}>
+      <Profile deskId="d" chart={null} place="d/7" paneId={7} props={{ ...PROPS, marks: { ...PROPS.marks!, columns: [{ column: "call_wall", label: "Call wall" }, { column: "put_wall", label: "Put wall" }] } }} active maximized={false} onMaximize={null} linked={false} />
+    </QueryClientProvider>,
+  );
+  const marks = () => [...host.querySelectorAll<HTMLElement>('[data-eid="pane.anchor"]')].map((mark) => `${mark.textContent} ${mark.dataset.price}`);
+  expect(marks()).toEqual(["Call wall 21450", "Put wall 21450"]);
+  await act(async () => walls("21500"));
+  await until(() => marks().some((mark) => mark.endsWith("21500")));
+  expect(marks()).toEqual(["Call wall 21500", "Put wall 21450"]);
+});
+
+test("a profile served newest first draws its newest rows", async () => {
+  const [strikes, walls, curve] = [STRIKES.rows[0] as object, { net: "1", call_wall: "21500" }, CURVE.rows[0] as object];
+  const host = await drawn(LINED, {
+    "get/taji-gex.strikes?symbols=future%3ANQZ26": body([{ ...strikes, ts_utc: 2 }, { ts_utc: 1, price: ["1", "2"], puts: ["1", "1"], calls: ["1", "1"] }]),
+    "get/taji-gex.levels?symbols=future%3ANQZ26": body([{ ...walls, ts_utc: 2 }, { ts_utc: 1, call_wall: "1" }]),
+    "get/taji-gex.curve?symbols=future%3ANQZ26": body([{ ...curve, ts_utc: 2 }, { ts_utc: 1, price: [], gex: [] }]),
+  });
+  expect([host.querySelectorAll(".pf-row").length, host.querySelector('[data-eid="pane.anchor"]')?.textContent, host.querySelector(".pf-stroke") !== null]).toEqual([3, "21,500", true]);
+});
+
 test("the foot prints its column by format, toned by sign", async () => {
   const up = await drawn(PROPS, reads("1840000000"));
   expect(up.querySelector(".pf-foot")?.textContent).toBe("Net GEX+$1.84B");
@@ -96,7 +125,6 @@ test("the aside prints right of the foot, label then value", async () => {
 
 test("a chart's published window places each price at the chart's y for it, relative to the body", async () => {
   const { publishPrices } = await import("@taji/kit/chart/prices");
-  const { act } = await import("react");
   await act(async () => publishPrices("future:NQZ26", { p0: 21000, p1: 21500, top: 100, bottom: 500 }));
   const measured = HTMLElement.prototype.getBoundingClientRect;
   HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
@@ -117,7 +145,6 @@ test("a chart's published window places each price at the chart's y for it, rela
 
 test("bars not yet measured draw on their own range under a published window", async () => {
   const { publishPrices } = await import("@taji/kit/chart/prices");
-  const { act } = await import("react");
   await act(async () => publishPrices("future:NQZ26", { p0: 21000, p1: 21500, top: 100, bottom: 500 }));
   try {
     const host = await drawn(PROPS, reads("1"));
