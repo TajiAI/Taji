@@ -715,26 +715,25 @@ mod tests {
     }
 
     #[test]
-    fn two_jumps_at_one_price_are_one_lot() {
-        let mut sizes = vec![1.0, 11.0, 21.0];
-        sizes.extend([21.0; 7]);
-        let r = lot_rows(&mut lots(), 1_100, &sizes)
-            .pop()
-            .flatten()
-            .unwrap();
-        assert_eq!((r.bid_lot, r.bid_lots), (Some(20.0), Some(1)));
-        assert!((r.bid_age_s.unwrap() - 0.8).abs() < 1e-9);
-    }
-
-    #[test]
-    fn a_price_leaving_the_band_ends_its_lot() {
-        let mut sizes = vec![1.0, 11.0, 0.0];
-        sizes.extend([0.0; 7]);
-        let r = lot_rows(&mut lots(), 1_100, &sizes)
-            .pop()
-            .flatten()
-            .unwrap();
-        assert_eq!((r.bid_lot, r.bid_lots), (None, Some(0)));
+    fn a_lot_grows_by_a_second_jump_and_ends_when_its_price_leaves_the_band() {
+        let after = |then: f64| {
+            let mut sizes = vec![1.0, 11.0, then];
+            sizes.extend([then; 7]);
+            lot_rows(&mut lots(), 1_100, &sizes)
+                .pop()
+                .flatten()
+                .unwrap()
+        };
+        let r = after(21.0);
+        assert_eq!(
+            (r.bid_lot, r.bid_lots),
+            (Some(20.0), Some(1)),
+            "two jumps at one price are one lot"
+        );
+        let age = r.bid_age_s.unwrap();
+        assert!((age - 0.8).abs() < 1e-9, "aged from the first jump: {age}");
+        let r = after(0.0);
+        assert_eq!((r.bid_lot, r.bid_lots), (None, Some(0)), "its price left");
     }
 
     fn strength(min_volume: f64, sd_mult: f64) -> Strength {
