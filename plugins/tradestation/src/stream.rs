@@ -190,100 +190,79 @@ mod tests {
 
     const BAR: &str = r#"{"Close":"28270","TimeStamp":"2026-07-30T19:24:00Z","IsRealtime":true,"BarStatus":"Open"}"#;
 
+    /// One byte at a time is the worst any chunking a proxy can invent.
     #[test]
-    fn whole_frames_in_one_push() {
-        let mut r = FrameReader::new();
-        let f = r.push(format!("{BAR}\n{BAR}\n").as_bytes()).unwrap();
-        assert_eq!(f.len(), 2);
-        assert_eq!(r.pending_bytes(), 0);
-    }
-
-    /// The core requirement, exercised at its worst: one byte at a time. If the
-    /// reader survives this it survives any chunking a proxy can invent.
-    #[test]
-    fn a_frame_split_across_arbitrary_boundaries_still_arrives_whole() {
-        let payload = format!("{BAR}\n");
-        let mut r = FrameReader::new();
-        let mut got = Vec::new();
-        for byte in payload.as_bytes() {
-            got.extend(r.push(&[*byte]).unwrap());
+    fn each_bar_arrives_once_and_whole_however_its_bytes_are_cut_and_its_lines_end() {
+        let bar = Frame::Data(serde_json::from_str(BAR).unwrap());
+        for (case, payload, chunk, bars) in [
+            ("one frame in one push", format!("{BAR}\n"), usize::MAX, 1),
+            (
+                "two frames in one push",
+                format!("{BAR}\n{BAR}\n"),
+                usize::MAX,
+                2,
+            ),
+            ("one byte at a time", format!("{BAR}\n"), 1, 1),
+            ("CRLF line endings", format!("{BAR}\r\n"), usize::MAX, 1),
+            ("blank lines", format!("\n\n{BAR}\n\n"), usize::MAX, 1),
+        ] {
+            let mut r = FrameReader::new();
+            let mut got = Vec::new();
+            for bytes in payload.as_bytes().chunks(chunk) {
+                got.extend(r.push(bytes).unwrap());
+            }
+            assert_eq!(got, vec![bar.clone(); bars], "{case}");
+            assert_eq!(r.pending_bytes(), 0, "{case}");
         }
-        assert_eq!(got.len(), 1);
-        let Frame::Data(v) = &got[0] else {
-            panic!("classified as control")
-        };
-        assert_eq!(v["TimeStamp"], "2026-07-30T19:24:00Z");
     }
 
     #[test]
-    fn a_partial_tail_is_held_not_parsed() {
+    fn a_partial_tail_is_held_for_the_next_push_and_dropped_by_a_reset() {
+        let (half, rest) = BAR.split_at(40);
         let mut r = FrameReader::new();
-        let half = &BAR[..40];
         assert!(r.push(half.as_bytes()).unwrap().is_empty());
         assert_eq!(r.pending_bytes(), 40);
-        let rest = format!("{}\n", &BAR[40..]);
-        assert_eq!(r.push(rest.as_bytes()).unwrap().len(), 1);
+        assert_eq!(r.push(format!("{rest}\n").as_bytes()).unwrap().len(), 1);
         assert_eq!(r.pending_bytes(), 0);
-    }
 
-    #[test]
-    fn crlf_line_endings_are_handled() {
-        let mut r = FrameReader::new();
-        assert_eq!(r.push(format!("{BAR}\r\n").as_bytes()).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn blank_lines_are_skipped_not_parsed() {
-        let mut r = FrameReader::new();
-        let f = r.push(format!("\n\n{BAR}\n\n").as_bytes()).unwrap();
-        assert_eq!(f.len(), 1);
+        r.push(half.as_bytes()).unwrap();
+        assert_eq!(r.pending_bytes(), 40);
+        r.reset();
+        assert_eq!(r.pending_bytes(), 0, "after the reset");
+        // The next connection's first frame parses cleanly rather than inheriting
+        // the previous connection's severed head.
+        assert_eq!(r.push(format!("{BAR}\n").as_bytes()).unwrap().len(), 1);
     }
 
     /// The expired-token case: HTTP 200, and the first frame is an error object.
     #[test]
-    fn an_error_object_is_classified_as_control_not_data() {
-        let mut r = FrameReader::new();
-        let f = r
+    fn an_error_object_is_a_control_frame_whose_401_is_recoverable() {
+        let mut frames = FrameReader::new()
             .push(b"{\"Message\":\"The credentials provided were invalid.\",\"StatusCode\":401}\n")
             .unwrap();
-        assert_eq!(f.len(), 1);
-        match &f[0] {
-            Frame::Control {
-                status, message, ..
-            } => {
-                assert_eq!(*status, Some(401));
-                assert!(message.contains("invalid"));
-            }
-            Frame::Data(_) => panic!("an auth failure was classified as a bar"),
-        }
-    }
-
-    #[test]
-    fn a_control_frame_converts_to_a_recoverable_error() {
-        let f = Frame::Control {
-            status: Some(401),
-            message: "expired".into(),
-            symbol: None,
-        };
-        let e = f.into_data().unwrap_err();
-        assert!(matches!(
-            e,
-            TsError::StreamControl {
+        assert_eq!(
+            frames,
+            [Frame::Control {
                 status: Some(401),
-                ..
-            }
-        ));
+                message: "The credentials provided were invalid.".into(),
+                symbol: None,
+            }]
+        );
+        let e = frames.remove(0).into_data().unwrap_err();
+        assert!(
+            matches!(
+                e,
+                TsError::StreamControl {
+                    status: Some(401),
+                    ..
+                }
+            ),
+            "{e}"
+        );
         assert!(
             e.is_recoverable(),
             "a 401 mid-stream should reconnect after a refresh"
         );
-    }
-
-    #[test]
-    fn a_bar_is_not_mistaken_for_a_control_frame() {
-        let mut r = FrameReader::new();
-        let f = r.push(format!("{BAR}\n").as_bytes()).unwrap();
-        assert!(matches!(f[0], Frame::Data(_)));
     }
 
     #[test]
@@ -298,40 +277,15 @@ mod tests {
     /// One line that is not JSON, before any live frame, redials with backoff
     /// (the snapshot replays) rather than ending the stream for good.
     #[test]
-    fn an_undecodable_line_redials_rather_than_stopping() {
+    fn an_undecodable_line_is_an_error_that_redials_rather_than_stopping() {
         use crate::reconnect::{Action, ReconnectPolicy, Reconnector};
-        let e = FrameReader::new()
-            .push(
-                format!(
-                    "{BAR}
-not json
-"
-                )
-                .as_bytes(),
-            )
-            .unwrap_err();
-        let action = Reconnector::new(ReconnectPolicy::default()).on_stream_end(0, Some(&e));
-        assert!(
-            matches!(action, Action::ReconnectAfter { .. }),
-            "{action:?}"
-        );
-    }
-
-    #[test]
-    fn reset_drops_a_half_frame_so_reconnect_cannot_splice_it_onto_the_next_one() {
-        let mut r = FrameReader::new();
-        r.push(&BAR.as_bytes()[..40]).unwrap();
-        assert_eq!(r.pending_bytes(), 40);
-        r.reset();
-        assert_eq!(r.pending_bytes(), 0);
-        // The next connection's first frame parses cleanly rather than inheriting
-        // the previous connection's severed head.
-        assert_eq!(r.push(format!("{BAR}\n").as_bytes()).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn malformed_json_surfaces_as_an_error_rather_than_being_skipped() {
-        let mut r = FrameReader::new();
-        assert!(r.push(b"{not json}\n").is_err());
+        for lines in [format!("{BAR}\nnot json\n"), "{not json}\n".to_string()] {
+            let e = FrameReader::new().push(lines.as_bytes()).unwrap_err();
+            let action = Reconnector::new(ReconnectPolicy::default()).on_stream_end(0, Some(&e));
+            assert!(
+                matches!(action, Action::ReconnectAfter { .. }),
+                "{lines}: {action:?}"
+            );
+        }
     }
 }
