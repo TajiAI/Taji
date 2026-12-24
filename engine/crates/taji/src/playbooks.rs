@@ -1664,29 +1664,10 @@ mod tests {
         assert!(text.contains("2 more rows"), "{text}");
     }
 
-    #[test]
-    fn a_card_layer_its_check_refuses_is_refused_by_its_index() {
-        let r = recipe(json!({
-            "steps": [{"study": {"events": listed()}}],
-            "card": {"layers": [
-                {"definition": "taji.path_bands", "params": {}},
-                {"definition": "taji.path_bands", "params": {"nope": 1}},
-            ]},
-        }));
-        let refused = |layer: &LeaseLayer| match layer.params.get("nope") {
-            Some(_) => Err("nope: no word of taji.paths".to_owned()),
-            None => Ok(()),
-        };
-        assert_eq!(
-            check(&r, &BTreeMap::new(), 1_765_000_000, &refused).unwrap_err(),
-            "card layers: 1: nope: no word of taji.paths"
-        );
-    }
-
     /// A card layer's `$<name>` takes the param, given or defaulted, before
-    /// the layer is judged.
+    /// the layer is judged; one its check refuses is refused by its index.
     #[test]
-    fn a_card_layer_takes_its_params() {
+    fn a_card_layer_is_judged_with_its_params_taken_and_refused_by_its_index() {
         let r = recipe(json!({
             "params": {"layer": {"default": "taji.path_bands"}, "n": {"default": 2}},
             "steps": [{"study": {"events": listed()}}],
@@ -1702,6 +1683,22 @@ mod tests {
         assert_eq!(
             judged.into_inner().unwrap(),
             [json!({"definition": "fake.walls", "params": {"n": 2}})]
+        );
+
+        let r = recipe(json!({
+            "steps": [{"study": {"events": listed()}}],
+            "card": {"layers": [
+                {"definition": "taji.path_bands", "params": {}},
+                {"definition": "taji.path_bands", "params": {"nope": 1}},
+            ]},
+        }));
+        let refused = |layer: &LeaseLayer| match layer.params.get("nope") {
+            Some(_) => Err("nope: no word of taji.paths".to_owned()),
+            None => Ok(()),
+        };
+        assert_eq!(
+            check(&r, &BTreeMap::new(), 1_765_000_000, &refused).unwrap_err(),
+            "card layers: 1: nope: no word of taji.paths"
         );
     }
 
@@ -1914,21 +1911,29 @@ mod tests {
         );
     }
 
+    /// A step reading one figure, as `$rank`.
+    fn rank() -> Value {
+        json!({"read": {"as": "rank", "product": "statistics", "symbols": ["equity:SIMQ"], "stat": "iv_rank", "column": "price"}})
+    }
+
     #[test]
     fn a_recipe_is_refused_only_where_it_cannot_run_with_its_reason() {
         let study = |spec: Value| json!({"steps": [{"study": spec}]});
         let cases = [
             (
+                "a table with no universe",
                 json!({"steps": [{"table": {"columns": []}}]}),
                 json!({}),
                 "step 1: missing field `universe`",
             ),
             (
+                "a rank of no table",
                 json!({"steps": [{"study": {"events": listed()}}, {"rank": {"of": "t", "weights": {"last": 1}}}]}),
                 json!({}),
                 "step 2: rank of t: no earlier table is named so",
             ),
             (
+                "two tables of one name",
                 json!({"steps": [
                     {"table": {"as": "t", "universe": {"list": ["equity:SIMQ"]}, "columns": ["last"]}},
                     {"table": {"as": "t", "universe": {"list": ["equity:SIMQ"]}, "columns": ["last"]}},
@@ -1937,6 +1942,16 @@ mod tests {
                 "step 2: as t is taken",
             ),
             (
+                "two reads of one name",
+                json!({"steps": [
+                    {"read": {"as": "x", "product": "earnings"}},
+                    {"read": {"as": "x", "product": "earnings"}},
+                ]}),
+                json!({}),
+                "step 2: as x is taken",
+            ),
+            (
+                "a rank of an earlier table",
                 json!({"steps": [
                     {"table": {"as": "t", "universe": {"list": ["equity:SIMQ"]}, "columns": ["last"]}},
                     {"rank": {"of": "t", "weights": {"last": 1}}},
@@ -1945,31 +1960,46 @@ mod tests {
                 "",
             ),
             (
+                "events of no product",
                 study(json!({"events": {"product": "nope", "symbols": ["equity:SIMQ"]}})),
                 json!({}),
                 "step 1: events come from earnings, economic, statistics or a plugin's product, not nope",
             ),
             (
+                "a read of no product",
                 json!({"steps": [{"read": {"as": "x", "product": "nope"}}]}),
                 json!({}),
                 "step 1: no product nope",
             ),
             (
+                "a name nothing binds",
                 study(json!({"events": "$when"})),
                 json!({}),
                 "step 1: $when is no param nor an earlier read's",
             ),
             (
+                "a param not yet given",
                 json!({"params": {"when": {}}, "steps": [{"study": {"events": "$when", "measure": "forward"}}]}),
                 json!({}),
                 "",
             ),
             (
+                "a later step taking an earlier read's value",
+                json!({"steps": [
+                    {"read": {"as": "reported", "product": "earnings", "symbols": ["equity:SIMQ"], "column": "knowable_utc"}},
+                    {"study": {"events": {"list": [{"symbol": "equity:SIMQ", "at_utc": "$reported"}]}}},
+                ]}),
+                json!({}),
+                "",
+            ),
+            (
+                "a param given to none",
                 json!({"steps": []}),
                 json!({"when": 1}),
                 "no param when: this recipe takes none",
             ),
             (
+                "a split on an event's own column",
                 study(
                     json!({"events": {"product": "earnings", "symbols": ["equity:SIMQ"]}, "splits": [{"of": {"column": "eps_surprise_pct"}, "above": 0}], "measure": "forward"}),
                 ),
@@ -1977,13 +2007,13 @@ mod tests {
                 "",
             ),
         ];
-        for (recipe, given, why) in cases {
+        for (case, recipe, given, why) in cases {
             if why.is_empty() {
                 let given = serde_json::from_value(given).unwrap();
-                check(&self::recipe(recipe), &given, 1_765_000_000, &any_layer).expect("runs");
+                check(&self::recipe(recipe), &given, 1_765_000_000, &any_layer).expect(case);
                 continue;
             }
-            assert_eq!(refused(recipe, given), why);
+            assert_eq!(refused(recipe, given), why, "{case}");
         }
         // A split on a figure read now is look-ahead: refused by C4's id.
         let why = refused(
@@ -1991,57 +2021,63 @@ mod tests {
             json!({}),
         );
         assert!(why.starts_with("step 1: C4: "), "{why}");
+        // A member naming a read that does not parse alone is refused, not passed.
+        let why = refused(
+            json!({"steps": [rank(), {"study": {"events": listed(), "only": "$rank"}}]}),
+            json!({}),
+        );
+        assert!(why.starts_with("step 2: "), "{why}");
+        assert!(!why.contains("C4"), "{why}");
         // An unknown kind is no step.
         let err = serde_json::from_value::<Recipe>(json!({"steps": [{"scan": {}}]})).unwrap_err();
         assert!(err.to_string().contains("unknown variant `scan`"), "{err}");
     }
 
+    /// A read's figure is of now: a study judging past events by it is
+    /// look-ahead wherever it sits, a feature holding one found in each member
+    /// through `Spec::reads`.
     #[test]
     fn a_study_judged_by_a_reads_figure_is_refused_by_c4() {
-        // A read's figure is of now: a study judging past events by it is look-ahead.
-        let rank = json!({"read": {"as": "rank", "product": "statistics", "symbols": ["equity:SIMQ"], "stat": "iv_rank", "column": "price"}});
-        for study in [
-            json!({"events": listed(), "hit": "exceeds", "threshold": "$rank"}),
-            json!({"events": {"product": "earnings", "symbols": ["equity:SIMQ"]}, "splits": [{"of": {"column": "eps_surprise_pct"}, "above": "$rank"}]}),
-            json!({"events": listed(), "splits": [{"of": "time", "above": "$rank"}]}),
-            json!({"events": listed(), "only": [{"of": "time", "above": "$rank"}]}),
-            json!({"events": {"product": "statistics", "symbols": ["equity:SIMQ"], "where": {"price": {"above": "$rank"}}}}),
+        for (case, study) in [
+            (
+                "a hit's threshold",
+                json!({"events": listed(), "hit": "exceeds", "threshold": "$rank"}),
+            ),
+            (
+                "a split on an event's column",
+                json!({"events": {"product": "earnings", "symbols": ["equity:SIMQ"]}, "splits": [{"of": {"column": "eps_surprise_pct"}, "above": "$rank"}]}),
+            ),
+            (
+                "a split on time",
+                json!({"events": listed(), "splits": [{"of": "time", "above": "$rank"}]}),
+            ),
+            (
+                "an only on time",
+                json!({"events": listed(), "only": [{"of": "time", "above": "$rank"}]}),
+            ),
+            (
+                "a filter of the events",
+                json!({"events": {"product": "statistics", "symbols": ["equity:SIMQ"], "where": {"price": {"above": "$rank"}}}}),
+            ),
+            (
+                "a feature of splits",
+                json!({"events": listed(), "splits": [{"of": {"trend": "$rank"}, "above": 0}]}),
+            ),
+            (
+                "a feature of only",
+                json!({"events": listed(), "only": [{"of": {"trend": "$rank"}, "above": 0}]}),
+            ),
+            (
+                "a feature of near",
+                json!({"events": listed(), "near": [{"of": {"trend": "$rank"}}]}),
+            ),
         ] {
-            let why = refused(json!({"steps": [rank, {"study": study}]}), json!({}));
+            let why = refused(json!({"steps": [rank(), {"study": study}]}), json!({}));
             assert!(
                 why.starts_with("step 2: C4: $rank is read as it is now"),
-                "{why}"
+                "{case}: {why}"
             );
         }
-    }
-
-    /// C4 finds a feature in each member holding one, through `Spec::reads`:
-    /// a read's figure inside it is look-ahead wherever the member sits.
-    #[test]
-    fn a_feature_taking_a_reads_figure_is_refused_by_c4_in_each_member() {
-        let rank = json!({"read": {"as": "rank", "product": "statistics", "symbols": ["equity:SIMQ"], "stat": "iv_rank", "column": "price"}});
-        let trend = json!({"of": {"trend": "$rank"}, "above": 0});
-        let near = json!({"of": {"trend": "$rank"}});
-        for (member, feature) in [("splits", &trend), ("only", &trend), ("near", &near)] {
-            let mut study = json!({"events": listed()});
-            study[member] = json!([feature]);
-            let why = refused(json!({"steps": [rank, {"study": study}]}), json!({}));
-            assert!(
-                why.starts_with("step 2: C4: $rank is read as it is now"),
-                "{member}: {why}"
-            );
-        }
-    }
-
-    /// A member naming a read that does not parse alone is refused, not passed.
-    #[test]
-    fn a_member_naming_a_read_that_does_not_parse_alone_is_refused() {
-        let rank = json!({"read": {"as": "rank", "product": "statistics", "symbols": ["equity:SIMQ"], "stat": "iv_rank", "column": "price"}});
-        let mut study = json!({"events": listed()});
-        study["only"] = json!("$rank");
-        let why = refused(json!({"steps": [rank, {"study": study}]}), json!({}));
-        assert!(why.starts_with("step 2: "), "{why}");
-        assert!(!why.contains("C4"), "{why}");
     }
 
     #[test]
@@ -2189,25 +2225,6 @@ mod tests {
             .flat_map(|r| r.missing.iter().map(|m| (r.class, m.product.as_str())))
             .collect();
         assert_eq!(unmet, [("equity", "taji-gex.levels")]);
-    }
-
-    #[test]
-    fn a_later_step_takes_an_earlier_reads_value() {
-        let r = recipe(json!({
-            "steps": [
-                {"read": {"as": "reported", "product": "earnings", "symbols": ["equity:SIMQ"], "column": "knowable_utc"}},
-                {"study": {"events": {"list": [{"symbol": "equity:SIMQ", "at_utc": "$reported"}]}}},
-            ],
-        }));
-        check(&r, &BTreeMap::new(), 1_765_000_000, &any_layer).expect("checks");
-        let taken = recipe(json!({"steps": [
-            {"read": {"as": "x", "product": "earnings"}},
-            {"read": {"as": "x", "product": "earnings"}},
-        ]}));
-        assert_eq!(
-            check(&taken, &BTreeMap::new(), 0, &any_layer).unwrap_err(),
-            "step 2: as x is taken"
-        );
     }
 
     #[test]
@@ -2786,48 +2803,53 @@ mod tests {
         );
     }
 
+    /// A write is refused for an id taken or outside the pattern, for prose that
+    /// would not read back as posted, and for what a run refuses; none is kept.
     #[test]
-    fn a_shipped_id_a_route_word_and_an_id_outside_the_pattern_are_refused() {
+    fn a_write_refused_for_its_id_its_prose_or_its_steps_keeps_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        for (id, why) in [
-            ("earnings-season", "earnings-season is taken"),
-            ("run", "run is taken"),
-            ("runs", "runs is taken"),
-            ("write", "write is taken"),
-            ("../x", "an id is [a-z][a-z0-9-], 64 at most"),
-            ("Highest", "an id is [a-z][a-z0-9-], 64 at most"),
-            (&"x".repeat(65), "an id is [a-z][a-z0-9-], 64 at most"),
+        let kept = dir.path().join(crate::desks_dir::PLAYBOOKS);
+        let id = |id: &str| mine(id, "Which?");
+        let pattern = "an id is [a-z][a-z0-9-], 64 at most";
+        let mut prose = id("highest");
+        prose["when"] = json!(" Asked. ");
+        prose["say"] = json!("Each last.\n## Keep\nNothing.");
+        for (case, written, why) in [
+            (
+                "a shipped id",
+                id("earnings-season"),
+                "earnings-season is taken",
+            ),
+            ("the route word run", id("run"), "run is taken"),
+            ("the route word runs", id("runs"), "runs is taken"),
+            ("the route word write", id("write"), "write is taken"),
+            ("a path", id("../x"), pattern),
+            ("a capital", id("Highest"), pattern),
+            ("65 letters", id(&"x".repeat(65)), pattern),
+            (
+                "prose that would not read back",
+                prose,
+                "say, when would not read back as posted: prose is trimmed, and a line opening ## is a heading",
+            ),
         ] {
-            let refused = saved(dir.path(), mine(id, "Which?")).expect_err(id);
+            let refused = saved(dir.path(), written).expect_err(case);
             assert_eq!(
                 (refused.status, refused.reason()),
                 (400, why.to_owned()),
-                "{id}"
+                "{case}"
             );
         }
-        assert!(!dir.path().join(crate::desks_dir::PLAYBOOKS).exists());
-    }
-
-    #[test]
-    fn what_a_run_refuses_and_prose_that_would_not_read_back_are_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut unrun = mine("highest", "Which?");
+        let mut unrun = id("highest");
         unrun["steps"][0]["table"]["columns"] = json!(7);
-        let refused = saved(dir.path(), unrun).expect_err("refused");
+        let refused = saved(dir.path(), unrun).expect_err("columns no table takes");
         assert!(
             refused.reason().starts_with("step 1: "),
             "{}",
             refused.reason()
         );
+        assert!(!kept.exists());
 
-        let mut prose = mine("highest", "Which?");
-        prose["when"] = json!(" Asked. ");
-        prose["say"] = json!("Each last.\n## Keep\nNothing.");
-        let refused = saved(dir.path(), prose).expect_err("refused");
-        assert_eq!(
-            refused.reason(),
-            "say, when would not read back as posted: prose is trimmed, and a line opening ## is a heading"
-        );
-        assert!(!dir.path().join(crate::desks_dir::PLAYBOOKS).exists());
+        saved(dir.path(), id("highest")).expect("saved");
+        assert!(kept.exists());
     }
 }

@@ -3546,24 +3546,25 @@ description = "the waves, on the root"
         assert_eq!(rows_of(&registry)[0]["reason"], "off");
     }
 
+    /// A verb is handed the body's object, an empty one for an empty body, and
+    /// whose token called; any other body is 400 and runs no handler.
     #[test]
-    fn a_verb_is_told_whose_token_called() {
-        let (registry, _hello, _events) = registry(false);
-        for (by, word) in [(Scope::Page, "page"), (Scope::Agent, "agent")] {
-            let reply = call_by(&registry, "hello/wave", b"{}", by).expect("held");
-            assert_eq!(body(&reply)["by"], word);
-        }
-    }
-
-    #[test]
-    fn an_empty_body_is_an_empty_object_and_any_other_non_object_is_400() {
+    fn a_verb_is_handed_an_object_and_whose_token_called() {
         let (registry, _, events) = registry(false);
-        let reply = call(&registry, "hello/wave", b"").expect("held");
-        assert_eq!(
-            (reply.status, body(&reply)["args"].clone()),
-            (200, json!({}))
-        );
-        events.try_recv().expect("posted");
+        for (case, sent, by, word) in [
+            ("an empty body", &b""[..], Scope::Local, "local"),
+            ("the page", &b"{}"[..], Scope::Page, "page"),
+            ("the agent", &b"{}"[..], Scope::Agent, "agent"),
+        ] {
+            let reply = call_by(&registry, "hello/wave", sent, by).expect("held");
+            let said = body(&reply);
+            assert_eq!(
+                (reply.status, &said["args"], &said["by"]),
+                (200, &json!({}), &json!(word)),
+                "{case}"
+            );
+            events.try_recv().expect("posted");
+        }
         for bad in [&b"[]"[..], b"1", b"{"] {
             let reply = call(&registry, "hello/wave", bad).expect("held");
             assert_eq!(reply.status, 400);
@@ -3811,7 +3812,7 @@ schema = { type = "object" }
 
     #[test]
     fn the_rows_and_the_references_carry_every_descriptor() {
-        let (registry, _, _) = registry(false);
+        let (mut registry, _, _) = registry(false);
         let rows = rows_of(&registry);
         assert_eq!(rows[0]["id"], "hello");
         assert_eq!(rows[0]["verbs"][0]["name"], "hello_wave");
@@ -3841,6 +3842,12 @@ schema = { type = "object" }
                 Cow::Borrowed("## Hello\n\n`hello_wave` waves.\n")
             )]
         );
+
+        let (wake, _) = crate::data::wake_lanes();
+        registry.add(Arc::new(Termed), &wake, None);
+        let rows = rows_of(&registry);
+        assert_eq!(rows[1]["terms"], "Its terms.", "{rows}");
+        assert!(rows[0].get("terms").is_none(), "{rows}");
     }
 
     struct Termed;
@@ -3851,17 +3858,6 @@ schema = { type = "object" }
             )
         }
         fn build(&self, _: &mut Build) {}
-    }
-
-    #[test]
-    fn a_row_carries_its_manifests_terms() {
-        let (wake, _) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
-        registry.add(Arc::new(Termed), &wake, None);
-        registry.add(Arc::new(Hello::default()), &wake, None);
-        let rows = rows_of(&registry);
-        assert_eq!(rows[0]["terms"], "Its terms.", "{rows}");
-        assert!(rows[1].get("terms").is_none(), "{rows}");
     }
 
     /// `fold_of` answers a `figures` product's fold with its figures, and another's without.
@@ -3900,11 +3896,46 @@ schema = { type = "object" }
         Arc::new(Squatter(vec![claim.to_string()]))
     }
 
-    #[test]
-    #[should_panic(expected = "claims `link`, which the kernel serves")]
-    fn a_core_noun_is_a_boot_error() {
+    /// The sentence `registry`'s boot ends with on `plugin`.
+    fn boot_error(mut registry: Registry, plugin: Arc<dyn Plugin>) -> String {
         let (wake, _) = crate::data::wake_lanes();
-        Registry::default().add(squat("link"), &wake, None);
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            registry.add(plugin, &wake, None);
+        }));
+        match ended {
+            Ok(()) => "it booted".into(),
+            Err(said) => (said.downcast_ref::<String>().cloned())
+                .or_else(|| said.downcast_ref::<&str>().map(ToString::to_string))
+                .unwrap_or_default(),
+        }
+    }
+
+    #[test]
+    fn a_claim_or_a_node_a_plugin_may_not_take_is_a_boot_error() {
+        for (case, said, why) in [
+            (
+                "a core noun",
+                boot_error(Registry::default(), squat("link")),
+                "claims `link`, which the kernel serves",
+            ),
+            (
+                "another plugin's claim",
+                boot_error(registry(false).0, squat("hello")),
+                "claims `hello`, which plugin hello holds",
+            ),
+            (
+                "a claim inside another plugin's",
+                boot_error(deep(), squat("link/deep/more")),
+                "claims `link/deep/more`, which plugin deep holds",
+            ),
+            (
+                "a node outside its claims",
+                boot_error(Registry::default(), Arc::new(Stray)),
+                "node `elsewhere` is outside its claims",
+            ),
+        ] {
+            assert!(said.contains(why), "{case}: {said}");
+        }
     }
 
     /// Every root word and desk tail the wire's own route table (the `//!`
@@ -4165,14 +4196,6 @@ description = "the deep"
         }
     }
 
-    #[test]
-    #[should_panic(expected = "claims `link/deep/more`, which plugin deep holds")]
-    fn a_claim_inside_another_plugins_is_a_boot_error() {
-        let mut registry = deep();
-        let (wake, _) = crate::data::wake_lanes();
-        registry.add(squat("link/deep/more"), &wake, None);
-    }
-
     /// `desk/<id>/things/<name>/log?tail=` and `history/<id>/diff?against=`
     /// read their query keys; their `/describe` lines are counted per request.
     #[test]
@@ -4200,14 +4223,6 @@ description = "the deep"
         assert_eq!(registry.describe("deep").as_deref(), Some("the deep"));
     }
 
-    #[test]
-    #[should_panic(expected = "claims `hello`, which plugin hello holds")]
-    fn a_shared_claim_is_a_boot_error() {
-        let (mut registry, _, _) = registry(false);
-        let (wake, _) = crate::data::wake_lanes();
-        registry.add(squat("hello"), &wake, None);
-    }
-
     struct Stray;
     impl Plugin for Stray {
         fn manifest(&self) -> Manifest {
@@ -4218,13 +4233,6 @@ description = "the deep"
         fn build(&self, k: &mut Build) {
             k.node("elsewhere", |_| None);
         }
-    }
-
-    #[test]
-    #[should_panic(expected = "node `elsewhere` is outside its claims")]
-    fn a_node_outside_the_claims_is_a_boot_error() {
-        let (wake, _) = crate::data::wake_lanes();
-        Registry::default().add(Arc::new(Stray), &wake, None);
     }
 
     /// A `TAJI_PLUGINS` directory: `echo` and three that break a rule, each

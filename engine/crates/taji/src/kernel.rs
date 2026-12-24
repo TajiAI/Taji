@@ -19182,46 +19182,13 @@ mod turn_timing_tests {
         assert!(held.is_empty(), "{held:?}");
     }
 
-    /// With the log off a wire answer counts nothing the tree copied; timed,
-    /// it does, and splits the tree's time by stage.
+    /// Timed, a wire answer counts what the tree copied and splits the tree's
+    /// time by stage, and `GET /` splits what it answered after the tree into
+    /// fields, the Desk's node and the serializing, together no more than the
+    /// answer; with the log off it carries none of these, and any other route
+    /// no split of its answer.
     #[test]
-    fn an_untimed_answer_counts_no_tree_cost() {
-        let (desks, _pane) = crate::tree::tests::stack_with_pane("equity:AAPL");
-        let mut rig = app_fixture::app(desks);
-        let request = crate::wire::Request {
-            method: "GET".into(),
-            path: "/".into(),
-            body: Vec::new(),
-            token: None,
-            scope: taji_plugin::Scope::Local,
-            hand: false,
-            nonce: None,
-            origin: None,
-            upgrade: None,
-            ws_key: None,
-            accept_encoding: None,
-            chat: None,
-            client: None,
-            by: None,
-            pane: None,
-        };
-        let (_, untimed) = rig.app.answer_wire_timed(&request, false);
-        assert!(untimed.cost.is_none(), "{:?}", untimed.cost);
-        assert!(untimed.stages.is_none(), "{:?}", untimed.stages);
-        let (_, timed) = rig.app.answer_wire_timed(&request, true);
-        assert_eq!(timed.cost.map(|c| c.charts), Some(1));
-        // The stages split the tree's time: none more than it, from_desk some.
-        let stages = timed.stages.expect("timed, the tree's stages");
-        let summed: f64 = stages.0.iter().sum();
-        assert!(summed <= timed.tree_ms, "{stages:?} over {}", timed.tree_ms);
-        assert!(stages.ms(telemetry::Stage::FromDesk) > 0.0, "{stages:?}");
-    }
-
-    /// Timed, `GET /` splits what it answered after the tree into fields, the
-    /// Desk's node and the serializing, together no more than the answer;
-    /// untimed, or any other route, it carries no split.
-    #[test]
-    fn a_timed_get_root_splits_its_answer() {
+    fn a_timed_answer_alone_counts_its_tree_cost_and_splits_its_time() {
         let (desks, _pane) = crate::tree::tests::stack_with_pane("equity:AAPL");
         let mut rig = app_fixture::app(desks);
         let mut request = crate::wire::Request {
@@ -19242,8 +19209,16 @@ mod turn_timing_tests {
             pane: None,
         };
         let (_, untimed) = rig.app.answer_wire_timed(&request, false);
+        assert!(untimed.cost.is_none(), "{:?}", untimed.cost);
+        assert!(untimed.stages.is_none(), "{:?}", untimed.stages);
         assert!(untimed.body.is_none(), "{:?}", untimed.body);
         let (_, timed) = rig.app.answer_wire_timed(&request, true);
+        assert_eq!(timed.cost.map(|c| c.charts), Some(1));
+        // The stages split the tree's time: none more than it, from_desk some.
+        let stages = timed.stages.expect("timed, the tree's stages");
+        let summed: f64 = stages.0.iter().sum();
+        assert!(summed <= timed.tree_ms, "{stages:?} over {}", timed.tree_ms);
+        assert!(stages.ms(telemetry::Stage::FromDesk) > 0.0, "{stages:?}");
         let body = timed.body.expect("timed, GET /'s split");
         assert!(body.desk_ms > 0.0 && body.serialize_ms > 0.0, "{body:?}");
         let summed = body.fields_ms + body.desk_ms + body.serialize_ms;
@@ -19608,52 +19583,46 @@ mod wire_range_tests {
     }
 
     /// A first load short of the floor reads loading from the moment it lands,
-    /// before the turn sends the floor's ask, and until the ask's bars meet it.
+    /// before the turn sends the floor's ask, and until the ask's bars meet it
+    /// or its history ends or is refused.
     #[test]
-    fn a_first_load_short_of_the_floor_is_loading_until_the_floor_is_met() {
-        let (mut rig, _, desk, key) = floored();
-        assert_eq!(loading(&rig, desk), true, "before its first load");
-        rig.app.apply_message(DataMessage::AtomicLoad {
-            bars: days_of_bars(2, 10),
-            source: data::BarSource::Store,
-            request_id: 7,
-            key: key.clone(),
-        });
-        assert_eq!(
-            loading(&rig, desk),
-            true,
-            "ten sessions of twelve, not yet asked"
-        );
-        rig.app.turn();
-        assert_eq!(rig.app.deep_history_in_flight, Some(7), "the floor asks");
-        assert_eq!(loading(&rig, desk), true, "the floor's ask in flight");
-        floor_answered(&mut rig, &key, days_of_bars(0, 2), false, None);
-        assert_eq!(
-            rig.app.deep_history_in_flight, None,
-            "met, nothing more asked"
-        );
-        assert_eq!(loading(&rig, desk), false, "twelve sessions of twelve");
-    }
-
-    /// A floor its history cannot meet stops loading once that history ends
-    /// or is refused.
-    #[test]
-    fn a_floor_short_of_an_ended_or_refused_history_is_not_loading() {
-        for (exhausted, refused) in [(true, None), (false, Some("rate limited".to_string()))] {
+    fn a_first_load_short_of_the_floor_is_loading_until_it_is_met_or_its_history_ends() {
+        let refusal = Some("rate limited".to_string());
+        for (case, bars, exhausted, refused) in [
+            ("twelve sessions of twelve", days_of_bars(0, 2), false, None),
+            ("its history ended", Vec::new(), true, None),
+            ("its history refused", Vec::new(), false, refusal),
+        ] {
             let (mut rig, _, desk, key) = floored();
-            rig.feed
-                .send(DataMessage::AtomicLoad {
-                    bars: days_of_bars(2, 10),
-                    source: data::BarSource::Store,
-                    request_id: 7,
-                    key: key.clone(),
-                })
-                .expect("the feed");
+            assert_eq!(loading(&rig, desk), true, "{case}: before its first load");
+            rig.app.apply_message(DataMessage::AtomicLoad {
+                bars: days_of_bars(2, 10),
+                source: data::BarSource::Store,
+                request_id: 7,
+                key: key.clone(),
+            });
+            assert_eq!(
+                loading(&rig, desk),
+                true,
+                "{case}: ten sessions of twelve, not yet asked"
+            );
             rig.app.turn();
-            assert_eq!(loading(&rig, desk), true);
-            floor_answered(&mut rig, &key, Vec::new(), exhausted, refused.clone());
-            assert_eq!(rig.app.deep_history_in_flight, None, "{refused:?}");
-            assert_eq!(loading(&rig, desk), false, "{refused:?}");
+            assert_eq!(
+                rig.app.deep_history_in_flight,
+                Some(7),
+                "{case}: the floor asks"
+            );
+            assert_eq!(
+                loading(&rig, desk),
+                true,
+                "{case}: the floor's ask in flight"
+            );
+            floor_answered(&mut rig, &key, bars, exhausted, refused);
+            assert_eq!(
+                rig.app.deep_history_in_flight, None,
+                "{case}: nothing more asked"
+            );
+            assert_eq!(loading(&rig, desk), false, "{case}");
         }
     }
 
@@ -19863,42 +19832,31 @@ mod wire_range_tests {
             .and_then(|pane| pane.pipeline_request_id())
     }
 
-    /// A chart opens on its class's default and holds it; picking another
-    /// session loads that chart again and keeps the pick for the next chart.
+    /// A chart opens on its class's default and holds it. Picking another
+    /// session loads that chart again and moves no other: its view, its key
+    /// and its subscription stay; the pick is kept, and a chart made after it
+    /// opens on it.
     #[test]
-    fn a_pick_loads_its_chart_again_and_is_the_next_charts_session() {
+    fn a_pick_loads_its_chart_alone_again_and_is_the_next_charts_session() {
         use taji_brokerage::{
             EquitySession::{H24, Regular},
             InstrumentClass,
         };
-        let (mut rig, desk, one, _) = two_charts();
+        let (mut rig, desk, one, two) = two_charts();
         let settings = rig.app.settings.expect("this test's settings");
         let view = |rig: &app_fixture::Rig, pane| {
             rig.app.desks.active().unwrap().pane_views[&pane].session
         };
-        assert_eq!(view(&rig, one), Some(Regular), "stamped on its first load");
-        let before = seat_of(&rig, one);
-        rig.app.wire_verb(pick_verb(desk, one, H24)).expect("24h");
-        assert_eq!(view(&rig, one), Some(H24));
-        assert_ne!(seat_of(&rig, one), before, "the pick loads the chart again");
-        assert_eq!(settings.chosen_session(InstrumentClass::Equity), Some(H24));
-    }
-
-    /// One chart's pick moves no other chart: its view, its key and its
-    /// subscription stay; a chart made after it opens on the pick.
-    #[test]
-    fn a_pick_on_one_chart_leaves_the_others_and_a_new_chart_opens_on_it() {
-        use taji_brokerage::EquitySession::{H24, Regular};
-        let (mut rig, desk, one, two) = two_charts();
         let five = Timeframe::FiveMinute;
         let aapl = crate::it("equity:AAPL");
+        assert_eq!(view(&rig, one), Some(Regular), "stamped on its first load");
         let (kept, seated) = (seat_of(&rig, two), seat_of(&rig, one));
         rig.app.wire_verb(pick_verb(desk, one, H24)).expect("24h");
+        assert_eq!(view(&rig, one), Some(H24));
+        assert_ne!(seat_of(&rig, one), seated, "the pick loads the chart again");
+        assert_eq!(settings.chosen_session(InstrumentClass::Equity), Some(H24));
+        assert_eq!(view(&rig, two), Some(Regular), "the other chart's view");
         let desks = &rig.app.desks;
-        assert_eq!(
-            desks.active().unwrap().pane_views[&two].session,
-            Some(Regular)
-        );
         assert_eq!(pane_key_in(desks, None, two, &aapl, five).session, Regular);
         assert_eq!(pane_key_in(desks, None, one, &aapl, five).session, H24);
         assert_eq!(
@@ -19906,7 +19864,6 @@ mod wire_range_tests {
             kept,
             "the other chart is not loaded again"
         );
-        assert_ne!(seat_of(&rig, one), seated);
 
         let third = rig.app.desks.mint_pane_id();
         rig.app
@@ -19922,11 +19879,8 @@ mod wire_range_tests {
                 ))
             });
         rig.app.stamp_session(desk, third);
+        assert_eq!(view(&rig, third), Some(H24), "a new chart opens on it");
         let desks = &rig.app.desks;
-        assert_eq!(
-            desks.active().unwrap().pane_views[&third].session,
-            Some(H24)
-        );
         assert_eq!(pane_key_in(desks, None, third, &aapl, five).session, H24);
         assert_eq!(pane_key_in(desks, None, two, &aapl, five).session, Regular);
     }
@@ -20150,10 +20104,10 @@ mod wire_range_tests {
         assert_eq!(rig.app.deep_history_in_flight, Some(seat));
     }
 
-    /// A pane closed with its scroll ask out leaves none behind: another
-    /// pane's pan near its edge asks.
+    /// A pane closed with its scroll ask out leaves neither the ask nor its
+    /// pan behind: another pane's pan near its edge asks.
     #[test]
-    fn a_pane_closed_mid_scroll_leaves_no_ask_behind() {
+    fn a_pane_closed_mid_scroll_leaves_no_ask_and_no_pan_behind() {
         let (mut desks, primary) = crate::tree::tests::stack_with_pane("equity:AAPL");
         let other = desks.mint_pane_id();
         let line = desks.mint_pane_id();
@@ -20187,44 +20141,13 @@ mod wire_range_tests {
         let msft = data::SubscriptionKey::new(crate::it("equity:MSFT"), Timeframe::FiveMinute);
         loaded_and_panned(&mut rig, other, 8, &msft);
         assert_eq!(rig.app.deep_history_in_flight, Some(8));
+        assert!(rig.app.panned.contains(&other));
         assert!(rig.app.close_pane_by_id(other));
         assert!(!rig.app.scrolling(), "no ask left behind");
+        assert!(!rig.app.panned.contains(&other), "no pan left behind");
         let aapl = data::SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::FiveMinute);
         loaded_and_panned(&mut rig, primary, 7, &aapl);
         assert_eq!(rig.app.deep_history_in_flight, Some(7));
-    }
-
-    /// A closed pane leaves nothing in `panned`.
-    #[test]
-    fn a_closed_pane_leaves_nothing_in_panned() {
-        let (mut desks, primary) = crate::tree::tests::stack_with_pane("equity:AAPL");
-        let other = desks.mint_pane_id();
-        let line = desks.mint_pane_id();
-        let grid = desks
-            .active_mut()
-            .and_then(|desk| desk.layout.as_grid_mut())
-            .expect("a grid");
-        grid.insert_pane_with(other, |id| {
-            Box::new(taji_chart::ChartPane::new(
-                id,
-                ChartEngine::new(800.0, 600.0),
-                taji_chart::ChartBinding::new(crate::it("equity:MSFT"), Timeframe::FiveMinute),
-            ))
-        });
-        let two = taji_pane_layout::tree::preset(
-            taji_pane_layout::Preset::TwoCol,
-            &[primary, other],
-            || line,
-        );
-        grid.set_workspace_layout(two).expect("two columns");
-        desks
-            .active_mut()
-            .expect("a desk")
-            .set_primary_chart_pane_id(primary);
-        let mut rig = app_fixture::app(desks);
-        rig.app.panned.insert(other);
-        assert!(rig.app.close_pane_by_id(other));
-        assert!(!rig.app.panned.contains(&other));
     }
 }
 
@@ -20437,100 +20360,82 @@ mod vault_derive_tests {
         }
     }
 
+    /// `last` holds the verdict on a data key posted: a refusal's word and the
+    /// vendor's reason, both null once accepted.
     #[test]
-    fn a_refused_data_key_writes_last_with_reason() {
-        static FACTS: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+    fn a_data_key_writes_last_with_its_verdict() {
+        static REFUSED: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
             id: "test-datakey-refused",
             seat: taji_plugin::vendor::Seat::Key { anew: false },
             ..taji_plugin::vendor::Facts::NONE
         };
-        let sealed = Sealed::new();
-        vault::unlock_at(sealed.dir.path(), PASSWORD).expect("unlocked");
-        let mut rig = rig();
-        let mut registry = crate::plugin::Registry::default();
-        registry.add(
-            std::sync::Arc::new(DataKeyPlugin {
-                manifest: "id = \"test-datakey-refused\"\nname = \"Refused\"\nversion = \"0.1.0\"\n[[sources]]\nid = \"test-datakey-refused\"\n",
-                facts: &FACTS,
-                accept: false,
-            }),
-            &rig.app.wake,
-            None,
-        );
-        rig.app.plugins = std::sync::Arc::new(registry);
-        let body = json!({ "provider": "test-datakey-refused", "key": "bad" });
-        let reply = rig
-            .app
-            .answer_wire(&ask("POST", "/verb/link/data/link", &body.to_string()))
-            .settled();
-        assert_eq!(reply.status, 409);
-        let last = rig.app.linking.node().1;
-        assert_eq!(
-            (
-                &last["verb"],
-                &last["record"],
-                &last["ok"],
-                &last["err"],
-                &last["reason"],
-                &last["accounts"],
-            ),
-            (
-                &json!("data/link"),
-                &json!("test-datakey-refused"),
-                &json!(false),
-                &json!("rejected"),
-                &json!("the vendor refused this key"),
-                &json!([]),
-            )
-        );
-    }
-
-    #[test]
-    fn an_accepted_data_key_writes_last_with_err_null() {
-        static FACTS: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
+        static ACCEPTED: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
             id: "test-datakey-accepted",
             seat: taji_plugin::vendor::Seat::Key { anew: false },
             ..taji_plugin::vendor::Facts::NONE
         };
-        let sealed = Sealed::new();
-        vault::unlock_at(sealed.dir.path(), PASSWORD).expect("unlocked");
-        let mut rig = rig();
-        let mut registry = crate::plugin::Registry::default();
-        registry.add(
-            std::sync::Arc::new(DataKeyPlugin {
-                manifest: "id = \"test-datakey-accepted\"\nname = \"Accepted\"\nversion = \"0.1.0\"\n[[sources]]\nid = \"test-datakey-accepted\"\n",
-                facts: &FACTS,
-                accept: true,
-            }),
-            &rig.app.wake,
-            None,
-        );
-        rig.app.plugins = std::sync::Arc::new(registry);
-        let body = json!({ "provider": "test-datakey-accepted", "key": "good" });
-        let reply = rig
-            .app
-            .answer_wire(&ask("POST", "/verb/link/data/link", &body.to_string()))
-            .settled();
-        assert_eq!(reply.status, 200);
-        let last = rig.app.linking.node().1;
-        assert_eq!(
+        for (facts, manifest, accept, key, status, err, reason) in [
             (
-                &last["verb"],
-                &last["record"],
-                &last["ok"],
-                &last["err"],
-                &last["reason"],
-                &last["accounts"],
+                &REFUSED,
+                "id = \"test-datakey-refused\"\nname = \"Refused\"\nversion = \"0.1.0\"\n[[sources]]\nid = \"test-datakey-refused\"\n",
+                false,
+                "bad",
+                409,
+                json!("rejected"),
+                json!("the vendor refused this key"),
             ),
             (
-                &json!("data/link"),
-                &json!("test-datakey-accepted"),
-                &json!(true),
-                &Value::Null,
-                &Value::Null,
-                &json!([]),
-            )
-        );
+                &ACCEPTED,
+                "id = \"test-datakey-accepted\"\nname = \"Accepted\"\nversion = \"0.1.0\"\n[[sources]]\nid = \"test-datakey-accepted\"\n",
+                true,
+                "good",
+                200,
+                Value::Null,
+                Value::Null,
+            ),
+        ] {
+            let case = facts.id;
+            let sealed = Sealed::new();
+            vault::unlock_at(sealed.dir.path(), PASSWORD).expect("unlocked");
+            let mut rig = rig();
+            let mut registry = crate::plugin::Registry::default();
+            registry.add(
+                std::sync::Arc::new(DataKeyPlugin {
+                    manifest,
+                    facts,
+                    accept,
+                }),
+                &rig.app.wake,
+                None,
+            );
+            rig.app.plugins = std::sync::Arc::new(registry);
+            let body = json!({ "provider": case, "key": key });
+            let reply = rig
+                .app
+                .answer_wire(&ask("POST", "/verb/link/data/link", &body.to_string()))
+                .settled();
+            assert_eq!(reply.status, status, "{case}");
+            let last = rig.app.linking.node().1;
+            assert_eq!(
+                (
+                    &last["verb"],
+                    &last["record"],
+                    &last["ok"],
+                    &last["err"],
+                    &last["reason"],
+                    &last["accounts"],
+                ),
+                (
+                    &json!("data/link"),
+                    &json!(case),
+                    &json!(accept),
+                    &err,
+                    &reason,
+                    &json!([]),
+                ),
+                "{case}"
+            );
+        }
     }
 
     /// The wrong password is still the unlock's word, after its derive.
@@ -20791,28 +20696,6 @@ mod vault_derive_tests {
         assert_eq!(vault::state_at(sealed.dir.path()), VaultState::Unlocked);
     }
 
-    /// A lock posted while a proof runs takes the vault at once, and the
-    /// proof answers 409 `locked`, even a right one.
-    #[test]
-    fn a_lock_during_a_proof_answers_it_locked() {
-        let sealed = Sealed::new();
-        vault::unlock_at(sealed.dir.path(), PASSWORD).expect("unlocked");
-        let mut rig = rig();
-        let reply = rig.app.vault_derive_by(
-            LinkVerb::Prove {
-                password: Some(PASSWORD.into()),
-            },
-            |_, _| vault::Derived::Proven(Ok(())),
-        );
-        let locked = rig
-            .app
-            .answer_wire(&ask("POST", "/verb/link/vault/lock", ""));
-        assert_eq!(locked.settled().status, 200);
-        let (status, body) = settle(&mut rig, reply);
-        assert_eq!((status, &body["error"]), (409, &json!("locked")), "{body}");
-        assert!(vault::session().is_none());
-    }
-
     /// A device unlock's derive with no device: the vault opened by its
     /// password, as the device's secret would open it.
     fn opened_as_the_device_would(
@@ -20922,165 +20805,170 @@ mod vault_derive_tests {
     }
 
     /// A mint under `TAJI_DEV_UNLOCK` needs no device from then on: the next
-    /// boot opens the vault with every device call failing.
+    /// boot opens the vault with every device call failing. A mint without it
+    /// keeps nothing: that boot opens nothing, the vault left to the device or
+    /// the password.
     #[test]
-    fn a_dev_mint_opens_at_the_next_boot_with_no_device() {
+    fn a_dev_mint_alone_opens_at_the_next_dev_boot_with_no_device() {
         use crate::entitlements::device;
-        let sealed = Sealed::fresh();
-        let dir = sealed.dir.path();
-        let fake = std::sync::Arc::new(device::Fake {
-            proved: Err(device::DeviceError::Unavailable),
-            derived: Err(device::DeviceError::Unavailable),
-            proves: 0.into(),
-        });
-        device::set_fake(Some(std::sync::Arc::clone(&fake)));
-        let mut minting = rig();
-        minting.app.dev_unlock = true;
-        let reply = minting.app.vault_derive(LinkVerb::Mint {
-            password: Some(PASSWORD.into()),
-            device: false,
-        });
-        assert_eq!(settle(&mut minting, reply).0, 200);
-        vault::lock_session();
-
-        let mut booted = rig();
-        booted.app.dev_unlock = true;
-        booted.app.dev_unlock_at_boot();
-        taji_types::testing::until("the unlock landed", || {
-            let _ = booted.app.pass(&booted.events);
-            booted.app.vaulting.in_flight().is_none()
-        });
-        device::set_fake(None);
-        assert_eq!(vault::state_at(dir), VaultState::Unlocked);
-        assert_eq!(fake.proves.load(std::sync::atomic::Ordering::SeqCst), 0);
-    }
-
-    /// A mint without `TAJI_DEV_UNLOCK` keeps nothing: a boot under it opens
-    /// nothing, the vault left to the device or the password.
-    #[test]
-    fn a_mint_without_dev_keeps_nothing() {
-        let sealed = Sealed::fresh();
-        let dir = sealed.dir.path();
-        let mut minting = rig();
-        let reply = minting.app.vault_derive(LinkVerb::Mint {
-            password: Some(PASSWORD.into()),
-            device: false,
-        });
-        assert_eq!(settle(&mut minting, reply).0, 200);
-        vault::lock_session();
-        assert!(!vault::dev_unlock_kept(dir));
-
-        let mut booted = rig();
-        booted.app.dev_unlock = true;
-        booted.app.dev_unlock_at_boot();
-        assert!(booted.app.vaulting.in_flight().is_none(), "no unlock began");
-        assert_eq!(vault::state_at(dir), VaultState::Locked);
-    }
-
-    /// A lock posted while the device asks wins: answered at once, and the
-    /// touch that lands after it opens nothing, its caller 409 `locked`.
-    #[test]
-    fn a_lock_during_a_device_unlock_wins() {
-        let sealed = Sealed::new();
-        let mut rig = rig();
-        let reply = rig
-            .app
-            .vault_derive_by(LinkVerb::UnlockDevice, opened_as_the_device_would);
-        let locked = rig
-            .app
-            .answer_wire(&ask("POST", "/verb/link/vault/lock", ""));
-        let locked = std::thread::spawn(move || (locked.settled().status, Instant::now()));
-        let (status, body) = settle(&mut rig, reply);
-        let landed = Instant::now();
-        let (lock_status, lock_at) = locked.join().expect("the lock");
-        assert_eq!(lock_status, 200);
-        assert!(lock_at < landed, "the lock waited for the touch");
-        assert_eq!((status, &body["error"]), (409, &json!("locked")), "{body}");
-        assert_eq!(vault::state_at(sealed.dir.path()), VaultState::Locked);
-        assert!(vault::session().is_none());
-    }
-
-    /// A lock posted while the device enrols runs at once, and the enrol
-    /// answers 409 `locked` even when its write landed before the lock.
-    #[test]
-    fn a_lock_during_an_enrol_answers_it_locked() {
-        let sealed = Sealed::new();
-        vault::unlock_at(sealed.dir.path(), PASSWORD).expect("unlocked");
-        let mut rig = rig();
-        let reply = rig.app.vault_derive_by(
-            LinkVerb::EnrollDevice {
+        for (dev, state) in [(true, VaultState::Unlocked), (false, VaultState::Locked)] {
+            let sealed = Sealed::fresh();
+            let dir = sealed.dir.path();
+            let fake = std::sync::Arc::new(device::Fake {
+                proved: Err(device::DeviceError::Unavailable),
+                derived: Err(device::DeviceError::Unavailable),
+                proves: 0.into(),
+            });
+            device::set_fake(Some(std::sync::Arc::clone(&fake)));
+            let mut minting = rig();
+            minting.app.dev_unlock = dev;
+            let reply = minting.app.vault_derive(LinkVerb::Mint {
                 password: Some(PASSWORD.into()),
-            },
-            |_, _| vault::Derived::Enrolled(Ok(())),
-        );
-        let locked = rig
-            .app
-            .answer_wire(&ask("POST", "/verb/link/vault/lock", ""));
-        assert_eq!(locked.settled().status, 200);
-        let (status, body) = settle(&mut rig, reply);
-        assert_eq!((status, &body["error"]), (409, &json!("locked")), "{body}");
-        assert!(vault::session().is_none());
+                device: false,
+            });
+            assert_eq!(settle(&mut minting, reply).0, 200, "dev {dev}");
+            vault::lock_session();
+            assert_eq!(vault::dev_unlock_kept(dir), dev, "dev {dev}: kept");
+
+            let mut booted = rig();
+            booted.app.dev_unlock = true;
+            booted.app.dev_unlock_at_boot();
+            assert_eq!(
+                booted.app.vaulting.in_flight().is_some(),
+                dev,
+                "dev {dev}: an unlock began"
+            );
+            taji_types::testing::until("the unlock landed", || {
+                let _ = booted.app.pass(&booted.events);
+                booted.app.vaulting.in_flight().is_none()
+            });
+            device::set_fake(None);
+            assert_eq!(vault::state_at(dir), state, "dev {dev}");
+            assert_eq!(
+                fake.proves.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "dev {dev}: the device was asked"
+            );
+        }
     }
 
-    /// A lock during a mint's derive waits for it, as it did behind the
-    /// inline mint: the mint answers its password, then the lock locks what
-    /// it sealed (run first, it would be 409 `not_sealed`).
-    #[test]
-    fn a_lock_during_a_mint_locks_what_it_sealed() {
-        let fresh = Sealed::fresh();
-        let mut rig = rig();
-        let asker = post_all(
-            &rig.app.wake,
-            vec![
-                ask(
-                    "POST",
-                    "/verb/link/vault/mint",
-                    &json!({ "password": PASSWORD }).to_string(),
-                ),
-                ask("POST", "/verb/link/vault/lock", ""),
-            ],
-        );
-        let answers = drive(&mut rig, asker);
-        let (minted, locked) = (&answers[0], &answers[1]);
-        assert_eq!(
-            (minted.0, &minted.1),
-            (200, &json!({ "password": PASSWORD }))
-        );
-        assert_eq!((locked.0, &locked.1), (200, &json!({ "state": "locked" })));
-        assert_eq!(vault::state_at(fresh.dir.path()), VaultState::Locked);
-        assert!(vault::session().is_none());
+    /// What `derive` lands with no device: an enrol or a proof done, a device
+    /// unlock opened.
+    fn done_as_the_device_would(
+        derive: crate::entitlements::vault::Derive,
+        dir: &std::path::Path,
+    ) -> vault::Derived {
+        use crate::entitlements::vault::Derive;
+        match derive {
+            Derive::EnrollDevice { .. } => vault::Derived::Enrolled(Ok(())),
+            Derive::Prove { .. } => vault::Derived::Proven(Ok(())),
+            derive => opened_as_the_device_would(derive, dir),
+        }
     }
 
-    /// A lock during a rekey's derive waits for it: the rekey's write lands
-    /// whole and answers `unlocked`, then the lock locks. Never `vault`, nor
-    /// a rekey answering `locked`.
+    /// A lock posted while the device asks, while it enrols or while a proof
+    /// runs wins: answered at once, and what lands after it opens nothing, its
+    /// caller 409 `locked`, even an enrol whose write landed before the lock
+    /// or a right proof.
     #[test]
-    fn a_lock_during_a_rekey_locks_after_it() {
+    fn a_lock_during_a_device_unlock_an_enrol_or_a_proof_wins() {
+        for (case, open, verb) in [
+            ("a device unlock", false, LinkVerb::UnlockDevice),
+            (
+                "an enrol",
+                true,
+                LinkVerb::EnrollDevice {
+                    password: Some(PASSWORD.into()),
+                },
+            ),
+            (
+                "a proof",
+                true,
+                LinkVerb::Prove {
+                    password: Some(PASSWORD.into()),
+                },
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let sealed = Sealed::new();
+            if open {
+                vault::unlock_at(sealed.dir.path(), PASSWORD).expect("unlocked");
+            }
+            let mut rig = rig();
+            let reply = rig.app.vault_derive_by(verb, done_as_the_device_would);
+            let locked = rig
+                .app
+                .answer_wire(&ask("POST", "/verb/link/vault/lock", ""));
+            // The loop has not passed: a lock behind the derive would hang here.
+            assert_eq!(locked.settled().status, 200, "{case}");
+            let (status, body) = settle(&mut rig, reply);
+            assert_eq!(
+                (status, &body["error"]),
+                (409, &json!("locked")),
+                "{case}: {body}"
+            );
+            assert_eq!(
+                vault::state_at(sealed.dir.path()),
+                VaultState::Locked,
+                "{case}"
+            );
+            assert!(vault::session().is_none(), "{case}");
+        }
+    }
+
+    /// A lock during a mint's or a rekey's derive waits for it, as it did
+    /// behind the inline verb: the write lands whole and answers its own (the
+    /// mint its password, the rekey `unlocked`), then the lock locks what it
+    /// sealed. Run first, the lock would be a mint's 409 `not_sealed`; never
+    /// `vault`, nor a rekey answering `locked`.
+    #[test]
+    fn a_lock_during_a_mint_or_a_rekey_locks_what_it_sealed() {
         const NEW: &str = "m13-rekeyed-41c7";
-        let sealed = Sealed::new();
-        vault::unlock_at(sealed.dir.path(), PASSWORD).expect("unlocked");
-        let mut rig = rig();
-        let asker = post_all(
-            &rig.app.wake,
-            vec![
-                ask(
-                    "POST",
-                    "/verb/link/vault/rekey",
-                    &json!({ "current": PASSWORD, "password": NEW }).to_string(),
-                ),
-                ask("POST", "/verb/link/vault/lock", ""),
-            ],
-        );
-        let answers = drive(&mut rig, asker);
-        let (rekeyed, locked) = (&answers[0], &answers[1]);
-        assert_eq!(
-            (rekeyed.0, &rekeyed.1),
-            (200, &json!({ "state": "unlocked" }))
-        );
-        assert_eq!((locked.0, &locked.1), (200, &json!({ "state": "locked" })));
-        assert_eq!(vault::state_at(sealed.dir.path()), VaultState::Locked);
-        assert!(vault::session().is_none());
-        vault::unlock_at(sealed.dir.path(), NEW).expect("the new password opens it");
+        for (path, open, posted, answer, opens) in [
+            (
+                "/verb/link/vault/mint",
+                false,
+                json!({ "password": PASSWORD }),
+                json!({ "password": PASSWORD }),
+                PASSWORD,
+            ),
+            (
+                "/verb/link/vault/rekey",
+                true,
+                json!({ "current": PASSWORD, "password": NEW }),
+                json!({ "state": "unlocked" }),
+                NEW,
+            ),
+        ] {
+            eprintln!("case: {path}");
+            let sealed = if open { Sealed::new() } else { Sealed::fresh() };
+            if open {
+                vault::unlock_at(sealed.dir.path(), PASSWORD).expect("unlocked");
+            }
+            let mut rig = rig();
+            let asker = post_all(
+                &rig.app.wake,
+                vec![
+                    ask("POST", path, &posted.to_string()),
+                    ask("POST", "/verb/link/vault/lock", ""),
+                ],
+            );
+            let answers = drive(&mut rig, asker);
+            let (landed, locked) = (&answers[0], &answers[1]);
+            assert_eq!((landed.0, &landed.1), (200, &answer), "{path}");
+            assert_eq!(
+                (locked.0, &locked.1),
+                (200, &json!({ "state": "locked" })),
+                "{path}"
+            );
+            assert_eq!(
+                vault::state_at(sealed.dir.path()),
+                VaultState::Locked,
+                "{path}"
+            );
+            assert!(vault::session().is_none(), "{path}");
+            vault::unlock_at(sealed.dir.path(), opens).expect("the password it sealed opens it");
+        }
     }
 
     /// The mint's 200 still lands before the boot it starts: the sim row the
@@ -21173,9 +21061,9 @@ mod continuous_tests {
         );
     }
 
-    /// No provider serving `@NQ`'s bars: what `key`'s series answers.
-    fn refused(rig: &mut app_fixture::Rig, request_id: u64, key: data::SubscriptionKey) {
-        let error = taji_brokerage::ReadError::NotServed {
+    /// No provider serving `@NQ`'s bars.
+    fn unserved() -> taji_brokerage::ReadError {
+        taji_brokerage::ReadError::NotServed {
             tried: Vec::new(),
             product: taji_brokerage::DataProduct::Bars,
             class: Some(taji_brokerage::InstrumentClass::Future),
@@ -21185,7 +21073,21 @@ mod continuous_tests {
                 continuous: true,
             }],
             reason: "massive: massive has no ticker for continuous:@NQ".into(),
-        };
+        }
+    }
+
+    /// [`unserved`]: what `key`'s series answers.
+    fn refused(rig: &mut app_fixture::Rig, request_id: u64, key: data::SubscriptionKey) {
+        refused_as(rig, request_id, key, unserved());
+    }
+
+    /// `error`: what `key`'s series answers.
+    fn refused_as(
+        rig: &mut app_fixture::Rig,
+        request_id: u64,
+        key: data::SubscriptionKey,
+        error: taji_brokerage::ReadError,
+    ) {
         rig.feed
             .send(DataMessage::Error {
                 error,
@@ -21239,41 +21141,37 @@ mod continuous_tests {
         );
     }
 
-    /// A continuous no provider serves and none states a contract of stays
-    /// its one refusal: no contract guessed, none charted.
+    /// A continuous no provider serves and none states a contract of stays its
+    /// one refusal, no contract guessed; a refusal for another cause (a plan, a
+    /// timeframe, nothing linked) is the continuous's own. Neither charts a
+    /// contract, until one is stated and no provider serves the continuous.
     #[test]
-    fn a_continuous_with_no_stated_contract_stays_refused() {
-        let (mut rig, pane, request_id, key) = at_nq();
-        held(&mut rig, pane, Err("massive lists no contract of NQ"));
-        refused(&mut rig, request_id, key);
-        assert_eq!(charted(&rig, pane), None);
-        assert!(subscribed(&mut rig).is_empty());
-    }
-
-    /// A refusal for another cause (a plan, a timeframe, nothing linked) is
-    /// the continuous's own: no contract is charted for it.
-    #[test]
-    fn a_continuous_refused_for_another_cause_charts_no_contract() {
-        let (mut rig, pane, request_id, key) = at_nq();
-        held(&mut rig, pane, Ok(nq(2026, 12)));
-        let error = taji_brokerage::ReadError::NotServed {
+    fn a_continuous_unstated_or_refused_for_another_cause_charts_no_contract() {
+        let nothing_linked = taji_brokerage::ReadError::NotServed {
             tried: Vec::new(),
             product: taji_brokerage::DataProduct::Bars,
             class: Some(taji_brokerage::InstrumentClass::Future),
             skipped: Vec::new(),
             reason: "no linked provider serves future".into(),
         };
-        rig.feed
-            .send(DataMessage::Error {
-                error,
-                request_id,
-                key,
-            })
-            .expect("the feed");
-        rig.app.turn();
-        rig.app.poll_trades_as();
-        assert_eq!(charted(&rig, pane), None);
-        assert!(subscribed(&mut rig).is_empty());
+        for (case, stated, error) in [
+            (
+                "no contract stated",
+                Err("massive lists no contract of NQ"),
+                unserved(),
+            ),
+            ("another cause", Ok(nq(2026, 12)), nothing_linked),
+        ] {
+            let (mut rig, pane, request_id, key) = at_nq();
+            held(&mut rig, pane, stated);
+            refused_as(&mut rig, request_id, key.clone(), error);
+            assert_eq!(charted(&rig, pane), None, "{case}");
+            assert!(subscribed(&mut rig).is_empty(), "{case}");
+
+            held(&mut rig, pane, Ok(nq(2026, 12)));
+            refused(&mut rig, request_id, key);
+            assert_eq!(charted(&rig, pane), Some(nq(2026, 12)), "{case}");
+        }
     }
 
     /// A new pin, or none, judges the continuous afresh: the contract the
