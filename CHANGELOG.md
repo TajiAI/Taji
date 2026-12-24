@@ -90,7 +90,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - A read from before what a provider keeps, such as earnings past Robinhood's eight quarters, goes on to your next provider: it answered as if there were none. A read a provider cut short says so beside the rows it has: only bars did.
 - `political_trades` keeps to the `kinds` and `politician` you ask for: it took both words and ignored them.
 - The economic calendar's figures from Yahoo are on one scale: housing starts read 1.19 beside FRED's 1,190 thousand. When no calendar answers, each is named with its reason.
-- A future quoted in cents or in percent of par states what one point of its price is worth: corn's reads $50 a contract on Interactive Brokers and Databento, where it read $5,000, and the 10-year note's $1,000 on Databento, where it read $100,000. On Interactive Brokers corn's tick is a quarter of a cent, and an option on it is asked for at the strike its chain lists, 450 and not 4.5.
+- A future quoted in cents or in percent of par states what one point of its price is worth on Databento: corn's reads $50 a contract, where it read $5,000, and the 10-year note's $1,000, where it read $100,000.
 
 ### Security
 
@@ -104,6 +104,43 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - The value screen reads a company's filings from the SEC the first time it meets one, 15 to 30 s each, so eight new names take a few minutes; its rows fill in as they land. Its yearly record needs a source with past ratios: with no key it says it has none.
 - **Undo** under an answer reaches your last 20 requests and forgets them when Taji restarts.
 - With TradeStation as the source of option chains, GEX draws nothing on an index or a busy ETF and says to pick another source: TradeStation gives no open interest on a read of over 500 contracts. A chain opened before its options are quoted (a stock's, overnight) draws once most of it is.
+
+## [0.5.4] - 2026-12-24
+
+Order fixes. Update before you trade real money: when a venue's answer to an order was lost (a timeout, a dropped connection), 0.5.3 called the order refused though it may have been working. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
+
+### Changed
+
+- An outcome for an order whose answer never came is of kind `refused` and titled `… order unconfirmed on …`; it was `rejected`, though the order may be working. No schema change.
+- Plugin contract 0.4.0, additive: `HelloAnswer.replay` is `true` where `taji plugin check` plays a plugin's feeds from fixtures, and the kits read it as `replay`: such a run waits for a batch, never for a clock.
+
+### Fixed
+
+- A bracket whose entry's answer is lost keeps its stop and target while Taji looks for the entry; 0.5.3 dropped both and left the ticket ready to send again. Where the venue cannot say, a notice asks you to check its orders before sending again, and the exits wait, unarmed, for the shares.
+- While an exit's answer is out, or one still rests at the venue with no plan over it, a plan sends no second exit over the same shares, and says which order to look for.
+- Closing a position, replacing an order, and moving, editing or dropping a stop or target ask first whether what follows would be refused (a halt, shares another order holds, an exit the venue never answered for): nothing is cancelled then, and the exits stay as they were.
+- A plan re-seated after its venue exit had partly filled covers the shares left; it covered the ones already sold too.
+- Exits the venue lists over a lost entry's shares are no longer said to be missing, nor drawn a second time.
+- Quitting or crashing while a bracket's entry is on its way offers one of the ticket or the plan at the next start, never both.
+- Dragging a stop or target that Taji holds for a seat the venue refused moves it; it dropped both of the shares' exits and the plan still read armed.
+- A bracket or a plan Taji's own limit or a halt refuses says why; it blamed the venue.
+- An IOC or FOK entry that finds no fill is said cancelled, not rejected.
+- `taji plugin check` on the order-flow plugin gives the same rows on a slow machine; it could fail there on rows the plugin had stopped waiting for.
+- An exit at or below zero is refused on the ticket and on a plan.
+- An order sent again under an id refused before is told if the venue then rejects it.
+- An IBKR contract quoted in cents (corn) reads its multiplier, ticks and strikes in cents too; a point was worth 100 times too much, and an option at the listed strike was refused.
+- The window waits for a first start that takes over a minute, up to five; it said "Taji did not open".
+- A sign-in has 15 minutes and an agent's install 30.
+- A pane that never answers offers Restart.
+
+### Known limits
+
+- [0.5.1's known limits](https://github.com/TajiAI/Taji/releases/tag/v0.5.1) still hold.
+- At Schwab, Robinhood and TradeStation an entry whose answer is lost cannot be found by reference, since the venue's list carries none of Taji's: check the venue before sending again.
+- A quit or a crash while an order is being moved can leave the moved order working with no plan over it: check your orders at the venue after one.
+- A bracket that replaces a resting entry cancels that entry first; where the bracket is then refused, neither is left working.
+- An IBKR option chain on a future that an earlier version stored shows no multiplier until it is read again.
+- A 4h bar built from 1h bars with an hour missing does not say so.
 
 ## [0.5.3] - 2026-12-23
 
