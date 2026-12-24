@@ -3475,56 +3475,63 @@ mod tests {
     /// An unpinned daily read at 19:30Z (15:30 ET) of a weekday, on a held hub
     /// clock, answers the forming day as a pinned read does, the first read
     /// and the one after it, and never stores it; past the close (20:00Z) the
-    /// day is read as final, off the store.
+    /// day is read as final, off the store: over the week to it and over that
+    /// day alone.
     #[tokio::test(start_paused = true)]
     async fn an_unpinned_daily_read_at_a_live_clock_has_the_forming_day() {
         let midnight = |n: i64| day(n) - day(n).rem_euclid(DAY);
-        let days: Vec<i64> = (0..5).map(midnight).collect();
-        let (ts, alpaca) = (Tape::of(&days, 100), Tape::of(&days, 100));
-        let (hub, _tmp) = rig(&ts, &alpaca);
+        let week: Vec<i64> = (0..5).map(midnight).collect();
         let held = Policy {
             store_only: true,
             ..Policy::default()
         };
-        let read = |policy: Policy| {
-            let hub = hub.clone();
-            async move {
-                let now = hub.wall();
-                let g = Get {
-                    timeframe: Some(Timeframe::Daily),
-                    ..ask(midnight(0), now, None)
-                };
-                let answer = (hub.get(&g, &policy, now).await)
-                    .expect("answered")
-                    .expect("no miss");
-                hub.store.settled().expect("landed");
-                answer
-            }
-        };
-        hub.clock_at(day(4) + 6 * 3_600);
-        for n in 0..2 {
-            let answer = read(Policy::default()).await;
-            let [part] = answer.parts.as_slice() else {
-                panic!("{answer:?}");
+        for first in [0, 4] {
+            eprintln!("case: from day {first}");
+            let days = &week[first..];
+            let (ts, alpaca) = (Tape::of(&week, 100), Tape::of(&week, 100));
+            let (hub, _tmp) = rig(&ts, &alpaca);
+            let read = |policy: Policy| {
+                let hub = hub.clone();
+                async move {
+                    let now = hub.wall();
+                    let g = Get {
+                        timeframe: Some(Timeframe::Daily),
+                        ..ask(days[0], now, None)
+                    };
+                    let answer = (hub.get(&g, &policy, now).await).expect("answered");
+                    hub.store.settled().expect("landed");
+                    answer
+                }
             };
-            assert_eq!(times(part), days, "read {n}: {:?}", answer.missing);
-            assert!(answer.missing.is_empty(), "read {n}: {:?}", answer.missing);
+            hub.clock_at(day(4) + 6 * 3_600);
+            for n in 0..2 {
+                let answer = read(Policy::default()).await.expect("no miss");
+                let [part] = answer.parts.as_slice() else {
+                    panic!("{answer:?}");
+                };
+                assert_eq!(times(part), days, "read {n}: {:?}", answer.missing);
+                assert!(answer.missing.is_empty(), "read {n}: {:?}", answer.missing);
+            }
+            let stored = (read(held).await.ok()).and_then(|stored| stored.parts.first().map(times));
+            assert_eq!(
+                stored.unwrap_or_default(),
+                days[..days.len() - 1],
+                "the forming day is never stored"
+            );
+            hub.clock_at(day(4) + 7 * 3_600);
+            let closed = read(Policy::default()).await.expect("no miss");
+            let [part] = closed.parts.as_slice() else {
+                panic!("{closed:?}");
+            };
+            assert_eq!(times(part), days, "{:?}", closed.missing);
+            let stored = read(held).await.expect("no miss");
+            assert!(stored.missing.is_empty(), "{:?}", stored.missing);
+            assert_eq!(
+                stored.parts.first().map(times),
+                Some(days.to_vec()),
+                "final, stored"
+            );
         }
-        let stored = read(held).await;
-        assert_eq!(
-            stored.parts.first().map(times),
-            Some(days[..4].to_vec()),
-            "the forming day is never stored"
-        );
-        hub.clock_at(day(4) + 7 * 3_600);
-        let closed = read(Policy::default()).await;
-        let [part] = closed.parts.as_slice() else {
-            panic!("{closed:?}");
-        };
-        assert_eq!(times(part), days, "{:?}", closed.missing);
-        let stored = read(held).await;
-        assert!(stored.missing.is_empty(), "{:?}", stored.missing);
-        assert_eq!(stored.parts.first().map(times), Some(days), "final, stored");
     }
 
     /// A composed weekly read on a Friday mid-session answers the running week
@@ -3578,40 +3585,6 @@ mod tests {
                 assert_eq!(weeks(midnight(2)).await, [], "{what}");
             }
         }
-    }
-
-    /// A composed daily read whose whole span is the forming day answers it,
-    /// with nothing missing, and the store still lacks it.
-    #[tokio::test(start_paused = true)]
-    async fn a_composed_read_of_only_the_forming_day_answers_it() {
-        let midnight = |n: i64| day(n) - day(n).rem_euclid(DAY);
-        let days: Vec<i64> = (0..5).map(midnight).collect();
-        let (ts, alpaca) = (Tape::of(&days, 100), Tape::of(&days, 100));
-        let (hub, _tmp) = rig(&ts, &alpaca);
-        hub.clock_at(day(4) + 6 * 3_600);
-        let now = hub.wall();
-        let g = Get {
-            timeframe: Some(Timeframe::Daily),
-            ..ask(midnight(4), now, None)
-        };
-        let answer = (hub.get(&g, &Policy::default(), now).await)
-            .expect("answered")
-            .expect("no miss");
-        hub.store.settled().expect("landed");
-        let [part] = answer.parts.as_slice() else {
-            panic!("{answer:?}");
-        };
-        assert_eq!(times(part), [midnight(4)]);
-        assert!(answer.missing.is_empty(), "{:?}", answer.missing);
-        let held = Policy {
-            store_only: true,
-            ..Policy::default()
-        };
-        let lacks = match (hub.get(&g, &held, now).await).expect("answered") {
-            Err(_) => true,
-            Ok(stored) => !stored.missing.is_empty() || stored.parts.iter().all(|p| p.count == 0),
-        };
-        assert!(lacks, "the forming day is never stored");
     }
 
     /// A composed read whose gap is fetched off a member answers while the
@@ -3809,18 +3782,28 @@ mod tests {
         }
     }
 
-    /// TradeStation, rate limited at the first load, Alpaca's (refused) two
-    /// days answer; a later fill brings TradeStation's day between them and
-    /// checks the joins it makes. Restated, none of its bars are sent, but the
-    /// days on screen stay: no floor, no gap over them. Agreeing, it is sent,
-    /// the vendor asked for the gap and its joins' windows alone, once.
+    /// TradeStation, rate limited at the first load, Alpaca's two days answer;
+    /// a later fill brings TradeStation's day between them and checks the joins
+    /// it makes. Restated, Alpaca refused or the refetch of its stale side rate
+    /// limited, none of its bars are sent and day 1 stays a gap though
+    /// TradeStation's day is stored, but the days on screen stay: no floor, no
+    /// gap over them. Agreeing, it is sent, the vendor asked for the gap and its
+    /// joins' windows alone, once.
     #[tokio::test]
     async fn a_fill_checks_the_joins_it_makes() {
-        for price in [200, 100] {
+        for (case, price, limited) in [
+            ("restated, Alpaca refused", 200, false),
+            ("restated, Alpaca's refetch rate limited", 200, true),
+            ("agreeing, Alpaca refused", 100, false),
+        ] {
+            eprintln!("case: {case}");
             let (ts, alpaca) = (Tape::of(&minutes(0..4), price), Tape::of(&[], 100));
             ts.limited.store(true, Ordering::Relaxed);
+            alpaca.limited.store(limited, Ordering::Relaxed);
             let (hub, _tmp) = rig(&ts, &alpaca);
-            refused(&hub, taji_alpaca::provider());
+            if !limited {
+                refused(&hub, taji_alpaca::provider());
+            }
             stored(&hub, taji_alpaca::provider(), &minutes(0..1), 100, day(4));
             stored(&hub, taji_alpaca::provider(), &minutes(2..3), 100, day(4));
             let mut series = series_from(&hub, day(0));
@@ -3830,7 +3813,7 @@ mod tests {
             else {
                 panic!("a history");
             };
-            assert_eq!(bars.len(), 2 * 390, "TradeStation at {price}");
+            assert_eq!(bars.len(), 2 * 390, "{case}");
             let before = (ts.asked().len(), alpaca.asked().len());
             ts.limited.store(false, Ordering::Relaxed);
             series.fill().await;
@@ -3843,14 +3826,24 @@ mod tests {
                 }
             }
             if price == 200 {
-                assert!(sent.is_empty(), "{} restated bars sent", sent.len());
+                assert!(sent.is_empty(), "{case}: {} bars sent", sent.len());
                 let shown: Vec<i64> = minutes(0..1).into_iter().chain(minutes(2..3)).collect();
                 assert!(
                     (gaps.iter()).all(|&(from, to)| !shown.iter().any(|t| (from..to).contains(t))),
-                    "{gaps:?}"
+                    "{case}: {gaps:?}"
                 );
+                if limited {
+                    assert!(alpaca.asked().len() > before.1, "{case}: no refetch");
+                    alpaca.limited.store(false, Ordering::Relaxed);
+                }
                 let older = series.extend(&[day(0) - DAY], true, |_, _, _| {}).await;
-                assert!(!matches!(older, Err(ReadError::Seam { .. })), "{older:?}");
+                if limited {
+                    assert!(older.is_ok(), "{case}: {older:?}");
+                }
+                assert!(
+                    !matches!(older, Err(ReadError::Seam { .. })),
+                    "{case}: {older:?}"
+                );
                 day_1_is_a_gap(&mut series, loaded).await;
                 continue;
             }
@@ -3891,42 +3884,6 @@ mod tests {
                 .all(|t| last.iter().any(|&(from, to)| (from..to).contains(t))),
             "the refused span stays a gap: {last:?}"
         );
-    }
-
-    /// [`a_fill_checks_the_joins_it_makes`] with Alpaca's stale side
-    /// refetched, the refetch rate limited: no bar is sent and day 1 stays a
-    /// gap though TradeStation's day is stored.
-    #[tokio::test]
-    async fn a_rate_limited_refetch_leaves_the_fill_a_gap() {
-        let (ts, alpaca) = (Tape::of(&minutes(0..4), 200), Tape::of(&[], 100));
-        ts.limited.store(true, Ordering::Relaxed);
-        alpaca.limited.store(true, Ordering::Relaxed);
-        let (hub, _tmp) = rig(&ts, &alpaca);
-        stored(&hub, taji_alpaca::provider(), &minutes(0..1), 100, day(4));
-        stored(&hub, taji_alpaca::provider(), &minutes(2..3), 100, day(4));
-        let mut series = series_from(&hub, day(0));
-        let SeriesEvent::History {
-            bars, gaps: loaded, ..
-        } = series.recv().await
-        else {
-            panic!("a history");
-        };
-        assert_eq!(bars.len(), 2 * 390);
-        ts.limited.store(false, Ordering::Relaxed);
-        let asked = alpaca.asked().len();
-        series.fill().await;
-        let mut sent = Vec::new();
-        while let Ok(event) = series.recv_or(std::future::ready(())).await {
-            if let SeriesEvent::Closed(bar) = event {
-                sent.push(bar.time);
-            }
-        }
-        assert!(alpaca.asked().len() > asked, "no refetch");
-        assert!(sent.is_empty(), "{} bars sent", sent.len());
-        alpaca.limited.store(false, Ordering::Relaxed);
-        let older = series.extend(&[day(0) - DAY], true, |_, _, _| {}).await;
-        assert!(older.is_ok(), "{older:?}");
-        day_1_is_a_gap(&mut series, loaded).await;
     }
 
     /// TradeStation's run starts at Monday's close, its first bar Friday's,
