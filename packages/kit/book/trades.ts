@@ -43,7 +43,7 @@ export type Order = {
   take: string | null;
   loss: string | null;
   status: Status;
-  /** The status word, `Held` where Taji holds it for a rule, `Unconfirmed` where the venue's answer to its place was lost, `Expired` apart from `Cancelled`, or the wire's own where it has none; `Partially filled` where some of it executed and it is working or the venue ended it by neither word. */
+  /** The status word, `Held` where Taji holds it for a rule, `Expired` apart from `Cancelled`, or the wire's own where it has none; `Partially filled` where some of it executed and it is working or the venue ended it by neither word. */
   word: string;
   at: number | null;
   /** The kernel's quantity-weighted price of its entry's fills and the fees they state; null with none, and on a venue's order. */
@@ -167,7 +167,7 @@ export function order(row: Record<string, unknown>): Order {
     take,
     loss,
     status,
-    word: waiting ? sentence(state) : text(row.answer)?.startsWith("UNCONFIRMED") ? "Unconfirmed" : wordOf(state, status),
+    word: waiting ? sentence(state) : wordOf(state, status),
     at: typeof row.at_utc === "number" ? row.at_utc : null,
     fill: text(row.avg_fill_price),
     instrument: body.instrument ?? null,
