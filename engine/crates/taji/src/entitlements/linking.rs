@@ -407,67 +407,42 @@ impl Vaulting {
 mod tests {
     use super::*;
 
+    /// A lock wins over an unlock, by password or by device, and runs at once
+    /// over a device enrol or a proof, marking each: the enrol answers
+    /// `locked` whether or not its write landed first. It waits for a rekey.
     #[test]
-    fn a_second_vault_verb_during_a_derive_is_refused_naming_it() {
+    fn a_derive_refuses_a_second_vault_verb_and_a_lock_ends_it_or_waits() {
         let mut vaulting = Vaulting::default();
-        let (token, _pending) = vaulting
-            .begin("vault/unlock", std::path::PathBuf::from("/nowhere"))
-            .expect("idle");
-        let refused = vaulting
-            .begin("vault/mint", std::path::PathBuf::from("/nowhere"))
-            .expect_err("one derives");
-        assert_eq!(refused.status, 409);
-        assert_eq!(
-            body(&refused),
-            json!({ "error": "vault_busy", "reason": "a vault verb is deriving its key", "verb": "vault/unlock" })
-        );
-        assert!(
-            vaulting.settle(token + 1).is_none(),
-            "another token lands nothing"
-        );
-        assert!(vaulting.lock().is_none(), "a lock wins over an unlock");
-        let held = vaulting.settle(token).expect("its own token lands");
-        assert!(held.locked);
-        assert!(vaulting.refusal().is_none());
-        assert!(vaulting.lock().is_none(), "nothing derives");
-        let (token, _pending) = vaulting
-            .begin("vault/rekey", std::path::PathBuf::from("/nowhere"))
-            .expect("idle");
-        let _waits = vaulting.lock().expect("a lock waits for a rekey");
-        let held = vaulting.settle(token).expect("its own token lands");
-        assert!(!held.locked);
-        assert_eq!(held.locks.len(), 1);
-    }
-
-    /// A lock wins over a device unlock as over a password one, and runs at
-    /// once over a device enrol, marking it: the enrol answers `locked`
-    /// whether or not its write landed first.
-    #[test]
-    fn a_lock_wins_over_a_device_ask() {
-        let mut vaulting = Vaulting::default();
-        let (token, _pending) = vaulting
-            .begin("vault/unlock_device", std::path::PathBuf::from("/nowhere"))
-            .expect("idle");
-        assert!(
-            vaulting.lock().is_none(),
-            "a lock wins over a device unlock"
-        );
-        let held = vaulting.settle(token).expect("its own token lands");
-        assert!(held.locked);
-        let (token, _pending) = vaulting
-            .begin("vault/enroll_device", std::path::PathBuf::from("/nowhere"))
-            .expect("idle");
-        assert!(vaulting.lock().is_none(), "a lock runs over an enrol");
-        let held = vaulting.settle(token).expect("its own token lands");
-        assert!(held.locked);
-        assert!(held.locks.is_empty());
-        let (token, _pending) = vaulting
-            .begin("vault/prove", std::path::PathBuf::from("/nowhere"))
-            .expect("idle");
-        assert!(vaulting.lock().is_none(), "a lock runs over a proof");
-        let held = vaulting.settle(token).expect("its own token lands");
-        assert!(held.locked);
-        assert!(held.locks.is_empty());
+        for (verb, waits) in [
+            ("vault/unlock", false),
+            ("vault/unlock_device", false),
+            ("vault/enroll_device", false),
+            ("vault/prove", false),
+            ("vault/rekey", true),
+        ] {
+            let (token, _pending) = vaulting
+                .begin(verb, std::path::PathBuf::from("/nowhere"))
+                .expect("idle");
+            let refused = vaulting
+                .begin("vault/mint", std::path::PathBuf::from("/nowhere"))
+                .expect_err("one derives");
+            assert_eq!(refused.status, 409, "{verb}");
+            assert_eq!(
+                body(&refused),
+                json!({ "error": "vault_busy", "reason": "a vault verb is deriving its key", "verb": verb })
+            );
+            assert!(
+                vaulting.settle(token + 1).is_none(),
+                "{verb}: another token lands nothing"
+            );
+            let lock = vaulting.lock();
+            assert_eq!(lock.is_some(), waits, "{verb}: whether the lock waits");
+            let held = vaulting.settle(token).expect("its own token lands");
+            assert_eq!(held.locked, !waits, "{verb}: whether the lock ended it");
+            assert_eq!(held.locks.len(), usize::from(waits), "{verb}");
+            assert!(vaulting.refusal().is_none(), "{verb}: the slot is free");
+            assert!(vaulting.lock().is_none(), "{verb}: nothing derives");
+        }
     }
 
     fn body(reply: &Reply) -> Value {
@@ -496,8 +471,15 @@ mod tests {
     }
 
     #[test]
-    fn cancel_ends_the_link_cancelled() {
+    fn cancel_ends_the_link_cancelled_and_is_refused_when_idle() {
         let mut linking = Linking::default();
+        let refused = linking.cancel().expect_err("idle");
+        assert_eq!(refused.status, 409);
+        assert_eq!(
+            body(&refused),
+            json!({ "error": "idle", "reason": "no link is in flight" })
+        );
+
         let pending = linking
             .begin("venue/start", "robinhood-agentic", None)
             .expect("idle");
@@ -513,90 +495,58 @@ mod tests {
     }
 
     #[test]
-    fn cancel_when_idle_is_refused() {
-        let refused = Linking::default().cancel().expect_err("idle");
-        assert_eq!(refused.status, 409);
-        assert_eq!(
-            body(&refused),
-            json!({ "error": "idle", "reason": "no link is in flight" })
-        );
-    }
-
-    #[test]
-    fn finishing_clears_the_lock_and_writes_last() {
-        let mut linking = Linking::default();
-        let pending = linking.begin("venue/link", "alpaca", None).expect("idle");
+    fn finishing_answers_the_caller_frees_the_lock_and_writes_last() {
         let linked = json!({
             "record": "alpaca",
             "venue": "alpaca",
             "accounts": [{ "id": "alpaca_paper_0000", "bound": true, "reason": null }],
             "tier": "basic",
         });
-        linking.finish(Outcome::Linked(linked.clone()));
-        let answered = pending.recv().expect("answered");
-        assert_eq!((answered.status, body(&answered)), (200, linked));
-        assert!(linking.refusal().is_none());
-        let last = linking.node().1;
-        assert_eq!(
+        for (record, outcome, answer, last) in [
             (
-                &last["verb"],
-                &last["record"],
-                &last["ok"],
-                &last["err"],
-                &last["accounts"]
+                "alpaca",
+                Outcome::Linked(linked.clone()),
+                (200, linked),
+                json!({ "ok": true, "err": null, "reason": null, "accounts": ["alpaca_paper_0000"] }),
             ),
             (
-                &json!("venue/link"),
-                &json!("alpaca"),
-                &json!(true),
-                &Value::Null,
-                &json!(["alpaca_paper_0000"])
-            )
-        );
-        assert!(
-            linking.begin("venue/link", "ibkr", None).is_ok(),
-            "the lock is free"
-        );
-    }
-
-    #[test]
-    fn finishing_denied_keeps_the_vendors_words_as_reason() {
-        let mut linking = Linking::default();
-        let pending = linking
-            .begin("venue/link", "tradovate-demo", None)
-            .expect("idle");
-        linking.finish(Outcome::Denied(
-            "Incorrect username or password".to_string(),
-        ));
-        let answered = pending.recv().expect("answered");
-        assert_eq!(answered.status, 409);
-        assert_eq!(
-            body(&answered),
-            json!({
-                "error": "denied",
-                "reason": "Incorrect username or password",
-                "record": "tradovate-demo",
-            })
-        );
-        let last = linking.node().1;
-        assert_eq!(
-            (
-                &last["verb"],
-                &last["record"],
-                &last["ok"],
-                &last["err"],
-                &last["reason"],
-                &last["accounts"],
+                "tradovate-demo",
+                Outcome::Denied("Incorrect username or password".to_string()),
+                (
+                    409,
+                    json!({
+                        "error": "denied",
+                        "reason": "Incorrect username or password",
+                        "record": "tradovate-demo",
+                    }),
+                ),
+                json!({
+                    "ok": false,
+                    "err": "denied",
+                    "reason": "Incorrect username or password",
+                    "accounts": [],
+                }),
             ),
-            (
-                &json!("venue/link"),
-                &json!("tradovate-demo"),
-                &json!(false),
-                &json!("denied"),
-                &json!("Incorrect username or password"),
-                &json!([]),
-            )
-        );
+        ] {
+            let mut linking = Linking::default();
+            let pending = linking.begin("venue/link", record, None).expect("idle");
+            linking.finish(outcome);
+            let answered = pending.recv().expect("answered");
+            assert_eq!((answered.status, body(&answered)), answer, "{record}");
+            assert!(linking.refusal().is_none(), "{record}");
+            let wrote = linking.node().1;
+            assert_eq!(
+                (&wrote["verb"], &wrote["record"]),
+                (&json!("venue/link"), &json!(record))
+            );
+            for member in ["ok", "err", "reason", "accounts"] {
+                assert_eq!(wrote[member], last[member], "{record}: {member}");
+            }
+            assert!(
+                linking.begin("venue/link", "ibkr", None).is_ok(),
+                "{record}: the lock is free"
+            );
+        }
     }
 
     #[test]

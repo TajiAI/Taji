@@ -1579,65 +1579,6 @@ pub(crate) mod tests {
         assert_eq!(begin_registered(&decl).err(), Some(Code::Vault));
     }
 
-    /// The Agentic grant's exchange bytes, on its own declaration with the
-    /// token endpoint at wiremock: the form's key order, the Accept header,
-    /// and no `authorization` (a public client presents nothing but its id).
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_exchange_form_is_the_grants_order() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                serde_json::json!({"access_token": "fake-access", "refresh_token": "fake-refresh"}),
-            ))
-            .mount(&server)
-            .await;
-        let mut decl = sign_in(taji_robinhood::venue()).expect("agentic's sign-in");
-        decl.token = Some(format!("{}/token", server.uri()));
-        let begun = begin_registered_at(&decl).expect("begun");
-        let port: u16 = (begun.redirect_uri().strip_prefix("http://127.0.0.1:"))
-            .and_then(|rest| rest.strip_suffix('/'))
-            .and_then(|port| port.parse().ok())
-            .expect("a loopback redirect on a port");
-        let declared = begun.registered("fake-client".into());
-        let state = query_of(declared.url(), "state").expect("a state");
-        std::thread::spawn(move || {
-            http_get(port, &format!("/?code=fake-code&state={state}"));
-        });
-        let tokens = declared.tokens().await.expect("the exchange");
-        assert_eq!(tokens.refresh_token, "fake-refresh");
-        let requests = server.received_requests().await.unwrap();
-        let [request] = requests.as_slice() else {
-            panic!("one exchange, got {}", requests.len());
-        };
-        let keys: Vec<String> = (String::from_utf8_lossy(&request.body).split('&'))
-            .filter_map(|pair| pair.split_once('=').map(|(k, _)| k.to_string()))
-            .collect();
-        assert_eq!(
-            keys,
-            [
-                "grant_type",
-                "code",
-                "redirect_uri",
-                "client_id",
-                "code_verifier",
-                "resource"
-            ]
-        );
-        assert_eq!(
-            form_of(&request.body)["resource"],
-            "https://agent.robinhood.com/mcp/trading"
-        );
-        assert!(request.headers.get("authorization").is_none());
-        assert_eq!(
-            request.headers.get("accept").and_then(|v| v.to_str().ok()),
-            Some("application/json")
-        );
-    }
-
     /// RFC 7636 Appendix B's own vector. A wrong challenge fails opaquely at the
     /// token endpoint, hours after the browser trip.
     #[test]
@@ -1705,53 +1646,50 @@ pub(crate) mod tests {
         assert_eq!(waiting.join().expect("the loop"), Ok("C-1".to_string()));
     }
 
+    /// Only a request on the provider's own path under our own `state` is the
+    /// venue's. Its `error=` is denied whatever else it carries; its code is
+    /// decoded, a literal `+` its own character and not a space. Any other is a
+    /// stray: a forged code or error, a favicon fetch, and the bare origin a
+    /// browser opens before the venue answers must not end the sign-in.
     #[test]
-    fn only_our_own_state_carries_a_code() {
-        assert_eq!(
-            redirect_of("/?code=C-9f3a&state=S", "S", "/"),
-            Redirect::Code("C-9f3a".to_string()),
-        );
-        // A code under someone else's state, or none at all, is ignored as a stray.
-        assert_eq!(
-            redirect_of("/?code=C-9f3a&state=OTHER", "S", "/"),
-            Redirect::Stray,
-        );
-        assert_eq!(redirect_of("/?code=C-9f3a", "S", "/"), Redirect::Stray);
-    }
-
-    #[test]
-    fn an_error_redirect_is_denied_whatever_else_it_carries() {
-        assert_eq!(
-            redirect_of(
+    fn a_redirect_is_the_venues_only_on_its_path_and_under_our_own_state() {
+        let code = |code: &str| Redirect::Code(code.to_string());
+        for (path, target, want) in [
+            ("/", "/?code=C-9f3a&state=S", code("C-9f3a")),
+            ("/", "/?code=C-9f3a&state=OTHER", Redirect::Stray),
+            ("/", "/?code=C-9f3a", Redirect::Stray),
+            (
+                "/",
                 "/?error=access_denied&error_description=no&state=S",
-                "S",
-                "/"
+                Redirect::Denied,
             ),
-            Redirect::Denied,
-        );
-        assert_eq!(
-            redirect_of("/?error=x&code=C&state=S", "S", "/"),
-            Redirect::Denied
-        );
-    }
-
-    /// A favicon fetch must not end a sign-in that has not happened yet — and
-    /// neither must the bare origin a browser opens before the venue answers.
-    /// The path is the provider's own: what is the redirect at one is a stray
-    /// at another.
-    #[test]
-    fn a_stray_path_is_no_redirect() {
-        for target in ["/favicon.ico", "/", "/callback?code=C&state=S"] {
-            assert_eq!(redirect_of(target, "S", "/"), Redirect::Stray, "{target}");
+            ("/", "/?error=x&code=C&state=S", Redirect::Denied),
+            ("/", "/favicon.ico", Redirect::Stray),
+            ("/", "/", Redirect::Stray),
+            ("/", "/callback?code=C&state=S", Redirect::Stray),
+            ("/callback", "/callback?code=C&state=S", code("C")),
+            ("/auth/callback", "/auth/callback?code=C&state=S", code("C")),
+            (
+                "/cb",
+                "/cb?code=C0.AB%40&session=x-1&state=S",
+                code("C0.AB@"),
+            ),
+            ("/cb", "/cb?code=C0.A+B%2BC%40&state=S", code("C0.A+B+C@")),
+            ("/cb", "/cb?code=C&state=OTHER", Redirect::Stray),
+            ("/cb", "/cb?code=C", Redirect::Stray),
+            ("/cb", "/cb?error=access_denied&state=S", Redirect::Denied),
+            (
+                "/cb",
+                "/cb?error=access_denied&state=OTHER",
+                Redirect::Stray,
+            ),
+            ("/cb", "/cb?error=access_denied", Redirect::Stray),
+            ("/cb", "/favicon.ico", Redirect::Stray),
+            ("/cb", "/cb", Redirect::Stray),
+            ("/cb", "/?code=C&state=S", Redirect::Stray),
+        ] {
+            assert_eq!(redirect_of(target, "S", path), want, "{target} at {path}");
         }
-        assert_eq!(
-            redirect_of("/callback?code=C&state=S", "S", "/callback"),
-            Redirect::Code("C".to_string()),
-        );
-        assert_eq!(
-            redirect_of("/auth/callback?code=C&state=S", "S", "/auth/callback"),
-            Redirect::Code("C".to_string()),
-        );
     }
 
     #[test]
@@ -1834,30 +1772,6 @@ Trade%20OptionSpreads%20Matrix",
             Some(CALLBACK),
             "a venue that fixes its callback takes none"
         );
-    }
-
-    #[test]
-    fn a_schwab_redirect_decodes_the_code_and_checks_the_state() {
-        assert_eq!(
-            redirect_of("/cb?code=C0.AB%40&session=x-1&state=S", "S", "/cb"),
-            Redirect::Code("C0.AB@".to_string())
-        );
-        // A literal `+` is the code's own character, not a space.
-        assert_eq!(
-            redirect_of("/cb?code=C0.A+B%2BC%40&state=S", "S", "/cb"),
-            Redirect::Code("C0.A+B+C@".to_string())
-        );
-        assert_eq!(
-            redirect_of("/cb?code=C&state=OTHER", "S", "/cb"),
-            Redirect::Stray
-        );
-        assert_eq!(
-            redirect_of("/cb?error=access_denied&state=S", "S", "/cb"),
-            Redirect::Denied
-        );
-        for stray in ["/favicon.ico", "/cb", "/?code=C&state=S"] {
-            assert_eq!(redirect_of(stray, "S", "/cb"), Redirect::Stray, "{stray}");
-        }
     }
 
     /// The plain and the TLS loopback read one redirect alike: a `+` stays
@@ -2028,10 +1942,12 @@ Trade%20OptionSpreads%20Matrix",
         );
     }
 
-    /// Every sign-in serves the state dir's one leaf; a corrupt or expiring
-    /// one is minted anew, and the key is owner-only.
+    /// Every sign-in serves the state dir's one leaf; a corrupt, expiring
+    /// or wrong-shaped one is minted anew, and the key is owner-only.
     #[test]
     fn the_loopback_certificate_is_kept_and_a_bad_one_reminted() {
+        use chrono::Datelike as _;
+
         let dir = tempfile::tempdir().expect("a state dir");
         let (_, first) = loopback_tls(dir.path(), "test").expect("minted");
         let (_, again) = loopback_tls(dir.path(), "test").expect("held");
@@ -2056,6 +1972,63 @@ Trade%20OptionSpreads%20Matrix",
         let (_, renewed) = loopback_tls(dir.path(), "test").expect("renewed");
         assert_ne!(renewed, expiring);
         assert_eq!(loopback_tls(dir.path(), "test").expect("held").1, renewed);
+
+        let mint_custom = |configure: &dyn Fn(&mut rcgen::CertificateParams)| {
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
+            let mut params = rcgen::CertificateParams::default();
+            params.subject_alt_names = vec![rcgen::SanType::IpAddress(
+                std::net::Ipv4Addr::LOCALHOST.into(),
+            )];
+            params.is_ca = rcgen::IsCa::ExplicitNoCa;
+            params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+            params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+            let today =
+                chrono::DateTime::<chrono::Utc>::from(taji_types::clock::system_now()).date_naive();
+            #[allow(clippy::cast_possible_truncation)]
+            let start = rcgen::date_time_ymd(today.year(), today.month() as u8, today.day() as u8);
+            params.not_before = start;
+            params.not_after = start + LOOPBACK_VALID;
+            configure(&mut params);
+            let cert = params.self_signed(&key).expect("signed");
+            (cert.der().clone(), key.serialize_der())
+        };
+
+        type Mutate = fn(&mut rcgen::CertificateParams);
+        let cases: [(&str, Mutate); 6] = [
+            ("CA:TRUE", |p| {
+                p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            }),
+            ("missing BasicConstraints", |p| p.is_ca = rcgen::IsCa::NoCa),
+            ("wrong SAN", |p| {
+                p.subject_alt_names =
+                    vec![rcgen::SanType::DnsName("example.com".try_into().unwrap())];
+            }),
+            ("extra SAN", |p| {
+                p.subject_alt_names
+                    .push(rcgen::SanType::DnsName("example.com".try_into().unwrap()));
+            }),
+            ("missing EKU", |p| p.extended_key_usages.clear()),
+            ("extra EKU", |p| {
+                p.extended_key_usages
+                    .push(rcgen::ExtendedKeyUsagePurpose::CodeSigning);
+            }),
+        ];
+
+        for (label, configure) in cases {
+            let dir = tempfile::tempdir().expect("a state dir");
+            let (bad_cert, key) = mint_custom(&configure);
+            write_leaf(dir.path(), &bad_cert, &key).expect("written");
+            assert!(
+                held_leaf(
+                    &dir.path().join(LOOPBACK_CERT),
+                    &dir.path().join(LOOPBACK_KEY)
+                )
+                .is_none(),
+                "held_leaf accepted {label}"
+            );
+            let (_, reminted) = loopback_tls(dir.path(), "test").expect("reminted");
+            assert_ne!(reminted, bad_cert, "loopback_tls kept {label}");
+        }
     }
 
     /// A manifest's `[sign_in]` toward `token`, called back at `callback`.
@@ -2101,6 +2074,13 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
         (query.split('&'))
             .find_map(|pair| pair.strip_prefix(&format!("{key}=")))
             .map(|value| percent_decode_str(value).decode_utf8_lossy().into_owned())
+    }
+
+    /// A query's or a form body's keys, in the order sent.
+    fn keys_of(query: &str) -> Vec<String> {
+        (query.split('&'))
+            .filter_map(|pair| pair.split_once('=').map(|(k, _)| k.to_string()))
+            .collect()
     }
 
     /// A form body, each value decoded.
@@ -2182,6 +2162,18 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
         assert_eq!(record.redirect_uri, callback);
         let sent = &server.received_requests().await.unwrap()[0];
         let form = form_of(&sent.body);
+        assert_eq!(
+            keys_of(&String::from_utf8_lossy(&sent.body)),
+            [
+                "grant_type",
+                "code",
+                "redirect_uri",
+                "client_id",
+                "client_secret",
+                "code_verifier"
+            ],
+            "the order TradeStation, Schwab and Robinhood were measured sending"
+        );
         assert_eq!(form["grant_type"], "authorization_code");
         assert_eq!(form["code"], "C-1");
         assert_eq!(form["redirect_uri"], callback);
@@ -2226,197 +2218,154 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
         );
     }
 
-    /// A public client (the Agentic grant's shape) signs in with the bytes the
-    /// grant sent: the authorize query and the exchange form in the measured
-    /// order, the client in the form and no `authorization`, off wiremock.
+    /// A public client (the Agentic grant's shape, and its own declaration)
+    /// signs in with the bytes the grant sent: the authorize query and the
+    /// exchange form in the measured order, the client in the form and no
+    /// `authorization`, off wiremock. A declared `resource` (RFC 8707, which
+    /// MCP authorization requires on the authorize request and every token
+    /// request) rides both; a sign-in declaring none sends it on neither.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_public_client_signs_in_as_the_grant_did() {
+    async fn a_public_client_signs_in_as_the_grant_did_and_carries_a_declared_resource() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "refresh_token": "made-up-refresh", "access_token": "made-up-access",
-                "expires_in": 600,
-            })))
-            .mount(&server)
-            .await;
-        let mut decl = declared(
-            "http://localhost:1",
-            &format!("{}/token", server.uri()),
-            "form",
-            true,
-        );
-        decl.callback = None;
-        decl.client_auth = None;
-        decl.scopes = Some("internal".into());
-
-        let begun = begin_registered_at(&decl).expect("begun");
-        let redirect = begun.redirect_uri().to_string();
-        let port: u16 = (redirect.strip_prefix("http://127.0.0.1:"))
-            .and_then(|rest| rest.strip_suffix('/'))
-            .and_then(|port| port.parse().ok())
-            .expect("a loopback redirect on a port");
-        let declared = begun.registered("client-p".into());
-        let url = declared.url().to_string();
-        let keys = |query: &str| -> Vec<String> {
-            (query.split('&'))
-                .filter_map(|pair| pair.split_once('=').map(|(k, _)| k.to_string()))
-                .collect()
+        let public = |scopes: &str, resource: Option<&str>| {
+            let mut decl = declared(
+                "http://localhost:1",
+                "http://127.0.0.1:9000/token",
+                "form",
+                true,
+            );
+            decl.callback = None;
+            decl.client_auth = None;
+            decl.scopes = Some(scopes.into());
+            decl.resource = resource.map(str::to_string);
+            decl
         };
-        assert_eq!(
-            keys(url.split_once('?').expect("a query").1),
-            [
+        let mcp = "https://mcp.example.com/mcp";
+        for (client, code, mut decl, life, scope, resource) in [
+            (
+                "client-p",
+                "C-p",
+                public("internal", None),
+                Some(600),
+                "internal",
+                None,
+            ),
+            (
+                "client-r",
+                "C-r",
+                public("read offline", Some(mcp)),
+                None,
+                "read offline",
+                Some((mcp, "https%3A%2F%2Fmcp.example.com%2Fmcp")),
+            ),
+            (
+                "fake-client",
+                "fake-code",
+                sign_in(taji_robinhood::venue()).expect("agentic's sign-in"),
+                None,
+                "internal",
+                Some((
+                    "https://agent.robinhood.com/mcp/trading",
+                    "https%3A%2F%2Fagent.robinhood.com%2Fmcp%2Ftrading",
+                )),
+            ),
+        ] {
+            let mut grant = serde_json::json!({
+                "refresh_token": "made-up-refresh", "access_token": "made-up-access",
+            });
+            if let Some(life) = life {
+                grant["expires_in"] = serde_json::json!(life);
+            }
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/token"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(grant))
+                .mount(&server)
+                .await;
+            decl.token = Some(format!("{}/token", server.uri()));
+            let mut asked = vec![
                 "response_type",
                 "client_id",
                 "redirect_uri",
                 "scope",
                 "state",
                 "code_challenge",
-                "code_challenge_method"
-            ]
-        );
-        assert_eq!(
-            query_of(&url, "redirect_uri").as_deref(),
-            Some(redirect.as_str())
-        );
-        assert_eq!(query_of(&url, "scope").as_deref(), Some("internal"));
-        let state = query_of(&url, "state").expect("a state");
-        let challenge_sent = query_of(&url, "code_challenge").expect("a challenge");
-        std::thread::spawn(move || {
-            http_get(port, &format!("/?code=C-p&state={state}"));
-        });
-        let tokens = declared.tokens().await.expect("linked");
-        assert_eq!(
-            (tokens.client_id.as_str(), tokens.client_secret.as_str()),
-            ("client-p", "")
-        );
-        assert_eq!(tokens.refresh_token, "made-up-refresh");
-        assert_eq!(tokens.access_token, "made-up-access");
-        assert_eq!(tokens.redirect_uri, redirect);
-        let sent = &server.received_requests().await.unwrap()[0];
-        assert_eq!(
-            keys(&String::from_utf8_lossy(&sent.body)),
-            [
+                "code_challenge_method",
+            ];
+            let mut exchanged = vec![
                 "grant_type",
                 "code",
                 "redirect_uri",
                 "client_id",
-                "code_verifier"
-            ]
-        );
-        assert_eq!(form_of(&sent.body)["code"], "C-p");
-        assert_eq!(
-            challenge(&form_of(&sent.body)["code_verifier"]),
-            challenge_sent
-        );
-        assert!(!sent.headers.contains_key("authorization"));
-    }
+                "code_verifier",
+            ];
+            if resource.is_some() {
+                asked.insert(2, "resource");
+                exchanged.push("resource");
+            }
 
-    /// A declared `resource` (RFC 8707, which MCP authorization requires on
-    /// the authorize request and every token request) rides both; the
-    /// sign-in above, declaring none, sends it on neither.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_declared_resource_rides_the_authorize_trip_and_the_exchange() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+            let begun = begin_registered_at(&decl).expect("begun");
+            let redirect = begun.redirect_uri().to_string();
+            let port: u16 = (redirect.strip_prefix("http://127.0.0.1:"))
+                .and_then(|rest| rest.strip_suffix('/'))
+                .and_then(|port| port.parse().ok())
+                .expect("a loopback redirect on a port");
+            let registered = begun.registered(client.into());
+            let url = registered.url().to_string();
+            assert_eq!(
+                keys_of(url.split_once('?').expect("a query").1),
+                asked,
+                "{client}"
+            );
+            assert_eq!(
+                query_of(&url, "redirect_uri").as_deref(),
+                Some(redirect.as_str()),
+                "{client}"
+            );
+            assert_eq!(query_of(&url, "scope").as_deref(), Some(scope), "{client}");
+            if let Some((_, encoded)) = resource {
+                assert!(url.contains(&format!("&resource={encoded}&")), "{url}");
+            }
+            let state = query_of(&url, "state").expect("a state");
+            let challenge_sent = query_of(&url, "code_challenge").expect("a challenge");
+            std::thread::spawn(move || {
+                http_get(port, &format!("/?code={code}&state={state}"));
+            });
+            let tokens = registered.tokens().await.expect("linked");
+            assert_eq!(
+                (tokens.client_id.as_str(), tokens.client_secret.as_str()),
+                (client, "")
+            );
+            assert_eq!(tokens.refresh_token, "made-up-refresh", "{client}");
+            assert_eq!(tokens.access_token, "made-up-access", "{client}");
+            assert_eq!(tokens.redirect_uri, redirect, "{client}");
 
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "refresh_token": "made-up-refresh", "access_token": "made-up-access",
-            })))
-            .mount(&server)
-            .await;
-        let mut decl = declared(
-            "http://localhost:1",
-            &format!("{}/token", server.uri()),
-            "form",
-            true,
-        );
-        decl.callback = None;
-        decl.client_auth = None;
-        decl.resource = Some("https://mcp.example.com/mcp".into());
-
-        let begun = begin_registered_at(&decl).expect("begun");
-        let port: u16 = (begun.redirect_uri().strip_prefix("http://127.0.0.1:"))
-            .and_then(|rest| rest.strip_suffix('/'))
-            .and_then(|port| port.parse().ok())
-            .expect("a loopback redirect on a port");
-        let declared = begun.registered("client-r".into());
-        let url = declared.url().to_string();
-        assert!(
-            url.contains("&resource=https%3A%2F%2Fmcp.example.com%2Fmcp&"),
-            "{url}"
-        );
-        let state = query_of(&url, "state").expect("a state");
-        std::thread::spawn(move || {
-            http_get(port, &format!("/?code=C-r&state={state}"));
-        });
-        declared.tokens().await.expect("linked");
-        let sent = &server.received_requests().await.unwrap()[0];
-        assert!(
-            String::from_utf8_lossy(&sent.body)
-                .ends_with("&resource=https%3A%2F%2Fmcp.example.com%2Fmcp"),
-            "{}",
-            String::from_utf8_lossy(&sent.body)
-        );
-    }
-
-    /// The exchange form leaves in the order TradeStation, Schwab and
-    /// Robinhood were measured sending: the client in the form, then PKCE.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_exchange_form_keeps_the_measured_order() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "access_token": "made-up-access-1", "refresh_token": "made-up-refresh-1",
-            })))
-            .mount(&server)
-            .await;
-        let dir = tempfile::tempdir().expect("a state dir");
-        let port = held_port();
-        let decl = declared(
-            &format!("http://localhost:{port}/cb"),
-            &format!("{}/token", server.uri()),
-            "form",
-            true,
-        );
-        let begun = begin_declared_at(
-            &decl,
-            "test",
-            "client-a".into(),
-            "secret-a".into(),
-            dir.path(),
-        )
-        .expect("begun");
-        let state = query_of(begun.url(), "state").expect("a state");
-        std::thread::spawn(move || {
-            http_get(port, &format!("/cb?code=C-1&state={state}"));
-        });
-        begun.tokens().await.expect("exchanged");
-        let sent = &server.received_requests().await.unwrap()[0];
-        let keys: Vec<String> = (String::from_utf8_lossy(&sent.body).split('&'))
-            .filter_map(|pair| pair.split_once('=').map(|(k, _)| k.to_string()))
-            .collect();
-        assert_eq!(
-            keys,
-            [
-                "grant_type",
-                "code",
-                "redirect_uri",
-                "client_id",
-                "client_secret",
-                "code_verifier"
-            ]
-        );
+            let requests = server.received_requests().await.unwrap();
+            let [sent] = requests.as_slice() else {
+                panic!("{client}: one exchange, got {}", requests.len());
+            };
+            let raw = String::from_utf8_lossy(&sent.body);
+            let form = form_of(&sent.body);
+            assert_eq!(keys_of(&raw), exchanged, "{client}");
+            assert_eq!(form["code"], code);
+            assert_eq!(
+                challenge(&form["code_verifier"]),
+                challenge_sent,
+                "{client}"
+            );
+            if let Some((resource, encoded)) = resource {
+                assert_eq!(form["resource"], resource);
+                assert!(raw.ends_with(&format!("&resource={encoded}")), "{raw}");
+            }
+            assert!(!sent.headers.contains_key("authorization"), "{client}");
+            assert_eq!(
+                sent.headers.get("accept").and_then(|v| v.to_str().ok()),
+                Some("application/json"),
+                "{client}"
+            );
+        }
     }
 
     /// Redirects without our `state` (code or `error=`) are ignored as strays,
@@ -2891,33 +2840,11 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
         super::super::vault::lock_session();
     }
 
-    /// Alpaca takes a key pair; a sign-in on it is the `method` refusal, not a
-    /// second ceremony.
+    /// A refresh token given links with no page to open and no listener held,
+    /// where the venue takes one. Alpaca takes a key pair; a sign-in on it is
+    /// the `method` refusal, not a second ceremony.
     #[test]
-    fn a_venue_linked_by_a_key_does_not_sign_in() {
-        assert!(
-            auth(taji_alpaca::venue())
-                .expect("alpaca links")
-                .sign_in()
-                .is_none()
-        );
-        assert_eq!(
-            begin(
-                taji_alpaca::venue(),
-                auth(taji_alpaca::venue()),
-                Some("K".into()),
-                Some("S".into()),
-                None,
-                None
-            )
-            .err(),
-            Some(METHOD)
-        );
-    }
-
-    /// A refresh token given links with no page to open and no listener held.
-    #[test]
-    fn a_refresh_token_skips_the_sign_in() {
+    fn a_refresh_token_skips_the_sign_in_and_a_key_venue_has_none() {
         let ceremony = begin(
             taji_tradestation::venue(),
             auth(taji_tradestation::venue()),
@@ -2944,6 +2871,25 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
                 Some("S".into()),
                 None,
                 Some("R".into()),
+            )
+            .err(),
+            Some(METHOD)
+        );
+
+        assert!(
+            auth(taji_alpaca::venue())
+                .expect("alpaca links")
+                .sign_in()
+                .is_none()
+        );
+        assert_eq!(
+            begin(
+                taji_alpaca::venue(),
+                auth(taji_alpaca::venue()),
+                Some("K".into()),
+                Some("S".into()),
+                None,
+                None
             )
             .err(),
             Some(METHOD)
@@ -3002,10 +2948,12 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
         );
     }
 
-    /// A code exchange answered with a redirect is that answer: the app's key,
-    /// secret and code are not sent on.
+    /// A code exchange that answers no grant is the `exchange` word alone. A
+    /// redirect is that answer: the app's key, secret and code are not sent on.
+    /// A refusal's status and body, which echoes the code, go nowhere. A
+    /// refresh token with no access token is not sealed with an empty one.
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_exchange_redirect_is_not_followed() {
+    async fn an_exchange_that_answers_no_grant_is_refused_and_its_redirect_not_followed() {
         let _vendors = crate::wire::fixture::composed();
         use taji_brokerage::egress::harness::Upstream;
         let up = Upstream::start().await;
@@ -3017,28 +2965,23 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
             1,
             "one request, never the redirect's"
         );
-    }
 
-    /// A refused exchange is the `exchange` word alone: its status and body,
-    /// which echoes the code, go nowhere.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_refused_exchange_names_its_status_and_never_the_body() {
-        use taji_brokerage::egress::harness::Upstream;
-        let up = Upstream::start().await;
-        up.answer(400, r#"{"error":"invalid_client","code":"CODE-TEST"}"#)
-            .await;
-        assert_eq!(schwab_exchange(&up).await.err(), Some(EXCHANGE));
-    }
-
-    /// An answer with a refresh token and no access token is refused as the
-    /// exchange word, not sealed with an empty access token.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_exchange_with_no_access_token_is_refused() {
-        use taji_brokerage::egress::harness::Upstream;
-        let up = Upstream::start().await;
-        up.answer(200, r#"{"refresh_token": "RT-TEST", "expires_in": 1800}"#)
-            .await;
-        assert_eq!(schwab_exchange(&up).await.err(), Some(EXCHANGE));
+        for (case, status, body) in [
+            (
+                "a refusal echoing the code",
+                400,
+                r#"{"error":"invalid_client","code":"CODE-TEST"}"#,
+            ),
+            (
+                "no access token",
+                200,
+                r#"{"refresh_token": "RT-TEST", "expires_in": 1800}"#,
+            ),
+        ] {
+            let up = Upstream::start().await;
+            up.answer(status, body).await;
+            assert_eq!(schwab_exchange(&up).await.err(), Some(EXCHANGE), "{case}");
+        }
     }
 
     /// A 307 off the token endpoint would re-send the form; the ceremony's
@@ -3070,68 +3013,6 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
             .await
             .expect("answered");
         assert_eq!(answer.status(), 307);
-    }
-
-    #[test]
-    fn a_held_leaf_with_wrong_shape_is_reminted() {
-        use chrono::Datelike as _;
-
-        let mint_custom = |configure: &dyn Fn(&mut rcgen::CertificateParams)| {
-            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
-            let mut params = rcgen::CertificateParams::default();
-            params.subject_alt_names = vec![rcgen::SanType::IpAddress(
-                std::net::Ipv4Addr::LOCALHOST.into(),
-            )];
-            params.is_ca = rcgen::IsCa::ExplicitNoCa;
-            params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
-            params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
-            let today =
-                chrono::DateTime::<chrono::Utc>::from(taji_types::clock::system_now()).date_naive();
-            #[allow(clippy::cast_possible_truncation)]
-            let start = rcgen::date_time_ymd(today.year(), today.month() as u8, today.day() as u8);
-            params.not_before = start;
-            params.not_after = start + LOOPBACK_VALID;
-            configure(&mut params);
-            let cert = params.self_signed(&key).expect("signed");
-            (cert.der().clone(), key.serialize_der())
-        };
-
-        type Mutate = fn(&mut rcgen::CertificateParams);
-        let cases: [(&str, Mutate); 6] = [
-            ("CA:TRUE", |p| {
-                p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-            }),
-            ("missing BasicConstraints", |p| p.is_ca = rcgen::IsCa::NoCa),
-            ("wrong SAN", |p| {
-                p.subject_alt_names =
-                    vec![rcgen::SanType::DnsName("example.com".try_into().unwrap())];
-            }),
-            ("extra SAN", |p| {
-                p.subject_alt_names
-                    .push(rcgen::SanType::DnsName("example.com".try_into().unwrap()));
-            }),
-            ("missing EKU", |p| p.extended_key_usages.clear()),
-            ("extra EKU", |p| {
-                p.extended_key_usages
-                    .push(rcgen::ExtendedKeyUsagePurpose::CodeSigning);
-            }),
-        ];
-
-        for (label, configure) in cases {
-            let dir = tempfile::tempdir().expect("a state dir");
-            let (bad_cert, key) = mint_custom(&configure);
-            write_leaf(dir.path(), &bad_cert, &key).expect("written");
-            assert!(
-                held_leaf(
-                    &dir.path().join(LOOPBACK_CERT),
-                    &dir.path().join(LOOPBACK_KEY)
-                )
-                .is_none(),
-                "held_leaf accepted {label}"
-            );
-            let (_, reminted) = loopback_tls(dir.path(), "test").expect("reminted");
-            assert_ne!(reminted, bad_cert, "loopback_tls kept {label}");
-        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3207,19 +3088,6 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
 
     #[test]
     fn a_forged_error_or_state_is_a_stray_and_keeps_listening() {
-        for stray in [
-            "/cb?error=access_denied",
-            "/cb?error=access_denied&state=OTHER",
-            "/cb?code=C&state=OTHER",
-            "/cb?code=C",
-        ] {
-            assert_eq!(redirect_of(stray, "S", "/cb"), Redirect::Stray, "{stray}");
-        }
-        assert_eq!(
-            redirect_of("/cb?error=access_denied&state=S", "S", "/cb"),
-            Redirect::Denied
-        );
-
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a port");
         listener.set_nonblocking(true).expect("nonblocking");
         let port = listener.local_addr().expect("addr").port();
