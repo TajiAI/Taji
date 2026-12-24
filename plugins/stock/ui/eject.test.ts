@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ejectViewToTsx, labelOf, readsOf, tradesOf, viewId } from "./eject";
 import type { ViewNode, ViewProps } from "./spec";
-import { CONDOR, EARNINGS, EVERYTHING, GAMMA, LIKE_THIS, VALUATION } from "./view.fake";
+import { CONDOR, EARNINGS, EVERYTHING, GAMMA, HIGH, LIKE_THIS, VALUATION } from "./view.fake";
 
 const REPO = join(import.meta.dir, "../../..");
 const PARTS: Record<string, ViewNode> = {
@@ -19,6 +19,8 @@ const PARTS: Record<string, ViewNode> = {
   histogram: { type: "histogram", source: { product: "a.b" }, column: "c" },
   profile: { type: "profile", source: { product: "a.b" }, columns: ["c"] },
   levels: { type: "levels", price: { product: "a.b", column: "c" }, levels: [{ label: "Wall", tone: "up", value: { product: "a.b", column: "d" } }] },
+  text: { type: "text", text: "It is {c}.", figures: { c: { value: { product: "a.b", column: "c" } } } },
+  candles: { type: "candles", source: { product: "bars", words: { symbols: "equity:SPY" } } },
   repeat: { type: "repeat", source: { product: "a.b" }, template: { type: "tick", value: { column: "c" } } },
 };
 /** A sum of a param, and one beside a symbol's details. */
@@ -33,7 +35,7 @@ const SUMS: ViewProps = {
     ],
   },
 };
-const VIEWS: Record<string, ViewProps> = { UC1: GAMMA, UC5: EARNINGS, UC6: VALUATION, UC9: CONDOR, UC11: LIKE_THIS, everything: EVERYTHING, sums: SUMS, ...Object.fromEntries(Object.entries(PARTS).map(([name, root]) => [name, { root }])) };
+const VIEWS: Record<string, ViewProps> = { UC1: GAMMA, UC5: EARNINGS, UC6: VALUATION, UC9: CONDOR, UC11: LIKE_THIS, everything: EVERYTHING, sums: SUMS, high: HIGH, ...Object.fromEntries(Object.entries(PARTS).map(([name, root]) => [name, { root }])) };
 
 let dir: string;
 beforeAll(() => {
@@ -69,6 +71,36 @@ export default definePlugin({
 `);
 });
 
+test("a sentence, a symbol the trader picks and candles are the kit's parts, each word that follows the pick read as it stands", () => {
+  expect(ejectViewToTsx(HIGH)).toBe(`import { definePlugin, textOf, usePaneState } from "@taji/plugin";
+import { Candles, Stack, SymbolInput, Words } from "@taji/plugin/kit";
+
+function View() {
+  const [sym, setSym] = usePaneState<string>("sym", "equity:NVDA");
+  const quotes = { product: "quotes", words: { symbols: \`\${sym}\` } };
+  const bars = { product: "bars", words: { symbols: \`\${sym}\`, timeframe: "D", limit: "120" } };
+  const details = { product: "details", words: { symbols: \`\${sym}\` } };
+  return (
+    <Stack>
+      <SymbolInput label="Symbol" value={sym} eid="view.param.sym" onValueChange={setSym} />
+      <Words text={\`\${textOf(sym)} last traded at {last}. The day's change is {chg}.\`} figures={{
+          last: { value: { ...quotes, column: "last" }, format: "price" },
+          chg: { value: { ...quotes, column: "change_pct" }, format: "percent" },
+        }} />
+      <Candles of={bars} levels={[
+          { label: "52-week high", tone: "accent", value: { ...details, column: "high_52w" } },
+        ]} />
+    </Stack>
+  );
+}
+
+export default definePlugin({
+  id: "view-against-its-high",
+  panes: [{ kind: "view-against-its-high.pane", label: "Against its high", Body: View }],
+});
+`);
+});
+
 test("a sum is written as any other word is, a param in it read as it stands", () => {
   const tsx = ejectViewToTsx(SUMS, "view-size");
   expect(tsx).toContain('const calc = { product: "calc", words: { calc: `risk = 50000 * ${risk}%; size = floor(risk / (quotes[symbols=equity:NVDA].last - 170))` } };');
@@ -96,6 +128,7 @@ test("its id is a manifest's, its label at most 40 characters, its reads each pr
   expect([labelOf(EARNINGS), labelOf({ ...GAMMA, title: "x".repeat(60) }).length]).toEqual(["View", 40]);
   expect(readsOf(GAMMA)).toEqual(["quotes", "taji-gex.levels", "taji-gex.strikes"]);
   expect(readsOf(CONDOR)).toEqual(["quotes"]);
+  expect(readsOf(HIGH)).toEqual(["bars", "details", "quotes"]);
   expect([tradesOf(GAMMA), tradesOf({ root: { type: "stack", children: [{ type: "card", children: [], action: { type: "stage_draft", symbol: "equity:ZLM", side: "buy" } }] } })]).toEqual([false, true]);
   expect(readsOf(LIKE_THIS)).toEqual(["acme.flow", "movers", "quotes", "taji.sessions"]);
 });
@@ -112,6 +145,9 @@ test("a sum over quotes asks for them, wherever it is asked, and one over none d
   expect(readsOf(SUMS)).toEqual(["calc", "details", "quotes"]);
   expect([stat({ calc: "x = 2 * quotes[symbols=equity:SPY].last" }), stat({ calc: "x = abs( quotes.last )" }, "details")]).toEqual([["calc", "quotes"], ["details", "quotes"]]);
   expect([stat({ calc: "x = 50000 * 1%" }), stat({ calc: "x = old_quotes / my.quotes.last" }, "details")]).toEqual([["calc"], ["details", "my.quotes"]]);
+  const sum = { product: "calc", words: { calc: "x = 2 * details[symbols=equity:SPY].high_52w" }, column: "x" };
+  const day = { product: "bars", words: { symbols: "equity:SPY", to: "2026-09-18" } };
+  expect([readsOf({ root: { type: "text", text: "{x}", figures: { x: { value: sum } } } }), readsOf({ root: { type: "candles", source: day, levels: [{ label: "x", value: sum }] } })]).toEqual([["calc", "details"], ["bars", "calc", "details"]]);
 });
 
 test("a sum asks for each product it reads, in a bracket or in a bracket's sum, and for none of its words", () => {
@@ -188,7 +224,7 @@ test("tsc takes every release's pane", async () => {
 test("the kernel's bundler makes one module of each reference view", async () => {
   const helper = readFileSync(join(REPO, "engine/crates/taji-host/src/pane.js"), "utf8");
   const runtime = ["react", "react/jsx-runtime", "react-dom", "@taji/plugin", "@taji/plugin/chart", "@taji/plugin/kit"];
-  for (const name of ["UC1", "UC5", "UC6", "UC9", "UC11", "everything"]) {
+  for (const name of ["UC1", "UC5", "UC6", "UC9", "UC11", "everything", "high"]) {
     const stdin = JSON.stringify({ files: { "ui/plugin.tsx": ejectViewToTsx(VIEWS[name]!) }, env: null, runtime });
     const run = Bun.spawn([process.execPath, "-e", helper], { stdin: new Blob([stdin]), stdout: "pipe" });
     const out = (await new Response(run.stdout).json()) as { bundle: { code: string } | null; errors: unknown[] };

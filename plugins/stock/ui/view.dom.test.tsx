@@ -8,14 +8,16 @@ import { setProviders } from "@taji/kit/link/forms";
 import { answered, mountIn, press, registerDom, until } from "@taji/kit/test/dom";
 import type { RowsBody } from "@taji/plugin";
 import type { ViewNode, ViewProps } from "./spec";
-import { CONDOR, EARNINGS, GAMMA, LIKE_THIS, REPORT, VALUATION } from "./view.fake";
+import { CONDOR, EARNINGS, GAMMA, HIGH, LIKE_THIS, REPORT, VALUATION } from "./view.fake";
 
 registerDom();
-const { act } = await import("react");
+const { act, createElement } = await import("react");
 const { QueryClientProvider } = await import("@tanstack/react-query");
 const { useNode } = await import("@taji/plugin");
 const { bindShell, dayQuotesArrow, fixture, install, live, PaneShown, queryClient, sent } = await import("@taji/plugin/test");
 const { default: View, ViewTools } = await import("./View");
+const { ejectViewToTsx } = await import("./eject");
+const modules: Record<string, unknown> = { "@taji/plugin": await import("@taji/plugin"), "@taji/plugin/kit": await import("@taji/plugin/kit") };
 
 globalThis.ResizeObserver = class {
   constructor(private seen: ResizeObserverCallback) {}
@@ -38,6 +40,8 @@ const reads: string[] = [];
 const notes: string[] = [];
 const asked: unknown[] = [];
 let composer = "drafted";
+/** What the symbol search answers, in turn. */
+const picks: string[] = [];
 const real = globalThis.fetch;
 beforeAll(() => {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -52,7 +56,7 @@ beforeAll(() => {
     const body = routes.get(url.slice("/read/".length).split("?")[0]!);
     return body ? Response.json(body) : url === "/read/ui/settings" ? Response.json({}) : Response.json({ error: "not_found" }, { status: 404 });
   }) as typeof fetch;
-  bindShell({ say: (note, refused) => notes.push(refused ? `refused: ${note}` : note), ask: (_, text, rows) => (asked.push([text, rows]), composer as "drafted") });
+  bindShell({ say: (note, refused) => notes.push(refused ? `refused: ${note}` : note), ask: (_, text, rows) => (asked.push([text, rows]), composer as "drafted"), pickSymbol: async () => picks.shift() ?? null });
 });
 afterAll(() => {
   globalThis.fetch = real;
@@ -63,7 +67,7 @@ beforeEach(() => {
   install();
   setSystemTime(NOW * 1000);
   setProviders([{ id: "yahoo", name: "Yahoo Finance" }, { id: "fred", name: "FRED" }, { id: "tradestation", name: "TradeStation" }]);
-  for (const list of [posts, reads, notes, asked, sent]) list.length = 0;
+  for (const list of [posts, reads, notes, asked, sent, picks]) list.length = 0;
   composer = "drafted";
   refusals.clear();
   routes.clear();
@@ -654,6 +658,90 @@ test("words that change the symbol keep nothing of the last one's", async () => 
   expect(tiles(host)).toEqual([]);
   // The first read stands at the chart's own height.
   expect(host.querySelector<HTMLElement>('.stv [role="status"]')!.style.minHeight).toContain("180px");
+});
+
+/** The pane `props` ejects as, run on the window's own parts. */
+function ejected(props: ViewProps): typeof View {
+  const js = new Bun.Transpiler({ loader: "tsx", tsconfig: { compilerOptions: { jsx: "react", jsxFactory: "h" } } }).transformSync(ejectViewToTsx(props));
+  const body = js.replace(/import (\{[^}]*\}) from ("[^"]*");/g, "const $1 = modules[$2];").replace("export default", "return");
+  return (new Function("h", "modules", body)(createElement, modules) as { panes: { Body: typeof View }[] }).panes[0]!.Body;
+}
+const YEAR = { timeframe: "D", limit: "120" };
+/** `symbol`'s bars and high in `HIGH`, no figure of one symbol another's. */
+const yearOf = (symbol: string, high: string, closes: string[]) => {
+  serve("bars", { symbols: symbol, ...YEAR }, closes.map((close, i) => ({ symbol, start_dt: 1_789_948_800 - (closes.length - 1 - i) * 86_400, open: close, high: close, low: close, close, provider: "yahoo" })));
+  serve("details", { symbols: symbol }, [{ symbol, high_52w: high, provider: "yahoo" }]);
+};
+const picker = (host: HTMLElement) => eid(host, "view.param.sym");
+const sentence = (host: HTMLElement) => [...host.querySelectorAll("p")].find((line) => line.textContent!.includes("last traded"))!.textContent!;
+/** All `host` says and draws at each change from here on. */
+function watched(host: HTMLElement) {
+  const all: { on: string; told: string }[] = [];
+  const observer = new MutationObserver(() => all.push({ on: picker(host).textContent!, told: `${sentence(host)} ${host.textContent} ${tiles(host).join()} ${host.querySelectorAll('[data-eid="view.candles.line"]').length}` }));
+  observer.observe(host, { subtree: true, childList: true, characterData: true, attributes: true });
+  return { all, stop: () => observer.disconnect() };
+}
+const NVDA_FIGURES = /187\.4|1\.23|212\.19|150\.25/;
+
+for (const [how, Body] of [["the view", View], ["the pane it ejects as", ejected(HIGH)]] as const)
+  test(`a symbol picked is the sentence's, the candles' and the level's at once, and no figure of the last one's is under its name: ${how}`, async () => {
+    yearOf("equity:NVDA", "212.19", ["149", "150.25"]);
+    const host = await mount(HIGH, { Body, unread: true });
+    await tick(await streamOf("equity:NVDA"), "NVDA", "187.40", { change_pct: "1.2316" });
+    expect(sentence(host)).toBe("NVDA last traded at 187.40. The day's change is +1.23%.");
+    expect([tiles(host).length, eid(host, "view.candles.level").textContent]).toEqual([2, "52-week high 212.19"]);
+    const seen = watched(host);
+    // Dismissed, then the same symbol: nothing is set.
+    await press(picker(host));
+    picks.push("equity:NVDA");
+    await press(picker(host));
+    expect([posts, seen.all]).toEqual([[], []]);
+    picks.push("equity:AMD");
+    await press(picker(host));
+    await until(() => picker(host).textContent === "AMD");
+    expect(sentence(host)).toBe("AMD last traded at …. The day's change is ….");
+    expect([tiles(host), host.querySelector('[data-eid^="view.candles"]')]).toEqual([[], null]);
+    await tick(await streamOf("equity:AMD"), "AMD", "161.80", { change_pct: "-1.5635" });
+    await act(async () => yearOf("equity:AMD", "186.65", ["158", "159.5", "160"]));
+    await until(() => tiles(host).length === 3);
+    seen.stop();
+    expect(sentence(host)).toBe("AMD last traded at 161.80. The day's change is −1.56%.");
+    expect(eid(host, "view.candles.level").textContent).toBe("52-week high 186.65");
+    expect(seen.all.length).toBeGreaterThan(1);
+    expect(seen.all.filter(({ told }) => told.startsWith("AMD") && NVDA_FIGURES.test(told))).toEqual([]);
+    if (Body === View) expect(posts).toEqual([{ path: `${LAYOUT}/set_props`, body: { pane: 7, props: { ...HIGH, params: { sym: { type: "symbol", default: "equity:AMD" } } } } }]);
+  });
+
+test("a symbol the kernel refuses goes back, the button never naming one symbol over another's sentence", async () => {
+  yearOf("equity:NVDA", "212.19", ["149", "150.25"]);
+  refusals.set(`${LAYOUT}/set_props`, { status: 409, body: { error: "changed", reason: "the view was written since" } });
+  const host = await mount(HIGH, { unread: true });
+  await tick(await streamOf("equity:NVDA"), "NVDA", "187.40", { change_pct: "1.2316" });
+  const seen = watched(host);
+  const answer = Promise.withResolvers<void>();
+  const kernel = globalThis.fetch;
+  globalThis.fetch = (async (...ask: Parameters<typeof fetch>) => (await answer.promise, kernel(...ask))) as typeof fetch;
+  picks.push("equity:AMD");
+  await press(picker(host));
+  await until(() => sentence(host).startsWith("AMD"));
+  globalThis.fetch = kernel;
+  answer.resolve();
+  await until(() => host.querySelector('.stv [role="alert"]')!.textContent !== "" && picker(host).textContent === "NVDA");
+  seen.stop();
+  expect(sentence(host)).toStartWith("NVDA last traded at");
+  expect(seen.all.some(({ on }) => on === "AMD")).toBe(true);
+  expect(seen.all.filter(({ on, told }) => !told.startsWith(on))).toEqual([]);
+});
+
+test("a sentence in a repeat reads its row, and a figure nobody serves is bracketed with the rest of the sentence standing", async () => {
+  serve("movers", {}, [{ symbol: "equity:QRV", last: "412.30" }, { symbol: "equity:ZLM", last: "9.5" }]);
+  const last = { value: { column: "last" }, format: "price" } as const;
+  const host = await mount(root({ type: "repeat", source: { product: "movers" }, template: { type: "text", text: "It trades at {last}, under {hi}.", figures: { last, hi: { value: { product: "details", words: SPY, column: "high_52w" } } } } }), { unread: true });
+  await until(() => gets("details") > 0);
+  await refuse("no linked provider serves details");
+  await until(() => host.textContent!.includes("[no"));
+  expect([...host.querySelectorAll("p")].map((line) => line.textContent).filter((line) => line!.startsWith("It"))).toEqual(["It trades at 412.30, under [no high 52w].", "It trades at 9.50, under [no high 52w]."]);
+  expect(host.querySelector("[data-tip]")!.getAttribute("data-tip")).toBe("No linked provider serves details");
 });
 
 test("a sum that names its symbol in its formula alone keeps nothing of the last one's, and dims the same symbol's while its words change", async () => {

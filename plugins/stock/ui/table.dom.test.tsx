@@ -206,6 +206,7 @@ test("a head's click posts the whole props with the new sort, drawn before the k
   const host = await mount();
   const button = head(host, "Last").querySelector("button.th-sort")!;
   await press(button);
+  await until(() => order(host)[0] === "ZLM");
   expect(order(host)).toEqual(["ZLM", "QRV"]);
   expect(head(host, "Last").getAttribute("aria-sort")).toBe("ascending");
   await until(() => posts.length === 1);

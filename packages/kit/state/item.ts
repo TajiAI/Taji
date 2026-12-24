@@ -17,10 +17,13 @@ export const classOf = (item: string): string => {
   return kind === "continuous" ? "future" : kind;
 };
 
+/** The items of a `symbols` word, split as the kernel does (`parse_symbols`): a leg after a comma is its spread's, no item of its own. */
+export const itemsIn = (symbols: string): string[] => (symbols ? symbols.split(/,(?!(?:buy|sell):)/) : []);
+
 /** The item a served row's `symbol` names of those `asked` (a `symbols` word): itself where it is one, else the one of that text, else the first. */
 export function rowItem(symbol: unknown, asked = ""): string | undefined {
   if (typeof symbol === "string" && symbol.includes(":")) return symbol;
-  const items = asked.split(",");
+  const items = itemsIn(asked);
   return items.find((item) => textOf(item) === symbol) ?? items[0];
 }
 

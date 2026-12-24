@@ -39,6 +39,7 @@ const paramsOf = (props: unknown) => (props as { params?: Record<string, Param> 
 function takes(param: Param | undefined, value: unknown): boolean {
   if (param?.type === "number") return typeof value === "number" && value >= (param.min ?? -Infinity) && value <= (param.max ?? Infinity);
   if (param?.type === "select") return param.options?.some((option) => option.value === value) === true;
+  if (param?.type === "symbol") return typeof value === "string";
   return param?.type === "toggle" && typeof value === "boolean";
 }
 

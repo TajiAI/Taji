@@ -49,13 +49,13 @@ function Part({ label }: { label: string }) {
   useEffect(() => void mounts.push(label), []);
   return <p data-part={label}>{read?.said}</p>;
 }
-type OnParam = (name: string, value: number) => void;
+type OnParam = (name: string, value: number | string) => void;
 /** Every value the view's param was drawn with, in order. */
 const growths: unknown[] = [];
-/** The view's param as its slider holds it: a press sets 15. */
+/** The view's param as its control holds it: a press sets 15, or picks AMD where it is a symbol. */
 function Growth({ at, onParam }: { at: unknown; onParam?: OnParam }) {
   useEffect(() => void growths.push(at), [at]);
-  return <button type="button" data-eid="growth" disabled={!onParam} onClick={() => onParam?.("growth", 15)}>{String(at)}</button>;
+  return <button type="button" data-eid="growth" disabled={!onParam} onClick={() => onParam?.("growth", typeof at === "string" ? "equity:AMD" : 15)}>{String(at)}</button>;
 }
 /** A second param: a press sets 30. */
 const Days = ({ at, onParam }: { at: unknown; onParam?: OnParam }) => <button type="button" data-eid="days" onClick={() => onParam?.("days", 30)}>{String(at)}</button>;
@@ -331,23 +331,28 @@ test("a screen reader hears the drawing once, however it grows, then its title a
 
 /** `view` with a param of 12, as the agent writes it. */
 const tuned = (...labels: string[]): Shape => ({ ...view(...labels), params: { growth: { type: "number", default: 12 } } });
+const picks = (...labels: string[]): Shape => ({ ...view(...labels), params: { growth: { type: "symbol", default: "equity:NVDA" } } });
 const growth = () => find("growth")!;
 
-for (const on of ["window", "phone"] as const)
-  test(`a param you set while the view is drawn stays as it grows, and is on the answer before it takes its place: ${on}`, async () => {
+for (const [on, written, was, now] of [
+  ["window", tuned, 12, 15],
+  ["phone", tuned, 12, 15],
+  ["window", picks, "equity:NVDA", "equity:AMD"],
+] as const)
+  test(`a param you set while the view is drawn stays as it grows, and is on the answer before it takes its place: ${on}, ${now}`, async () => {
     compact = on === "phone";
     await open();
-    await send(begun(t), grew(t, tuned("a")));
+    await send(begun(t), grew(t, written("a")));
     await press(growth());
-    expect([growth().textContent, posts.length]).toEqual(["15", 0]);
-    await send(grew(t, tuned("a", "b")));
-    await send(grew(t, tuned("a", "b", "c")));
+    expect([growth().textContent, posts.length]).toEqual([String(now), 0]);
+    await send(grew(t, written("a", "b")));
+    await send(grew(t, written("a", "b", "c")));
     const own = growth();
-    await lay(node([landed(10, tuned("a", "b", "c"))]));
+    await lay(node([landed(10, written("a", "b", "c"))]));
     await send(ended(t, "completed"));
     await until(() => !document.querySelector("[data-writing]"));
-    expect(posts).toEqual([{ pane: 10, props: { ...tuned("a", "b", "c"), params: { growth: { type: "number", default: 15 } } } }]);
-    expect([growth() === own, growths, mounts]).toEqual([true, [12, 15], ["a", "b", "c"]]);
+    expect(posts).toEqual([{ pane: 10, props: { ...written("a", "b", "c"), params: { growth: { ...written().params!.growth, default: now } } } }]);
+    expect([growth() === own, growths, mounts]).toEqual([true, [was, now], ["a", "b", "c"]]);
   });
 
 test("a param you set stays where the call is refused and the view written again, and no later turn has it", async () => {

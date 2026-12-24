@@ -189,6 +189,17 @@ test("several symbols are refused by name and nothing is asked", async () => {
   expect(sent.filter((one) => one.type === "get")).toEqual([]);
 });
 
+test("a spread is one symbol: its bars are drawn, and followed by its own price", async () => {
+  const spread = { symbols: "spread:buy:1:SPY261218C00500000,sell:1:SPY261218C00505000", timeframe: "D" };
+  bars([["2.1", "2.4", "2", "2.3"]], spread);
+  const host = await draw(<Candles of={{ product: "bars", words: spread }} />);
+  expect(tiles(host)).toHaveLength(1);
+  await until(() => sent.some((one) => one.type === "stream"));
+  expect(sent.filter((one) => one.type === "stream").map((one) => one.symbols)).toEqual([[spread.symbols]]);
+  const beside = await draw(<Candles of={{ product: "bars", words: { symbols: `equity:SPY,${spread.symbols}` } }} />);
+  expect(beside.textContent).toStartWith("Candles draw one symbol, not SPY, buy:1:SPY261218C00500000,sell:1:SPY261218C00505000");
+});
+
 test("another symbol's words keep no bar of the last one's, and the same symbol's dim them until theirs are in; a card's foot says whose once", async () => {
   bars([["10", "14", "6", "12"]]);
   details({ high_52w: "26" });
