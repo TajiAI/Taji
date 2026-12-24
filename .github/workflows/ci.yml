@@ -210,7 +210,7 @@ jobs:
       - name: registry
         if: ${{ !cancelled() && matrix.crates != 'rest' && matrix.slice == 1 }}
         env:
-          REGISTRY_TESTS: binary_id(taji-host::heavy_bun) | (binary_id(taji-host::python) & test(/^network::/)) | (package(taji) & kind(lib) & (test(/^written::tests::heavy_routes::/) | test(=wire::tests::a_written_plugins_write_answers_plugin_written)) & !test(/^written::tests::heavy_routes::with_no_checkers_laid_and_no_network_a_python_write/))
+          REGISTRY_TESTS: binary_id(taji-host::heavy_bun) | (binary_id(taji-host::python) & test(/^network::/)) | (package(taji-host) & kind(lib) & test(/^(lint::heavy_typescript|pane::heavy_transform)::/)) | (package(taji) & kind(lib) & (test(/^written::tests::heavy_routes::/) | test(=wire::tests::a_written_plugins_write_answers_plugin_written)) & !test(/^written::tests::heavy_routes::with_no_checkers_laid_and_no_network_a_python_write/))
         run: read -ra scope <<< "$SCOPE" && cargo nextest run --locked --profile ci "${scope[@]}" --no-tests=warn --run-ignored only -E "($REGISTRY_TESTS)${FILTER:+ & ($FILTER)}"
       - if: ${{ !cancelled() && matrix.crates != 'rest' && matrix.slice == 1 }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
