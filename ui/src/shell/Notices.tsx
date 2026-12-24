@@ -28,7 +28,7 @@ import { onFrame, read, setting, useDisplayTz, useNode, useNodes, verb, type Lin
 import { playSound } from "@taji/kit/trade/sounds";
 import type { OwnSound } from "@taji/kit/trade/sounds/names";
 import { burst, cueBridge, cueOf, exitFailed, heldSounds, soundOf, SOUNDS_KEY, whoOf, type Cue, type Who } from "@taji/kit/shell/cues";
-import { onPhone, onRefused } from "@taji/plugin/host";
+import { onPhone, onRefused, placeSaid } from "@taji/plugin/host";
 import { undoChart, useUndoNote } from "@taji/plugin/window";
 import { stamp } from "../connections/Channels";
 import { sessionName, type RemoteNode } from "../connections/Remote";
@@ -65,7 +65,7 @@ type Row = {
   words: string | null;
   /** The order's id. */
   order: string | null;
-  account: { alias: string; brokerage: string } | null;
+  account: { id: string; alias: string; brokerage: string } | null;
   /** The chat that acted, `null` from the user's own agent app. */
   agent: { session: string; agent: string; name: string } | null;
   /** An act the desk's chart undo takes back: `seq` the act's own `desk/<desk>/undo` frame. */
@@ -402,6 +402,8 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
         const cue = cueOf(row);
         if (cue) hear(cue, by);
         if (!toasts(row) || !visible(row.kind, tradingSettings())) continue;
+        // The ticket, chart line or note the place was sent from says it.
+        if (row.kind === "rejected" && row.account && row.words && (await placeSaid(row.account.id, row.words))) continue;
         if (by !== null && !heldSounds(setting<unknown>(SOUNDS_KEY, null), own.current).who[by]) continue;
         if (row.kind === "acted") (working() ? waiting.push(row) : addActed(row));
         else if (row.kind === "signed_in") await addSignedIn(row);

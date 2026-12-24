@@ -7,7 +7,7 @@ registerDom("http://localhost/app/");
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClientProvider } = await import("@tanstack/react-query");
-const { queryClient, sayNote } = await import("@taji/plugin/window");
+const { placeDraft, queryClient, sayNote } = await import("@taji/plugin/window");
 const { bindShell } = await import("@taji/plugin/host");
 const { say, sayRefused } = await import("@taji/plugin");
 const { heard } = await import("@taji/plugin/test");
@@ -49,6 +49,8 @@ let undoRefused: unknown = null;
 let undoBodies: unknown[] = [];
 /** Each bound account's `halt_reason`, by id. */
 let halts: Record<string, string | null> = {};
+/** The kernel's answer to a `draft/place`. */
+let placed: () => Response | Promise<Response> = () => Response.json({}, { status: 202 });
 let posts: string[] = [];
 /** The kernel's answer to `remote/sign_out`; one that throws is a dropped request. */
 let signOut: () => Response | Promise<Response> = () => Response.json({});
@@ -81,6 +83,7 @@ beforeEach(() => {
     if (account) return Response.json({ halt: halts[account] !== null, halt_reason: halts[account] });
     if (path.startsWith("/read/")) return Response.json(null);
     posts.push(path);
+    if (path.endsWith("/draft/place")) return placed();
     if (path === "/verb/agent/undo") undoBodies.push(JSON.parse(String(init?.body)));
     if (path === "/verb/agent/undo" && undoRefused) return Response.json(undoRefused, { status: 404 });
     if (path === "/verb/agent/undo") return Response.json((requests = [undone])[0]);
@@ -334,6 +337,25 @@ test("a row read after a failed baseline read still toasts: the baseline is the 
   const toasts = await toasted([{ ...rejected(2), at_utc: 1 }, rejected(3)]);
   expect(toasts).toHaveLength(1);
   expect(toasts[0]!.querySelector(".nt-words")!.textContent).toBe("Insufficient buying power");
+});
+
+test("a place's refusal is its ticket's to say, however late it answers: no toast repeats it, and every other rejection toasts", async () => {
+  const words = "refused: a bracket rides an entry on a flat AAPL";
+  const account = (id: string) => ({ id, alias: id, brokerage: "sim" });
+  const row = (seq: number, id: string, said: string) => ({ ...rejected(seq), order: null, account: account(id), words: said });
+  let answer!: () => void;
+  const out = new Promise<void>((land) => (answer = land));
+  placed = () => out.then(() => Response.json({ error: "declined", reason: words }, { status: 409 }));
+  const place = placeDraft("paper", { rev: "r1" });
+  // The rows come before the place's own answer: its own, another account's of the same words, its account's of others.
+  const toasts = toasted([row(2, "paper", words), row(3, "live", words), row(4, "paper", "Insufficient buying power")], () => {
+    heard("changed", { type: "changed", paths: [{ path: "events" }] });
+    setTimeout(answer);
+  });
+  expect((await place).status).toBe(409);
+  await toasts;
+  await until(() => document.querySelectorAll(".toast").length >= 2);
+  expect([...document.querySelectorAll(".toast .nt-words")].map((one) => one.textContent).sort()).toEqual(["Insufficient buying power", words].sort());
 });
 
 test("an order's rejection said without its reason, then with it, is one notice that says the reason", async () => {

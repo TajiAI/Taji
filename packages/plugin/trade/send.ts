@@ -25,12 +25,30 @@ export async function draftPost(account: string, path: string, body: unknown): P
   return answer;
 }
 
-/** `draft/place` on `account` by `orderPost`, then a re-read of the ticket and draft started. */
+/** Each place out, and for `ROW_MS` past its answer: its caller says a refusal, which its account's outcomes say too. */
+const places = new Set<{ account: string; answer: Promise<Answer> }>();
+const ROW_MS = 5000;
+
+/** `draft/place` on `account` by `orderPost`, then a re-read of the ticket and draft started. The caller says its refusal (`placeSaid`). */
 export async function placeDraft(account: string, body: unknown, answerMs = PLACE_BUDGET_MS): Promise<Answer> {
-  const answer = await orderPost(account, "draft/place", body, answerMs);
-  // Not awaited: a read lost as the place answered would hold Send busy.
-  void Promise.all([invalidate(`trading/${account}/ticket`), invalidate(`trading/${account}/draft`)]);
-  return answer;
+  const place = { account, answer: orderPost(account, "draft/place", body, answerMs) };
+  places.add(place);
+  try {
+    return await place.answer;
+  } finally {
+    setTimeout(() => places.delete(place), ROW_MS);
+    // Not awaited: a read lost as the place answered would hold Send busy.
+    void Promise.all([invalidate(`trading/${account}/ticket`), invalidate(`trading/${account}/draft`)]);
+  }
+}
+
+/** Whether a place of this page's on `account` was refused with `words`, which its ticket, line or note then says: once a place, asked past any still out. */
+export async function placeSaid(account: string, words: string): Promise<boolean> {
+  for (const place of [...places].filter((one) => one.account === account)) {
+    const { status, body } = await place.answer;
+    if (status >= 400 && (body as { reason?: unknown } | null)?.reason === words && places.delete(place)) return true;
+  }
+  return false;
 }
 
 /** A post from the chart line to `base`'s node `path`, then `reread` nodes re-read; a `draft/` post is an edit a place waits for. */
