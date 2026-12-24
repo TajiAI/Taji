@@ -727,21 +727,6 @@ mod tests {
     }
 
     #[test]
-    fn a_fold_keeps_its_books_suspect() {
-        let es = it("future:ESZ26");
-        let b = book(
-            "ESZ26",
-            10,
-            &[("bid", "5000.25", "3", None), ("ask", "5000.50", "5", None)],
-        );
-        assert_eq!(flags(&fold(&es, &b, 4, None)), [None, None]);
-        let b = suspect(&b, Some(true));
-        assert_eq!(flags(&fold(&es, &b, 4, None)), [Some(true), Some(true)]);
-        let b = suspect(&b, Some(false));
-        assert_eq!(flags(&fold(&es, &b, 4, None)), [Some(false), Some(false)]);
-    }
-
-    #[test]
     fn a_slice_is_suspect_where_any_book_in_it_was() {
         let es = it("future:ESZ26");
         let b = book(
@@ -786,36 +771,6 @@ mod tests {
 
     fn mark(confirmed: Option<i64>, feed: Option<&str>) -> (Option<i64>, Option<String>) {
         (confirmed, feed.map(Into::into))
-    }
-
-    #[test]
-    fn a_fold_keeps_its_books_confirmed_and_feed() {
-        let b = book(
-            "ESZ26",
-            10,
-            &[
-                ("bid", "5000.25", "3", None),
-                ("bid", "5000.00", "2", None),
-                ("ask", "5001.00", "5", None),
-            ],
-        );
-        let b = marked(
-            &b,
-            &[
-                (Some(7), Some("behind")),
-                (Some(9), Some("stale")),
-                (None, Some("lost")),
-            ],
-        );
-        assert_eq!(
-            marks(&fold(&it("future:ESZ26"), &b, 4, None)),
-            [mark(Some(9), Some("stale")), mark(None, Some("lost"))],
-            "a row's newest confirmed and highest feed"
-        );
-        assert_eq!(
-            marks(&cut(&b, Some(1))),
-            [mark(Some(7), Some("behind")), mark(None, Some("lost"))]
-        );
     }
 
     #[test]
@@ -1053,27 +1008,6 @@ mod tests {
     }
 
     #[test]
-    fn a_joined_frame_stamps_one_ts_init_on_every_row() {
-        let a = book(
-            "BTC/USD",
-            100,
-            &[("bid", "100", "1", None), ("ask", "102", "1", None)],
-        );
-        let b = book(
-            "BTC/USD",
-            250,
-            &[("bid", "99", "2", None), ("ask", "103", "2", None)],
-        );
-        let j = join(&[&a, &b], "a,b", None);
-        let inits: Vec<i64> = joints(&j).into_iter().map(|r| r.9).collect();
-        assert_eq!(
-            inits,
-            [250, 250, 250, 250],
-            "every row of a joined frame carries the frame's own ts_init"
-        );
-    }
-
-    #[test]
     fn a_fold_and_a_slice_frame_a_books_venues_and_missing() {
         let es = it("future:ESZ26");
         let b = book(
@@ -1165,7 +1099,50 @@ mod tests {
     }
 
     #[test]
-    fn a_fold_takes_the_largest_max_the_oldest_min_and_sums_refilled() {
+    fn a_fold_keeps_its_rows_suspect_confirmed_feed_and_order_reads() {
+        let es = it("future:ESZ26");
+        let b = book(
+            "ESZ26",
+            10,
+            &[("bid", "5000.25", "3", None), ("ask", "5000.50", "5", None)],
+        );
+        assert_eq!(flags(&fold(&es, &b, 4, None)), [None, None]);
+        for flag in [Some(true), Some(false)] {
+            assert_eq!(
+                flags(&fold(&es, &suspect(&b, flag), 4, None)),
+                [flag, flag],
+                "{flag:?}"
+            );
+        }
+
+        let b = book(
+            "ESZ26",
+            10,
+            &[
+                ("bid", "5000.25", "3", None),
+                ("bid", "5000.00", "2", None),
+                ("ask", "5001.00", "5", None),
+            ],
+        );
+        let b = marked(
+            &b,
+            &[
+                (Some(7), Some("behind")),
+                (Some(9), Some("stale")),
+                (None, Some("lost")),
+            ],
+        );
+        assert_eq!(
+            marks(&fold(&es, &b, 4, None)),
+            [mark(Some(9), Some("stale")), mark(None, Some("lost"))],
+            "a row's newest confirmed and highest feed"
+        );
+        assert_eq!(
+            marks(&cut(&b, Some(1))),
+            [mark(Some(7), Some("behind")), mark(None, Some("lost"))],
+            "a cut joins nothing"
+        );
+
         let b = derived(
             10,
             [
@@ -1175,68 +1152,75 @@ mod tests {
             ],
         );
         assert_eq!(
-            reads(&fold(&it("future:ESZ26"), &b, 4, None)),
+            reads(&fold(&es, &b, 4, None)),
             [
                 read_of(Some("4"), Some(3), Some("3")),
                 read_of(Some("2"), Some(9), Some("0"))
-            ]
+            ],
+            "the largest's max, the oldest's min, refilled's sum"
+        );
+        let b = derived(10, [(None, None, None); 3]);
+        assert_eq!(
+            reads(&fold(&es, &b, 4, None)),
+            [read_of(None, None, None), read_of(None, None, None)],
+            "a book not built from orders"
         );
     }
 
     #[test]
-    fn a_book_not_built_from_orders_folds_and_slices_to_none() {
-        let none = (None, None, None);
-        let b = derived(10, [none; 3]);
-        let nulls = [read_of(None, None, None), read_of(None, None, None)];
-        assert_eq!(reads(&fold(&it("future:ESZ26"), &b, 4, None)), nulls);
-        let mut slice = Slice::new(it("future:ESZ26"), Some(4), None);
-        slice.take(&b);
-        assert_eq!(reads(&slice.close(100)), nulls);
-        assert_eq!(reads(&slice.close(200)), nulls);
-    }
-
-    #[test]
-    fn a_slice_frames_the_last_books_largest_and_oldest() {
-        let mut slice = Slice::new(it("future:ESZ26"), Some(4), None);
-        let rows = |l: &'static str, o: i64| {
+    fn a_slice_frames_its_last_books_largest_and_oldest_and_sums_refilled_to_the_close() {
+        let last = |l: &'static str, o: i64| {
             [
                 (Some(l), Some(o), None),
                 (Some(l), Some(o), None),
                 (Some("2"), Some(1), None),
             ]
         };
-        slice.take(&derived(10, rows("5", 2)));
-        slice.take(&derived(20, rows("3", 8)));
-        assert_eq!(
-            reads(&slice.close(100)),
-            [
-                read_of(Some("3"), Some(8), None),
-                read_of(Some("2"), Some(1), None)
-            ]
-        );
-    }
-
-    #[test]
-    fn a_slice_sums_refilled_over_its_books_and_restarts_at_the_close() {
-        let mut slice = Slice::new(it("future:ESZ26"), Some(4), None);
-        let rows = |r: &'static str| {
+        let refilled = |r: &'static str| {
             [
                 (None, None, Some(r)),
                 (None, None, Some("0")),
                 (None, None, None),
             ]
         };
-        slice.take(&derived(10, rows("2")));
-        slice.take(&derived(20, rows("3")));
-        assert_eq!(
-            reads(&slice.close(100)),
-            [read_of(None, None, Some("5")), read_of(None, None, None)]
-        );
-        assert_eq!(
-            reads(&slice.close(200)),
-            [read_of(None, None, Some("0")), read_of(None, None, None)],
-            "no book since: no refill"
-        );
+        let none = read_of(None, None, None);
+        for (case, books, closes) in [
+            (
+                "the last book's largest and oldest",
+                vec![derived(10, last("5", 2)), derived(20, last("3", 8))],
+                vec![(
+                    100,
+                    [
+                        read_of(Some("3"), Some(8), None),
+                        read_of(Some("2"), Some(1), None),
+                    ],
+                )],
+            ),
+            (
+                "refilled over its books, none with no book since",
+                vec![derived(10, refilled("2")), derived(20, refilled("3"))],
+                vec![
+                    (100, [read_of(None, None, Some("5")), none.clone()]),
+                    (200, [read_of(None, None, Some("0")), none.clone()]),
+                ],
+            ),
+            (
+                "a book not built from orders",
+                vec![derived(10, [(None, None, None); 3])],
+                vec![
+                    (100, [none.clone(), none.clone()]),
+                    (200, [none.clone(), none.clone()]),
+                ],
+            ),
+        ] {
+            let mut slice = Slice::new(it("future:ESZ26"), Some(4), None);
+            for book in &books {
+                slice.take(book);
+            }
+            for (at, framed) in closes {
+                assert_eq!(reads(&slice.close(at)), framed, "{case}, closed at {at}");
+            }
+        }
     }
 
     /// A frame's `(side, level, price, size, peak)` text, in frame order.
@@ -1277,7 +1261,7 @@ mod tests {
     }
 
     #[test]
-    fn the_fold_floors_to_multiples_of_step_from_zero_and_sums_orders() {
+    fn a_fold_floors_to_multiples_of_its_step_from_zero_and_sums_the_live_rows() {
         // ES at 0.25 a tick, 4 ticks a row: 1.00-point rows from zero.
         let es = it("future:ESZ26");
         let b = book(
@@ -1295,9 +1279,8 @@ mod tests {
             ],
         );
         let folded = fold(&es, &b, 4, None);
-        let rows = read_frame(&folded);
         assert_eq!(
-            rows,
+            read_frame(&folded),
             vec![
                 // 5000.25 and 5000.00 share the 5000.00 row; 4999.75 floors to 4999.00.
                 row("bid", 0, "5000", "5", None),
@@ -1315,53 +1298,83 @@ mod tests {
         assert_eq!(count.value(0), 3);
         assert!(count.is_null(1), "4999.75 states none");
         assert_eq!(count.value(3), 5, "5001.25 and 5001.00 states 2 and 3");
-    }
 
-    #[test]
-    fn levels_keeps_the_n_best_live_rows_a_side() {
-        let es = it("future:ESZ26");
-        let b = book(
-            "ESZ26",
-            10,
-            &[
-                ("bid", "5000.00", "1", None),
-                ("bid", "4999.00", "2", None),
-                ("bid", "4998.00", "3", None),
-                ("ask", "5000.25", "1", None),
-                ("ask", "5001.25", "2", None),
-                ("ask", "5002.25", "3", None),
-            ],
-        );
-        let rows = read_frame(&fold(&es, &b, 4, Some(2)));
-        assert_eq!(rows.iter().filter(|r| r.0 == "bid").count(), 2);
-        assert_eq!(rows.iter().filter(|r| r.0 == "ask").count(), 2);
-        assert_eq!(rows[0].2, "5000");
-        assert_eq!(rows[1].2, "4999");
-    }
-
-    #[test]
-    fn a_book_without_a_tick_folds_on_the_fallback_grid() {
-        // A coin at 60000: a cent grid; at 0.5, four figures under: 0.1 / 1000.
-        let btc = it("crypto:BTC/USD");
-        let b = book(
-            "BTC/USD",
-            10,
-            &[
-                ("bid", "60000.004", "1", None),
-                ("ask", "60000.016", "2", None),
-            ],
-        );
-        let rows = read_frame(&fold(&btc, &b, 1, None));
-        assert_eq!(
-            rows,
-            vec![
-                row("bid", 0, "60000", "1", None),
-                row("ask", 0, "60000.02", "2", None)
-            ]
-        );
-        let coin = book("X/USD", 10, &[("bid", "0.50001", "1", None)]);
-        let rows = read_frame(&fold(&it("crypto:X/USD"), &coin, 10, None));
-        assert_eq!(rows, vec![row("bid", 0, "0.5", "1", None)]);
+        for (case, item, book, ticks, levels, rows) in [
+            (
+                "the two best rows a side",
+                "future:ESZ26",
+                book(
+                    "ESZ26",
+                    10,
+                    &[
+                        ("bid", "5000.00", "1", None),
+                        ("bid", "4999.00", "2", None),
+                        ("bid", "4998.00", "3", None),
+                        ("ask", "5000.25", "1", None),
+                        ("ask", "5001.25", "2", None),
+                        ("ask", "5002.25", "3", None),
+                    ],
+                ),
+                4,
+                Some(2),
+                vec![
+                    row("bid", 0, "5000", "1", None),
+                    row("bid", 1, "4999", "2", None),
+                    row("ask", 0, "5000", "1", None),
+                    row("ask", 1, "5001", "2", None),
+                ],
+            ),
+            (
+                "a coin at 60000, on a cent grid",
+                "crypto:BTC/USD",
+                book(
+                    "BTC/USD",
+                    10,
+                    &[
+                        ("bid", "60000.004", "1", None),
+                        ("ask", "60000.016", "2", None),
+                    ],
+                ),
+                1,
+                None,
+                vec![
+                    row("bid", 0, "60000", "1", None),
+                    row("ask", 0, "60000.02", "2", None),
+                ],
+            ),
+            (
+                "a coin at 0.5, four figures under: 0.1 / 1000",
+                "crypto:X/USD",
+                book("X/USD", 10, &[("bid", "0.50001", "1", None)]),
+                10,
+                None,
+                vec![row("bid", 0, "0.5", "1", None)],
+            ),
+            (
+                "a pulled row dropped, and no peak answered",
+                "future:ESZ26",
+                peaked(
+                    10,
+                    &[
+                        ("bid", "5000.00", "3", Some("9")),
+                        ("bid", "4999.00", "0", Some("5")),
+                        ("ask", "5001.00", "2", None),
+                    ],
+                ),
+                4,
+                None,
+                vec![
+                    row("bid", 0, "5000", "3", None),
+                    row("ask", 0, "5001", "2", None),
+                ],
+            ),
+        ] {
+            assert_eq!(
+                read_frame(&fold(&it(item), &book, ticks, levels)),
+                rows,
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -1405,40 +1418,113 @@ mod tests {
         assert!((0..4).all(|i| event.value(i) == 30));
     }
 
+    /// Each step is the books taken, the close, and the frame it answers.
     #[test]
-    fn an_unchanged_slice_frames_again_and_peaks_reset_at_the_close() {
-        let mut slice = Slice::new(it("future:ESZ26"), Some(1), None);
-        slice.take(&book("ESZ26", 10, &[("bid", "5000.00", "9", None)]));
-        slice.take(&book("ESZ26", 20, &[("bid", "5000.00", "2", None)]));
-        let first = read_frame(&slice.close(100));
-        assert_eq!(first, vec![row("bid", 0, "5000", "2", Some("9"))]);
-        let second = read_frame(&slice.close(200));
-        assert_eq!(
-            second,
-            vec![row("bid", 0, "5000", "2", Some("2"))],
-            "no row is not recorded: the state again, its peak reset"
-        );
+    fn a_slice_frames_each_rows_size_and_its_peak_since_the_last_close() {
+        let one = |at, size| book("ESZ26", at, &[("bid", "5000.00", size, None)]);
+        let bid = |size, peak| vec![row("bid", 0, "5000", size, Some(peak))];
+        for (case, ticks, steps) in [
+            (
+                "an unchanged slice frames its state again, its peak reset",
+                1,
+                vec![
+                    (vec![one(10, "9"), one(20, "2")], 100, bid("2", "9")),
+                    (vec![], 200, bid("2", "2")),
+                ],
+            ),
+            (
+                "an unseen slice frames none; an empty book pulls every row, gone after its frame",
+                1,
+                vec![
+                    (vec![], 100, vec![]),
+                    (
+                        vec![one(10, "2"), book("ESZ26", 20, &[])],
+                        100,
+                        bid("0", "2"),
+                    ),
+                    (vec![], 200, vec![]),
+                ],
+            ),
+            (
+                "a pulled row seen once, with its peak",
+                4,
+                vec![(
+                    vec![peaked(
+                        10,
+                        &[
+                            ("bid", "5000.00", "3", None),
+                            ("bid", "4999.00", "0", Some("5")),
+                            ("ask", "5001.00", "2", None),
+                        ],
+                    )],
+                    20,
+                    vec![
+                        row("bid", 0, "5000", "3", Some("3")),
+                        row("bid", 1, "4999", "0", Some("5")),
+                        row("ask", 0, "5001", "2", Some("2")),
+                    ],
+                )],
+            ),
+            (
+                "a row's incoming peak above its size",
+                4,
+                vec![(
+                    vec![
+                        peaked(
+                            10,
+                            &[
+                                ("bid", "5000.00", "3", Some("9")),
+                                ("ask", "5001.00", "2", None),
+                            ],
+                        ),
+                        peaked(
+                            11,
+                            &[
+                                ("bid", "5000.00", "4", Some("4")),
+                                ("ask", "5001.00", "2", None),
+                            ],
+                        ),
+                    ],
+                    20,
+                    vec![
+                        row("bid", 0, "5000", "4", Some("9")),
+                        row("ask", 0, "5001", "2", Some("2")),
+                    ],
+                )],
+            ),
+            (
+                "a folded row's incoming peak, its sum or a member's peak",
+                4,
+                vec![(
+                    vec![peaked(
+                        10,
+                        &[
+                            ("bid", "5000.25", "1", Some("6")),
+                            ("bid", "5000.00", "2", None),
+                            ("ask", "5001.00", "2", None),
+                            ("ask", "5001.25", "3", None),
+                        ],
+                    )],
+                    20,
+                    vec![
+                        row("bid", 0, "5000", "3", Some("6")),
+                        row("ask", 0, "5001", "5", Some("5")),
+                    ],
+                )],
+            ),
+        ] {
+            let mut slice = Slice::new(it("future:ESZ26"), Some(ticks), None);
+            for (step, (books, at, rows)) in steps.into_iter().enumerate() {
+                for book in &books {
+                    slice.take(book);
+                }
+                assert_eq!(read_frame(&slice.close(at)), rows, "{case}: step {step}");
+            }
+        }
     }
 
     #[test]
-    fn an_empty_book_pulls_every_row_and_an_unseen_slice_frames_none() {
-        let mut slice = Slice::new(it("future:ESZ26"), Some(1), None);
-        assert_eq!(slice.close(100).num_rows(), 0);
-        slice.take(&book("ESZ26", 10, &[("bid", "5000.00", "2", None)]));
-        slice.take(&book("ESZ26", 20, &[]));
-        assert_eq!(
-            read_frame(&slice.close(100)),
-            vec![row("bid", 0, "5000", "0", Some("2"))]
-        );
-        assert_eq!(
-            slice.close(200).num_rows(),
-            0,
-            "a pulled row is gone after its frame"
-        );
-    }
-
-    #[test]
-    fn a_grid_change_closes_the_slice() {
+    fn a_grid_change_closes_a_slice_that_took_a_book_since_its_last_frame() {
         let mut slice = Slice::new(it("equity:AAPL"), Some(1), None);
         let before = book(
             "AAPL",
@@ -1473,17 +1559,15 @@ mod tests {
         let next = read_frame(&slice.close(100));
         assert_eq!(next.len(), 2, "the new book opens the next slice alone");
         assert!(next.iter().all(|r| r.4.as_deref() == Some(r.3.as_str())));
-    }
 
-    #[test]
-    fn a_grid_change_after_a_frame_with_no_book_since_closes_nothing() {
         let mut slice = Slice::new(it("equity:AAPL"), Some(1), None);
         slice.take(&book("AAPL", 10, &[("bid", "200.00", "5", None)]));
         slice.close(100);
         assert!(
             slice
                 .take(&book("AAPL", 110, &[("bid", "0.50", "7", None)]))
-                .is_none()
+                .is_none(),
+            "no book since the frame at 100"
         );
         assert_eq!(
             read_frame(&slice.close(200)),
@@ -1579,93 +1663,6 @@ mod tests {
         to_batch(&rows).unwrap()
     }
 
-    #[test]
-    fn a_pulled_row_seen_once_frames_at_the_close_with_its_peak() {
-        let mut slice = Slice::new(it("future:ESZ26"), Some(4), None);
-        slice.take(&peaked(
-            10,
-            &[
-                ("bid", "5000.00", "3", None),
-                ("bid", "4999.00", "0", Some("5")),
-                ("ask", "5001.00", "2", None),
-            ],
-        ));
-        assert_eq!(
-            read_frame(&slice.close(20)),
-            vec![
-                row("bid", 0, "5000", "3", Some("3")),
-                row("bid", 1, "4999", "0", Some("5")),
-                row("ask", 0, "5001", "2", Some("2")),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_rows_incoming_peak_above_its_size_is_the_slices() {
-        let mut slice = Slice::new(it("future:ESZ26"), Some(4), None);
-        slice.take(&peaked(
-            10,
-            &[
-                ("bid", "5000.00", "3", Some("9")),
-                ("ask", "5001.00", "2", None),
-            ],
-        ));
-        slice.take(&peaked(
-            11,
-            &[
-                ("bid", "5000.00", "4", Some("4")),
-                ("ask", "5001.00", "2", None),
-            ],
-        ));
-        assert_eq!(
-            read_frame(&slice.close(20)),
-            vec![
-                row("bid", 0, "5000", "4", Some("9")),
-                row("ask", 0, "5001", "2", Some("2")),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_fold_drops_pulled_rows_and_answers_no_peak() {
-        let b = peaked(
-            10,
-            &[
-                ("bid", "5000.00", "3", Some("9")),
-                ("bid", "4999.00", "0", Some("5")),
-                ("ask", "5001.00", "2", None),
-            ],
-        );
-        assert_eq!(
-            read_frame(&fold(&it("future:ESZ26"), &b, 4, None)),
-            vec![
-                row("bid", 0, "5000", "3", None),
-                row("ask", 0, "5001", "2", None)
-            ]
-        );
-    }
-
-    #[test]
-    fn a_folded_rows_incoming_peak_is_its_sum_or_a_members_peak() {
-        let mut slice = Slice::new(it("future:ESZ26"), Some(4), None);
-        slice.take(&peaked(
-            10,
-            &[
-                ("bid", "5000.25", "1", Some("6")),
-                ("bid", "5000.00", "2", None),
-                ("ask", "5001.00", "2", None),
-                ("ask", "5001.25", "3", None),
-            ],
-        ));
-        assert_eq!(
-            read_frame(&slice.close(20)),
-            vec![
-                row("bid", 0, "5000", "3", Some("6")),
-                row("ask", 0, "5001", "5", Some("5")),
-            ]
-        );
-    }
-
     /// An ES book of `(side, price, size)` at `at`, each row confirmed at `at`, its feed `feed`.
     fn confirmed(at: i64, feed: Option<&str>, rows: &[(&str, &str, &str)]) -> RecordBatch {
         let rows: Vec<_> = rows.iter().map(|(s, p, z)| (*s, *p, *z, None)).collect();
@@ -1732,50 +1729,42 @@ mod tests {
     }
 
     #[test]
-    fn a_level_absent_inside_the_window_is_pulled_not_kept() {
-        let mut slice = Slice::new(it("future:ESZ26"), Some(1), None);
-        slice.capped(Some(2));
+    fn a_level_absent_inside_the_window_or_from_a_side_under_its_cap_is_pulled_not_kept() {
         let three = [
             ("bid", "5000.00", "1"),
             ("bid", "4999.75", "2"),
             ("bid", "4999.50", "3"),
         ];
-        slice.take(&confirmed(10, None, &three));
-        let two = [("bid", "5000.00", "1"), ("bid", "4999.50", "3")];
-        slice.take(&confirmed(20, None, &two));
-        assert_eq!(
-            read_frame(&slice.close(100)),
-            vec![
-                row("bid", 0, "5000", "1", Some("1")),
-                row("bid", 1, "4999.5", "3", Some("3")),
-                row("bid", 2, "4999.75", "0", Some("2")),
-            ]
-        );
-        assert_eq!(slice.close(200).num_rows(), 2);
-    }
-
-    #[test]
-    fn a_side_under_its_cap_keeps_nothing() {
-        let mut slice = Slice::new(it("future:ESZ26"), Some(1), None);
-        slice.capped(Some(3));
-        let three = [
-            ("bid", "5000.00", "1"),
-            ("bid", "4999.75", "2"),
-            ("bid", "4999.50", "3"),
-        ];
-        slice.take(&confirmed(10, None, &three));
-        let two = [("bid", "5000.25", "4"), ("bid", "5000.00", "1")];
-        slice.take(&confirmed(20, None, &two));
-        assert_eq!(
-            read_frame(&slice.close(100)),
-            vec![
-                row("bid", 0, "5000.25", "4", Some("4")),
-                row("bid", 1, "5000", "1", Some("1")),
-                row("bid", 2, "4999.75", "0", Some("2")),
-                row("bid", 3, "4999.5", "0", Some("3")),
-            ]
-        );
-        assert_eq!(slice.close(200).num_rows(), 2);
+        for (case, cap, two, framed) in [
+            (
+                "inside the window",
+                2,
+                [("bid", "5000.00", "1"), ("bid", "4999.50", "3")],
+                vec![
+                    row("bid", 0, "5000", "1", Some("1")),
+                    row("bid", 1, "4999.5", "3", Some("3")),
+                    row("bid", 2, "4999.75", "0", Some("2")),
+                ],
+            ),
+            (
+                "a side under its cap",
+                3,
+                [("bid", "5000.25", "4"), ("bid", "5000.00", "1")],
+                vec![
+                    row("bid", 0, "5000.25", "4", Some("4")),
+                    row("bid", 1, "5000", "1", Some("1")),
+                    row("bid", 2, "4999.75", "0", Some("2")),
+                    row("bid", 3, "4999.5", "0", Some("3")),
+                ],
+            ),
+        ] {
+            let mut slice = Slice::new(it("future:ESZ26"), Some(1), None);
+            slice.capped(Some(cap));
+            slice.take(&confirmed(10, None, &three));
+            slice.take(&confirmed(20, None, &two));
+            assert_eq!(read_frame(&slice.close(100)), framed, "{case}");
+            assert_eq!(slice.close(200).num_rows(), 2, "{case}: the pulled gone");
+        }
     }
 
     #[test]

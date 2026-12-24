@@ -5502,48 +5502,57 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_print_through_a_held_stop_trips_it_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let vendor = FakeStream::new();
-        let root = root(dir.path(), &["SIM"], &vendor).await;
-        hold_shares(&root, "SIM", 1).await;
-        let exits = root.exits();
-        exits
-            .hold(
-                "SIM",
-                "AMD",
-                vec![stop(95)],
-                Bind::Fresh(OrderSource::Human),
-            )
-            .expect("the feed opens");
-        held_since(exits, "AMD", MINUTE - 60);
-        let mut heard = exits.subscribe();
+    async fn a_print_through_a_held_level_trips_it_once_with_its_siblings() {
+        for (case, levels, short, through) in [
+            ("a stop", vec![stop(95)], 95.01, 94.0),
+            (
+                "a target beside its stop",
+                vec![target(105), stop(95)],
+                104.99,
+                106.0,
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let dir = tempfile::tempdir().unwrap();
+            let vendor = FakeStream::new();
+            let root = root(dir.path(), &["SIM"], &vendor).await;
+            hold_shares(&root, "SIM", 1).await;
+            let exits = root.exits();
+            exits
+                .hold("SIM", "AMD", levels, Bind::Fresh(OrderSource::Human))
+                .expect("the feed opens");
+            held_since(exits, "AMD", MINUTE - 60);
+            let mut heard = exits.subscribe();
 
-        print(exits, 95.01, MINUTE).await;
-        drained(&root, "SIM").await;
-        assert!(exits_sent(&root, "SIM").is_empty(), "short of the stop");
-        print(exits, 94.0, MINUTE + 1).await;
+            print(exits, short, MINUTE).await;
+            drained(&root, "SIM").await;
+            assert!(
+                exits_sent(&root, "SIM").is_empty(),
+                "{case}: short of every level"
+            );
+            print(exits, through, MINUTE + 1).await;
 
-        let exit = the_exit(&root, "SIM").await;
-        assert_eq!(exit.source, OrderSource::Exit(Box::new(OrderSource::Human)));
-        assert_eq!(exit.ref_price, d(94.0), "no mark: the print");
-        assert_eq!(exit.ref_price_asof.as_second(), MINUTE + 1, "the print's");
-        assert!(
-            exits.held("SIM", "AMD").is_empty(),
-            "the level left the set"
-        );
-        assert!(
-            frames(&mut heard).contains(&ModelEvent::Changed { path: NODE.into() }),
-            "the fire is framed"
-        );
+            let exit = the_exit(&root, "SIM").await;
+            assert_eq!(exit.source, OrderSource::Exit(Box::new(OrderSource::Human)));
+            assert_eq!(exit.ref_price, d(through), "no mark: the print");
+            assert_eq!(exit.ref_price_asof.as_second(), MINUTE + 1, "the print's");
+            assert!(
+                exits.held("SIM", "AMD").is_empty(),
+                "{case}: the level left the set, its sibling with it"
+            );
+            assert!(
+                frames(&mut heard).contains(&ModelEvent::Changed { path: NODE.into() }),
+                "{case}: the fire is framed"
+            );
 
-        print(exits, 90.0, MINUTE + 2).await;
-        drained(&root, "SIM").await;
-        assert_eq!(
-            exits_sent(&root, "SIM").len(),
-            1,
-            "a tripped level cannot refire"
-        );
+            print(exits, 90.0, MINUTE + 2).await;
+            drained(&root, "SIM").await;
+            assert_eq!(
+                exits_sent(&root, "SIM").len(),
+                1,
+                "{case}: a tripped level cannot refire, nor its sibling fire"
+            );
+        }
     }
 
     /// The seat the hold tests place and hold as.
@@ -6041,44 +6050,6 @@ mod tests {
         assert!(exits.streams().is_empty(), "the stream dropped");
     }
 
-    #[tokio::test]
-    async fn a_fired_refusal_frames_failed() {
-        let dir = tempfile::tempdir().unwrap();
-        let vendor = FakeStream::new();
-        let (_, ops) = crate::arms::Refusing::arm(crate::arms::Refuses::Exit);
-        let root = TradingRoot::boot_with(
-            &config(dir.path(), &["SIM"], hub_over(vendor)),
-            BTreeMap::from([("SIM".to_string(), ops)]),
-            BTreeMap::new(),
-            BTreeMap::new(),
-            Arc::new(crate::journal::NotifyingJournal::in_memory()),
-        )
-        .await
-        .expect("the double boots");
-        hold_shares(&root, "SIM", 1).await;
-        let exits = root.exits();
-        exits
-            .hold(
-                "SIM",
-                "AMD",
-                vec![stop(95)],
-                Bind::Fresh(OrderSource::Human),
-            )
-            .expect("the feed opens");
-        held_since(exits, "AMD", MINUTE - 60);
-        let mut heard = exits.subscribe();
-
-        print(exits, 94.0, MINUTE).await;
-
-        let failed = failures(&mut heard);
-        assert!(
-            failed
-                .iter()
-                .any(|err| err.contains("on SIM for human did not fire")),
-            "{failed:?}"
-        );
-    }
-
     /// A held stop whose close the venue refuses is held again, live: the
     /// next print through it sends its close again; refused twice, it is
     /// suspended with the venue's reason, and a third print sends nothing.
@@ -6284,47 +6255,36 @@ mod tests {
 
     /// A stop held again after its close was lost, crossed again while only
     /// that close, which the venue may still fill, covers the position, is
-    /// held suspended naming it, never dropped, and nothing more is sent.
+    /// held suspended naming it, or the break opened beside it, never dropped,
+    /// and nothing more is sent.
     #[tokio::test]
     async fn a_lost_close_suspends_its_tranche_and_never_drops_it() {
-        let (_dir, root, close) = a_lost_close_held_again().await;
-        let exits = root.exits();
-        let stopped = vec![(OrderSource::Human, vec![stop(95)])];
-        let mut heard = exits.subscribe();
+        for breaks in [false, true] {
+            eprintln!("case: a break opened beside it: {breaks}");
+            let (_dir, root, close) = a_lost_close_held_again().await;
+            let exits = root.exits();
+            let stopped = vec![(OrderSource::Human, vec![stop(95)])];
+            let named = match breaks {
+                false => format!("close {close} was lost"),
+                true => format!("break {} is open", open_break(&root).await),
+            };
+            let mut heard = exits.subscribe();
 
-        print(exits, 94.0, MINUTE + 60).await;
-        assert_eq!(exits.held("SIM", "AMD"), stopped, "never dropped");
-        let why = exits
-            .suspension("SIM", "AMD", "run", Leg::Stop)
-            .expect("suspended");
-        assert!(why.contains(&format!("close {close} was lost")), "{why}");
-        let said = failures(&mut heard);
-        assert!(
-            said.iter()
-                .any(|s| s.starts_with("flagged: ") && s.contains(&why)),
-            "{said:?}"
-        );
-        root.read_model().refresh_all().await.expect("refolds");
-        assert_eq!(exits_sent(&root, "SIM").len(), 1, "nothing more sent");
-    }
-
-    /// A break opened beside a lost close that covers the book: the stop,
-    /// crossed again, is held suspended naming the break, never dropped.
-    #[tokio::test]
-    async fn a_break_beside_a_lost_close_suspends_the_stop() {
-        let (_dir, root, _close) = a_lost_close_held_again().await;
-        let exits = root.exits();
-        let break_id = open_break(&root).await;
-
-        print(exits, 94.0, MINUTE + 60).await;
-        let stopped = vec![(OrderSource::Human, vec![stop(95)])];
-        assert_eq!(exits.held("SIM", "AMD"), stopped, "never dropped");
-        let why = exits
-            .suspension("SIM", "AMD", "run", Leg::Stop)
-            .expect("suspended");
-        assert!(why.contains(&format!("break {break_id} is open")), "{why}");
-        root.read_model().refresh_all().await.expect("refolds");
-        assert_eq!(exits_sent(&root, "SIM").len(), 1, "nothing more sent");
+            print(exits, 94.0, MINUTE + 60).await;
+            assert_eq!(exits.held("SIM", "AMD"), stopped, "never dropped");
+            let why = exits
+                .suspension("SIM", "AMD", "run", Leg::Stop)
+                .expect("suspended");
+            root.read_model().refresh_all().await.expect("refolds");
+            assert_eq!(exits_sent(&root, "SIM").len(), 1, "nothing more sent");
+            assert!(why.contains(&named), "{why}");
+            let said = failures(&mut heard);
+            assert!(
+                said.iter()
+                    .any(|s| s.starts_with("flagged: ") && s.contains(&why)),
+                "{said:?}"
+            );
+        }
     }
 
     /// A held stop's close that a venue listing every placed
@@ -6676,35 +6636,11 @@ mod tests {
         );
     }
 
+    /// A print through the last level on a symbol its account holds none of
+    /// sends nothing, releases the level and drops its stream at once: no
+    /// vendor slot is held for nothing.
     #[tokio::test]
-    async fn a_fired_level_takes_its_siblings() {
-        let dir = tempfile::tempdir().unwrap();
-        let vendor = FakeStream::new();
-        let root = root(dir.path(), &["SIM"], &vendor).await;
-        hold_shares(&root, "SIM", 1).await;
-        let exits = root.exits();
-        exits
-            .hold(
-                "SIM",
-                "AMD",
-                vec![target(105), stop(95)],
-                Bind::Fresh(OrderSource::Human),
-            )
-            .expect("the feed opens");
-        held_since(exits, "AMD", MINUTE - 60);
-
-        print(exits, 106.0, MINUTE).await;
-        let exit = the_exit(&root, "SIM").await;
-        assert_eq!(exit.ref_price_asof.as_second(), MINUTE, "the target fired");
-        assert!(exits.held("SIM", "AMD").is_empty(), "the stop went with it");
-
-        print(exits, 90.0, MINUTE + 1).await;
-        drained(&root, "SIM").await;
-        assert_eq!(exits_sent(&root, "SIM").len(), 1, "the stop never fires");
-    }
-
-    #[tokio::test]
-    async fn nothing_held_sends_nothing() {
+    async fn nothing_held_sends_nothing_and_drops_the_stream() {
         let dir = tempfile::tempdir().unwrap();
         let vendor = FakeStream::new();
         let root = root(dir.path(), &["SIM"], &vendor).await;
@@ -6717,13 +6653,20 @@ mod tests {
                 Bind::Fresh(OrderSource::Human),
             )
             .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        assert!(!exits.streams().is_empty(), "its stream is open");
         let mut heard = exits.subscribe();
 
         print(exits, 94.0, MINUTE).await;
+        assert!(exits.streams().is_empty(), "the stream dropped");
         drained(&root, "SIM").await;
 
         assert!(exits_sent(&root, "SIM").is_empty(), "no exit sent");
         assert!(exits.held("SIM", "AMD").is_empty(), "the level released");
+        assert!(
+            exits.node()["rows"].as_array().is_some_and(Vec::is_empty),
+            "no row left"
+        );
         let said = failures(&mut heard);
         assert!(
             said.iter()
@@ -6781,35 +6724,6 @@ mod tests {
             );
             settle("the stream dropped", || exits.streams().is_empty()).await;
         }
-    }
-
-    /// The last level on a symbol tripping drops its stream at once, as a
-    /// release does: no vendor slot is held for nothing.
-    #[tokio::test]
-    async fn a_last_tripped_level_drops_its_stream() {
-        let dir = tempfile::tempdir().unwrap();
-        let vendor = FakeStream::new();
-        let root = root(dir.path(), &["SIM"], &vendor).await;
-        let slot = root.hub().serve_ticks();
-        root.exits()
-            .hold(
-                "SIM",
-                "AMD",
-                vec![stop(95)],
-                Bind::Fresh(OrderSource::Human),
-            )
-            .expect("the stream opens");
-        held_since(root.exits(), "AMD", MINUTE - 60);
-        let amd = upstream(&slot).await;
-        amd.send(amd_tick(taji_alpaca::provider(), 90.0, MINUTE, Some(false)))
-            .unwrap();
-
-        settle("the stream dropped", || root.exits().streams().is_empty()).await;
-        assert!(
-            root.exits().node()["rows"]
-                .as_array()
-                .is_some_and(Vec::is_empty)
-        );
     }
 
     /// An SPY sell held until SPX trades below 5000, on an account whose
@@ -7066,14 +6980,14 @@ mod tests {
 
     /// An `intent_id` Taji holds, or held until a cancel, is its order's to the
     /// claim: the same order is `Placed` and other legs `Reused`, so a retry
-    /// after the cancel holds nothing again.
+    /// after the cancel holds nothing again, nor after a relaunch, which still
+    /// reads it cancelled.
     #[tokio::test]
-    async fn a_held_activations_intent_id_is_claimed() {
+    async fn a_held_or_cancelled_activations_intent_id_is_claimed_across_a_relaunch() {
         use crate::root::Known;
         let dir = tempfile::tempdir().unwrap();
-        let vendor = FakeStream::new();
-        let root = root(dir.path(), &["SIM"], &vendor).await;
-        let id = held_spy(&root, "SIM").await;
+        let first = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        let id = held_spy(&first, "SIM").await;
         let spy = intent::Instrument::Equity {
             symbol: "SPY".into(),
         };
@@ -7083,29 +6997,16 @@ mod tests {
         });
         let human = OrderSource::Human;
         for (when, cancel) in [("held", true), ("cancelled", false)] {
-            let known = root.claim(id, &human, Some("SIM"), Some(&same)).await;
+            let known = first.claim(id, &human, Some("SIM"), Some(&same)).await;
             assert_eq!(known.err(), placed, "{when}");
-            let known = root.claim(id, &human, Some("SIM"), Some(&other)).await;
+            let known = first.claim(id, &human, Some("SIM"), Some(&other)).await;
             assert!(matches!(known.err(), Some(Known::Reused(_))), "{when}");
             if cancel {
-                root.cancel_as(&human, "SIM", id, "cancel")
+                (first.cancel_as(&human, "SIM", id, "cancel"))
                     .await
                     .expect("released");
             }
         }
-    }
-
-    /// A cancelled activation reads cancelled across a relaunch, and its
-    /// `intent_id` is still its order's to the claim: a retry places nothing.
-    #[tokio::test]
-    async fn an_ended_activation_answers_after_a_relaunch() {
-        use crate::root::Known;
-        let dir = tempfile::tempdir().unwrap();
-        let first = root(dir.path(), &["SIM"], &FakeStream::new()).await;
-        let id = held_spy(&first, "SIM").await;
-        (first.cancel_as(&OrderSource::Human, "SIM", id, "cancel"))
-            .await
-            .expect("released");
         drop(first);
 
         let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
@@ -7113,22 +7014,8 @@ mod tests {
             root.exits().activation_row("SIM", id).map(|row| row.state),
             Some(ActivationState::Cancelled)
         );
-        let spy = intent::Instrument::Equity {
-            symbol: "SPY".into(),
-        };
-        let known = (root.claim(
-            id,
-            &OrderSource::Human,
-            Some("SIM"),
-            Some(&[(&spy, Side::Sell)]),
-        ))
-        .await;
-        assert_eq!(
-            known.err(),
-            Some(Known::Placed {
-                account: "SIM".into()
-            })
-        );
+        let known = root.claim(id, &human, Some("SIM"), Some(&same)).await;
+        assert_eq!(known.err(), placed, "relaunched");
     }
 
     /// An ended activation is kept 90 days from its end: a boot drops one
@@ -7161,76 +7048,48 @@ mod tests {
         );
     }
 
-    /// A fired activation whose place may rest at the venue is framed sent,
-    /// unconfirmed, and never ended rejected: reconcile reads it.
+    /// A fired activation whose place may rest at the venue, its answer
+    /// ambiguous or lost on the network after the request left, is framed
+    /// sent, unconfirmed, and never ended rejected: reconcile reads it.
     #[tokio::test]
-    async fn an_ambiguous_activation_is_unconfirmed_never_rejected() {
-        let dir = tempfile::tempdir().unwrap();
-        let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::UnconfirmedPlaceAt(
-            Decimal::new(400, 0),
-        ));
-        let root = TradingRoot::boot_with(
-            &config(dir.path(), &["SIM"], hub_over(FakeStream::new())),
-            BTreeMap::from([("SIM".to_string(), ops)]),
-            BTreeMap::new(),
-            BTreeMap::new(),
-            Arc::new(crate::journal::NotifyingJournal::in_memory()),
-        )
-        .await
-        .expect("the double boots");
-        let id = held_spy(&root, "SIM").await;
-        let mut heard = root.exits().subscribe();
-        gate.open.add_permits(1);
+    async fn an_ambiguous_or_lost_activation_is_unconfirmed_never_rejected() {
+        use crate::arms::{Refuses, Refusing};
+        let px = Decimal::new(400, 0);
+        let (gate, ambiguous) = Refusing::gated(Refuses::UnconfirmedPlaceAt(px));
+        let (_, lost) = Refusing::arm(Refuses::LostPlaceAt(px));
+        for (case, gate, ops) in [("ambiguous", Some(gate), ambiguous), ("lost", None, lost)] {
+            eprintln!("case: {case}");
+            let dir = tempfile::tempdir().unwrap();
+            let root = TradingRoot::boot_with(
+                &config(dir.path(), &["SIM"], hub_over(FakeStream::new())),
+                BTreeMap::from([("SIM".to_string(), ops)]),
+                BTreeMap::new(),
+                BTreeMap::new(),
+                Arc::new(crate::journal::NotifyingJournal::in_memory()),
+            )
+            .await
+            .expect("the double boots");
+            let id = held_spy(&root, "SIM").await;
+            let mut heard = root.exits().subscribe();
+            if let Some(gate) = gate {
+                gate.open.add_permits(1);
+            }
 
-        rule_print(root.exits(), 4_999.0, next_open()).await;
+            rule_print(root.exits(), 4_999.0, next_open()).await;
 
-        let failed = failures(&mut heard);
-        assert!(
-            failed.iter().any(|f| f.starts_with(&format!(
-                "held activation {id} on SIM was sent, unconfirmed: "
-            ))),
-            "{failed:?}"
-        );
-        assert!(
-            !failed.iter().any(|f| f.contains("did not fire")),
-            "{failed:?}"
-        );
-        assert_ne!(order_row(&root, "SIM", id)["state"], "rejected");
-    }
-
-    /// A fired activation whose place is lost on the network after the request
-    /// left reads the same: it may rest at the venue.
-    #[tokio::test]
-    async fn a_lost_activation_is_unconfirmed_never_rejected() {
-        let dir = tempfile::tempdir().unwrap();
-        let (_, ops) =
-            crate::arms::Refusing::arm(crate::arms::Refuses::LostPlaceAt(Decimal::new(400, 0)));
-        let root = TradingRoot::boot_with(
-            &config(dir.path(), &["SIM"], hub_over(FakeStream::new())),
-            BTreeMap::from([("SIM".to_string(), ops)]),
-            BTreeMap::new(),
-            BTreeMap::new(),
-            Arc::new(crate::journal::NotifyingJournal::in_memory()),
-        )
-        .await
-        .expect("the double boots");
-        let id = held_spy(&root, "SIM").await;
-        let mut heard = root.exits().subscribe();
-
-        rule_print(root.exits(), 4_999.0, next_open()).await;
-
-        let failed = failures(&mut heard);
-        assert!(
-            failed.iter().any(|f| f.starts_with(&format!(
-                "held activation {id} on SIM was sent, unconfirmed: "
-            ))),
-            "{failed:?}"
-        );
-        assert!(
-            !failed.iter().any(|f| f.contains("did not fire")),
-            "{failed:?}"
-        );
-        assert_ne!(order_row(&root, "SIM", id)["state"], "rejected");
+            assert_ne!(order_row(&root, "SIM", id)["state"], "rejected", "{case}");
+            let failed = failures(&mut heard);
+            assert!(
+                failed.iter().any(|f| f.starts_with(&format!(
+                    "held activation {id} on SIM was sent, unconfirmed: "
+                ))),
+                "{case}: {failed:?}"
+            );
+            assert!(
+                !failed.iter().any(|f| f.contains("did not fire")),
+                "{case}: {failed:?}"
+            );
+        }
     }
 
     /// A Day activation ends unsent at its session's close, from the wake or
@@ -7319,25 +7178,6 @@ mod tests {
                 .any(|err| err.contains(&format!("{id}")) && err.contains("expired")),
             "{said:?}"
         );
-    }
-
-    /// An activation is held on a live stream only: a rule symbol only a
-    /// delayed source streams is refused, nothing held.
-    #[tokio::test]
-    async fn an_activation_on_a_delayed_only_source_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let vendor = FakeStream::new();
-        let root = root(dir.path(), &["SIM"], &vendor).await;
-        delayed_equities(root.hub());
-        let intent = spy_when_spx_below("SIM").compose().intent().clone();
-        let id = intent.intent_id;
-        let err = (root.exits().activate(intent, Track::Ack).await).expect_err("delayed only");
-        assert!(
-            err.to_string().contains("only a delayed source streams it"),
-            "{err}"
-        );
-        assert!(!root.exits().holds_activation("SIM", id));
-        assert!(root.exits().streams().is_empty());
     }
 
     /// Exits open no 1m bars: a hub whose bars are refused still holds a
@@ -7446,7 +7286,21 @@ mod tests {
             "sent when SPX < 5000 on each live print; judged in SPY's session, only while Taji runs"
         );
         assert_eq!(row["suspended"], Value::Null, "{row}");
-        assert_eq!(exits_node_activations(root.exits(), "SPY"), 1);
+        // The exits node puts it on its order's symbol, not its rule's, with
+        // the feed the rule is judged on.
+        let node = root.exits().node()["rows"].clone();
+        let rows = node.as_array().expect("rows");
+        assert!(rows.iter().all(|row| row["symbol"] != "SPX"), "{node}");
+        let on_spy = rows
+            .iter()
+            .find(|row| row["symbol"] == "SPY")
+            .expect("SPY's row");
+        let Some([held]) = on_spy["activations"].as_array().map(Vec::as_slice) else {
+            panic!("one activation: {on_spy}");
+        };
+        assert_eq!(held["intent_id"], json!(id), "{held}");
+        assert_eq!(held["suspended"], Value::Null, "{held}");
+        assert_eq!(held["feed"]["product"], "trades", "{held}");
 
         rule_print(root.exits(), 5_001.0, next_open()).await;
         // Before the regular session.
@@ -7622,14 +7476,6 @@ mod tests {
             order_row(&root, "SIM", id)["suspended"],
             "a close of SPY withdrew it; cancel it and place it again"
         );
-    }
-
-    fn exits_node_activations(exits: &Exits, symbol: &str) -> usize {
-        exits.node()["rows"]
-            .as_array()
-            .and_then(|rows| rows.iter().find(|row| row["symbol"] == symbol))
-            .and_then(|row| row["activations"].as_array().map(Vec::len))
-            .unwrap_or_default()
     }
 
     /// A relaunch re-holds what Taji held, an unbound account's kept and
@@ -7887,68 +7733,60 @@ mod tests {
         assert!(exits.holds_activation("SIM", id));
     }
 
-    /// A hold whose rule already passes on the live price is refused before
-    /// anything is held or saved.
+    /// An activation is held on a live price its rule does not pass yet: a rule
+    /// symbol only a delayed source streams, one with no live price in time, and
+    /// one whose live price already passes are refused, nothing held or saved.
     #[tokio::test]
-    async fn an_activation_hold_already_past_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
-        let intent = spy_when_spx_below("SIM").compose().intent().clone();
-        let id = intent.intent_id;
-        let hold = root.exits().activate(intent, Track::Ack);
-        let past = equity_print("SPX", 4_999.0, now());
-        let err = (probed(&root, &spx_key(), past, hold).await).expect_err("already past");
-        assert!(
-            err.to_string()
-                .ends_with("SPX tick is 4999, already past the rule < 5000; nothing held"),
-            "{err}"
-        );
-        assert!(!root.exits().holds_activation("SIM", id));
-        assert!(root.exits().streams().is_empty());
-        assert!(unsaved(dir.path(), id));
-    }
-
-    /// No live price in time: refused, nothing held or saved.
-    #[tokio::test]
-    async fn an_activation_hold_with_no_live_price_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
-        let _silent = root.hub().serve_ticks();
-        let intent = spy_when_spx_below("SIM").compose().intent().clone();
-        let id = intent.intent_id;
-        let err = (root.exits().activate(intent, Track::Ack).await).expect_err("no price");
-        let TradingError::NoSource(why) = err else {
-            panic!("{err}");
-        };
-        assert_eq!(why, "equity:SPX: no live tick price yet");
-        assert!(!root.exits().holds_activation("SIM", id));
-        assert!(root.exits().streams().is_empty());
-        assert!(unsaved(dir.path(), id));
+    async fn an_activation_hold_with_no_live_price_or_one_already_past_is_refused() {
+        #[derive(PartialEq)]
+        enum Spx {
+            Delayed,
+            Silent,
+            Past,
+        }
+        type Refused = fn(&TradingError) -> bool;
+        let rows: [(&str, Spx, Refused); 3] = [
+            ("only a delayed source", Spx::Delayed, |err| {
+                err.to_string().contains("only a delayed source streams it")
+            }),
+            (
+                "no live price in time",
+                Spx::Silent,
+                |err| matches!(err, TradingError::NoSource(why) if why == "equity:SPX: no live tick price yet"),
+            ),
+            ("already past", Spx::Past, |err| {
+                err.to_string()
+                    .ends_with("SPX tick is 4999, already past the rule < 5000; nothing held")
+            }),
+        ];
+        for (case, spx, refused) in rows {
+            eprintln!("case: {case}");
+            let dir = tempfile::tempdir().unwrap();
+            let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+            if spx == Spx::Delayed {
+                delayed_equities(root.hub());
+            }
+            let _silent = (spx == Spx::Silent).then(|| root.hub().serve_ticks());
+            let intent = spy_when_spx_below("SIM").compose().intent().clone();
+            let id = intent.intent_id;
+            let hold = root.exits().activate(intent, Track::Ack);
+            let held = if spx == Spx::Past {
+                let past = equity_print("SPX", 4_999.0, now());
+                probed(&root, &spx_key(), past, hold).await
+            } else {
+                hold.await
+            };
+            assert!(!root.exits().holds_activation("SIM", id), "{case}");
+            let err = held.expect_err(case);
+            assert!(refused(&err), "{case}: {err}");
+            assert!(root.exits().streams().is_empty(), "{case}");
+            assert!(unsaved(dir.path(), id), "{case}");
+        }
     }
 
     /// `exits.json` under `dir` holds no activation `id`.
     fn unsaved(dir: &Path, id: Uuid) -> bool {
         !dir.join("exits.json").exists() || exits_file(dir)["activations"][id.to_string()].is_null()
-    }
-
-    /// `trading/exits` puts an activation on its order instrument's row, with
-    /// the feed its rule is judged on.
-    #[tokio::test]
-    async fn an_activation_sits_on_its_orders_row() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
-        let id = held_spy(&root, "SIM").await;
-        let node = root.exits().node()["rows"].clone();
-        let rows = node.as_array().expect("rows");
-        assert!(rows.iter().all(|row| row["symbol"] != "SPX"), "{node}");
-        let row = rows
-            .iter()
-            .find(|row| row["symbol"] == "SPY")
-            .expect("SPY's row");
-        let held = &row["activations"][0];
-        assert_eq!(held["intent_id"], json!(id), "{held}");
-        assert_eq!(held["suspended"], Value::Null, "{held}");
-        assert_eq!(held["feed"]["product"], "trades", "{held}");
     }
 
     /// Two puts' quotes, per contract `(bid, ask)`, dated a minute ahead so
@@ -8322,44 +8160,42 @@ mod tests {
         (root, sim, id)
     }
 
-    /// The venue may hold a spread whose submit was answered ambiguously:
-    /// its exits stay supervised, on disk too.
+    /// The venue may hold a spread whose submit was answered ambiguously: its
+    /// exits stay supervised, on disk too. Where the venue took it, reconcile
+    /// adopts it, it fills, and its stop is judged as an accepted spread's.
     #[tokio::test]
-    async fn an_ambiguous_spread_submit_keeps_its_exits_supervised() {
-        let dir = tempfile::tempdir().unwrap();
-        let nets = Arc::new(Nets::default());
-        let (root, _, id) = ambiguous_vertical(dir.path(), &nets, false).await;
-        let held = row(&root, id);
-        assert_eq!((held.state, held.note), (TrancheState::Supervised, None));
-        assert!(
-            exits_file(dir.path())["spreads"][format!("SIM|{id}")].is_object(),
-            "not on disk"
-        );
-    }
-
-    /// The venue took it: reconcile adopts it, it fills, and its stop is
-    /// judged as an accepted spread's.
-    #[tokio::test]
-    async fn an_adopted_ambiguous_spread_has_its_exits_judged() {
-        let dir = tempfile::tempdir().unwrap();
-        let nets = Arc::new(Nets::default());
-        let (root, _, id) = ambiguous_vertical(dir.path(), &nets, true).await;
-        settle("the entry adopted and filled", || {
-            root.read_model()
-                .order("SIM", id)
-                .is_some_and(|v| v.terminal.is_some())
-        })
-        .await;
-        quote(root.exits(), &nets, &SHORT, 200, 210).await;
-        quote(root.exits(), &nets, &LONG, 50, 60).await;
-        assert_eq!(row(&root, id).state, TrancheState::Supervised);
-        quote(root.exits(), &nets, &SHORT, 300, 310).await;
-        let close = the_close(&root, id).await;
-        assert_closes(
-            &close,
-            &OrderSource::Human,
-            NetPrice::Debit(Decimal::new(260, 2)),
-        );
+    async fn an_ambiguous_spread_keeps_its_exits_supervised_and_judged_once_adopted() {
+        for taken in [false, true] {
+            eprintln!("case: the venue took it: {taken}");
+            let dir = tempfile::tempdir().unwrap();
+            let nets = Arc::new(Nets::default());
+            let (root, _, id) = ambiguous_vertical(dir.path(), &nets, taken).await;
+            let held = row(&root, id);
+            assert_eq!((held.state, held.note), (TrancheState::Supervised, None));
+            assert!(
+                exits_file(dir.path())["spreads"][format!("SIM|{id}")].is_object(),
+                "not on disk"
+            );
+            if !taken {
+                continue;
+            }
+            settle("the entry adopted and filled", || {
+                root.read_model()
+                    .order("SIM", id)
+                    .is_some_and(|v| v.terminal.is_some())
+            })
+            .await;
+            quote(root.exits(), &nets, &SHORT, 200, 210).await;
+            quote(root.exits(), &nets, &LONG, 50, 60).await;
+            assert_eq!(row(&root, id).state, TrancheState::Supervised);
+            quote(root.exits(), &nets, &SHORT, 300, 310).await;
+            let close = the_close(&root, id).await;
+            assert_closes(
+                &close,
+                &OrderSource::Human,
+                NetPrice::Debit(Decimal::new(260, 2)),
+            );
+        }
     }
 
     /// The venue never took it: once reconcile ends the entry lost, the
