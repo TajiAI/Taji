@@ -85,7 +85,7 @@ pub use model::{Moved, sells_calls, waits_for_open};
 pub use model::{OrderRow, PendingLeg, PendingReprice, Plan, PlanLeg};
 pub use model::{RefreshFailure, StopCover, StopHolder};
 pub use model::{Refusal, RepriceAnswer, Reseat};
-pub use model::{Size, SymbolView, TradingModel};
+pub use model::{Shown, Size, SymbolView, TradingModel};
 pub use model::{TifChip, default_tif, market_kind, next_open_words, open_risk, session};
 pub use model::{buying_power_of, default_pair, exit_by, funds_pct};
 pub use model::{distance, infer_order_type, lot, position_symbol, unescape};

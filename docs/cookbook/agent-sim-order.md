@@ -16,7 +16,7 @@ You need your agent [connected to Taji over MCP](../guide/agent.md). The quickst
 ]
 ```
 
-![Chart 1 of SPY, no ticket open, and the approval card over it: Your agent, Place order, what is at stake, Decline and Place order; the order's faded line reads Awaiting approval behind the card](examples/agent-sim-order/shot.png)
+![Chart 1 of SPY, no ticket open, and the approval card over it: Your agent, Place order, what is at stake, Decline, Edit in ticket and Place order; the order's faded line reads Awaiting approval behind the card](examples/agent-sim-order/shot.png)
 
 You type:
 
@@ -58,13 +58,13 @@ The answer to the place, 202:
   "approval": "01a241ad-34c0-7b9e-8ddf-2d0500000001",
   "expires_at": 1796401800,
   "window": false,
-  "summary": "SPY · BUY · MARKET · 1 shares · DAY on taji_sim"
+  "summary": "SPY · BUY · MARKET · 1 share · DAY on taji_sim"
 }
 ```
 
 - `approval` is the parked order's id, and `summary` is the order in the ticket's words.
 - `expires_at` is the Unix second an hour after it parked, or the end of the order's session where that is sooner. A card unanswered by then expires and sends nothing, and so does a restart.
-- `window` is `false` because no page held the live feed open when this was captured. With Taji's window open it is `true`, and a card appears at the canvas's top centre: the agent, **Place order** and one sentence of what is at stake, the account, the minutes left, **Decline** and **Place order**.
+- `window` is `false` because no page held the live feed open when this was captured. With Taji's window open it is `true`, and a card appears at the canvas's top centre: the agent, **Place order** and one sentence of what is at stake, the account, the minutes left, **Decline**, **Edit in ticket** and **Place order**.
 
 The answer to the approval read:
 
@@ -84,8 +84,8 @@ The answer to the approval read:
     "intent_id": "01a241ad-34c0-7000-8000-000000000001"
   },
   "account": "taji_sim",
-  "act": "SPY · BUY · MARKET · 1 shares · DAY",
-  "summary": "SPY · BUY · MARKET · 1 shares · DAY on taji_sim",
+  "act": "SPY · BUY · MARKET · 1 share · DAY",
+  "summary": "SPY · BUY · MARKET · 1 share · DAY on taji_sim",
   "preview": {
     "account": "taji_sim",
     "alias": "sim",
@@ -137,13 +137,14 @@ The answer to the approval read:
       "unsupported": "taji_sim has no preview"
     },
     "warnings": [
-      "no provider answers 1m bars for SPY: no fill"
+      "Taji cannot say where this would fill: no one-minute bar for SPY"
     ],
     "why": "account named: taji_sim"
   },
   "state": "pending",
   "parked_at": 1796398200,
   "expires_at": 1796401800,
+  "missed": "An hour passed before this was approved; nothing was sent",
   "by": null,
   "result": null,
   "stakes": {
@@ -160,7 +161,7 @@ The answer to the approval read:
     "details": [
       {
         "label": "Order",
-        "value": "SPY · BUY · MARKET · 1 shares · DAY",
+        "value": "SPY · BUY · MARKET · 1 share · DAY",
         "warn": false
       },
       {
@@ -185,7 +186,8 @@ The answer to the approval read:
   "pane": null,
   "item": "equity:SPY",
   "why": "Approvals are on for this account.",
-  "origin": []
+  "origin": [],
+  "editable": true
 }
 ```
 
@@ -205,7 +207,7 @@ The answer to the orders read:
 *Captured 2026-12-04 on a headless kernel reading a made-up daily series for SPY.*
 
 - `rows` is empty: a parked order is not placed, so your agent can tell you it is waiting for you and no more.
-- You decide in the window. The card's **Place order** sends that order as your agent's, and the approval turns `done` with the answer as its `result`: the order's id, or why it was [refused as it was sent](../architecture/orders.md#when-does-an-order-wait-for-your-approval). **Decline** turns it `declined` and sends nothing.
+- You decide in the window. The card's **Place order** sends that order as your agent's, and the approval turns `done` with the answer as its `result`: the order's id, or why it was [refused as it was sent](../architecture/orders.md#when-does-an-order-wait-for-your-approval). **Decline** turns it `declined` and sends nothing. **Edit in ticket** does too, and puts the order in your ticket to change and send yourself.
 - Approving is by hand, in Taji's own window: no agent token and no script can do it, which is why the capture stops here.
 - After you approve, your agent reads the same orders route again and finds the row, as the quickstart's [order read](../guide/first-session.md#3-place-a-simulated-order) shows it: `state` `Acked` and `line_state` `WORKING`, then **Filled** when it fills. The fill is simulated.
 

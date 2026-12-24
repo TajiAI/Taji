@@ -35,7 +35,7 @@ sequenceDiagram
   R->>J: fills booked
 ```
 
-Read it from the top. A client sends a place over the wire. A `draft/place` names your ticket's draft by its `rev`, or states an order of its own as `draft`; either way the kernel builds the order once. If the account's approvals are on and the call was not made by hand in Taji's window, that order parks until you approve it. The trading root judges an order of its own terms once more against the position and the market, then hands the intent to the account's stadium actor, which checks it, writes it to the journal, checks for a halt once more, and only then calls the venue. Fills are not read from that answer: a later refresh pass lists the venue's orders and positions and books what it finds. A level Taji holds itself enters at the trading root, as an exit, and from there takes the same path.
+Read it from the top. A client sends a place over the wire. A `draft/place` names your ticket's draft by its `rev`, or states an order of its own as `draft`; either way the kernel builds the order once. If the account's approvals are on and the call was not made by hand in Taji's window, that order parks until you approve it. The trading root judges the order once more against the position and the market, then hands the intent to the account's stadium actor, which checks it, writes it to the journal, checks for a halt once more, and only then calls the venue. Fills are not read from that answer: a later refresh pass lists the venue's orders and positions and books what it finds. A level Taji holds itself enters at the trading root, as an exit, and from there takes the same path.
 
 ## Who can send an order, and as whom?
 
@@ -58,6 +58,8 @@ An agent's draft and order carry the `taji-agent` source (`AgentOrder` in `engin
 
 While an account's approvals are on, a call that can send an order and was not made by hand in Taji's window parks and answers 202 with an approval id. It is sent only when you press the card's act (**Place order**) in the window; you or the agent can decline it, and either sends nothing ([0008](../decisions/0008-live-orders-wait-for-approval.md)). Your click is the consent, so approving is by hand alone: no script, page token or agent can approve.
 
+You can also take the order as your own: **Edit in ticket**, by hand alone too, seats what the card shows in your ticket, which must be empty, and ends the approval as a decline would. An order declined, expired or refused can be taken the same way (`Approvals::edit` in `engine/crates/taji/src/wire/approvals.rs`, `editable` on its row); the order is in the ticket or on its card, never both.
+
 Approvals default on for a live account and off for paper and sim accounts. Your setting replaces the default (`approvals_on` in `engine/crates/taji-trading/src/accounts.rs`). Your agent cannot change it, and only a hand in the window can turn approvals off. A venue row reads approvals on, whatever you set, while its record cannot be verified: the vault is locked, or the file was edited and its MAC does not match. The sim row, which moves no money, reads as written.
 
 What parks, while approvals are on:
@@ -73,18 +75,19 @@ Two calls park whatever the account's setting. Approving a live account for rout
 
 Nothing parks that approval could not make succeed. A body that does not parse, an order id nobody holds, a plan that does not exist, or a `draft/place` whose `rev` names no staged draft, whose own terms do not hold or that says `live: true` on an account that is not is refused at once. An `orders/<class>/place` is routed and previewed first, so a refused order parks nothing. Where a call would park from a plain page or the sheet, which cannot approve, it is refused `409 not_by_hand` instead.
 
-What is approved is what is sent. The approval of an order of its own terms holds that order as it was built, and approving sends it, whatever the ticket holds by then. The approval of a staged draft holds the draft's `rev`: change the ticket and approving is `409 stale_draft`. Its card (`of_order` in `engine/crates/taji/src/trading/stakes.rs`) says every term the order has beyond a plain day limit's, the account and its side of the line, what the order does to the position with what is already working on its side, and calls sold past what covers them. The approval names who asks: the chat, the pane, or an outside agent by what it calls itself.
+What is approved is what is sent. The approval of an order of its own terms holds that order as it was built, and approving sends it, whatever the ticket holds by then. The approval of a staged draft holds the draft's `rev`: change the ticket and approving is `409 stale_draft`. A draft that follows the quote keeps following it, and its card says so. A card (`of_order` in `engine/crates/taji/src/trading/stakes.rs`) says every term the order has beyond a plain day limit's, the account and its side of the line, what the order does to the position with what is already working on its side, and calls sold past what covers them. The approval names who asks: the chat, the pane, or an outside agent by what it calls itself.
 
 An approval lives in memory (`engine/crates/taji/src/wire/approvals.rs`) for an hour, or until the session its order is for ends where that is sooner: regular or extended hours, the auction it joins, a future's 17:00 ET. A close or a reverse ends as the market order it sends does. An unanswered one then expires, says what ended and sends nothing, and a restart drops every pending one. With approvals off, a chat in a mode that asks shows a card of its own, which ends at the same moment. Allowing it sends nothing where the card said the order reduces a position and it no longer does, or showed a close or a reverse of another net. An account holds at most 20 pending; the next is refused `429 approvals_full`.
 
 An order asked for again, by its `intent_id` or its staged draft's `rev`, is that one approval as it stands: the card still waiting, or the order it sent. The same `intent_id` with other terms is `422 intent_id_reused`, at every door that takes one. Once an order is declined, expired or refused, its `intent_id` is `409 state`, so a retry neither asks twice nor undoes a no, and a new one asks again. Turning approvals off changes none of this.
 
-Approved, the held call is sent under the token that parked it, and its own checks run then: a draft's `rev`, a plan's `plan_rev`, `live`, funds. An order of its own terms, sent at once or approved, is also judged again as it goes, and refused where:
+Approved, the held call is sent under the token that parked it, and its own checks run then: a draft's `rev`, a plan's `plan_rev`, `live`, funds. What a `draft/place` sends, at once or approved, is also judged again as it goes, and so is a raw place's approval against what its card said. It is refused where:
 
 - It reduced the position as its card was made and would not now, counting the other entries still working on its side, or what the account holds is not known: `409 moved`.
-- The market is past its stop, or past a market entry's take: `409 through_market`. The quote is the symbol's live stream, else one waited on for 2 s; with none, a delayed one or one over a minute old, the venue judges.
+- It sells a call that what the account holds no longer covers, counting the calls already working to be sold, and its card did not say the loss is unlimited: `409 moved`.
+- It is a `draft/place`'s and the market is past its stop, a spread's net past its exit's, or past a market entry's take: `409 through_market`. The quote is the symbol's live stream, else one waited on for 2 s; with none, a delayed one or one over a minute old, the venue judges.
 
-A refusal is the approval's `result`, the caller's answer and one notice, all in the same words, and nothing is sent.
+A refusal is the approval's `result`, the caller's answer and one notice, all in the same words, and nothing is sent. Where the order was to replace one already cancelled by then, the words say that too.
 
 ## Which account does an order go to?
 
@@ -230,7 +233,7 @@ Nothing above the trading root holds a broker handle or a credential: the kernel
 
 ## What does a placed order not do?
 
-- A staged draft with no session chosen takes its session when it is sent: a limit shown regular-hours at 15:59 goes extended-hours at 16:00:01. A limit staged off-hours with exits goes in the regular session instead, its bracket waiting for the open.
+- A staged draft with no session chosen goes in the session its card showed, or, sent by hand, in the clock's as you press: a limit shown regular-hours at 15:59 goes extended-hours at 16:00:01. A limit staged off-hours with exits goes in the regular session instead, its bracket waiting for the open.
 - Held exits work only while Taji runs.
 - No real venue runs in the default tests: each adapter's suite runs against a mock unless you run its live suite with your own key, on a paper, sim or demo account. No suite runs on a live-money account.
 - No route sends a strategy's order: the wire sends no `OrderSource::Seat` intent. The routes under `/verb/strategies/<desk>/<id>/<name>/` arm, halt, resume and disarm a row. A lane reaches the strategy door for its own rows alone and holds or releases them only as their source; no lane sets rows. Those functions are exercised by the tests of `substrate/stadium`, `engine/crates/taji-trading` and `engine/crates/taji/src/strategies`, on `taji_sim`.

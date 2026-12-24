@@ -13,8 +13,8 @@
     "intent_id": "01a241ad-34c0-7000-8000-000000000001"
   },
   "account": "taji_sim",
-  "act": "SPY · BUY · MARKET · 1 shares · DAY",
-  "summary": "SPY · BUY · MARKET · 1 shares · DAY on taji_sim",
+  "act": "SPY · BUY · MARKET · 1 share · DAY",
+  "summary": "SPY · BUY · MARKET · 1 share · DAY on taji_sim",
   "preview": {
     "account": "taji_sim",
     "alias": "sim",
@@ -66,13 +66,14 @@
       "unsupported": "taji_sim has no preview"
     },
     "warnings": [
-      "no provider answers 1m bars for SPY: no fill"
+      "Taji cannot say where this would fill: no one-minute bar for SPY"
     ],
     "why": "account named: taji_sim"
   },
   "state": "pending",
   "parked_at": 1796398200,
   "expires_at": 1796401800,
+  "missed": "An hour passed before this was approved; nothing was sent",
   "by": null,
   "result": null,
   "stakes": {
@@ -89,7 +90,7 @@
     "details": [
       {
         "label": "Order",
-        "value": "SPY · BUY · MARKET · 1 shares · DAY",
+        "value": "SPY · BUY · MARKET · 1 share · DAY",
         "warn": false
       },
       {
@@ -114,5 +115,6 @@
   "pane": null,
   "item": "equity:SPY",
   "why": "Approvals are on for this account.",
-  "origin": []
+  "origin": [],
+  "editable": true
 }
