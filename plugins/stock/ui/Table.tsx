@@ -11,7 +11,7 @@ import { act, decimalNumber, mention, Refused, providerName, rowKeys, setPanePro
 import { printed, type Format } from "@taji/plugin/kit";
 import { asOfIn } from "@taji/kit/state/time";
 import { useProviders } from "@taji/kit/link/forms";
-import { rowItem, textOf } from "@taji/kit/state/item";
+import { namedItem, rowItem, textOf } from "@taji/kit/state/item";
 import { storedTableNode, type StoredTable } from "@taji/kit/state/study";
 import KitTable, { type Columns, type Sort } from "@taji/kit/table/Table";
 import { Button } from "@taji/kit/liquikit/button";
@@ -101,7 +101,7 @@ function productGrid(body: RowsBody, symbols: string | undefined, wanted: TableP
   let at: number | null = null;
   const keys = rowKeys(body.rows);
   const rows = body.rows.map((row, i) => {
-    const symbol = typeof row.symbol === "string" ? row.symbol : null;
+    const symbol = namedItem(row.symbol, symbols) ?? (typeof row.symbol === "string" ? row.symbol : null);
     const ts = typeof row.ts_utc === "number" ? row.ts_utc : null;
     const known = typeof row.knowable_utc === "number" ? row.knowable_utc : null;
     if (known !== null) at = Math.max(at ?? known, known);

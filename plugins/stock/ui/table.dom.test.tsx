@@ -371,3 +371,13 @@ test("a table of a product with history asks no stream", async () => {
   await quiet(() => String(streams().length));
   expect(streams()).toEqual([]);
 });
+
+test("a product's row served with its ticker alone moves the chart to the item asked", async () => {
+  const row = (symbol: string) => ({ symbol, start_dt: NOW, close: "9.55" });
+  const host = await shown({ source: { product: "bars", words: { symbols: "equity:QRV,equity:ZLM", timeframe: "D" } }, columns: [{ column: "close" }], sort: null }, { ...BODY, rows: [row("QRV"), row("ZLM")] });
+  const rows = host.querySelectorAll("tbody tr");
+  expect(rows[0]!.getAttribute("aria-current")).toBe("true");
+  await press(rows[1]!.querySelector("button.row-go")!);
+  await until(() => posts.length === 1);
+  expect(posts[0]).toEqual({ path: `${CHART}/set_symbol`, body: { symbol: "equity:ZLM" } });
+});

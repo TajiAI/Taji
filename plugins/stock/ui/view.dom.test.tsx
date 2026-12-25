@@ -322,6 +322,17 @@ test("UC11: a sorted table, a card a row, and a sort posted as the view's own pr
   expect((props.root as { children: unknown[] }).children.slice(1)).toEqual((LIKE_THIS.root as { children: unknown[] }).children.slice(1));
 });
 
+test("a table's row moves the chart to the item its ticker names of those asked; a ticker nobody asked is no button", async () => {
+  const words = { symbols: "equity:QRV,equity:ZLM", timeframe: "D" };
+  serve("bars", words, ["QRV", "ZLM", "AMD"].map((symbol) => ({ symbol, start_dt: NOW - 300, close: "9.55" })));
+  const host = await mount(root({ type: "table", source: { product: "bars", words }, columns: [{ column: "close" }] }));
+  const rows = [...host.querySelectorAll("tbody tr")];
+  expect(rows.map((row) => [row.querySelector("td")!.textContent, row.querySelector("button.row-go") !== null])).toEqual([["QRV", true], ["ZLM", true], ["AMD", false]]);
+  await press(rows[1]!.querySelector("button.row-go")!);
+  await until(() => posts.length === 1);
+  expect([posts[0]!.path, posts[0]!.body.symbol]).toEqual([`${CHART}/set_symbol`, "equity:ZLM"]);
+});
+
 test("the actions move the chart, draft a question with its row and fill the ticket; none places an order", async () => {
   listed();
   const host = await mount(LIKE_THIS);

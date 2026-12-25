@@ -51,7 +51,7 @@ Same import. Each reads its product itself (`of={{ product, words }}`, or a `val
 |---|---|
 | `Figure`, `Live` | One column of a product's latest row, or of a `row`; `quotes` streams. `Live` flashes its moves |
 | `Words` | `text` as one paragraph, `{last}` in it printed as `figures.last`, a `{value, format}`. One nobody serves reads `[no last]` |
-| `Listing` | Any product's rows, as a table that sorts; a row's click moves the linked chart |
+| `Listing` | Any product's rows, as a table that sorts; a row's click moves the linked chart: `layout/set_link` with one `link` for the pane and the chart links them |
 | `Each` | Any product's rows, its child drawn once a row |
 | `Lines` | A row a point, a number column a line: a path fan's percentiles |
 | `Candles` | One symbol's `bars`, the newest 260, captioned with their timeframe and style; `levels`, each `{label, tone, value}`, are lines named with their price |

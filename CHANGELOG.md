@@ -65,6 +65,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 - A view, pane or answer this Taji cannot read, one a newer version saved, say, is kept as it was and says so in its place: the next save of its desk erased it. Wire 0.13.0, additive: `unread`, why, on a layout's panes and answers, and `unread` among a pane's states.
 - An approval takes no press in its first half second, so a double click no longer approves the order that opens under the first. One that Taji could not send says so, and why, on a notice in the window or on your phone's page: its card went without a word. `read/events` has it as `refused`, naming the approval.
+- A row of a table of bars, or of any data served by ticker alone, moves the chart when pressed: it did nothing.
 - Closing the window lets your agent finish what it is doing: it was stopped mid-answer.
 - Your agent sees its work while Taji's window is hidden: each look failed after five seconds.
 - "Always allow" is offered only for an agent whose tool calls Taji can read: from Muse it could have covered an order.

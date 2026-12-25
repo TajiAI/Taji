@@ -1,7 +1,7 @@
 // A product's rows as a table that sorts, for a pane that lays out parts. `taji.table` (`plugins/stock/ui/Table.tsx`) is the window's
 // alone: it reads and posts under `desk/`, which a frame may not.
 import { useState } from "react";
-import { rowItem } from "@taji/kit/state/item";
+import { namedItem, rowItem } from "@taji/kit/state/item";
 import KitTable, { type Columns, type Sort } from "@taji/kit/table/Table";
 import { decimalNumber, textOf, useDisplayTz, useRows, useTape } from "../../index";
 import { columnText, printed, wordsOf, type Format } from "./figures";
@@ -59,8 +59,8 @@ export function Listing({ of, columns, sort: given = null, onSort, onShow = show
           rows={data.rows}
           rowKey={(row, i) => `${row.symbol}@${i}`}
           empty="No rows"
-          picks={(row) => String(row.symbol ?? "").includes(":")}
-          onRow={(row) => void onShow(String(row.symbol))}
+          picks={(row) => namedItem(row.symbol, asked) !== undefined}
+          onRow={(row) => void onShow(namedItem(row.symbol, asked)!)}
           sort={onSort ? given : own}
           onSort={(to) => (onSort ?? setOwn)(to && { ...to, id: to.id.split("#")[0]! })}
         />
