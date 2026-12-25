@@ -629,6 +629,30 @@ fn priced(member: &Value, tranche: Option<u32>) -> Rests {
     (stop.or(limit), stop.and(limit), tranche)
 }
 
+/// The state of a listed order whose row does not say how it stands: no pass
+/// takes it as an end.
+const UNREAD: &str = "unread";
+
+/// [`snapshot`], or `order`'s id alone under [`UNREAD`]: one odd row is that
+/// order's fault, never its listing's, and what it does say is not relied on.
+/// `None` for a row naming no id.
+fn told(order: &Value) -> Option<OrderSnapshot> {
+    let id = order["orderId"].as_number()?.to_string();
+    let read = snapshot(order).filter(|snap| !snap.legs.is_empty());
+    read.or_else(|| {
+        Some(OrderSnapshot {
+            native_id: Some(id.clone()),
+            order_id: id,
+            ref_id: None,
+            state: UNREAD.into(),
+            cancelable: order["cancelable"] == true,
+            legs: Vec::new(),
+            asked: None,
+            why: None,
+        })
+    })
+}
+
 /// An order as listed: a single order's snapshot, or a group's (TRIGGER's
 /// entry, or an OCO's first member) with its other members' ids on
 /// `asked.group` (`child`, `oco`) and each member a named leg, priced at its
@@ -640,8 +664,10 @@ fn priced(member: &Value, tranche: Option<u32>) -> Rests {
 pub fn view(order: &Value) -> Option<OrderSnapshot> {
     let mut members = Vec::new();
     collect(order, "head", None, &mut members);
-    let (head, others) = members.split_first()?;
-    let mut snap = snapshot(head.1)?;
+    let Some((head, others)) = members.split_first() else {
+        return told(order);
+    };
+    let mut snap = told(head.1)?;
     if let Some(id) = order["orderId"].as_number() {
         snap.order_id = id.to_string();
     }
@@ -3433,6 +3459,137 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(matches!(err, BrokerageError::NotSent(_)), "{case}: {err:?}");
+        }
+    }
+
+    /// A preview's 429 holds the account's orders unsent and never its cancel: the venue answers
+    /// that, not Taji's own hold.
+    #[tokio::test]
+    async fn a_previews_429_holds_an_order_and_never_a_cancel() {
+        let server = MockServer::start().await;
+        listing(&server, "HASH-A", 1).await;
+        let at = "/trader/v1/accounts/HASH-A";
+        Mock::given(method("POST"))
+            .and(path(format!("{at}/previewOrder")))
+            .respond_with(ResponseTemplate::new(429))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{at}/orders/1003")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(working(1003, 120.0)))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path(format!("{at}/orders/1003")))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        // What a place lists before its POST.
+        Mock::given(method("GET"))
+            .and(path(format!("{at}/orders")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+        let broker = SchwabBroker::new(account(&server).await);
+        let buy = limit_buy("AAPL", 1, Decimal::new(120, 0));
+        broker.preview_order("", &buy).await.expect_err("a 429");
+        for held in [
+            broker.preview_order("", &buy).await.map(drop),
+            broker.place_order("", &buy).await.map(drop),
+        ] {
+            assert!(
+                matches!(held, Err(BrokerageError::RateLimited { .. })),
+                "{held:?}"
+            );
+        }
+        let spend = broker.account.client.limits().spend();
+        let orders = spend.iter().find(|scope| scope.name == "orders_SH-A");
+        assert!(orders.expect("a scope").held_until.is_some());
+
+        let answer = broker.cancel_order("", "1003").await;
+        assert_eq!(answer.map_err(|e| e.to_string()), Ok(()));
+        let sent: Vec<_> = (server.received_requests().await.unwrap().iter())
+            .filter(|r| r.method.as_str() != "GET")
+            .map(|r| (r.method.to_string(), r.url.path().replace(at, "")))
+            .collect();
+        let sent: Vec<_> = sent.iter().map(|(m, p)| (m.as_str(), p.as_str())).collect();
+        assert_eq!(
+            sent,
+            [("POST", "/previewOrder"), ("DELETE", "/orders/1003")]
+        );
+    }
+
+    /// A row that does not say how its order stands is listed `unread` by its id alone, so it hides
+    /// no other order and no pass takes it as an end or a fill as undone; inside a group it is left
+    /// out and holds nothing open. A row naming no id fails the listing, which would otherwise read
+    /// as whole.
+    #[tokio::test]
+    async fn an_odd_row_is_listed_unread_and_hides_no_other_order() {
+        let odd = |field: &str, value: Value| {
+            let mut row = working(900, 50.0);
+            row["status"] = json!("CANCELED");
+            row["cancelable"] = json!(false);
+            row["filledQuantity"] = json!(1.0);
+            row[field] = value;
+            row
+        };
+        let whole = odd("editable", json!(false));
+        let mut entry = working(900, 50.0);
+        entry["orderStrategyType"] = json!("TRIGGER");
+        entry["status"] = json!("FILLED");
+        entry["cancelable"] = json!(false);
+        let mut exit = whole.clone();
+        exit["orderId"] = json!(901);
+        entry["childOrderStrategies"] = json!([exit]);
+        for (case, row, read) in [
+            ("canceled yet filled whole", whole, Some(("unread", vec![]))),
+            (
+                "no status",
+                odd("status", Value::Null),
+                Some(("unread", vec![])),
+            ),
+            (
+                "no legs",
+                odd("orderLegCollection", Value::Null),
+                Some(("unread", vec![])),
+            ),
+            (
+                "an empty leg list",
+                odd("orderLegCollection", json!([])),
+                Some(("unread", vec![])),
+            ),
+            (
+                "an odd exit",
+                entry,
+                Some(("filled", vec![Some(Decimal::ZERO)])),
+            ),
+            ("no id", odd("orderId", Value::Null), None),
+        ] {
+            let server = MockServer::start().await;
+            listing(&server, "HASH-A", 1).await;
+            Mock::given(method("GET"))
+                .and(path("/trader/v1/accounts/HASH-A/orders"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!([working(1001, 120.0), row])),
+                )
+                .mount(&server)
+                .await;
+            let listed = SchwabBroker::new(account(&server).await)
+                .orders_since("", "", jiff::Timestamp::UNIX_EPOCH)
+                .await;
+            let Some((state, filled)) = read else {
+                assert!(listed.is_err(), "{case}: {listed:?}");
+                continue;
+            };
+            let listed = listed.unwrap_or_else(|e| panic!("{case}: {e}"));
+            let [other, odd] = listed.as_slice() else {
+                panic!("{case}: {listed:?}")
+            };
+            assert_eq!((&*other.order_id, &*other.state), ("1001", "working"));
+            assert_eq!((&*odd.order_id, &*odd.state), ("900", state), "{case}");
+            assert!(!odd.cancelable, "{case}");
+            let fills: Vec<_> = odd.legs.iter().map(|leg| leg.filled).collect();
+            assert_eq!(fills, filled, "{case}");
         }
     }
 }

@@ -7,7 +7,8 @@
 //! hold file, and a relink ends a 429's. A 401, 408 or 5xx drops the token
 //! only when `GET /auth/me` on it fails too. Every request is admitted on the
 //! user's budget, and a login or renew on this machine's /24 ones, before it
-//! leaves.
+//! leaves; a login a write needs is admitted as the write is, so only the
+//! venue's own hold stops it.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -42,9 +43,13 @@ const SEALED: &[&str] = &["/accessToken", "/mdAccessToken"];
 const RENEW_BEFORE: SignedDuration = SignedDuration::from_mins(15);
 /// A failed renew's wait when the venue names none: its documented back-off.
 const RENEW_RETRY: SignedDuration = SignedDuration::from_secs(15);
-/// The longest `p-time` a login waits out: the link verb blocks its caller
-/// and the held-token lock stays taken through the sleep.
+/// The longest `p-time` a read's login waits out: the link verb blocks its
+/// caller and the held-token lock stays taken through the sleep.
 const PENALTY_MAX_SECS: u64 = 60;
+/// How long a write waits for a sign-in, and the longest `p-time` inside it:
+/// the write that follows still fits its call (`broker::CALL_BUDGET`).
+const WRITE_SIGN_IN: Duration = Duration::from_secs(3);
+const WRITE_PENALTY_MAX_SECS: u64 = 2;
 /// A 429 or captcha locks the user out for an hour, restarted by any call.
 const HOLD: SignedDuration = SignedDuration::from_hours(1);
 const LOGIN: &str = "/auth/accesstokenrequest";
@@ -149,6 +154,8 @@ struct State {
     /// The user's 5,000 an hour; the documented minute and second rows equal
     /// it, so they never refuse first.
     user: Arc<Budget>,
+    /// Held by a penalty: this login's on this host alone.
+    signing: Arc<Budget>,
     subnet: Subnet,
 }
 
@@ -194,6 +201,7 @@ impl Session {
                 lockout: Mutex::new(hold_file.as_deref().and_then(read_hold)),
                 hold_file,
                 user: Budget::new("tradovate-user", 5000, HOUR),
+                signing: Budget::unlimited("tradovate-login"),
                 subnet: Subnet::shared(),
             }),
         };
@@ -233,10 +241,26 @@ impl Session {
     }
 
     pub async fn user_id(&self) -> Result<i64> {
-        Ok(self.token().await?.user_id)
+        Ok(self.token(Kind::Read).await?.user_id)
     }
 
-    async fn token(&self) -> Result<Token> {
+    /// The token held, renewed or signed in for as a `kind`: a write waits
+    /// [`WRITE_SIGN_IN`] for one, and then never left.
+    async fn token(&self, kind: Kind) -> Result<Token> {
+        match kind {
+            Kind::Read => self.live_token(kind).await,
+            Kind::Write => tokio::time::timeout(WRITE_SIGN_IN, self.live_token(kind))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(TradovateError::Connect(format!(
+                        "no sign-in in {} s",
+                        WRITE_SIGN_IN.as_secs()
+                    )))
+                }),
+        }
+    }
+
+    async fn live_token(&self, kind: Kind) -> Result<Token> {
         let mut tokens = self.state.tokens.lock().await;
         let now = taji_plugin::clock::now();
         let token = match tokens.held.take() {
@@ -248,7 +272,7 @@ impl Session {
                 // when the venue refused the token.
                 Err(e @ (TradovateError::Http { status: 401, .. } | TradovateError::Shape(_))) => {
                     log::warn!("tradovate: renew refused ({e}); one fresh login");
-                    self.sign_in(&mut tokens.minted).await?
+                    self.sign_in(kind, &mut tokens.minted).await?
                 }
                 // The token still lives: calls carry it, and renew waits out
                 // the venue's wait, since retrying inside `p-time` lengthens it.
@@ -261,15 +285,17 @@ impl Session {
                     t
                 }
             },
-            _ => self.sign_in(&mut tokens.minted).await?,
+            _ => self.sign_in(kind, &mut tokens.minted).await?,
         };
         tokens.held = Some(token);
         Ok(token)
     }
 
-    /// One login, retried once after `p-time` with its ticket when that wait
-    /// is at most [`PENALTY_MAX_SECS`].
-    async fn sign_in(&self, minted: &mut u64) -> Result<Token> {
+    /// One login for a `kind`, retried once after `p-time` with its ticket when
+    /// its wait is at most [`PENALTY_MAX_SECS`], a write's
+    /// [`WRITE_PENALTY_MAX_SECS`]. A penalty not waited out here holds this
+    /// login until it ends: one sent inside it lengthens it.
+    async fn sign_in(&self, kind: Kind, minted: &mut u64) -> Result<Token> {
         let l = &self.login;
         let mut body = json!({
             "name": l.secret(NAME),
@@ -280,30 +306,34 @@ impl Session {
             "cid": l.secret(CID),
             "sec": l.secret(SEC),
         });
-        let mut answer = self.login_once(&body).await?;
-        if let Some(ticket) = self.held_on_captcha(penalty(&answer.body))? {
+        let most = match kind {
+            Kind::Read => PENALTY_MAX_SECS,
+            Kind::Write => WRITE_PENALTY_MAX_SECS,
+        };
+        loop {
+            let answer = self.login_once(kind, &body).await?;
+            let Some(ticket) = self.held_on_captcha(penalty(&answer.body))? else {
+                return token_of(&answer, minted);
+            };
             let wait = answer.body["p-time"].as_u64().unwrap_or(0);
-            if wait > PENALTY_MAX_SECS {
+            if wait > most || !body["p-ticket"].is_null() {
+                (self.state.signing).hold(tokio::time::Instant::now() + Duration::from_secs(wait));
                 return Err(TradovateError::Penalized(wait));
             }
             tokio::time::sleep(Duration::from_secs(wait)).await;
             body["p-ticket"] = ticket;
-            answer = self.login_once(&body).await?;
-            if self.held_on_captcha(penalty(&answer.body))?.is_some() {
-                return Err(TradovateError::Penalized(wait));
-            }
         }
-        token_of(&answer, minted)
     }
 
     /// One `accesstokenrequest`, charged to the user and, when it fails, to
     /// the subnet's five an hour.
-    async fn login_once(&self, body: &Value) -> Result<Answer> {
+    async fn login_once(&self, kind: Kind, body: &Value) -> Result<Answer> {
         let admitted = self.admit(
-            Kind::Read,
+            kind,
             vec![
                 Charge::one(&self.state.user),
                 Charge::one(&self.state.subnet.login),
+                Charge::one(&self.state.signing),
             ],
         )?;
         let request = self.state.http.post(self.url(LOGIN)).json(body);
@@ -356,7 +386,7 @@ impl Session {
     /// A read a write makes is `Kind::Write`, charged into the budget's debt
     /// like the write: a spent read budget never stops one halfway.
     pub async fn get_as(&self, path: &str, kind: Kind) -> Result<Value> {
-        let token = self.token().await?;
+        let token = self.token(kind).await?;
         let request = self.bearer(self.state.http.get(self.url(path)));
         self.authed(path, kind, token.serial, request).await
     }
@@ -373,7 +403,7 @@ impl Session {
     }
 
     async fn post_as(&self, path: &str, kind: Kind, body: &Value) -> Result<Value> {
-        let token = match self.token().await {
+        let token = match self.token(kind).await {
             // The login failed, so the write never left.
             Err(
                 e @ (TradovateError::Denied(_)
@@ -1170,6 +1200,41 @@ pub(crate) mod tests {
         ));
     }
 
+    /// The venue lengthens a penalty for a login sent inside it: one not waited out answers at
+    /// once and stops every login until it ends, a write's too.
+    #[tokio::test]
+    async fn no_login_leaves_inside_a_penalty_not_waited_out() {
+        for (kind, secs) in [(Kind::Write, 15), (Kind::Read, 61)] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v1/auth/accesstokenrequest"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"p-ticket": "tk", "p-time": secs})),
+                )
+                .mount(&server)
+                .await;
+            let session = session_with_hold(&server, None);
+            let first = session
+                .post_as("/order/cancelorder", kind, &json!({}))
+                .await;
+            assert!(
+                matches!(first, Err(TradovateError::Penalized(s)) if s == secs),
+                "{kind:?}: {first:?}"
+            );
+            for next in [Kind::Write, Kind::Read] {
+                let held = session
+                    .post_as("/order/cancelorder", next, &json!({}))
+                    .await;
+                assert!(
+                    matches!(&held, Err(e @ TradovateError::Budget(_)) if e.wait_secs() <= Some(secs)),
+                    "{next:?} after {kind:?}: {held:?}"
+                );
+            }
+            assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        }
+    }
+
     fn session_with_hold(server: &MockServer, hold: Option<PathBuf>) -> Arc<Session> {
         Session::shared(&format!("{}/v1", server.uri()), login("u", "p"), hold)
     }
@@ -1521,5 +1586,54 @@ pub(crate) mod tests {
         for e in errors {
             assert!(!e.contains("SECRET") && !e.contains("DEMO0000000"), "{e}");
         }
+    }
+
+    /// Tradovate penalises the demo login for over a minute. The live login, on its own host, is
+    /// not penalised: its cancel signs in and goes.
+    #[tokio::test]
+    async fn a_penalty_on_the_demo_login_stops_no_live_cancel() {
+        let (demo_host, live_host) = (MockServer::start().await, MockServer::start().await);
+        for (host, answer) in [
+            (&demo_host, json!({"p-ticket": "tk", "p-time": 61})),
+            (&live_host, token_json("t1", SignedDuration::from_mins(90))),
+        ] {
+            Mock::given(method("POST"))
+                .and(path("/v1/auth/accesstokenrequest"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+                .mount(host)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path("/v1/order/cancelorder"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"commandId": 1})))
+            .mount(&live_host)
+            .await;
+        // One process, one [`Subnet`], as [`Subnet::shared`] gives outside a test.
+        let subnet = Subnet::new();
+        let on = |host: &MockServer, name: &str| Session {
+            base: format!("{}/v1", host.uri()),
+            login: login(name, "p"),
+            state: Arc::new(State {
+                http: taji_plugin::vendor::brokerage::http::order_client(TIMEOUT)
+                    .build()
+                    .unwrap(),
+                tokens: tokio::sync::Mutex::default(),
+                lockout: Mutex::new(None),
+                hold_file: None,
+                user: Budget::new("tradovate-user", 5000, HOUR),
+                signing: Budget::unlimited("tradovate-login"),
+                subnet: subnet.clone(),
+            }),
+        };
+        let (demo, live) = (on(&demo_host, "demo"), on(&live_host, "live"));
+        let pass = demo.get("/order/list").await;
+        assert!(
+            matches!(pass, Err(TradovateError::Penalized(61))),
+            "{pass:?}"
+        );
+        let cancel = live
+            .post_write("/order/cancelorder", &json!({"orderId": 1}))
+            .await;
+        assert!(cancel.is_ok(), "{cancel:?}");
     }
 }

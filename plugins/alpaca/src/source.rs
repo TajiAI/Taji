@@ -2650,7 +2650,7 @@ async fn relay(
             Some(Ok(TickFrame::Refused(why))) => {
                 return Some(TickEvent::Refused { status: 400, why });
             }
-            Some(Err(broadcast::error::RecvError::Lagged(_))) => {}
+            Some(Err(broadcast::error::RecvError::Lagged(n))) => tx.lost(n),
             Some(Err(broadcast::error::RecvError::Closed)) | None => {
                 return Some(TickEvent::Lapsed("the Alpaca stream closed".to_string()));
             }
@@ -3926,6 +3926,48 @@ pub(crate) mod tests {
                 why: "Alpaca refused AAPL: 405 symbol limit exceeded on this plan".into()
             })
         );
+    }
+
+    /// What a consumer hears of a frame: a print's price, prints counted lost.
+    fn said(heard: Result<TickEvent, broadcast::error::RecvError>) -> String {
+        match heard {
+            Ok(TickEvent::Trade(print)) => format!("print {}", print.price),
+            Err(broadcast::error::RecvError::Lagged(n)) => format!("lost {n}"),
+            other => format!("{other:?}"),
+        }
+    }
+
+    /// Every frame `rows` holds, its senders gone.
+    async fn all_said(mut rows: taji_plugin::vendor::TickRx) -> Vec<String> {
+        let mut heard = Vec::new();
+        loop {
+            match rows.recv().await {
+                Err(broadcast::error::RecvError::Closed) => return heard,
+                got => heard.push(said(got)),
+            }
+        }
+    }
+
+    /// Prints that overran the relay are counted to the consumer, never skipped unsaid.
+    #[tokio::test]
+    async fn a_bursts_lost_prints_are_counted() {
+        let (prints, burst) = broadcast::channel(2);
+        for price in 101..=105 {
+            prints
+                .send(TickFrame::Envelope(
+                    json!({"T": "t", "i": price, "S": "AAPL", "x": "D", "p": price, "s": 100,
+                    "t": "2026-12-16T17:00:00Z", "c": ["@"], "z": "C"}),
+                ))
+                .unwrap();
+        }
+        drop(prints);
+        let burst: Frames = Box::pin(futures_util::stream::unfold(burst, |mut rx| async move {
+            Some((rx.recv().await, rx))
+        }));
+        let (tx, rows) = taji_plugin::vendor::tick_channel(8);
+        relay(burst, "AAPL", InstrumentClass::Equity, &tx).await;
+        drop(tx);
+        assert_eq!(all_said(rows).await, ["lost 3", "print 104", "print 105"]);
     }
 
     /// A quotes upstream holds the prints beside the book, so its rows carry

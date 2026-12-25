@@ -1101,10 +1101,13 @@ impl TradingState {
     }
 
     /// The kernel quits: every strategy lane parked, a park a root drop
-    /// left unwaited included; what the quit waits on.
-    pub fn quit(&mut self, tokio: &Handle) -> crate::strategies::park::Parking {
+    /// left unwaited included, then the root closed; what the quit waits on.
+    pub fn quit(&mut self, tokio: &Handle) -> Quit {
         self.park(tokio);
-        std::mem::take(&mut self.parking)
+        Quit {
+            parking: std::mem::take(&mut self.parking),
+            root: self.landed_root.clone(),
+        }
     }
 
     /// Armed children started under `gate` from now on, from tasks on `tokio`.
@@ -2567,6 +2570,35 @@ async fn sweeping(wake: Arc<dyn Fn(Wake) + Send + Sync>) {
     loop {
         ticks.tick().await;
         wake(Wake::Sweep);
+    }
+}
+
+/// The longest a quit waits on its root: past the root's own wait for each
+/// account's order out at its venue, inside the 30 s a signal's quit has.
+const CLOSE_WAIT: Duration = Duration::from_secs(25);
+
+/// What a quit waits on ([`TradingState::quit`]).
+pub struct Quit {
+    parking: crate::strategies::park::Parking,
+    /// The last root landed, a flight retiring it or not.
+    root: Option<Weak<taji_trading::TradingRoot>>,
+}
+
+impl Quit {
+    /// Each lane parked, or closed at its deadline: the seats closed. Then the
+    /// root quiesced as a reboot's is ([`retire`]), so the journal holds the
+    /// venue's answer to every order out, up to [`CLOSE_WAIT`].
+    pub async fn wait(self) -> Vec<String> {
+        let closed = self.parking.wait().await;
+        if let Some(root) = self.root.and_then(|root| root.upgrade())
+            && (tokio::time::timeout(CLOSE_WAIT, root.quiesce()).await).is_err()
+        {
+            log::warn!(
+                "quit: trading did not close in {} s; an order still out reads unconfirmed at the next start",
+                CLOSE_WAIT.as_secs()
+            );
+        }
+        closed
     }
 }
 
@@ -4489,6 +4521,76 @@ mod tests {
         settle(&mut app, &rx, &rt, &ground);
         let carried = app.models()[0].read(&path).expect("the order")["chase"].clone();
         assert_eq!(carried, walking);
+    }
+
+    /// An order's POST is out, unanswered, as Taji quits: what the kernel's
+    /// stop waits on of trading ends only once the broker has answered it.
+    #[test]
+    fn a_quit_waits_for_an_order_out_at_the_broker() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let ground = sim_only(dir.path());
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        let sim = ground().rows[0].id.clone();
+        let shut = || Arc::new(tokio::sync::Semaphore::new(0));
+        let (places, cancels) = (shut(), shut());
+        let hub = taji_trading::hub::Hub::quiet(rt.handle().clone());
+        let carry = taji_trading::config::Carry::hub(hub)
+            .sim_armed(&sim, None)
+            .held(&sim, &places, &cancels);
+        app.reboot(ground(), rt.handle(), |_| {}, Some(carry), Trigger::Boot);
+        settle(&mut app, &rx, &rt, &ground);
+        let model = app.models()[0].clone();
+        model.mark("AMD", Decimal::new(20_000, 2), taji_types::clock::now());
+        let draft = taji_trading::Draft::human(
+            "equity:AMD".parse().unwrap(),
+            Decimal::new(10_000, 2),
+            Decimal::new(20_000, 2),
+            Side::Buy,
+        );
+        model.stage(draft).expect("the draft seats");
+        let placing = rt.spawn(async move { model.place(false).await });
+        let read = app
+            .bridge
+            .as_ref()
+            .expect("seated")
+            .root
+            .read_model()
+            .clone();
+        // Each order of the account: whether the broker has given it its id.
+        let answered = |view: Option<taji_trading::AccountView>| -> Vec<bool> {
+            (view.expect("the account").orders.values())
+                .map(|order| order.lifecycle.order_id().is_some())
+                .collect()
+        };
+        until("the order is out", || {
+            !answered(read.account(&sim)).is_empty()
+        });
+        assert_eq!(answered(read.account(&sim)), [false], "unanswered yet");
+
+        let (parking, children) = (app.quit(rt.handle()), app.stop_children());
+        let seen = rt.block_on(async {
+            tokio::select! {
+                biased;
+                seen = async {
+                    parking.wait().await;
+                    children.await;
+                    answered(read.refolded(&sim).await)
+                } => seen,
+                () = async {
+                    tokio::task::yield_now().await;
+                    places.add_permits(1);
+                    std::future::pending::<()>().await
+                } => unreachable!("never ends"),
+            }
+        });
+        places.add_permits(1);
+        let _ = rt.block_on(placing);
+        assert_eq!(
+            seen,
+            [true],
+            "answered by the time the quit is done waiting"
+        );
     }
 
     /// Across a sign over two rows

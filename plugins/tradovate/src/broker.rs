@@ -556,7 +556,8 @@ struct Lists {
 
 /// This account's orders off [`Lists`], each group's members found: the held
 /// ids, overridden by any order whose `clOrdId` is a head's plus `:tp` or
-/// `:sl`, which is how a restart finds them.
+/// `:sl`, which is how a restart finds them. A head is found by the command
+/// that placed it: a finished one goes off the orders before its exits do.
 struct Book<'a> {
     orders: Vec<&'a Value>,
     versions: Vec<&'a Value>,
@@ -592,12 +593,13 @@ impl<'a> Book<'a> {
                 Some((id, client_id(&commands, id)?))
             })
             .collect();
-        let heads: HashMap<&str, i64> = clients.iter().map(|(id, c)| (c.as_str(), *id)).collect();
-        let mut groups: HashMap<i64, Members> = held
+        let heads: HashMap<&str, i64> = commands
             .iter()
-            .filter(|(head, _)| orders.iter().any(|o| o["id"] == **head))
-            .map(|(head, m)| (*head, *m))
+            .filter(|c| c["commandType"] == "New")
+            .filter_map(|c| Some((c["clOrdId"].as_str()?, c["orderId"].as_i64()?)))
+            .chain(clients.iter().map(|(id, c)| (c.as_str(), *id)))
             .collect();
+        let mut groups = held.clone();
         for (id, client) in &clients {
             let Some((root, role)) = client.rsplit_once(':') else {
                 continue;
@@ -647,10 +649,11 @@ impl<'a> Book<'a> {
             .collect()
     }
 
+    /// Whether a listed head's group shows `id`; with its head gone it is listed alone.
     fn is_member(&self, id: i64) -> bool {
-        self.groups
-            .iter()
-            .any(|(head, m)| m.others(*head).any(|(_, member)| member == id))
+        (self.groups.iter()).any(|(head, m)| {
+            self.order(*head).is_some() && m.others(*head).any(|(_, member)| member == id)
+        })
     }
 }
 
@@ -1559,9 +1562,7 @@ impl TradovateBroker {
         };
         let lists = self.lists(Kind::Write).await?;
         let book = Book::of(&lists, self.account.id, &self.held())?;
-        let members = (book.groups.get(&head).copied())
-            .or_else(|| self.held().get(&head).copied())
-            .unwrap_or_default();
+        let members = book.groups.get(&head).copied().unwrap_or_default();
         let ids: Vec<i64> = std::iter::once(head)
             .chain(members.others(head).map(|(_, id)| id))
             .collect();
@@ -4891,13 +4892,21 @@ mod tests {
     }
 
     /// A filled head goes off the lists before its exits do: the cancel still
-    /// reaches each exit, and with no member listed the venue is asked of all.
-    /// A strategy is interrupted first.
+    /// reaches each exit, after a restart by the client ids they were placed
+    /// under, and with no member listed the venue is asked of all. A strategy is
+    /// interrupted first.
     #[tokio::test]
     async fn a_cancel_reaches_each_working_member_of_a_group_or_a_strategy() {
+        let client = "0192f1c0-0000-7000-8000-000000000001";
         for (case, id, orders, sent) in [
             (
                 "a group's head unlisted",
+                "112345",
+                json!([listed(212345, "Working"), listed(312345, "Working")]),
+                vec![cancel_of(212345), cancel_of(312345)],
+            ),
+            (
+                "a group's head unlisted since before a restart",
                 "112345",
                 json!([listed(212345, "Working"), listed(312345, "Working")]),
                 vec![cancel_of(212345), cancel_of(312345)],
@@ -4926,13 +4935,29 @@ mod tests {
             ),
         ] {
             let server = MockServer::start().await;
-            lists_on(&server, orders, json!([]), json!([]), json!([])).await;
+            let commands = json!([
+                command(1, 112345, "New", client),
+                command(2, 212345, "New", &format!("{client}:tp")),
+                command(3, 312345, "New", &format!("{client}:sl")),
+            ]);
+            lists_on(&server, orders, json!([]), json!([]), commands).await;
             interrupted().mount(&server).await;
             let members = [(112345, "Entry"), (212345, "TP1"), (312345, "SL1")];
             links_on(&server, 77, &members).await;
             cancelled().mount(&server).await;
             let broker = broker_on(&server).await;
-            if id == "112345" {
+            if case.ends_with("a restart") {
+                let since = jiff::Timestamp::UNIX_EPOCH;
+                let pass = broker.orders_since("", "tradovate_paper_0000", since);
+                let shown: Vec<_> = (pass.await.unwrap().into_iter())
+                    .map(|o| o.order_id)
+                    .collect();
+                assert_eq!(
+                    shown,
+                    ["212345", "312345"],
+                    "exits with no head to show them"
+                );
+            } else if id == "112345" {
                 broker.groups.lock().unwrap().insert(
                     112345,
                     Members {
@@ -5144,5 +5169,120 @@ mod tests {
         }
         let sent = server.received_requests().await.unwrap();
         assert!(sent.is_empty(), "{sent:?}");
+    }
+
+    /// The hour's reads are spent and the token has run out: a cancel signs in as part of the
+    /// write it is for, so it goes.
+    #[tokio::test]
+    async fn a_cancel_signs_in_on_a_spent_read_budget() {
+        use crate::session::tests::token_json;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/auth/accesstokenrequest"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(token_json("t0", jiff::SignedDuration::from_mins(-1))),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        cancelled().mount(&server).await;
+        let broker = broker_on(&server).await;
+        token(&broker.session).await.unwrap();
+        spend_reads(&broker.session);
+        broker.cancel_order("", "112345").await.unwrap();
+        assert_eq!(writes(&server).await, [cancel_of(112345)]);
+    }
+
+    /// An outage's passes spend the five failed logins an hour Tradovate allows. Once it is back a
+    /// pass still sends none, and a cancel signs in and goes.
+    #[tokio::test]
+    async fn a_cancel_goes_as_soon_as_tradovate_is_back_and_a_pass_waits_the_hour() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let server = MockServer::start().await;
+        let down = Arc::new(AtomicBool::new(false));
+        let is_down = down.clone();
+        Mock::given(move |_: &wiremock::Request| is_down.load(Ordering::SeqCst))
+            .respond_with(ResponseTemplate::new(503))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        cancelled().mount(&server).await;
+        let broker = broker_on(&server).await;
+        token(&broker.session).await.unwrap();
+        let pass = || broker.orders_since("", "tradovate_paper_0000", jiff::Timestamp::UNIX_EPOCH);
+        down.store(true, Ordering::SeqCst);
+        for _ in 0..6 {
+            pass().await.expect_err("Tradovate is down");
+        }
+        down.store(false, Ordering::SeqCst);
+        let asked = server.received_requests().await.unwrap().len();
+        let held = pass().await;
+        assert!(
+            matches!(held, Err(BrokerageError::RateLimited { .. })),
+            "{held:?}"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), asked);
+        broker.cancel_order("", "112345").await.unwrap();
+        assert_eq!(writes(&server).await, [cancel_of(112345)]);
+    }
+
+    /// An outage has spent the five failed logins an hour, and Tradovate now answers no login at
+    /// all: a stop's close, which never leaves, is said not to have left, never "unconfirmed".
+    #[tokio::test]
+    async fn a_close_whose_login_hangs_is_said_unsent() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let server = MockServer::start().await;
+        let hangs = Arc::new(AtomicBool::new(false));
+        for (after, answer) in [
+            (false, ResponseTemplate::new(503)),
+            (
+                true,
+                ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60)),
+            ),
+        ] {
+            let hangs = hangs.clone();
+            Mock::given(move |_: &wiremock::Request| hangs.load(Ordering::SeqCst) == after)
+                .respond_with(answer)
+                .with_priority(1)
+                .mount(&server)
+                .await;
+        }
+        let broker = broker_on(&server).await;
+        for _ in 0..6 {
+            (broker.orders_since("", "tradovate_paper_0000", jiff::Timestamp::UNIX_EPOCH))
+                .await
+                .expect_err("Tradovate is down");
+        }
+        hangs.store(true, Ordering::SeqCst);
+        tokio::time::pause();
+        let close = broker
+            .place_order("", &intent(Exec::Market, Tif::Day))
+            .await;
+        assert!(writes(&server).await.is_empty(), "no order left");
+        assert!(
+            matches!(close, Err(BrokerageError::NotSent(_))),
+            "{close:?}"
+        );
+    }
+
+    /// Tradovate asks a login to wait a second and send its ticket: a cancel does, and goes.
+    #[tokio::test]
+    async fn a_cancel_waits_out_a_one_second_penalty() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/auth/accesstokenrequest"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"p-ticket": "tk", "p-time": 1})),
+            )
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        cancelled().mount(&server).await;
+        let broker = broker_on(&server).await;
+        let cancel = broker.cancel_order("", "112345").await;
+        assert!(cancel.is_ok(), "{cancel:?}");
+        assert_eq!(writes(&server).await, [cancel_of(112345)]);
     }
 }

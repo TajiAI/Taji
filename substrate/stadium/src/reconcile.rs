@@ -184,14 +184,17 @@ pub struct OutOfScopePosition {
 /// into lifecycle rows ([`crate::discrepancy::transitions`]), and only a confirmed break halts.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PassFindings {
-    /// Venue-reserved, no record (the pass journals nothing): the pre-pass contradictions, refId
-    /// forgery, journal corruption and a shrinking broker cumulative. Boot halts the named legs'
-    /// owners; a running kernel reads the account failed until a pass compares. `per_leg` is best-effort detail
+    /// Venue-reserved, no record: the pre-pass contradictions, refId forgery, journal corruption
+    /// and a shrinking broker cumulative. Boot halts the named legs' owners; a running kernel
+    /// reads the account failed until a pass finds none. `per_leg` is best-effort detail
     /// whose meaning depends on the stage: the pre-pass's fold-contradicted branches =>
     /// (filled_qty, leg_target_qty); its partial branches => (filled_qty, combo_qty).
     Reserved {
         reason: String,
         per_leg: BTreeMap<String, (Decimal, Decimal)>,
+        /// The one intent a pre-pass contradiction names, which [`reconcile_pass`] sets aside
+        /// ([`PassReport::set_aside`]); `None` reserves the whole account.
+        intent: Option<uuid::Uuid>,
     },
     Compared {
         /// One per leg the pass saw disagree, with the break id left nil for `transitions`.
@@ -219,17 +222,35 @@ impl PassFindings {
     }
 }
 
+/// The fills a listing lowers that no pass has booked: `(order id, leg, bought)` -> the
+/// cumulative it states. A listing may be older than one already booked, so a lowered fill waits
+/// for the positions its pass read to agree, or for the next listing to state it again.
+pub type Lowered = BTreeMap<(String, String, bool), Decimal>;
+
 pub struct ReconcileResult {
     pub findings: PassFindings,
     pub synthetic_events: Vec<NewEvent>,
+    pub lowered: Lowered,
 }
 
-/// One `reconcile_pass`: the findings, the lifecycle transitions it journaled (empty for
-/// `Reserved`), the breaks open after them, and the legs whose book does not sum to the venue
-/// after them ([`crate::discrepancy::sum_check`]; each halts).
+/// An order its own fills contradict. The pass books, compares and settles no break on a symbol
+/// it trades, nor on one of an order that shares such a symbol, and does the rest as ever.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetAside {
+    pub reason: String,
+    /// The symbols left out, an option's its underlying.
+    pub symbols: BTreeSet<String>,
+    /// As [`PassFindings::Reserved`]'s.
+    pub per_leg: BTreeMap<String, (Decimal, Decimal)>,
+}
+
+/// One `reconcile_pass`: the findings over all but `set_aside`, the lifecycle transitions it
+/// journaled (empty for `Reserved`), the breaks open after them, and the legs whose book does not
+/// sum to the venue after them ([`crate::discrepancy::sum_check`]; each halts).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PassReport {
     pub findings: PassFindings,
+    pub set_aside: Vec<SetAside>,
     pub transitions: Vec<Transition>,
     pub open: BTreeMap<String, OpenBreak>,
     pub sum_breaches: Vec<SumBreach>,
@@ -283,6 +304,22 @@ fn per_leg_from_lifecycle(
         .collect()
 }
 
+fn reserved(
+    intent: Option<uuid::Uuid>,
+    reason: String,
+    per_leg: BTreeMap<String, (Decimal, Decimal)>,
+) -> ReconcileResult {
+    ReconcileResult {
+        findings: PassFindings::Reserved {
+            reason,
+            per_leg,
+            intent,
+        },
+        synthetic_events: Vec::new(),
+        lowered: Lowered::new(),
+    }
+}
+
 // Every argument after `local_events` is DATA injected by the IO wrapper so
 // this fold stays pure (the injected-data pattern); the arity is the honest cost of
 // zero hidden state -- a params struct would only rename the same eight facts.
@@ -310,6 +347,7 @@ pub fn run(
         leg_resolution,
         &BTreeMap::new(),
         FillSource::ReconcilerDiscovery,
+        &Lowered::new(),
         now,
     )
 }
@@ -344,7 +382,8 @@ pub fn regrouped<'a>(listed: &'a [OrderSnapshot], events: &[Event]) -> Cow<'a, [
 /// replaced, [`ReconcileOps::replaced_order_of`]) as DATA, the `expected_refs`
 /// pattern: a replacement of an order of ours that no `OrderReplaced` names --
 /// the PATCH answer lost -- is journaled replaced rather than left foreign.
-/// Every fill it journals carries `fill_source`, [`reconcile_pass`]'s.
+/// Every fill it journals carries `fill_source`, [`reconcile_pass`]'s. `lowered` is what the
+/// listing before this one lowered.
 #[allow(clippy::too_many_arguments)]
 pub fn run_with_replacements(
     account: &str,
@@ -394,6 +433,7 @@ pub fn run_with_replacements(
     leg_resolution: &BTreeMap<uuid::Uuid, BTreeMap<String, crate::reconcile::LegRef>>,
     replacements: &BTreeMap<String, String>,
     fill_source: FillSource,
+    lowered: &Lowered,
     now: jiff::Timestamp,
 ) -> ReconcileResult {
     let broker_orders = &*regrouped(broker_orders, local_events);
@@ -779,16 +819,14 @@ pub fn run_with_replacements(
             if let (Some(y), Some(w)) = (&bo.ref_id, journaled)
                 && y != w
             {
-                return ReconcileResult {
-                    findings: PassFindings::Reserved {
-                        reason: format!(
-                            "refId forgery on our replaced or adopted order {}: broker echoed ref_id {y:?} but the journal staked {w:?}",
-                            bo.order_id
-                        ),
-                        per_leg: BTreeMap::new(),
-                    },
-                    synthetic_events: Vec::new(),
-                };
+                return reserved(
+                    None,
+                    format!(
+                        "refId forgery on our replaced or adopted order {}: broker echoed ref_id {y:?} but the journal staked {w:?}",
+                        bo.order_id
+                    ),
+                    BTreeMap::new(),
+                );
             }
             continue;
         }
@@ -800,32 +838,28 @@ pub fn run_with_replacements(
             // now)`), so it is journal corruption or a caller bug. Never skip
             // silently.
             let Some(want) = expected_refs.get(expected_intent) else {
-                return ReconcileResult {
-                    findings: PassFindings::Reserved {
-                        reason: format!(
-                            "reconcile corruption: acked intent {expected_intent} for order {} is missing from expected_refs (an OrderAcked with no IntentReceived in the account's journal stream) -- refusing to reconcile",
-                            bo.order_id
-                        ),
-                        per_leg: BTreeMap::new(),
-                    },
-                    synthetic_events: Vec::new(),
-                };
+                return reserved(
+                    None,
+                    format!(
+                        "reconcile corruption: acked intent {expected_intent} for order {} is missing from expected_refs (an OrderAcked with no IntentReceived in the account's journal stream) -- refusing to reconcile",
+                        bo.order_id
+                    ),
+                    BTreeMap::new(),
+                );
             };
             // Forgery: the venue echoes a ref that is NOT the one this adapter
             // staked for the acked intent. `None` on either side -> not forgeable.
             if let (Some(y), Some(w)) = (&bo.ref_id, want)
                 && y != w
             {
-                return ReconcileResult {
-                    findings: PassFindings::Reserved {
-                        reason: format!(
-                            "refId forgery on our order {}: broker echoed ref_id {y:?} but this adapter staked {w:?} for acked intent {expected_intent}",
-                            bo.order_id
-                        ),
-                        per_leg: BTreeMap::new(),
-                    },
-                    synthetic_events: Vec::new(),
-                };
+                return reserved(
+                    None,
+                    format!(
+                        "refId forgery on our order {}: broker echoed ref_id {y:?} but this adapter staked {w:?} for acked intent {expected_intent}",
+                        bo.order_id
+                    ),
+                    BTreeMap::new(),
+                );
             }
         }
     }
@@ -889,6 +923,8 @@ pub fn run_with_replacements(
         .collect();
     // Venue leg ids no `Instrument` spells: never journaled, sighted `UnspelledLeg` below.
     let mut unspelled: BTreeSet<String> = BTreeSet::new();
+    // Each patched order's rows in `synthetic_events`.
+    let mut rows_of: BTreeMap<&str, std::ops::Range<usize>> = BTreeMap::new();
     for bo in broker_orders {
         if ours_orders.contains(&bo.order_id) {
             let closed = superseded_orders.contains(&bo.order_id)
@@ -957,6 +993,7 @@ pub fn run_with_replacements(
             let Some(state) = terminal.filter(|_| spelled && !closed) else {
                 if synthetic_events.len() > before {
                     patches_applied += 1;
+                    rows_of.insert(&bo.order_id, before..synthetic_events.len());
                 }
                 continue;
             };
@@ -978,6 +1015,7 @@ pub fn run_with_replacements(
                 },
             ));
             patches_applied += 1;
+            rows_of.insert(&bo.order_id, before..synthetic_events.len());
         }
     }
 
@@ -1132,16 +1170,14 @@ pub fn run_with_replacements(
                 !kind.tranches().is_empty(),
             );
             if lc.is_contradicted() {
-                return ReconcileResult {
-                    findings: PassFindings::Reserved {
-                        reason: format!(
-                            "intent {intent_id} lifecycle contradicted: {:?}",
-                            lc.anomalies
-                        ),
-                        per_leg: per_leg_from_lifecycle(&lc, kind.qty()),
-                    },
-                    synthetic_events: Vec::new(),
-                };
+                return reserved(
+                    Some(*intent_id),
+                    format!(
+                        "intent {intent_id} lifecycle contradicted: {:?}",
+                        lc.anomalies
+                    ),
+                    per_leg_from_lifecycle(&lc, kind.qty()),
+                );
             }
             continue;
         };
@@ -1194,55 +1230,47 @@ pub fn run_with_replacements(
 
         if per_oid.is_empty() {
             if lc.is_contradicted() {
-                return ReconcileResult {
-                    findings: PassFindings::Reserved {
-                        reason: format!(
-                            "intent {intent_id} lifecycle contradicted: {:?}",
-                            lc.anomalies
-                        ),
-                        per_leg: per_leg_from_lifecycle(&lc, q),
-                    },
-                    synthetic_events: Vec::new(),
-                };
+                return reserved(
+                    Some(*intent_id),
+                    format!(
+                        "intent {intent_id} lifecycle contradicted: {:?}",
+                        lc.anomalies
+                    ),
+                    per_leg_from_lifecycle(&lc, q),
+                );
             }
             if has_filled_claim {
-                return ReconcileResult {
-                    findings: PassFindings::Reserved {
-                        reason: format!("intent {intent_id}: Filled terminal with zero leg fills"),
-                        per_leg: BTreeMap::new(),
-                    },
-                    synthetic_events: Vec::new(),
-                };
+                return reserved(
+                    Some(*intent_id),
+                    format!("intent {intent_id}: Filled terminal with zero leg fills"),
+                    BTreeMap::new(),
+                );
             }
             continue; // still working, or a clean no-fill cancel/reject/expire
         }
         if !terminal_present {
             if all_ratio_1 && lc.is_contradicted() {
-                return ReconcileResult {
-                    findings: PassFindings::Reserved {
-                        reason: format!(
-                            "intent {intent_id} lifecycle contradicted: {:?}",
-                            lc.anomalies
-                        ),
-                        per_leg: per_leg_from_lifecycle(&lc, q),
-                    },
-                    synthetic_events: Vec::new(),
-                };
+                return reserved(
+                    Some(*intent_id),
+                    format!(
+                        "intent {intent_id} lifecycle contradicted: {:?}",
+                        lc.anomalies
+                    ),
+                    per_leg_from_lifecycle(&lc, q),
+                );
             }
             continue; // mid-flight; ratio>1 overfill unreliable here, moot here
         }
         if provably_atomic {
             if lc.is_contradicted() {
-                return ReconcileResult {
-                    findings: PassFindings::Reserved {
-                        reason: format!(
-                            "intent {intent_id} lifecycle contradicted: {:?}",
-                            lc.anomalies
-                        ),
-                        per_leg: per_leg_from_lifecycle(&lc, q),
-                    },
-                    synthetic_events: Vec::new(),
-                };
+                return reserved(
+                    Some(*intent_id),
+                    format!(
+                        "intent {intent_id} lifecycle contradicted: {:?}",
+                        lc.anomalies
+                    ),
+                    per_leg_from_lifecycle(&lc, q),
+                );
             }
             continue;
         }
@@ -1262,32 +1290,28 @@ pub fn run_with_replacements(
                 && fq > Decimal::ZERO
                 && fq <= q;
             if !proportional {
-                return ReconcileResult {
-                    findings: PassFindings::Reserved {
-                        reason: format!(
-                            "intent {intent_id}: fills on {} of {n} declared legs are not a proportional partial",
-                            ratios.len()
-                        ),
-                        per_leg: per_oid
-                            .iter()
-                            .map(|(oid, filled)| ((*oid).to_string(), (*filled, q)))
-                            .collect(),
-                    },
-                    synthetic_events: Vec::new(),
-                };
+                return reserved(
+                    Some(*intent_id),
+                    format!(
+                        "intent {intent_id}: fills on {} of {n} declared legs are not a proportional partial",
+                        ratios.len()
+                    ),
+                    per_oid
+                        .iter()
+                        .map(|(oid, filled)| ((*oid).to_string(), (*filled, q)))
+                        .collect(),
+                );
             }
             let lc = OrderLifecycle::fold(q, &ratios, events, false);
             if lc.is_contradicted() {
-                return ReconcileResult {
-                    findings: PassFindings::Reserved {
-                        reason: format!(
-                            "intent {intent_id} lifecycle contradicted: {:?}",
-                            lc.anomalies
-                        ),
-                        per_leg: per_leg_from_lifecycle(&lc, q),
-                    },
-                    synthetic_events: Vec::new(),
-                };
+                return reserved(
+                    Some(*intent_id),
+                    format!(
+                        "intent {intent_id} lifecycle contradicted: {:?}",
+                        lc.anomalies
+                    ),
+                    per_leg_from_lifecycle(&lc, q),
+                );
             }
             continue;
         }
@@ -1320,18 +1344,16 @@ pub fn run_with_replacements(
                 .iter()
                 .find(|(oid, _)| !resolution.contains_key(**oid))
             {
-                return ReconcileResult {
-                    findings: PassFindings::Reserved {
-                        reason: format!(
-                            "intent {intent_id}: fill attributed to an UNDECLARED leg {oid} (declared-leg resolution has no such option_id) -- misattribution detected"
-                        ),
-                        per_leg: per_oid
-                            .iter()
-                            .map(|(oid, filled)| ((*oid).to_string(), (*filled, q)))
-                            .collect(),
-                    },
-                    synthetic_events: Vec::new(),
-                };
+                return reserved(
+                    Some(*intent_id),
+                    format!(
+                        "intent {intent_id}: fill attributed to an UNDECLARED leg {oid} (declared-leg resolution has no such option_id) -- misattribution detected"
+                    ),
+                    per_oid
+                        .iter()
+                        .map(|(oid, filled)| ((*oid).to_string(), (*filled, q)))
+                        .collect(),
+                );
             }
             let covered: BTreeSet<crate::reconcile::LegRef> =
                 per_oid.keys().map(|oid| resolution[*oid]).collect();
@@ -1349,30 +1371,26 @@ pub fn run_with_replacements(
                 .iter()
                 .map(|(oid, filled)| ((*oid).to_string(), (*filled, q)))
                 .collect();
-            return ReconcileResult {
-                findings: PassFindings::Reserved {
-                    reason: format!(
-                        "intent {intent_id}: resolved multi-leg fill pattern is NOT a proportional qty-partial ({} of {n} declared legs filled, ratio-1 {all_ratio_1}) -- leg-asymmetric or non-proportional",
-                        covered.len()
-                    ),
-                    per_leg,
-                },
-                synthetic_events: Vec::new(),
-            };
+            return reserved(
+                Some(*intent_id),
+                format!(
+                    "intent {intent_id}: resolved multi-leg fill pattern is NOT a proportional qty-partial ({} of {n} declared legs filled, ratio-1 {all_ratio_1}) -- leg-asymmetric or non-proportional",
+                    covered.len()
+                ),
+                per_leg,
+            );
         }
         let per_leg: BTreeMap<String, (Decimal, Decimal)> = per_oid
             .iter()
             .map(|(oid, filled)| ((*oid).to_string(), (*filled, q)))
             .collect();
-        return ReconcileResult {
-            findings: PassFindings::Reserved {
-                reason: format!(
-                    "intent {intent_id}: partial or ratio>1 multi-leg combo unverifiable without option_instruments bridge"
-                ),
-                per_leg,
-            },
-            synthetic_events: Vec::new(),
-        };
+        return reserved(
+            Some(*intent_id),
+            format!(
+                "intent {intent_id}: partial or ratio>1 multi-leg combo unverifiable without option_instruments bridge"
+            ),
+            per_leg,
+        );
     }
 
     // ── Phase D: per-leg expected vs broker, keyed by instrument_id. Dedup
@@ -1537,7 +1555,8 @@ pub fn run_with_replacements(
     //
     // A venue cumulative BELOW what we hold on file is a bust this pass's
     // `FillCorrected` rows book: J after them is the floor, and `C - J` the
-    // (negative) credit until the journal holds them. Below that floor is
+    // (negative) credit until the journal holds them, or nothing while the bust
+    // waits (`Lowered`). Below that floor is
     // venue-reserved (a leg that states no `filled` and stopped listing an
     // execution): empty synthetics, no record -- the same posture as the
     // pre-pass's other early returns.
@@ -1617,10 +1636,14 @@ pub fn run_with_replacements(
     }
     let mut unabsorbed: BTreeMap<String, Decimal> = BTreeMap::new();
     let mut venue_cum: BTreeMap<String, Decimal> = BTreeMap::new();
+    // The orders this listing lowers: each its lowered legs, and all it credits.
+    type Credits<'a> = Vec<(&'a str, Decimal)>;
+    let mut lowering: Vec<(&str, Lowered, Credits<'_>)> = Vec::new();
     for bo in broker_orders {
         // Every order of ours, closed ones included: the fill patch journals
         // their late executions too, on this pass.
         if ours_orders.contains(&bo.order_id) {
+            let (mut lower, mut credits) = (Lowered::new(), Vec::new());
             for leg in &bo.legs {
                 let listed: Decimal = leg
                     .executions
@@ -1645,22 +1668,47 @@ pub fn run_with_replacements(
                     .unwrap_or_default();
                 let (j, j_after) = (j + carried, j_after + carried_after);
                 if c < j_after {
-                    return ReconcileResult {
-                        findings: PassFindings::Reserved {
-                            reason: format!(
-                                "broker cumulative shrank on our order {}: leg {} reports {c} executed while the journal holds {j_after}",
-                                bo.order_id, leg.instrument_id
-                            ),
-                            per_leg: BTreeMap::new(),
-                        },
-                        synthetic_events: Vec::new(),
-                    };
+                    return reserved(
+                        None,
+                        format!(
+                            "broker cumulative shrank on our order {}: leg {} reports {c} executed while the journal holds {j_after}",
+                            bo.order_id, leg.instrument_id
+                        ),
+                        BTreeMap::new(),
+                    );
                 }
                 if c != j {
-                    *unabsorbed.entry(leg.instrument_id.clone()).or_default() +=
-                        signed(leg.side, c - j);
+                    let credit = signed(leg.side, c - j);
+                    *unabsorbed.entry(leg.instrument_id.clone()).or_default() += credit;
+                    credits.push((leg.instrument_id.as_str(), credit));
+                }
+                if c < j {
+                    lower.insert((key.0.to_string(), key.1.to_string(), key.2), c);
                 }
             }
+            if !lower.is_empty() {
+                lowering.push((&bo.order_id, lower, credits));
+            }
+        }
+    }
+    // All an order of a waiting fill would book waits with it: half of a bust and its
+    // replacement, or one leg of a spread, would contradict the order.
+    lowering.retain(|(_, lower, _)| {
+        lower.iter().any(|(key, c)| {
+            let at = |of: &BTreeMap<String, Decimal>| of.get(&key.1).copied().unwrap_or_default();
+            lowered.get(key) != Some(c) && at(&expected) + at(&unabsorbed) != at(&broker_by_leg)
+        })
+    });
+    let mut waiting = Lowered::new();
+    let mut unbooked: BTreeSet<usize> = BTreeSet::new();
+    for (order, lower, credits) in lowering {
+        waiting.extend(lower);
+        for (leg, credit) in credits {
+            *unabsorbed.entry(leg.to_string()).or_default() -= credit;
+        }
+        if let Some(rows) = rows_of.remove(order) {
+            unbooked.extend(rows);
+            patches_applied -= 1;
         }
     }
 
@@ -2428,6 +2476,10 @@ pub fn run_with_replacements(
         ));
     }
 
+    let synthetic_events = (synthetic_events.into_iter().enumerate())
+        .filter(|(i, _)| !unbooked.contains(i))
+        .map(|(_, row)| row)
+        .collect();
     // No verdict here: `reconcile_pass` journals these sightings' lifecycle.
     ReconcileResult {
         findings: PassFindings::Compared {
@@ -2437,6 +2489,7 @@ pub fn run_with_replacements(
             patches_applied,
         },
         synthetic_events,
+        lowered: waiting,
     }
 }
 
@@ -2970,10 +3023,79 @@ pub async fn listed_pass<J: Journal>(
         token,
         FillSource::ReconcilerDiscovery,
         None,
+        &mut Lowered::new(),
         now,
         halt,
     )
     .await
+}
+
+/// The symbol `leg` counts against: an option's underlying, else its own id.
+fn symbol_of(leg: &str) -> String {
+    Instrument::of_symbol(leg).map_or_else(
+        || leg.to_string(),
+        |i| crate::projection::instrument_underlying_key(&i),
+    )
+}
+
+/// What a contradicted order takes out of a pass: the symbols it trades, and each order on one
+/// of them with all of that order's own symbols, so no leg is compared without its fills.
+struct Aside {
+    symbols: BTreeSet<String>,
+    intents: BTreeSet<uuid::Uuid>,
+}
+
+impl Aside {
+    fn of(events: &[Event], intent: uuid::Uuid) -> Self {
+        let mut traded: BTreeMap<uuid::Uuid, BTreeSet<String>> = BTreeMap::new();
+        for e in events {
+            match &e.kind {
+                EventKind::IntentReceived { intent } => {
+                    let legs = crate::actor::order_legs(&intent.kind);
+                    (traded.entry(intent.intent_id).or_default()).extend(
+                        (legs.iter()).map(|(i, _)| crate::projection::instrument_underlying_key(i)),
+                    );
+                }
+                EventKind::LegFilled {
+                    intent_id,
+                    instrument_id,
+                    ..
+                } => {
+                    (traded.entry(*intent_id).or_default()).insert(symbol_of(instrument_id));
+                }
+                _ => {}
+            }
+        }
+        let mut symbols = traded.remove(&intent).unwrap_or_default();
+        let mut intents = BTreeSet::from([intent]);
+        while let Some(id) = (traded.iter())
+            .find(|(_, on)| !on.is_disjoint(&symbols))
+            .map(|(id, _)| *id)
+        {
+            symbols.extend(traded.remove(&id).unwrap_or_default());
+            intents.insert(id);
+        }
+        Self { symbols, intents }
+    }
+
+    fn holds(&self, e: &Event) -> bool {
+        match &e.kind {
+            EventKind::PositionAdjusted { body, .. } => match body {
+                AdjustmentBody::LegOffset { instrument_id, .. }
+                | AdjustmentBody::VenueAdopted { instrument_id, .. }
+                | AdjustmentBody::Split { instrument_id, .. } => self.names(instrument_id),
+                AdjustmentBody::ComboSettlement { legs, .. } => {
+                    legs.iter().any(|leg| self.names(&leg.instrument_id))
+                }
+            },
+            kind => (crate::event::index_keys(kind).ref_intent_id)
+                .is_some_and(|id| self.intents.contains(&id)),
+        }
+    }
+
+    fn names(&self, leg: &str) -> bool {
+        self.symbols.contains(&symbol_of(leg))
+    }
 }
 
 /// One reconcile pass: fetch broker truth (orders + per-leg positions), run
@@ -2984,6 +3106,9 @@ pub async fn listed_pass<J: Journal>(
 /// `Err` (this function's own IO failing, or an unfoldable lifecycle) is what
 /// the `RetryPolicy` backs off and retries indefinitely, halting nothing --
 /// see that type for why there is no attempt budget that halts here.
+///
+/// One contradicted order never holds the rest up: the pass runs again without it
+/// ([`SetAside`]) until none is left, the breaks open on its symbols kept as they are.
 ///
 /// A QUANTITY GAP IS NOT A FIRST-SIGHT VERDICT. The lifecycle lives in the
 /// journal, not in the caller: a sighting opens a break, and only an identical
@@ -3037,6 +3162,8 @@ pub async fn reconcile_pass<J: Journal>(
     fill_source: FillSource,
     // Where a quantity break about to confirm learns of a split; `None` adopts no split.
     splits: Option<&dyn SplitSource>,
+    // The fills the caller's last pass left waiting, replaced by this one's.
+    lowered: &mut Lowered,
     now: jiff::Timestamp,
     // This function is the WRITER of `run()`'s synthesized
     // terminals, so it carries the writer-side contradiction escalation --
@@ -3047,8 +3174,8 @@ pub async fn reconcile_pass<J: Journal>(
     // sum breach from `PassReport::sum_breaches`.
     halt: &crate::halt::HaltController<J>,
 ) -> Result<PassReport, StadiumError> {
-    let local = crate::event::corrected(&journal.events_since(account, None).await?);
-    let open = open_breaks(&local)
+    let mut local = crate::event::corrected(&journal.events_since(account, None).await?);
+    let mut open = open_breaks(&local)
         .map_err(|e| StadiumError::Brokerage(format!("discrepancy fold: {e}")))?;
     // Compute-on-demand `expected_refs` -- fold the journaled
     // `IntentReceived` events out of the journal stream and ask the adapter what
@@ -3279,22 +3406,48 @@ pub async fn reconcile_pass<J: Journal>(
             Some((bo.order_id.clone(), old))
         })
         .collect();
-    let res = run_with_replacements(
-        account,
-        &local,
-        broker_orders,
-        &broker_positions,
-        &expected_refs,
-        // The venue broker enters the pure run() as DATA (the
-        // expected_refs pattern); this is an existing `ops` read in the IO
-        // wrapper, not a new capability.
-        ops.broker_id(),
-        &settlement_windows,
-        &leg_resolution,
-        &replacements,
-        fill_source,
-        now,
-    );
+    let mut positions = broker_positions.clone();
+    let mut set_aside: Vec<SetAside> = Vec::new();
+    let mut open_aside: BTreeMap<String, OpenBreak> = BTreeMap::new();
+    let res = loop {
+        let res = run_with_replacements(
+            account,
+            &local,
+            broker_orders,
+            &positions,
+            &expected_refs,
+            // The venue broker enters the pure run() as DATA (the
+            // expected_refs pattern); this is an existing `ops` read in the IO
+            // wrapper, not a new capability.
+            ops.broker_id(),
+            &settlement_windows,
+            &leg_resolution,
+            &replacements,
+            fill_source,
+            lowered,
+            now,
+        );
+        let PassFindings::Reserved {
+            reason,
+            per_leg,
+            intent: Some(intent),
+        } = res.findings
+        else {
+            break res;
+        };
+        let aside = Aside::of(&local, intent);
+        local.retain(|e| !aside.holds(e));
+        positions.retain(|p| !aside.names(&p.instrument_id));
+        let (theirs, rest) = open.into_iter().partition(|(key, _)| aside.names(key));
+        open_aside.extend::<BTreeMap<_, _>>(theirs);
+        open = rest;
+        set_aside.push(SetAside {
+            reason,
+            symbols: aside.symbols,
+            per_leg,
+        });
+    };
+    *lowered = res.lowered;
     if !res.synthetic_events.is_empty() {
         let outcomes = journal
             .append_money_reporting(&res.synthetic_events)
@@ -3305,7 +3458,7 @@ pub async fn reconcile_pass<J: Journal>(
         // was never journaled; halt + page, per contradicted event.
         crate::halt::escalate_terminal_contradictions(halt, &res.synthetic_events, &outcomes).await;
     }
-    let (transitions, open, sum_breaches) = match &res.findings {
+    let (transitions, mut open, sum_breaches) = match &res.findings {
         PassFindings::Compared {
             sightings,
             balances,
@@ -3320,14 +3473,7 @@ pub async fn reconcile_pass<J: Journal>(
                 None => BTreeMap::new(),
             };
             let t = transitions(
-                account,
-                &open,
-                sightings,
-                now,
-                &policies,
-                &adoptable,
-                &broker_positions,
-                &splits,
+                account, &open, sightings, now, &policies, &adoptable, &positions, &splits,
             );
             // One batch, one transaction: an adopt's Confirmed, ledger row and Resolved land
             // together or not at all. The adopted lost-intent terminal rides this plain append:
@@ -3370,11 +3516,13 @@ pub async fn reconcile_pass<J: Journal>(
             }
             (t, after, sum_breaches)
         }
-        // A pre-pass contradiction says nothing about the open breaks: untouched.
+        // Nothing was compared: the open breaks stand.
         PassFindings::Reserved { .. } => (Vec::new(), open, Vec::new()),
     };
+    open.extend(open_aside);
     Ok(PassReport {
         findings: res.findings,
+        set_aside,
         transitions,
         open,
         sum_breaches,
@@ -3685,6 +3833,7 @@ mod tests {
                 &BTreeMap::new(),
                 &replacements,
                 FillSource::ReconcilerDiscovery,
+                &Lowered::new(),
                 now(),
             )
         };
@@ -6328,7 +6477,9 @@ mod tests {
             "2026-07-06T15:00:00Z".parse().unwrap(),
         );
         match &res.findings {
-            PassFindings::Reserved { reason, per_leg } => {
+            PassFindings::Reserved {
+                reason, per_leg, ..
+            } => {
                 assert!(
                     reason.contains("3 of 4 declared legs"),
                     "reason names the asymmetry: {reason}"
@@ -6392,7 +6543,9 @@ mod tests {
             "2026-07-06T15:00:00Z".parse().unwrap(),
         );
         match &res.findings {
-            PassFindings::Reserved { reason, per_leg } => {
+            PassFindings::Reserved {
+                reason, per_leg, ..
+            } => {
                 assert!(
                     reason.contains("unverifiable without option_instruments bridge"),
                     "the legacy fail-closed reason, byte-identical: {reason}"

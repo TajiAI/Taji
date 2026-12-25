@@ -728,6 +728,71 @@ async fn a_boot_flatten_of_one_co_tenants_leg_leaves_the_other_co_tenant_admissi
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An order filled past its size halts its owner at the boot that reads it, not its co-tenant,
+/// and a later pass that still sets it aside keeps that halt.
+#[tokio::test]
+async fn a_boot_that_sets_an_order_aside_halts_its_owner_alone_and_a_later_pass_keeps_it() {
+    let dir = halt_dir();
+    let journal = Arc::new(MemJournal::new());
+    let at: jiff::Timestamp = "2026-08-17T13:30:00Z".parse().unwrap();
+    seed_held_share(&journal, ACCOUNT_A, "alpha", "QQQ", at).await;
+    let mut past = (journal
+        .events_since(ACCOUNT_A, None)
+        .await
+        .unwrap()
+        .into_iter())
+    .find_map(|e| matches!(e.kind, EventKind::LegFilled { .. }).then_some(e.kind))
+    .expect("the fill");
+    if let EventKind::LegFilled { execution_id, .. } = &mut past {
+        *execution_id = "past its size".into();
+    }
+    journal
+        .append_money(&[NewEvent::new(ACCOUNT_A, at, past)])
+        .await
+        .unwrap();
+    seed_held_share(&journal, ACCOUNT_A, "beta", "SPY", at).await;
+
+    let sim: Arc<dyn ExecutionOps> = Arc::new(SimBroker::new());
+    let halt = Arc::new(HaltController::new(
+        journal.clone(),
+        dir.clone(),
+        Clock::Wall,
+    ));
+    let srcs = co_tenant_sources();
+    let label = boot(
+        &BTreeMap::from([(ACCOUNT_A.to_string(), "sim".to_string())]),
+        &srcs,
+        &journal,
+        &BTreeMap::from([("sim".to_string(), sim.clone())]),
+        &halt,
+        &mut None,
+        ACCOUNT_A,
+    )
+    .await;
+    assert_eq!(label, "Irreconcilable");
+
+    let ops: Arc<dyn stadium::reconcile_ops::ReconcileOps> =
+        Arc::new(stadium::reconcile_ops::ReconcileView::new(sim));
+    let now = Clock::Wall.now();
+    let report =
+        stadium::reconcile::listed_pass(ACCOUNT_A, &journal, &ops, None, "tok", now, &halt)
+            .await
+            .unwrap();
+    let proj = fold_of(&journal, ACCOUNT_A).await;
+    let lifted = stadium::boot::lift_cleared(ACCOUNT_A, &report, &srcs, &proj, &halt)
+        .await
+        .unwrap();
+    assert_eq!(lifted, []);
+    let on =
+        |source: &str| (halt.halt_of(&HaltScope::Source(source.to_string()))).map(|r| r.taxonomy);
+    assert_eq!(
+        (on(SOURCE_A), on(SOURCE_B)),
+        (Some(HaltTaxonomy::ReconcileIrreconcilable), None)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A venue whose POSITIONS move between two boots: 2 shares on the first read,
 /// none after. Everything else is inert -- boot reconcile reads positions and
 /// (with no open item of ours) nothing else.

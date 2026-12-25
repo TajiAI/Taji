@@ -159,6 +159,10 @@ impl Clearance {
     pub(crate) fn exempt() -> Self {
         Self(None)
     }
+
+    pub(crate) fn is_exempt(&self) -> bool {
+        self.0.is_none()
+    }
 }
 
 impl Drop for Clearance {

@@ -7017,8 +7017,8 @@ impl App {
 
     /// The loop's last call once `ui/quit` is answered: every Desk and the
     /// kept globals written ([`Self::persist_quit_flush`]), every strategy
-    /// lane parked (its deadline the most this waits), then every process
-    /// plugin's process stopped.
+    /// lane parked and the trading root closed ([`crate::trading::Quit::wait`]),
+    /// then every process plugin's process stopped.
     fn stop(&mut self) {
         log::info!("persist: app exiting — final flush");
         self.persist_quit_flush();

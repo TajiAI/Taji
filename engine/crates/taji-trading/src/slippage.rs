@@ -51,7 +51,7 @@ pub fn measure(view: &AccountView, class: InstrumentClass) -> Sample {
                 TerminalState::Canceled | TerminalState::Expired => false,
                 TerminalState::Rejected | TerminalState::Unknown => return None,
             };
-            Some((o.stamps.ended.unwrap_or(o.at_utc), filled))
+            Some((o.stamps.ended.unwrap_or(o.at.as_second()), filled))
         })
         .collect();
     ended.sort_by_key(|(at, _)| std::cmp::Reverse(*at));

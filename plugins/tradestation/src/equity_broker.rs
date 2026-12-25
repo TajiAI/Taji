@@ -109,6 +109,9 @@ pub struct TsEquityBroker {
     venue_account: String,
     account: String,
     placed: orders::Placed,
+    /// The orders placed here with no other linked to them: the ones a cancel
+    /// may send for unread.
+    alone: std::sync::Mutex<std::collections::HashSet<String>>,
     history: orders::HistoryHeld,
     skip_warned: orders::SkipWarned,
     /// [`PLACE_PHASE_BUDGET`] but in a test that crosses it.
@@ -143,6 +146,7 @@ impl TsEquityBroker {
             venue_account: venue_account.into(),
             account: account.into(),
             placed: orders::Placed::default(),
+            alone: std::sync::Mutex::default(),
             history: orders::HistoryHeld::default(),
             skip_warned: orders::SkipWarned::default(),
             place_phase_budget: PLACE_PHASE_BUDGET,
@@ -467,6 +471,9 @@ impl TsEquityBroker {
             self.placed.add(id);
         }
         let posted = posted_members(endpoint, &body);
+        if let ([id], 1) = (&accepted[..], posted) {
+            (self.alone.lock().expect("never poisoned")).insert(id.to_string());
+        }
         let unnamed = posted > 1 && !members.is_empty() && members.len() < posted;
         if unnamed {
             refused.push(format!(
@@ -867,9 +874,7 @@ impl TsEquityBroker {
     async fn cancel_impl(&self, order_id: &str) -> Result<(), BrokerageError> {
         let mut answers = Vec::new();
         for member in fan_out::members(order_id).unwrap_or_else(|| vec![order_id]) {
-            if let Err(e) = self.cancel_group(member, &mut answers).await {
-                answers.push(Err(e));
-            }
+            self.cancel_group(member, &mut answers).await;
         }
         fan_out::cancelled(answers)
     }
@@ -879,13 +884,22 @@ impl TsEquityBroker {
         sent.map(drop).map_err(map_err)
     }
 
-    /// Each DELETE's answer goes in `answers`; an `Err` is a row unread.
-    async fn cancel_group(
-        &self,
-        order_id: &str,
-        answers: &mut Vec<Result<(), BrokerageError>>,
-    ) -> Result<(), BrokerageError> {
-        let row = self.locate(Kind::Write, order_id).await?;
+    /// Each DELETE's answer goes in `answers`. The reads only spare an order
+    /// already done and find the linked ones. Where the order's own fails, the
+    /// DELETE goes for one placed here `alone`; another may be half of a pair,
+    /// and is not cancelled by halves. A linked one unread is cancelled.
+    async fn cancel_group(&self, order_id: &str, answers: &mut Vec<Result<(), BrokerageError>>) {
+        let row = match self.locate(Kind::Write, order_id).await {
+            Ok(row) => row,
+            Err(unread) => {
+                let alone = (self.alone.lock().expect("never poisoned")).contains(order_id);
+                return answers.push(if alone {
+                    self.delete(order_id).await
+                } else {
+                    Err(unread)
+                });
+            }
+        };
         let done = is_done(&row);
         if !done {
             answers.push(self.delete(order_id).await);
@@ -900,14 +914,10 @@ impl TsEquityBroker {
             })
         {
             match self.locate(Kind::Write, &link.order_id).await {
-                Ok(linked) if orders::is_terminal_status(&linked.status) == Some(false) => {
-                    answers.push(self.delete(&linked.order_id).await);
-                }
-                Ok(_) => {}
-                Err(e) => answers.push(Err(e)),
+                Ok(linked) if orders::is_terminal_status(&linked.status) != Some(false) => {}
+                Ok(_) | Err(_) => answers.push(self.delete(&link.order_id).await),
             }
         }
-        Ok(())
     }
 
     /// The id of `order_id`'s group member that is `leg`: the target is the
@@ -996,12 +1006,11 @@ impl TsEquityBroker {
                 )));
             }
         }
-        let after = self.locate(Kind::Write, &target).await?;
         Ok(ReplaceAck {
             replaced_order_id: target.clone(),
             new_order_id: target,
             new_ref: None,
-            state: orders::normalize_order_state(&after).map_err(map_err)?,
+            state: orders::normalize_state("ACK", Decimal::ZERO).map_err(map_err)?,
         })
     }
 }
@@ -4198,6 +4207,198 @@ mod tests {
         assert_eq!(ack.replaced_order_id, "100000053");
     }
 
+    /// Limits on which the venue answered `op` 429, naming `resource`: it is held, no other is.
+    fn held(limits: Arc<RateLimits>, op: &'static str, resource: &str) -> Arc<RateLimits> {
+        let mut refused = reqwest::header::HeaderMap::new();
+        for (k, v) in [
+            ("x-ratelimit-resource", resource),
+            ("x-ratelimit-limit", "320"),
+            ("x-ratelimit-remaining", "0"),
+            ("x-ratelimit-period", "300"),
+            ("x-ratelimit-reset", "300"),
+        ] {
+            refused.insert(k, v.parse().expect("a header value"));
+        }
+        let held = limits.reply(Env::Sim, op, 429, &refused);
+        assert!(held.is_some(), "a 429 holds {op}");
+        limits
+    }
+
+    /// Limits whose order read is held, a DELETE's own budget not.
+    fn held_reads() -> Arc<RateLimits> {
+        held(
+            Arc::new(RateLimits::new()),
+            "orders-by-id",
+            "sim-get-orders",
+        )
+    }
+
+    /// A broker on `limits` whose order `100000053` reads `row`, its DELETE and PUT taken.
+    async fn reading(
+        limits: Arc<RateLimits>,
+        row: ResponseTemplate,
+    ) -> (MockServer, TsEquityBroker) {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(row)
+            .mount(&server)
+            .await;
+        mount_deletes(&server).await;
+        Mock::given(method("PUT"))
+            .respond_with(answer(
+                200,
+                json!({"Message": "Cancel/Replace order sent.", "OrderID": "100000053"}),
+            ))
+            .mount(&server)
+            .await;
+        let broker = TsEquityBroker::new(
+            "taji-test",
+            Env::Sim,
+            seeded_tokens(),
+            limits,
+            VENUE_ACCOUNT,
+            LABEL,
+        )
+        .expect("the client builds")
+        .with_test_base(server.uri());
+        (server, broker)
+    }
+
+    /// The order's row as each case's read answers it.
+    fn reads() -> [(&'static str, Arc<RateLimits>, ResponseTemplate); 3] {
+        let working = || {
+            answer(
+                200,
+                json!({"Errors": [], "Orders": [row("100000053", "Limit", &[])]}),
+            )
+        };
+        [
+            ("read", Arc::new(RateLimits::new()), working()),
+            ("held by a 429", held_reads(), working()),
+            (
+                "answered 503",
+                Arc::new(RateLimits::new()),
+                answer(503, json!({"Message": "Service Unavailable"})),
+            ),
+        ]
+    }
+
+    /// A cancel of an order placed alone reaches the venue whatever the read before it answers;
+    /// one a hold on DELETEs keeps back was never sent.
+    #[tokio::test]
+    async fn a_cancel_is_sent_whatever_the_read_before_it_answers() {
+        for (case, limits, row) in reads() {
+            let (server, broker) = reading(limits, row).await;
+            broker.alone.lock().unwrap().insert("100000053".into());
+            let answer = broker.cancel_order("token", "100000053").await;
+            assert_eq!(deleted(&server).await, ["100000053"], "{case}: {answer:?}");
+            answer.expect(case);
+        }
+
+        let limits = held(held_reads(), "orderexecution", "sim-orderexecution");
+        let (server, broker) = reading(limits, answer(503, json!({}))).await;
+        broker.alone.lock().unwrap().insert("100000053".into());
+        let held = broker.cancel_order("token", "100000053").await;
+        assert!(
+            matches!(held, Err(BrokerageError::RateLimited { .. })),
+            "{held:?}"
+        );
+        assert_eq!(deleted(&server).await, [""; 0]);
+    }
+
+    /// Only an order that went out by itself is known to stand alone.
+    #[tokio::test]
+    async fn only_an_order_placed_by_itself_is_cancelled_unread() {
+        for (order, answered, alone) in [
+            (
+                equity_intent(Side::Buy, Exec::Limit(px("5"))),
+                vec!["102"],
+                true,
+            ),
+            (
+                bracket(Exec::Limit(px("5")), vec![pair()]),
+                vec!["103", "104", "102"],
+                false,
+            ),
+        ] {
+            let server = MockServer::start().await;
+            let rows: Vec<Value> = (answered.iter())
+                .map(|id| json!({"Message": "Sent order", "OrderID": id}))
+                .collect();
+            Mock::given(method("POST"))
+                .respond_with(answer(200, json!({"Orders": rows})))
+                .mount(&server)
+                .await;
+            let broker = broker_at(&server);
+            broker.place_order("token", &order).await.expect("placed");
+            assert_eq!(
+                !broker.alone.lock().unwrap().is_empty(),
+                alone,
+                "{answered:?}"
+            );
+        }
+    }
+
+    /// A linked order that can't be read is cancelled as one still working is.
+    #[tokio::test]
+    async fn a_cancel_reaches_a_linked_order_it_cannot_read() {
+        let [entry, _, _] = bracket_rows("100000052", "100000050", "100000051");
+        for (case, asked, listed, cancelled) in [
+            (
+                "a filled entry's exits",
+                "100000052",
+                done(entry, "FLL", "Buy", "5"),
+                vec!["100000050", "100000051"],
+            ),
+            (
+                "a pair's other member",
+                "100000053",
+                row("100000053", "Limit", &[("OCO", "100000054")]),
+                vec!["100000053", "100000054"],
+            ),
+        ] {
+            let server = MockServer::start().await;
+            mount_row(&server, listed).await;
+            Mock::given(method("GET"))
+                .respond_with(answer(503, json!({"Message": "Service Unavailable"})))
+                .mount(&server)
+                .await;
+            mount_deletes(&server).await;
+            let answer = broker_at(&server).cancel_order("token", asked).await;
+            assert_eq!(deleted(&server).await, cancelled, "{case}");
+            answer.expect(case);
+        }
+    }
+
+    /// A change the venue took is acked, whatever a read of the order would answer.
+    #[tokio::test]
+    async fn a_taken_change_is_acked_whatever_a_read_answers() {
+        let mut got = Vec::new();
+        for (case, limits, row) in reads() {
+            let (server, broker) = reading(limits, row).await;
+            let reprice = ReplaceRequest::new(None, Some(px("4.5")), None).unwrap();
+            let ack = broker
+                .replace_order("token", "100000053", &reprice)
+                .await
+                .map(|ack| ack.new_order_id)
+                .map_err(|e| format!("{e:?}"));
+            assert_eq!(
+                sent(&server, wiremock::http::Method::PUT).await,
+                [(
+                    "/v3/orderexecution/orders/100000053".to_string(),
+                    json!({"LimitPrice": "4.5"})
+                )],
+                "{case}: the change the venue took"
+            );
+            got.push((case, ack));
+        }
+        assert_eq!(
+            got,
+            ["read", "held by a 429", "answered 503"]
+                .map(|case| (case, Ok("100000053".to_string())))
+        );
+    }
+
     /// The three rows of a working bracket: entry `parent`, take, stop.
     fn bracket_rows(parent: &str, take: &str, stop: &str) -> [Value; 3] {
         [
@@ -4779,5 +4980,27 @@ mod tests {
         assert_eq!(protection.bracket_depth, Some(1));
         assert_eq!(b.supports_replace(InstrumentClass::Equity), Tri::Yes);
         assert_eq!(b.supports_replace(InstrumentClass::Option), Tri::Yes);
+    }
+
+    /// Reads fail as a close withdraws an exit pair (a target and a stop of held shares). Either
+    /// both are cancelled or neither: the close, its cancel unconfirmed, sends nothing and puts
+    /// back nothing, so one cancelled alone is an exit lost.
+    #[tokio::test]
+    async fn an_exit_pair_is_never_half_cancelled() {
+        for status in [429, 503] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(answer(status, json!({"Message": "no"})))
+                .mount(&server)
+                .await;
+            mount_deletes(&server).await;
+            // The pair's id is its lowest member's.
+            let cancelled = broker_at(&server).cancel_order("token", "100000053").await;
+            let gone = deleted(&server).await;
+            assert!(
+                gone.is_empty() || gone.len() == 2,
+                "{status}: only {gone:?} cancelled, answered {cancelled:?}"
+            );
+        }
     }
 }

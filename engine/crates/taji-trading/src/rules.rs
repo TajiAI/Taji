@@ -579,7 +579,7 @@ impl RulesDriver {
             if let Some(old) = old.filter(|_| cleared.is_ok()) {
                 let outcome = self
                     .root
-                    .cancel_as(&exit(), &self.account, old, "exit-plan rule moved the stop")
+                    .cancel_if_saved(&exit(), &self.account, old, "exit-plan rule moved the stop")
                     .await;
                 retracted = gone(&outcome);
                 if !retracted {

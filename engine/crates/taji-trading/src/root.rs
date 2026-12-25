@@ -26,8 +26,8 @@ use stadium::discrepancy::SplitRatio;
 use stadium::gate::RiskGate;
 use stadium::halt::{HaltController, HaltRecord, HaltScope, HaltTaxonomy};
 use stadium::journal::Journal;
-use stadium::projection::source_key;
-use stadium::reconcile::{PassFindings, SplitSource, reconcile_pass};
+use stadium::projection::{instrument_underlying_key, source_key};
+use stadium::reconcile::{Lowered, PassFindings, SplitSource, reconcile_pass};
 use stadium::reconcile_ops::ReconcileOps;
 use stadium::settlement::{SettlementOutcome, SettlementSession, settlement_pass};
 use taji_brokerage::execution::{LegRole, OrderSnapshot};
@@ -2497,7 +2497,8 @@ const STREAMED_CADENCE: std::time::Duration = std::time::Duration::from_secs(60)
 /// read seats `refresh_failed`, framed once per outage and reason, as does a failed money
 /// read; a listed pass seats the venue's positions and clears the pause, and
 /// one whose reconcile and money answered too clears the failure. A pass that
-/// panics halts trading and reads the account failed ([`supervised`]). A pass
+/// panics halts trading and reads the account failed ([`supervised`]); one that
+/// set an order aside reads it failed and does the rest. A pass
 /// that compared then settles the last closed session's expired options
 /// ([`settle`]). A pass that listed bumps `passed` once it has seated the
 /// venue's orders.
@@ -2546,6 +2547,8 @@ fn spawn_reconcile_driver(
         // A break the last pass left pending: the venue's order read may lag a fill the
         // stream already announced, and no second push comes for it.
         let mut pending = false;
+        // The fills the last listing lowered, booked once the next one repeats it.
+        let mut lowered = Lowered::new();
         loop {
             if !std::mem::take(&mut initial) {
                 let mut every = if pending
@@ -2613,7 +2616,7 @@ fn spawn_reconcile_driver(
                     continue;
                 }
             };
-            let mut reserved = false;
+            let (mut reserved, mut contradicted) = (false, false);
             let seated = match reconcile_pass(
                 &account,
                 &journal,
@@ -2623,32 +2626,59 @@ fn spawn_reconcile_driver(
                 SESSION_TOKEN,
                 taji_brokerage::FillSource::BrokerWire,
                 splits.as_deref(),
+                &mut lowered,
                 now,
                 halt.as_ref(),
             )
             .await
             {
                 Ok(report) => {
-                    pending = report.open_after() > 0;
-                    let moved = match &report.findings {
+                    pending = report.open_after() > 0 || !lowered.is_empty();
+                    let mut unread: Vec<&str> = (report.set_aside.iter())
+                        .map(|a| a.reason.as_str())
+                        .collect();
+                    let mut moved = match &report.findings {
                         PassFindings::Compared {
                             out_of_scope: held, ..
-                        } => read_model
-                            .venue_held()
-                            .set_positions(&account, out_of_scope(held)),
+                        } => {
+                            let mut held = out_of_scope(held);
+                            // Not compared this pass, so it keeps its last set.
+                            held.extend(
+                                read_model
+                                    .venue_held()
+                                    .positions(&account)
+                                    .into_iter()
+                                    .filter(|p| {
+                                        let on = instrument_underlying_key(&p.key);
+                                        (report.set_aside.iter()).any(|a| a.symbols.contains(&on))
+                                    }),
+                            );
+                            read_model.venue_held().set_positions(&account, held)
+                        }
                         // The pass journals nothing on the account while this
-                        // stands, so it reads failed and keeps its last set.
+                        // stands, so it keeps its last set.
                         PassFindings::Reserved { reason, .. } => {
                             reserved = true;
-                            let news = read_model.venue_held().fail(&account, now, reason.clone());
-                            if news {
-                                log::warn!(
-                                    "reconcile for {account} journals nothing until resolved: {reason}"
-                                );
-                            }
-                            news
+                            unread.push(reason);
+                            false
                         }
                     };
+                    // Said on every pass it stands, so the account reads failed.
+                    if !unread.is_empty() {
+                        contradicted = true;
+                        let why = unread.join("; ");
+                        if read_model.venue_held().fail(&account, now, why.clone()) {
+                            moved = true;
+                            let what = if reserved {
+                                "nothing"
+                            } else {
+                                "none of its symbols"
+                            };
+                            log::warn!(
+                                "reconcile for {account} books {what} until resolved: {why}"
+                            );
+                        }
+                    }
                     if moved {
                         journal.wake(&account);
                     }
@@ -2714,7 +2744,9 @@ fn spawn_reconcile_driver(
                 journal.wake(&account);
             }
             let moved = match poll_money(&account, reads.as_deref(), &read_model, &journal).await {
-                Ok(()) => reconciled && read_model.venue_held().recovered(&account),
+                Ok(()) => {
+                    reconciled && !contradicted && read_model.venue_held().recovered(&account)
+                }
                 Err(why) => read_model.venue_held().fail(&account, now, why),
             };
             if moved {
@@ -3194,11 +3226,18 @@ async fn seat_venue_orders(
         .filter(|order| stadium::reconcile::cancel_pending(&order.state))
         .map(|order| order.order_id.clone())
         .collect();
-    let mine = mine
-        .iter()
-        .map(|order| (order.order_id.clone(), venue_holds(order)))
-        .collect();
-    let moved = read_model.venue_held().set_ours(account, mine)
+    let mut ours = BTreeMap::new();
+    for order in &mine {
+        let id = owner(&order.order_id, order.ref_id.as_deref());
+        for key in id
+            .map(|id| id.to_string())
+            .into_iter()
+            .chain([order.order_id.clone()])
+        {
+            *ours.entry(key).or_insert(false) |= venue_holds(order);
+        }
+    }
+    let moved = read_model.venue_held().set_ours(account, ours)
         | read_model.venue_held().set_cancel_pending(account, pending);
     let regrouped = read_model.venue_held().set_groups(account, groups);
     if read_model.venue_held().set_orders(account, foreign) || moved || regrouped {
@@ -5092,11 +5131,11 @@ pub(crate) mod tests {
         assert!(why.contains("reconcile"), "{why}");
     }
 
-    /// A pass reserved by a vertical filled unevenly then cancelled journals
-    /// nothing else on the account, so the account reads failed with the
-    /// reason, not recovered, and keeps its last out-of-scope set.
+    /// A vertical filled unevenly then cancelled is set aside, so the account
+    /// reads failed with the reason, not recovered, and the rest of it is read:
+    /// a position the venue lists no more leaves the out-of-scope set.
     #[tokio::test(start_paused = true)]
-    async fn a_reserved_pass_seats_refresh_failed_and_keeps_the_out_of_scope_set() {
+    async fn a_pass_that_sets_an_order_aside_seats_refresh_failed_and_reads_the_rest() {
         use stadium::event::{EventKind, NewEvent, TerminalSource, TerminalState};
         use taji_brokerage::intent::{Leg, NetPrice, Side, Tif};
         let dir = tempfile::tempdir().unwrap();
@@ -5185,7 +5224,7 @@ pub(crate) mod tests {
             mark: None,
             unconfirmed: false,
         };
-        held.set_positions(ACCOUNT, vec![theirs.clone()]);
+        held.set_positions(ACCOUNT, vec![theirs]);
         let (_, sim) = crate::arms::sim_arm(None, None).unwrap();
         let _driver = spawn_reconcile_driver(
             ACCOUNT.to_string(),
@@ -5205,11 +5244,9 @@ pub(crate) mod tests {
         while held.as_of(ACCOUNT).is_none() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        let (_, why) = held
-            .refresh_failed(ACCOUNT)
-            .expect("the reserved pass reads failed");
+        let (_, why) = held.refresh_failed(ACCOUNT).expect("the pass reads failed");
         assert!(why.contains(&iid.to_string()), "{why}");
-        assert_eq!(held.positions(ACCOUNT), vec![theirs]);
+        assert_eq!(held.positions(ACCOUNT), vec![]);
     }
 
     /// A venue whose money read answers, stamped with its ask's count, or
@@ -5617,7 +5654,7 @@ pub(crate) mod tests {
     }
 
     /// `source` bought `qty` `symbol` at `price` at `at`, one filled order.
-    fn holds(
+    pub(crate) fn holds(
         source: &OrderSource,
         symbol: &str,
         qty: Decimal,

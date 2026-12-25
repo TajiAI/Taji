@@ -69,10 +69,11 @@
 //!   day suspends every level, activation and spread tranche held on it
 //!   before the day, framed `flagged`. Where no provider answers within
 //!   [`ACTIONS_WAIT`], that is framed once, they stay live, and their rows
-//!   say so (`ExitRow::actions_unchecked`) until a read answers. A short or
-//!   an excess reconcile adopts that no fill Taji saw explains suspends the
-//!   account's levels and activations held on that symbol before it
-//!   ([`Exits::unseen`]).
+//!   say so (`ExitRow::actions_unchecked`) until a read answers: that one,
+//!   late, or one of those asked every [`ACTIONS_AGAIN`] after a failure, which
+//!   hold no update. A short or an excess reconcile adopts that no fill Taji
+//!   saw explains suspends the account's levels and activations held on that
+//!   symbol before it ([`Exits::unseen`]).
 //! - Judged inside its position's own session only (an equity's or option's
 //!   regular hours, a future's Globex day): a print outside it is neither judged nor
 //!   flagged, and the first one inside it past the level fires.
@@ -83,8 +84,10 @@
 //!   answer holds up its feed.
 //!   While the account's close is out ([`Clearances::close`]) nothing fires;
 //!   once it ends, the next print through does.
-//! - A close refused before its submit holds its tranche again, live: said
-//!   once per reason, asked again by a print in a later second.
+//! - A close that never reached the venue holds its tranche again, live: said
+//!   once per reason, asked again by a print in a later second, then every
+//!   [`ASK_AGAIN`] where its account turned it away. [`ASKS`] of those in a
+//!   row suspend its level: some orders no ask can send.
 //! - A close the venue refuses, no order made, holds its tranche again; a
 //!   level whose own close, or its position's, was refused before is
 //!   suspended instead, the venue's reason its words. That count is this
@@ -105,7 +108,8 @@
 //!   found at boot is noticed `unresolved`, never sent again, and a level's
 //!   tranche, kept beside it, is held again suspended.
 //! - Never dropped silently: an entry of `exits.json` that does not read is
-//!   noticed at boot.
+//!   noticed at boot, and a save of it that fails is framed once and tried
+//!   again until one is written.
 //! - What boot says (an unresolved exit, an unbound account's level, a
 //!   dropped entry, an expired activation, a spread not in the book; a plan,
 //!   staged draft or account file that does not read) is the exits read's
@@ -161,7 +165,7 @@ use taji_brokerage::{
     DataProduct, EquitySession, Policy, ProviderId, StreamAsk, Subject, Update, VenueReads,
 };
 use taji_types::{Adjustment, Timeframe};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::task::AbortHandle;
 use uuid::Uuid;
 
@@ -186,6 +190,11 @@ const FIRST_WAIT: Duration = Duration::from_millis(250);
 const MAX_WAIT: Duration = Duration::from_secs(5);
 /// A spread tranche's note, and every frame's lead, once its position is gone.
 const RELEASED: &str = "released: flat";
+/// The seconds between two asks of a close that keeps not reaching its venue.
+const ASK_AGAIN: i64 = 5;
+/// The asks, about a minute of them, after which a close that never reached
+/// its venue suspends its level: some orders no ask can send.
+const ASKS: u32 = 12;
 /// How a release frame says a position ended, unless no fill ended it.
 const FLAT: &str = "is flat or was closed since";
 
@@ -206,9 +215,14 @@ pub(crate) type StreamKey = (Subject, DataProduct);
 /// How long `current` waits on a probe for a live price, and how long a tick
 /// reader's quote stream may quote with no print before it is framed.
 const PROBE_WAIT: Duration = Duration::from_secs(3);
-/// The longest a corporate-actions read holds a day's first update or a
-/// reconcile pass: a stop at the open never waits on a slow provider.
+/// The longest a corporate-actions read holds a day's first update or a reconcile
+/// pass: a stop at the open never waits on a slow provider.
 pub(crate) const ACTIONS_WAIT: Duration = Duration::from_secs(2);
+
+/// How long a failed save of `exits.json` waits to be tried again.
+const SAVE_AGAIN: Duration = Duration::from_secs(5);
+/// How long after a corporate-actions read that failed the next one asks.
+const ACTIONS_AGAIN: Duration = Duration::from_secs(60);
 /// How old the registry's last update may be for `current` to price off it.
 const FRESH_S: i64 = 10;
 
@@ -301,6 +315,8 @@ pub struct Exits {
     ended: Mutex<HashMap<Uuid, Ended>>,
     /// Set by [`Self::quiesce`]: nothing is judged, placed or written again.
     quiet: std::sync::atomic::AtomicBool,
+    /// The last save failed: [`Self::save_again`] is at it.
+    unsaved: std::sync::atomic::AtomicBool,
     /// Each exit decided and not yet answered, by the id it is sent under.
     fired: Mutex<BTreeMap<Uuid, Latch>>,
     /// Each position an arm bound, with or without levels Taji holds, and
@@ -318,10 +334,9 @@ pub struct Exits {
     /// Who is told each account's exits as they are minted; a dropped one is
     /// told nothing.
     minted: Mutex<BTreeMap<String, Vec<Weak<Minted>>>>,
-    /// Each equity's New York day its corporate actions were last read for
-    /// ([`Self::screen`]): held across the read, so no update is judged
-    /// before it lands.
-    screened: tokio::sync::Mutex<BTreeMap<Subject, jiff::civil::Date>>,
+    /// Each equity's New York day its corporate actions were last asked for
+    /// and how that stands ([`Self::screen`]).
+    screened: Mutex<BTreeMap<Subject, Screened>>,
     /// Each equity whose last corporate-actions read got no answer, with its
     /// notice: what its `trading/exits` rows carry until a read answers.
     unchecked: Mutex<BTreeMap<Subject, String>>,
@@ -363,6 +378,10 @@ struct Bound {
     seen: usize,
 }
 
+/// The New York day an equity's corporate actions were last asked for, and
+/// that day's first read ([`Exits::ask_actions`]).
+type Screened = (jiff::civil::Date, watch::Receiver<()>);
+
 /// An exit decided and not yet answered, written before its submit: a crash
 /// between the two is noticed `unresolved` at relaunch, never sent again.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -390,8 +409,9 @@ pub(crate) struct Room {
     flight: Decimal,
     /// The open break on the symbol, which leaves nothing held.
     broken: Option<Uuid>,
-    /// The orders working on that side: ours by id, the venue's by its own.
-    pub(crate) orders: Vec<String>,
+    /// The orders working on that side and what each has left there: ours by
+    /// id, the venue's by its own.
+    pub(crate) orders: Vec<(String, Decimal)>,
 }
 
 impl Room {
@@ -401,6 +421,14 @@ impl Room {
 
     pub(crate) fn held(&self) -> Decimal {
         self.held
+    }
+
+    /// The room beside the orders `counted` alone, and every exit in flight;
+    /// `None` where there is neither.
+    pub(crate) fn beside(mut self, counted: impl Fn(&str) -> bool) -> Option<Self> {
+        self.orders.retain(|(id, _)| counted(id));
+        self.working = self.orders.iter().map(|(_, qty)| *qty).sum();
+        (self.working + self.flight > Decimal::ZERO).then_some(self)
     }
 
     /// Why nothing is free where the book alone would leave some: the venue
@@ -615,10 +643,12 @@ struct HeldLevel {
     /// The venue refused a close of it, or of its account's position, once:
     /// a refusal of its own close next suspends it ([`Exits::send_level`]).
     refused: bool,
-    /// Why its last close was refused before its submit, and the second of
-    /// the print that tripped it: no reach stamped by then fires, the same
-    /// reason is said once, and a send clears it.
+    /// Why its last close never reached the venue, and the last second no
+    /// reach stamped by fires; the same reason is said once, and a send
+    /// clears it.
     unsent: Option<(String, i64)>,
+    /// How many closes in a row its account turned away before the venue.
+    turned_away: u32,
 }
 
 /// What one print is to one held level.
@@ -797,6 +827,7 @@ impl Exits {
             firing: Mutex::default(),
             ended: Mutex::new(ended),
             quiet: std::sync::atomic::AtomicBool::new(false),
+            unsaved: std::sync::atomic::AtomicBool::new(false),
             // Kept until boot serves it as a notice, counted in flight meanwhile.
             fired: Mutex::new(unresolved.clone()),
             bindings: Mutex::new(bindings),
@@ -804,7 +835,7 @@ impl Exits {
             reading: Mutex::default(),
             sizing: tokio::sync::Mutex::new(()),
             minted: Mutex::default(),
-            screened: tokio::sync::Mutex::default(),
+            screened: Mutex::default(),
             unchecked: Mutex::default(),
             streams: Mutex::default(),
             awake: Mutex::new(if cfg!(test) {
@@ -1137,8 +1168,12 @@ impl Exits {
 
     /// Stop judging for good, as a drop would: every stream aborted, nothing
     /// judged, no exit placed and `exits.json` never written again, so the
-    /// next root's [`Self::boot`] reads the last save whole.
+    /// next root's [`Self::boot`] reads the last save whole, one that failed
+    /// tried once more.
     pub(crate) fn quiesce(&self) {
+        if self.unsaved.load(std::sync::atomic::Ordering::SeqCst) {
+            self.save(&self.lock(), &self.spreads());
+        }
         self.quiet.store(true, std::sync::atomic::Ordering::SeqCst);
         for stream in self.streams().values() {
             stream.task.abort();
@@ -1269,6 +1304,7 @@ impl Exits {
                             suspended,
                             refused,
                             unsent: None,
+                            turned_away: 0,
                         }
                     })
                     .collect();
@@ -2117,10 +2153,11 @@ impl Exits {
 
     /// Before the first update of a New York day judges what is held on an
     /// equity (an option's, its underlying), that equity's corporate actions
-    /// are read once ([`reference::actions_since`]): a split, a reverse split
-    /// or a symbol change ex that day suspends what was held on it before the
-    /// day ([`Self::suspend_over`]), never rescaled. Where no provider answers
-    /// within [`ACTIONS_WAIT`] it is framed once and what is held stays live.
+    /// are read ([`Self::ask_actions`]): a split, a reverse split or a symbol
+    /// change ex that day suspends what was held on it before the day
+    /// ([`Self::suspend_over`]), never rescaled. Where no provider answers
+    /// within [`ACTIONS_WAIT`] it is framed once and what is held stays live
+    /// until one does.
     async fn screen(&self, symbols: &[String], spreads: &[(Uuid, String)], at: i64) {
         let Ok(day) = jiff::Timestamp::from_second(at)
             .and_then(|t| t.in_tz("America/New_York"))
@@ -2128,48 +2165,120 @@ impl Exits {
         else {
             return;
         };
-        let equities = self.equities(symbols, spreads);
-        let mut screened = self.screened.lock().await;
-        for equity in equities {
-            if screened.get(&equity) == Some(&day.date()) {
-                continue;
-            }
-            let now = taji_types::clock::now().as_second();
-            #[cfg(test)]
-            let gate = (self.actions_gate.lock())
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let read = async {
+        let out: Vec<_> = (self.equities(symbols, spreads).into_iter())
+            .map(|equity| self.ask_actions(equity, &day, at))
+            .collect();
+        for mut read in out {
+            // Closed, never sent on: `Err` is the read answered or waited out.
+            let _ = read.changed().await;
+        }
+    }
+
+    /// What an update waits on for `equity`'s corporate actions on `day`: the
+    /// day's first read, begun by the update stamped `at` in a task of its
+    /// own, closed once it answered, failed or took [`ACTIONS_WAIT`]. The task
+    /// goes on to its answer, asking again [`ACTIONS_AGAIN`] after a failure
+    /// until the day ends, and holds no update meanwhile.
+    fn ask_actions(
+        &self,
+        equity: Subject,
+        day: &jiff::ZonedDateTime,
+        at: i64,
+    ) -> watch::Receiver<()> {
+        let (on, since) = (day.date(), day.timestamp().as_second());
+        let mut screened = self.screened();
+        if let Some((_, first)) = screened.get(&equity).filter(|(of, _)| *of == on) {
+            return first.clone();
+        }
+        let (holding, first) = watch::channel(());
+        screened.insert(equity.clone(), (on, first.clone()));
+        drop(screened);
+        let left = day
+            .tomorrow()
+            .map_or(0, |next| next.timestamp().as_second() - at);
+        let ends = tokio::time::Instant::now() + Duration::from_secs(left.unsigned_abs());
+        let me = self.me.clone();
+        let hub = self.hub.clone();
+        self.runtime.spawn(async move {
+            let (mut holding, mut say) = (Some(holding), true);
+            loop {
                 #[cfg(test)]
-                if let Some(gate) = gate {
-                    let _ = gate.acquire().await;
-                }
-                reference::actions_since(&self.hub, &equity, at, now).await
-            };
-            let read = (tokio::time::timeout(ACTIONS_WAIT, read).await)
-                .unwrap_or_else(|_| Err(format!("no answer in {}s", ACTIONS_WAIT.as_secs())));
-            screened.insert(equity.clone(), day.date());
-            let ex = day.date().to_string();
-            match read {
-                Ok(actions) => {
-                    self.unchecked().remove(&equity);
-                    let moved = (actions.iter())
-                        .filter(|(_, on)| on.is_some_and(|on| on.to_string() == ex))
-                        .find_map(|(caev, _)| moves_levels(*caev));
-                    if let Some(word) = moved {
-                        let why = format!("{} {word} ex {ex}; move or close it", equity.key());
-                        self.suspend_over(&equity, day.timestamp().as_second(), &why);
+                let gate = me.upgrade().and_then(|exits| {
+                    (exits.actions_gate.lock())
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone()
+                });
+                let asked = async {
+                    #[cfg(test)]
+                    if let Some(gate) = gate {
+                        let _ = gate.acquire().await;
+                    }
+                    let now = taji_types::clock::now().as_second();
+                    reference::actions_since(&hub, &equity, at, now).await
+                };
+                let mut asked = std::pin::pin!(std::panic::AssertUnwindSafe(asked).catch_unwind());
+                let answer = match tokio::time::timeout(ACTIONS_WAIT, &mut asked).await {
+                    Ok(answer) => answer,
+                    Err(_) => {
+                        if let Some(exits) = me.upgrade() {
+                            let why = format!("no answer in {}s", ACTIONS_WAIT.as_secs());
+                            exits.unanswered(&equity, on, &why, std::mem::take(&mut say));
+                        }
+                        holding = None;
+                        asked.await
+                    }
+                };
+                let Some(exits) = me.upgrade().filter(|exits| !exits.quiet()) else {
+                    return;
+                };
+                match answer.unwrap_or_else(|_| Err("it panicked".into())) {
+                    Ok(actions) => {
+                        if exits.screens(&equity, on) {
+                            exits.unchecked().remove(&equity);
+                        }
+                        let moved = (actions.iter())
+                            .filter(|(_, ex)| ex.is_some_and(|ex| ex.to_string() == on.to_string()))
+                            .find_map(|(caev, _)| moves_levels(*caev));
+                        if let Some(word) = moved {
+                            let why = format!("{} {word} ex {on}; move or close it", equity.key());
+                            exits.suspend_over(&equity, since, &why);
+                        }
+                        return;
+                    }
+                    Err(why) => {
+                        exits.unanswered(&equity, on, &why, std::mem::take(&mut say));
                     }
                 }
-                Err(why) => {
-                    let notice = format!(
-                        "{}: corporate actions ex {ex} not checked: {why}; what Taji holds on it stays live",
-                        equity.key()
-                    );
-                    self.unchecked().insert(equity.clone(), notice.clone());
-                    self.failed(&notice);
+                let stands = exits.screens(&equity, on);
+                drop((exits, holding.take()));
+                tokio::time::sleep(ACTIONS_AGAIN).await;
+                if !stands || tokio::time::Instant::now() >= ends {
+                    return;
                 }
             }
+        });
+        first
+    }
+
+    /// Whether `on` is still the last day `equity` was asked for: a read left
+    /// from before a computer slept speaks for no later day's rows.
+    fn screens(&self, equity: &Subject, on: jiff::civil::Date) -> bool {
+        (self.screened().get(equity)).is_some_and(|(of, _)| *of == on)
+    }
+
+    /// `equity`'s corporate actions ex `on` were not read, for `why`: its rows
+    /// say so, and a frame where `say`, unless a later day was asked for since.
+    fn unanswered(&self, equity: &Subject, on: jiff::civil::Date, why: &str, say: bool) {
+        if !self.screens(equity, on) {
+            return;
+        }
+        let notice = format!(
+            "{}: corporate actions ex {on} not checked: {why}; what Taji holds on it stays live",
+            equity.key()
+        );
+        self.unchecked().insert(equity.clone(), notice.clone());
+        if say {
+            self.failed(&notice);
         }
     }
 
@@ -2195,8 +2304,8 @@ impl Exits {
     }
 
     /// Suspends for `why` every level, activation and spread tranche held on
-    /// `equity` before `since` (an option's through its underlying), each
-    /// framed `flagged` once and saved.
+    /// `equity` before `since` (an option's through its underlying, a spread's
+    /// by its entry's place), each framed `flagged` once and saved.
     fn suspend_over(&self, equity: &Subject, since: i64, why: &str) {
         let on = |item: Option<Subject>| item.and_then(|i| equity_of(&i)).as_ref() == Some(equity);
         let mut flags = Vec::new();
@@ -2227,7 +2336,13 @@ impl Exits {
                 }
             }
             for (id, s) in spreads.iter_mut() {
-                if !(s.legs.iter()).any(|l| on(Some(Subject::Instrument(l.instrument.clone())))) {
+                let placed = self
+                    .read_model
+                    .order(&s.account, *id)
+                    .map(|v| v.at.as_second());
+                if placed.is_some_and(|at| at >= since)
+                    || !(s.legs.iter()).any(|l| on(Some(Subject::Instrument(l.instrument.clone()))))
+                {
                     continue;
                 }
                 for row in (s.rows.iter_mut()).filter(|r| r.state == TrancheState::Supervised) {
@@ -2310,8 +2425,8 @@ impl Exits {
     /// id: sized at the trip by [`Self::room`] on a book refolded then, the
     /// latch rewritten at that size before the submit and cleared on the
     /// answer. Nothing is sent when the position is not the one it was held
-    /// over, or nothing is left to close. A close refused before its submit
-    /// is held again, live.
+    /// over, or nothing is left to close. A close that never reached the
+    /// venue is held again, live, until [`ASKS`] of them suspend it.
     /// A position found ended releases the owner's whole binding with one
     /// frame, `bindings` naming the binding's trips this update.
     async fn send_level(
@@ -2403,8 +2518,8 @@ impl Exits {
             let _ = gate.acquire().await;
         }
         let root = self.root.get().and_then(Weak::upgrade);
-        // `Err((why, refused))`: `refused` when no order exists, so the close
-        // may be asked again.
+        // `Err((why, refused))`: `refused` by the venue, else nothing reached it.
+        let mut turned_away = false;
         let placed = match (root, exit_order(&account, symbol, &level, close, asof)) {
             (None, _) => Err(("the root is gone".to_string(), false)),
             (_, Err(refused)) => Err((refused.to_string(), false)),
@@ -2423,8 +2538,11 @@ impl Exits {
                 match (root.place_as(source, id, order, Track::Terminal, &cleared)).await {
                     Ok(placed) => match placed.outcome {
                         SubmitOutcome::Accepted { .. } => Ok(()),
-                        SubmitOutcome::Rejected(why)
-                        | SubmitOutcome::WireRejected { reason: why, .. } => {
+                        SubmitOutcome::Rejected(why) => {
+                            turned_away = true;
+                            Err((why.to_string(), false))
+                        }
+                        SubmitOutcome::WireRejected { reason: why, .. } => {
                             Err((why.to_string(), true))
                         }
                     },
@@ -2457,16 +2575,31 @@ impl Exits {
                 self.refused(&account, &owner, symbol, &level, bound, held, &why);
                 self.unlatch(id);
             }
-            // Nothing reached the venue: held again, so a print in a later
-            // second asks again; a reason already said is not said again.
+            // Nothing reached the venue: held again, so a later print asks
+            // again; a reason already said is not said again.
             Err((outcome, false)) => {
                 let mut held = held;
-                let mut said = false;
+                let (mut said, mut asks) = (false, 0);
                 for h in &mut held {
                     if (&h.level.tranche_id, h.level.leg) == (&level.tranche_id, level.leg) {
                         said = h.unsent.as_ref().is_some_and(|(why, _)| *why == outcome);
-                        h.unsent = Some((outcome.clone(), print.at));
+                        let mut until = print.at;
+                        if turned_away {
+                            if h.turned_away > 0 {
+                                (said, until) = (true, print.at + ASK_AGAIN - 1);
+                            }
+                            h.turned_away += 1;
+                            asks = h.turned_away;
+                        }
+                        h.unsent = Some((outcome.clone(), until));
                     }
+                }
+                if asks >= ASKS {
+                    let why =
+                        format!("its close never reached the venue in {asks} asks: {outcome}");
+                    self.suspend(&account, &owner, symbol, &level, bound, held, &why);
+                    self.unlatch(id);
+                    return;
                 }
                 let restored = self.restore(&account, &owner, symbol, bound, held);
                 self.unlatch(id);
@@ -2570,7 +2703,7 @@ impl Exits {
         let twice = again.iter().any(|h| same(h) && h.refused);
         let reason = format!("the venue refused the close twice: {why}; move or close it");
         for h in &mut again {
-            (h.refused, h.unsent) = (true, None);
+            (h.refused, h.unsent, h.turned_away) = (true, None, 0);
             if twice && same(h) {
                 h.suspended = Some(reason.clone());
             }
@@ -2811,7 +2944,7 @@ impl Exits {
             working: by_order.iter().map(|(_, qty)| *qty).sum(),
             flight,
             broken,
-            orders: by_order.into_iter().map(|(id, _)| id).collect(),
+            orders: by_order,
         }
     }
 
@@ -3194,6 +3327,13 @@ impl Exits {
 
     fn streams(&self) -> std::sync::MutexGuard<'_, BTreeMap<StreamKey, Stream>> {
         self.streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Locked alone, never across an await.
+    fn screened(&self) -> std::sync::MutexGuard<'_, BTreeMap<Subject, Screened>> {
+        self.screened
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -3663,9 +3803,11 @@ impl Exits {
     /// position bound, under `spreads` each spread with a tranche still
     /// supervised, and under `ended` each activation ended unsent. Called
     /// under both locks, `held`'s first, so two writers never interleave.
-    fn save(&self, held: &BTreeMap<String, Held>, spreads: &HashMap<Uuid, Spread>) {
+    /// `false` where it was not written, said once and tried again
+    /// ([`Self::save_again`]).
+    fn save(&self, held: &BTreeMap<String, Held>, spreads: &HashMap<Uuid, Spread>) -> bool {
         if self.quiet() {
-            return;
+            return false;
         }
         self.prune_streams(held, spreads);
         self.keep_awake(held, spreads);
@@ -3763,9 +3905,38 @@ impl Exits {
         let written = serde_json::to_vec(&Value::Object(file))
             .map_err(std::io::Error::from)
             .and_then(|bytes| taji_persist::write_atomic(&self.path, &bytes));
-        if let Err(e) = written {
-            log::error!("the held exits were not written to {:?}: {e}", self.path);
+        let Err(e) = written else {
+            return true;
+        };
+        if !(self.unsaved).swap(true, std::sync::atomic::Ordering::SeqCst) {
+            self.failed(&format!(
+                "exits.json did not save ({e}): Taji still watches what it holds, but a relaunch \
+                 may not; tried again every {} s",
+                SAVE_AGAIN.as_secs()
+            ));
+            self.save_again();
         }
+        false
+    }
+
+    /// Saves every [`SAVE_AGAIN`] until one is written.
+    fn save_again(&self) {
+        let me = self.me.clone();
+        self.runtime.spawn(async move {
+            loop {
+                tokio::time::sleep(SAVE_AGAIN).await;
+                let Some(exits) = me.upgrade().filter(|exits| !exits.quiet()) else {
+                    return;
+                };
+                let (held, spreads) = (exits.lock(), exits.spreads());
+                if exits.save(&held, &spreads) {
+                    // Under the locks a save takes: none fails unheard in between.
+                    (exits.unsaved).store(false, std::sync::atomic::Ordering::SeqCst);
+                    log::info!("exits.json saved again");
+                    return;
+                }
+            }
+        });
     }
 
     fn changed(&self) {
@@ -5258,6 +5429,7 @@ fn levels_of(rows: &Value, now: i64) -> Option<Vec<HeldLevel>> {
                 suspended,
                 refused: false,
                 unsent: None,
+                turned_away: 0,
             })
         })
         .collect()
@@ -5748,8 +5920,94 @@ mod tests {
         );
     }
 
-    /// A split suspends the spreads with a leg on its equity and no other,
-    /// framed: SPY's the vertical of its puts, AMD's only the stop beside it.
+    /// A day is checked only once a read answered: the day's first print, at
+    /// 07:00 ET, comes while no source answers for corporate actions. The read
+    /// asked again a minute later hangs, and holds up no print; it answers a
+    /// 2:1 split ex that day before the open, whose print at 50 sends nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_corporate_actions_check_that_failed_is_asked_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        held_over_a_hundred(&root).await;
+        let exits = root.exits();
+        print(exits, 100.0, SEVEN_ET).await;
+        let unchecked = exits.node()["rows"][0]["actions_unchecked"].clone();
+        assert!(unchecked.is_string(), "not checked at 07:00: {unchecked}");
+
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *exits.actions_gate.lock().unwrap() = Some(gate.clone());
+        crate::hub::reference::hold_actions(
+            root.hub(),
+            &"equity:AMD".parse().unwrap(),
+            &[("split", "forward", "2026-09-15", (1, 2))],
+        );
+        tokio::time::sleep(ACTIONS_AGAIN).await;
+        let arrived = tokio::time::Instant::now();
+        print(exits, 100.0, SEVEN_ET + 60).await;
+        assert_eq!(arrived.elapsed(), Duration::ZERO, "a print waited on it");
+        gate.add_permits(1);
+        settle("the answer suspends it", || suspended(exits).len() == 1).await;
+
+        print(exits, 50.0, MINUTE).await;
+        drained(&root, "SIM").await;
+        assert!(
+            exits_sent(&root, "SIM").is_empty(),
+            "shares sold on the split"
+        );
+    }
+
+    /// A day's read still out when the next day's failed, a computer asleep
+    /// between them: its answer leaves the row saying today is not checked.
+    #[tokio::test(start_paused = true)]
+    async fn yesterdays_corporate_actions_answer_clears_no_row_of_today() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        held_over_a_hundred(&root).await;
+        let exits = root.exits();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *exits.actions_gate.lock().unwrap() = Some(gate.clone());
+        print(exits, 100.0, MINUTE).await;
+        *exits.actions_gate.lock().unwrap() = None;
+        print(exits, 100.0, MINUTE + 86_400).await;
+        let today = exits.node()["rows"][0]["actions_unchecked"].clone();
+        assert!(today.as_str().unwrap().contains("ex 2026-09-16"), "{today}");
+
+        crate::hub::reference::hold_actions(root.hub(), &"equity:AMD".parse().unwrap(), &[]);
+        gate.add_permits(1);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(exits.node()["rows"][0]["actions_unchecked"], today);
+    }
+
+    /// A corporate-actions read that answers past its [`ACTIONS_WAIT`] still
+    /// suspends what a split ex that day left held, no print asking.
+    #[tokio::test(start_paused = true)]
+    async fn a_corporate_actions_answer_past_its_wait_still_suspends() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        crate::hub::reference::hold_actions(
+            root.hub(),
+            &"equity:AMD".parse().unwrap(),
+            &[("split", "forward", "2026-09-15", (1, 2))],
+        );
+        held_over_a_hundred(&root).await;
+        let exits = root.exits();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *exits.actions_gate.lock().unwrap() = Some(gate.clone());
+        print(exits, 100.0, MINUTE).await;
+        assert!(suspended(exits).is_empty(), "not answered yet");
+        assert!(exits.node()["rows"][0]["actions_unchecked"].is_string());
+
+        gate.add_permits(1);
+        settle("the late answer suspends it", || {
+            suspended(exits).len() == 1
+        })
+        .await;
+        assert!(exits.node()["rows"][0]["actions_unchecked"].is_null());
+    }
+
+    /// A split suspends the spreads with a leg on its equity held since before
+    /// that day and no other, framed: SPY's the vertical of its puts, AMD's
+    /// only the stop beside it.
     #[tokio::test]
     async fn a_split_ex_today_suspends_the_spreads_on_its_equity_alone() {
         let today = (taji_types::clock::now().in_tz("America/New_York"))
@@ -5763,7 +6021,8 @@ mod tests {
             eprintln!("case: {split} splits");
             let dir = tempfile::tempdir().unwrap();
             let nets = Arc::new(Nets::default());
-            let root = sim_root(dir.path(), &nets, &journal(), Clock::Wall).await;
+            let before = Clock::Virtual(open_clock());
+            let root = sim_root(dir.path(), &nets, &journal(), before).await;
             crate::hub::reference::hold_actions(
                 root.hub(),
                 &format!("equity:{split}").parse().unwrap(),
@@ -5795,6 +6054,28 @@ mod tests {
                 "{split}: {said:?}"
             );
         }
+    }
+
+    /// SPY split today: a vertical sold since, at the split's strikes, keeps
+    /// its stop, and the net past it closes it.
+    #[tokio::test]
+    async fn a_spread_opened_after_the_split_keeps_its_stop() {
+        let today = (taji_types::clock::now().in_tz("America/New_York"))
+            .expect("the New York zone loads")
+            .date()
+            .to_string();
+        let (dir, nets) = (tempfile::tempdir().unwrap(), Arc::new(Nets::default()));
+        let root = sim_root(dir.path(), &nets, &journal(), Clock::Wall).await;
+        crate::hub::reference::hold_actions(
+            root.hub(),
+            &"equity:SPY".parse().unwrap(),
+            &[("split", "forward", today.as_str(), (1, 2))],
+        );
+        let id = sold_vertical(&root, &nets, OrderSource::Human, vec![tranche(None, 240)]).await;
+        quote(root.exits(), &nets, &LONG, 50, 60).await;
+        quote(root.exits(), &nets, &SHORT, 300, 310).await;
+        let held = row(&root, id);
+        assert_eq!(held.state, TrancheState::Sent, "{held:?}");
     }
 
     /// Reconcile adopting 100 AMD more than Taji saw fill suspends the stop:
@@ -6183,6 +6464,123 @@ mod tests {
         assert_eq!(failures(&mut heard), Vec::<String>::new(), "a third close");
         assert_eq!(exits.held("SIM", "AMD"), stopped);
         assert_eq!(exits_sent(&root, "SIM").len(), 2, "two closes sent");
+    }
+
+    /// A stop whose close never reached the venue (a 429, never written to the
+    /// socket, Taji's own halt) stays live, said once: asked again by a print
+    /// in a later second, no sooner than 5 s once the reason repeats, and sent
+    /// by the first print past the cause.
+    #[tokio::test]
+    async fn a_close_that_never_reached_the_venue_is_asked_again_live() {
+        use stadium::event::EventKind;
+        use stadium::halt::{HaltScope, HaltTaxonomy};
+        use stadium::journal::Journal;
+        // What the POST meets, the wait it names counting down; none: a halt.
+        type Met = Option<fn(u64) -> BrokerageError>;
+        let cases: [(&str, Met); 3] = [
+            (
+                "rate limited",
+                Some(|ask| BrokerageError::RateLimited {
+                    retry_after_ms: 9_000 - 1_000 * ask,
+                }),
+            ),
+            (
+                "never written",
+                Some(|_| BrokerageError::NotSent("connection refused".into())),
+            ),
+            ("Taji's own halt, then resumed", None),
+        ];
+        for (case, met) in cases {
+            eprintln!("case: {case}");
+            let dir = tempfile::tempdir().unwrap();
+            let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::Nothing);
+            let root = double_root_over(dir.path(), ops).await;
+            hold_shares(&root, "SIM", 100).await;
+            let exits = root.exits();
+            let level = SupervisedLevel {
+                qty: Decimal::ONE_HUNDRED,
+                ..stop(95)
+            };
+            (exits.hold("SIM", "AMD", vec![level], Bind::Fresh(OrderSource::Human)))
+                .expect("the feed opens");
+            held_since(exits, "AMD", MINUTE - 60);
+            let mut heard = exits.subscribe();
+            let refusals = async || {
+                let events = root.journal().events_since("SIM", None).await;
+                (events.unwrap().iter())
+                    .filter(|e| matches!(e.kind, EventKind::IntentRejected { .. }))
+                    .count()
+            };
+
+            if met.is_none() {
+                (root.halts())
+                    .halt(HaltScope::Global, HaltTaxonomy::JournalUnavailable, "full")
+                    .await;
+            }
+            for (after, asks) in [(0, 1), (0, 1), (1, 2), (2, 2), (5, 2), (6, 3)] {
+                *gate.next_place.lock().unwrap() = met.map(|err| (false, err(after)));
+                print(exits, 94.0, MINUTE + i64::try_from(after).unwrap()).await;
+                assert_eq!(refusals().await, asks, "asks by {after} s");
+            }
+            let said = failures(&mut heard);
+            assert!(
+                matches!(&said[..], [one] if one.contains(" did not fire: ") && one.ends_with("; still watching")),
+                "{said:?}"
+            );
+
+            *gate.next_place.lock().unwrap() = None;
+            if met.is_none() {
+                // The person's own Resume: nothing else lifts a global halt.
+                let shown = (root.halts()).halt_reason(&HaltScope::Global);
+                (root.resume(&shown.expect("halted")).await).expect("resumed");
+            }
+            print(exits, 93.0, MINUTE + 60).await;
+            drained(&root, "SIM").await;
+            assert_eq!(exits.suspension("SIM", "AMD", "run", Leg::Stop), None);
+            assert_eq!(net(&root, "SIM"), Decimal::ZERO, "sold whole");
+        }
+    }
+
+    /// A stop whose close its account can never send is asked for about a
+    /// minute, then suspended: it never goes on looking live.
+    #[tokio::test]
+    async fn a_close_no_ask_can_send_suspends_its_stop_after_a_minute() {
+        let dir = tempfile::tempdir().unwrap();
+        let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::Nothing);
+        let root = TradingRoot::boot_with(
+            &config(dir.path(), &["SIM"], hub_over(FakeStream::new())),
+            BTreeMap::from([("SIM".to_string(), ops)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            journal(),
+        )
+        .await
+        .expect("the double boots");
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        (exits.hold(
+            "SIM",
+            "AMD",
+            vec![stop(95)],
+            Bind::Fresh(OrderSource::Human),
+        ))
+        .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        let mut heard = exits.subscribe();
+        for after in 0..=51 {
+            assert_eq!(exits.suspension("SIM", "AMD", "run", Leg::Stop), None);
+            let refusal = BrokerageError::Unsupported("no market sell here".into());
+            *gate.next_place.lock().unwrap() = Some((false, refusal));
+            print(exits, 94.0, MINUTE + after).await;
+        }
+        let why = exits.suspension("SIM", "AMD", "run", Leg::Stop);
+        assert!(why.is_some_and(|why| why.contains("no market sell here")));
+        let said = failures(&mut heard);
+        assert!(
+            matches!(&said[..], [first, last] if first.ends_with("; still watching")
+                && last.starts_with("flagged: ")),
+            "{said:?}"
+        );
     }
 
     /// A held stop whose close may have reached the venue, its answer lost:
@@ -8311,6 +8709,7 @@ mod tests {
                 "tok",
                 taji_brokerage::FillSource::BrokerWire,
                 None,
+                &mut stadium::reconcile::Lowered::new(),
                 taji_types::clock::now() + jiff::SignedDuration::from_secs(secs),
                 &halt,
             )
@@ -9790,6 +10189,28 @@ mod tests {
         assert_eq!(std::fs::read(dir.path().join("exits.json")).unwrap(), saved);
     }
 
+    /// A save of `exits.json` that fails is framed once, however often it fails
+    /// again, and what Taji holds is written once the file takes it.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_save_is_said_once_and_written_once_the_file_takes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        let mut heard = root.exits().subscribe();
+        let file = dir.path().join("exits.json");
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir(&file).expect("a folder no file is renamed over");
+        held_over_a_hundred(&root).await;
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let said = failures(&mut heard);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("exits.json did not save"), "{said:?}");
+
+        std::fs::remove_dir(&file).expect("the folder is still empty");
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let levels = &exits_file(dir.path())["AMD"]["SIM|human"]["levels"];
+        assert_eq!(levels.as_array().map(Vec::len), Some(1), "{levels}");
+    }
+
     /// `account`'s AMD net moved by `qty` at market (a sell negative), once
     /// the book shows `to`.
     async fn trade_shares(root: &Arc<TradingRoot>, account: &str, qty: i64, to: i64) {
@@ -11257,6 +11678,7 @@ mod tests {
             suspended,
             refused,
             unsent: None,
+            turned_away: 0,
         })
     }
 
@@ -12043,6 +12465,7 @@ mod tests {
             suspended: suspended.map(str::to_string),
             refused: false,
             unsent: None,
+            turned_away: 0,
         };
         // (why, held, price, print's second, watching) → (seen, first after)
         #[rustfmt::skip] // one row per case reads as the rule's table
@@ -13064,5 +13487,175 @@ mod tests {
         .unwrap();
         settle("suspended", || !suspended(exits).is_empty()).await;
         assert!(exits_sent(&second, "SIM").is_empty());
+    }
+
+    /// A broker holding 4 AMD off one filled order, which it lists as it was before the fill
+    /// while `0` is set; its positions are never old.
+    struct OldList(std::sync::atomic::AtomicBool);
+
+    impl ExecutionOps for OldList {
+        fn broker_id(&self) -> &'static str {
+            "sim"
+        }
+        fn capabilities(&self) -> taji_brokerage::capabilities::CapabilityMatrix {
+            taji_brokerage::capabilities::CapabilityMatrix::default()
+        }
+        fn expected_ref(&self, _: &OrderIntent) -> Option<String> {
+            None
+        }
+        fn place_order(
+            &self,
+            _: &str,
+            _: &OrderIntent,
+        ) -> Pin<Box<dyn Future<Output = Result<OrderSnapshot, BrokerageError>> + Send + '_>>
+        {
+            Box::pin(async { Err(BrokerageError::Unsupported("unused".into())) })
+        }
+        fn order_status(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Pin<Box<dyn Future<Output = Result<OrderSnapshot, BrokerageError>> + Send + '_>>
+        {
+            Box::pin(async { Err(BrokerageError::Unsupported("unused".into())) })
+        }
+        fn orders_since(
+            &self,
+            _: &str,
+            _: &str,
+            _: jiff::Timestamp,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<OrderSnapshot>, BrokerageError>> + Send + '_>>
+        {
+            let old = self.0.load(std::sync::atomic::Ordering::SeqCst);
+            let four = Decimal::new(4, 0);
+            let fill = taji_brokerage::execution::Execution {
+                price: Decimal::ONE_HUNDRED,
+                quantity: four,
+                timestamp: "2026-11-18T17:00:00Z".into(),
+                execution_id: Some("e1".into()),
+                fee: None,
+                fee_in_kind: None,
+                corrects: None,
+            };
+            let order = OrderSnapshot {
+                order_id: "o1".into(),
+                native_id: Some("o1".into()),
+                ref_id: None,
+                state: if old { "new" } else { "filled" }.into(),
+                cancelable: old,
+                legs: vec![taji_brokerage::execution::LegState {
+                    instrument_id: "AMD".into(),
+                    side: Side::Buy,
+                    executions: (!old).then_some(fill).into_iter().collect(),
+                    role: None,
+                    order_id: None,
+                    state: None,
+                    tranche: None,
+                    price: None,
+                    filled: Some(if old { Decimal::ZERO } else { four }),
+                    limit: None,
+                }],
+                asked: None,
+                why: None,
+            };
+            Box::pin(async move { Ok(vec![order]) })
+        }
+        fn positions(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Pin<
+            Box<
+                dyn Future<
+                        Output = Result<
+                            Vec<taji_brokerage::execution::InstrumentPosition>,
+                            BrokerageError,
+                        >,
+                    > + Send
+                    + '_,
+            >,
+        > {
+            Box::pin(async {
+                Ok(vec![taji_brokerage::execution::InstrumentPosition {
+                    instrument_id: "AMD".into(),
+                    side_quantity: Decimal::new(4, 0),
+                    avg_entry_price: Some(Decimal::ONE_HUNDRED),
+                    current_price: None,
+                }])
+            })
+        }
+        fn cancel_order(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Pin<Box<dyn Future<Output = Result<(), BrokerageError>> + Send + '_>> {
+            Box::pin(async { Err(BrokerageError::Unsupported("unused".into())) })
+        }
+    }
+
+    /// One order list older than a fill already booked, the positions beside it still holding
+    /// the shares, and a trade printing above the stop meanwhile: the stop is still held.
+    #[tokio::test(start_paused = true)]
+    async fn an_older_order_list_never_drops_a_held_stop() {
+        use crate::root::tests::{ACCOUNT, holds};
+        use stadium::journal::Journal;
+        use std::sync::atomic::Ordering;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (clock, journal, four) = (open_clock(), journal(), Decimal::new(4, 0));
+        let bought = holds(
+            &OrderSource::Human,
+            "AMD",
+            four,
+            Decimal::ONE_HUNDRED,
+            clock.now(),
+        );
+        journal.append_money(&bought).await.unwrap();
+        let venue = Arc::new(OldList(false.into()));
+        let ops: Arc<dyn ExecutionOps> = venue.clone();
+        let root = TradingRoot::boot_clocked(
+            &config(dir.path(), &[ACCOUNT], hub_over(FakeStream::new())),
+            BTreeMap::from([(ACCOUNT.to_string(), ops)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            journal,
+            Clock::Virtual(clock.clone()),
+        )
+        .await
+        .expect("the venue arms");
+        let pass = || async {
+            clock.advance(1);
+            root.sighted(ACCOUNT).await.expect("a pass");
+            drained(&root, ACCOUNT).await;
+        };
+        pass().await;
+        let exits = root.exits();
+        let level = SupervisedLevel {
+            qty: four,
+            ..stop(95)
+        };
+        let owner = OrderSource::Human;
+        (exits.hold(ACCOUNT, "AMD", vec![level.clone()], Bind::Fresh(owner)))
+            .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        let mut heard = exits.subscribe();
+
+        venue.0.store(true, Ordering::SeqCst);
+        pass().await;
+        print(exits, 100.0, MINUTE).await;
+        venue.0.store(false, Ordering::SeqCst);
+        pass().await;
+        print(exits, 100.0, MINUTE + 1).await;
+
+        let nets: Vec<Decimal> = (root.read_model().book(ACCOUNT).iter())
+            .map(|row| row.net)
+            .collect();
+        assert_eq!(nets, [four], "the shares are held throughout");
+        assert_eq!(
+            exits.held(ACCOUNT, "AMD"),
+            vec![(OrderSource::Human, vec![level])],
+            "{:?}",
+            failures(&mut heard)
+        );
     }
 }

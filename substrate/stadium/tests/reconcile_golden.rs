@@ -27,8 +27,8 @@ use stadium::journal::mem::MemJournal;
 use stadium::lifecycle::{OrderLifecycle, OrderState};
 use stadium::projection::Projections;
 use stadium::reconcile::{
-    OutOfScopePosition, PassFindings, ReconcileResult, adoptable_keys, listed_pass, reconcile_pass,
-    run, unplaced,
+    Lowered, OutOfScopePosition, PassFindings, ReconcileResult, adoptable_keys, listed_pass,
+    reconcile_pass, run, unplaced,
 };
 use stadium::reconcile_ops::{ReconcileOps, ReconcileView};
 use stadium::sim::SimBroker;
@@ -3093,6 +3093,7 @@ async fn reconciled_at(
         "tok",
         FillSource::BrokerWire,
         None,
+        &mut Lowered::new(),
         now,
         &window_halt(journal),
     )
@@ -3191,6 +3192,7 @@ async fn a_settled_book_reads_no_order_row() {
         "tok",
         FillSource::ReconcilerDiscovery,
         None,
+        &mut Lowered::new(),
         "2026-07-06T14:40:00Z".parse().unwrap(),
         &halt,
     )
@@ -4673,9 +4675,9 @@ async fn a_break_that_never_goes_quiet_is_overdue_once_and_confirms_only_when_qu
     assert_eq!(rows_of(&evs, is_confirmed), 1);
 }
 
-/// A forged ref and a lifecycle contradiction are venue-reserved: the pass
-/// returns `Reserved` on sight, writes no lifecycle row, and leaves a break
-/// opened by an earlier pass exactly as it was.
+/// A forged ref and a lifecycle contradiction are venue-reserved on sight; on a
+/// forged ref the pass writes no lifecycle row, and leaves a break opened by an
+/// earlier pass exactly as it was.
 #[tokio::test]
 async fn a_forgery_and_a_lifecycle_contradiction_still_halt_on_sight() {
     let account = "5RH00000";
@@ -7034,5 +7036,153 @@ async fn a_busted_filled_order_reads_what_is_left() {
             folded(&events, part, 10, "F")
         ),
         (OrderState::Canceled, OrderState::TerminalPartial)
+    );
+}
+
+const PFE_ORDER: &str = "00000000-0000-4000-8000-000000000011";
+const F_ORDER: &str = "00000000-0000-4000-8000-000000000012";
+
+/// Human orders to buy 4 PFE and 2 F, both acked at Alpaca.
+async fn two_orders() -> (Arc<MemJournal>, Arc<LaggingVenue>) {
+    let journal = Arc::new(MemJournal::new());
+    seed_recorded(
+        &journal,
+        r#"{"intent_id":"00000000-0000-4000-8000-000000000013","account":"alpaca_paper_test","source":"Human","ref_price":"100.00","ref_price_asof":"2026-11-25T14:36:00Z","kind":{"Order":{"instrument":{"Equity":{"symbol":"PFE"}},"side":"Buy","qty":"4","entry":{"Limit":"100.00"},"tif":"Day"}}}"#,
+        PFE_ORDER,
+    )
+    .await;
+    seed_recorded(
+        &journal,
+        r#"{"intent_id":"00000000-0000-4000-8000-000000000014","account":"alpaca_paper_test","source":"Human","ref_price":"50.00","ref_price_asof":"2026-11-25T14:36:00Z","kind":{"Order":{"instrument":{"Equity":{"symbol":"F"}},"side":"Buy","qty":"2","entry":{"Limit":"50.00"},"tif":"Day"}}}"#,
+        F_ORDER,
+    )
+    .await;
+    let venue = Arc::new(LaggingVenue {
+        orders: Mutex::default(),
+        positions: Mutex::default(),
+    });
+    (journal, venue)
+}
+
+fn listed_buy(symbol: &str, order: &str, state: &str, filled: i64) -> OrderSnapshot {
+    let leg = alpaca_leg(symbol, Side::Buy, order, filled, Decimal::new(5000, 2));
+    alpaca_order(order, state, vec![leg])
+}
+
+/// An order list older than a fill already booked, the positions read after it still holding
+/// the shares: the fill stands, and the next list owes nothing. A real bust its positions read
+/// lags is booked when the next list states the same total; a list that states another starts
+/// the wait again. What waits opens no break.
+#[tokio::test]
+async fn a_lowered_fill_positions_deny_is_booked_only_when_the_next_list_repeats_it() {
+    let (journal, venue) = two_orders().await;
+    let ops: Arc<dyn ReconcileOps> = venue.clone();
+    let halt = race_halt(&journal);
+    let start: jiff::Timestamp = "2026-11-25T14:37:00Z".parse().unwrap();
+    let mut lowered = Lowered::new();
+    let steps = [
+        ("filled", 4),
+        ("new", 0),
+        ("filled", 4),
+        ("filled", 2),
+        ("canceled", 0),
+        ("canceled", 0),
+    ];
+    let mut nets = Vec::new();
+    for (i, (state, filled)) in steps.into_iter().enumerate() {
+        let listed = vec![
+            listed_buy("PFE", PFE_ORDER, state, filled),
+            listed_buy("F", F_ORDER, "new", 0),
+        ];
+        venue.set(listed.clone(), vec![leg_pos("PFE", 4)]);
+        let report = reconcile_pass(
+            PAPER,
+            &journal,
+            &ops,
+            &listed,
+            None,
+            "tok",
+            FillSource::BrokerWire,
+            None,
+            &mut lowered,
+            start + jiff::SignedDuration::from_secs(i as i64),
+            &halt,
+        )
+        .await
+        .unwrap();
+        let events = journal.events_since(PAPER, None).await.unwrap();
+        if i == 2 {
+            let four = Decimal::new(4, 0);
+            assert_eq!(fills(&events), [(PFE_ORDER.to_string(), four)]);
+            assert_eq!(corrections(&events), vec![]);
+        }
+        nets.push((net(&events, "PFE"), lowered.len(), report.open.len()));
+    }
+    let four = Decimal::new(4, 0);
+    assert_eq!(
+        nets,
+        [
+            (four, 0, 0),
+            (four, 1, 0),
+            (four, 0, 0),
+            (four, 1, 0),
+            (four, 1, 0),
+            (Decimal::ZERO, 0, 1)
+        ]
+    );
+}
+
+/// An order for 4 raised to 5 in the broker's own app under its one id, then filled: it is said
+/// on every pass and its symbol kept as it was, an open break included; another symbol's fill
+/// is booked, and its gap opens, confirms and is adopted meanwhile.
+#[tokio::test]
+async fn a_contradicted_order_is_set_aside_with_its_symbol_alone() {
+    let (journal, venue) = two_orders().await;
+    let ops: Arc<dyn ReconcileOps> = venue.clone();
+    let halt = race_halt(&journal);
+    let start: jiff::Timestamp = "2026-11-25T14:37:00Z".parse().unwrap();
+    // The third pass books the fifth share of four; the ones after it read the contradiction.
+    let steps = [
+        (4, 4, 0, 0),
+        (4, 6, 0, 0),
+        (5, 6, 0, 0),
+        (5, 6, 2, 2),
+        (5, 6, 2, 3),
+        (5, 7, 2, 3),
+        (5, 7, 2, 3),
+    ];
+    let mut breaks = Vec::new();
+    for (i, (filled, pfe, f_filled, f)) in steps.into_iter().enumerate() {
+        let orders = vec![
+            listed_buy("PFE", PFE_ORDER, "filled", filled),
+            listed_buy(
+                "F",
+                F_ORDER,
+                if f_filled == 0 { "new" } else { "filled" },
+                f_filled,
+            ),
+        ];
+        venue.set(orders, vec![leg_pos("PFE", pfe), leg_pos("F", f)]);
+        let now = start + jiff::SignedDuration::from_secs(60 * i as i64);
+        let report = listed_pass(PAPER, &journal, &ops, None, "tok", now, &halt)
+            .await
+            .unwrap();
+        if i < 3 {
+            assert_eq!(report.set_aside, [], "pass {i}");
+        } else {
+            let said: Vec<_> = report.set_aside.iter().map(|a| &a.per_leg).collect();
+            let five_of_four = (Decimal::new(5, 0), Decimal::new(4, 0));
+            assert_eq!(said, [&BTreeMap::from([("PFE".to_string(), five_of_four)])]);
+        }
+        if i >= 2 {
+            breaks.push(report.open["PFE"].clone());
+        }
+    }
+    assert!(breaks.iter().all(|b| *b == breaks[0]), "{breaks:?}");
+    let events = journal.events_since(PAPER, None).await.unwrap();
+    assert!(fills(&events).contains(&(F_ORDER.to_string(), Decimal::TWO)));
+    assert_eq!(
+        (net(&events, "PFE"), net(&events, "F")),
+        (Decimal::new(5, 0), Decimal::new(3, 0))
     );
 }

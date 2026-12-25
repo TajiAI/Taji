@@ -223,6 +223,14 @@ export function extendedTagged(market: Market | undefined, session: View | null 
   return (market === "pre" || market === "post") && (daily || session === "regular");
 }
 
+/** The session an instant falls to, by its date: a crypto pair's UTC day, else New York's, a future's from 18:00 the evening
+ *  before, a forex pair's from 17:00, and an equity's from its `overnight` open at 20:00. */
+export function sessionDate(t: number, cls: Cls, overnight = cls === "equity"): string {
+  if (cls === "crypto") return new Date(t * 1000).toISOString().slice(0, 10);
+  const early = cls === "future" || cls === "future_option" ? 6 : cls === "forex" ? 7 : overnight ? 4 : 0;
+  return dayAt(t + early * 3600);
+}
+
 /**
  * The bars that open a new session, the session breaks: a new New York day, an equity 24h view's day from
  * its overnight open (20:00 ET, off `calendar`), a crypto pair's UTC day, a forex pair's from 17:00 New York, a
@@ -234,14 +242,12 @@ export function sessionBreaks(rows: Row[], cls: Cls, session: View | null | unde
   const overnight = cls === "equity" && session === "24h";
   const open = (s: Session) => (s.ext_open_utc ?? s.open_utc) - (overnight ? OVERNIGHT : 0);
   const opens = (futures || overnight) && calendar ? calendar.sessions.map(open).toSorted((a, b) => a - b) : null;
-  const shift = futures ? 6 * 3600 : overnight ? 4 * 3600 : cls === "forex" ? 7 * 3600 : 0;
-  const dateOf = cls === "crypto" ? (t: number) => Math.floor(t / 86_400) : (t: number) => dayAt(t + shift);
   const breaks: number[] = [];
   let next = 0;
   for (let i = 1; i < rows.length; i++) {
     const [was, t] = [rows[i - 1]!.t, rows[i]!.t];
     if (!opens || t < opens[0]!) {
-      if (dateOf(t) !== dateOf(was)) breaks.push(i);
+      if (sessionDate(t, cls, overnight) !== sessionDate(was, cls, overnight)) breaks.push(i);
       continue;
     }
     while (next < opens.length && opens[next]! <= was) next++;

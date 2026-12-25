@@ -115,18 +115,36 @@ pub fn product(symbol: &Subject, judge: Judge) -> DataProduct {
 
 /// The price `judge` reads off `update` and its UTC second (`ts_event`, else `ts_init`,
 /// ns floored to s). `None` for an update this judge does not read, a tick marked
-/// `delayed: Some(true)`, a print marked `last_eligible: Some(false)`, or a quote
-/// missing a side it needs (mid needs both); a zero side is a missing one.
+/// `delayed: Some(true)`, a print marked `last_eligible: Some(false)`, a share's or an
+/// option's print at zero, a quote marked `halted: Some(true)`, one whose bid is over its
+/// ask, or one missing a side it needs (mid needs both); a zero side is a missing one.
 pub fn price_of(judge: Judge, update: &Update) -> Option<(Decimal, i64)> {
     let second = |event: Option<i64>, init: i64| event.unwrap_or(init).div_euclid(1_000_000_000);
     // A one-sided quote's empty side comes as 0 from some vendors.
     let side = |price: Option<Decimal>| price.filter(|p| !p.is_zero());
+    let crossed = |q: &crate::QuoteTick| matches!((side(q.bid_price), side(q.ask_price)), (Some(bid), Some(ask)) if bid > ask);
     match (judge, update) {
         // Never judged on a delayed print: a stop is a live-price rule.
         (Judge::Tick, Update::Trade(t)) if t.delayed == Some(true) => None,
-        (Judge::Quote(_), Update::Quote(q)) if q.delayed == Some(true) => None,
+        (Judge::Quote(_), Update::Quote(q))
+            if q.delayed == Some(true) || q.halted == Some(true) || crossed(q) =>
+        {
+            None
+        }
         // An odd lot or an out-of-sequence print never moves the last a chart shows.
         (Judge::Tick, Update::Trade(t)) if t.last_eligible == Some(false) => None,
+        // A future's last may be zero or below.
+        (Judge::Tick, Update::Trade(t))
+            if t.price.is_zero()
+                && matches!(
+                    t.class,
+                    InstrumentClass::Equity
+                        | InstrumentClass::Option
+                        | InstrumentClass::FutureOption
+                ) =>
+        {
+            None
+        }
         (Judge::Tick, Update::Trade(t)) => Some((t.price, second(t.ts_event, t.ts_init))),
         (Judge::Quote(quote_side), Update::Quote(q)) => {
             let price = match quote_side {
@@ -547,6 +565,46 @@ mod tests {
         let q = quote(Some(5799), Some(0));
         assert_eq!(price_of(Judge::Quote(QuoteSide::Ask), &q), None);
         assert_eq!(price_of(Judge::Quote(QuoteSide::Mid), &q), None);
+    }
+
+    /// A halted quote, a crossed one and an equity's print at zero are no price a
+    /// stop is judged on; a locked quote and a future's print at zero are.
+    #[test]
+    fn a_halted_crossed_or_zero_price_judges_no_stop() {
+        let quoted = |bid, ask, halted| {
+            let Update::Quote(q) = quote(Some(bid), Some(ask)) else {
+                unreachable!()
+            };
+            Update::Quote(crate::QuoteTick { halted, ..q })
+        };
+        let Update::Trade(print) = trade(0, None, 1_000_000_000, Some(false)) else {
+            unreachable!()
+        };
+        let zero = Update::Trade(crate::TradeTick {
+            symbol: "AMD".into(),
+            class: InstrumentClass::Equity,
+            ..print
+        });
+        let (ask, mid) = (Judge::Quote(QuoteSide::Ask), Judge::Quote(QuoteSide::Mid));
+        let judged = [
+            ("halted", ask, quoted(93, 94, Some(true))),
+            ("crossed, its ask", ask, quoted(100, 94, Some(false))),
+            ("crossed, its mid", mid, quoted(100, 88, Some(false))),
+            ("a print at zero", Judge::Tick, zero),
+        ]
+        .map(|(case, judge, update)| (case, price_of(judge, &update).map(|(price, _)| price)));
+        assert_eq!(judged, judged.map(|(case, _)| (case, None)));
+        let locked = price_of(ask, &quoted(94, 94, Some(false)));
+        assert_eq!(locked, Some((d(94), 7)));
+        let Update::Trade(print) = trade(0, None, 1_000_000_000, Some(false)) else {
+            unreachable!()
+        };
+        let future = Update::Trade(crate::TradeTick {
+            symbol: "CLM26".into(),
+            class: InstrumentClass::Future,
+            ..print
+        });
+        assert_eq!(price_of(Judge::Tick, &future), Some((d(0), 1)));
     }
 
     #[test]

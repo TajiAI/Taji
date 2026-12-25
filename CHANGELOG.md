@@ -2,6 +2,55 @@
 
 Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. From 0.5.1, each release is a signed tag, and its GitHub release carries the same text; the versions before it predate this repository and have no public tag. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
 
+## Unreleased
+
+Order fixes since 0.5.5. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
+
+### Fixed
+
+- A stop Taji holds on shares or a single option keeps trying for about a minute when its close can't reach your broker (a rate limit, a dropped connection, a halt), where two tries switched it off.
+- Arming a plan again no longer places a second stop and target over shares the first pair still sells: Taji names the order in the way.
+- Moving an exit that part-fills no longer leaves one for more shares than you hold.
+- An out-of-date order list no longer takes a fill back, nor lets go of the stop over it.
+- An order filled past its size holds up its own symbol alone: Taji still books every other fill.
+- A cancel that never left says so at once, and one asked on a full disk still goes to the broker.
+- A halted or crossed quote, or a print at zero, no longer fires a stop.
+- If Taji can't check for a stock split, it asks again each minute, and a split it finds suspends your stop.
+- Taji says when it could not save the exits it watches, keeps trying, and names any it stopped watching at the next start.
+- Quitting waits for your broker to answer an order just sent.
+- Trades that outrun Taji in a burst on Alpaca or Massive are counted, and a stop they may have touched is checked.
+- Interactive Brokers: a fill is booked after Taji reconnects under another client id, and one whose commission never comes is booked after a minute, with no fee stated where IBKR states none.
+- Tradovate: after an outage there, a cancel, a close or a stop goes out as soon as Tradovate accepts a sign-in, and cancelling a bracket after a restart cancels its stop and target too.
+- TradeStation: a single order's cancel is sent though Taji can't read the order first, and a price change shows as soon as TradeStation takes it.
+- Schwab: a rate limit on an order preview no longer holds back a cancel, and one odd order in your history no longer stops Taji booking your fills.
+- Robinhood: an account with a long order history is read to its end.
+- A trade is marked on the bar it was made in.
+
+### Known limits
+
+- [0.5.1's known limits](https://github.com/TajiAI/Taji/releases/tag/v0.5.1) still hold.
+- When a venue's answer to an order is lost (a timeout, a dropped connection), Taji calls the order rejected though it may be working. A bracket then drops its stop and target and leaves its ticket ready to send again. Check the venue's orders before sending again; at Schwab, Robinhood and TradeStation Taji cannot find the order by reference later either.
+- Where Taji holds an armed plan's exits itself, dragging one target past another, or any leg of a pair the venue refused, can take another pair's stop and target off the plan, which still reads armed. Check the plan's lines after such a drag.
+- Where a venue never answers for an exit, check that account's orders there. Until you do, closing the position from Taji can be refused, and a moved stop can read Working with nothing resting. A refused close can still put a second exit over the same shares.
+- Quitting or crashing while a bracket's entry is on its way can bring its ticket back at the next start, ready to send: check the venue first. One while an order is being moved can leave the moved order working with no plan over it.
+- A bracket that replaces a resting entry cancels that entry first; where the bracket is then refused, neither is left working.
+- A fill Interactive Brokers corrects while Taji runs can read as zero for up to a minute, and where it was the whole position Taji lets go of a stop it holds for you. Check the position's stop after a correction.
+- Shares bought in the broker's own app, on a symbol traded to flat in Taji the same day, can be missing from Taji until the next New York open; so can a holding the broker listed as empty twice and then again. Check the broker's own positions if you trade a symbol in both places.
+- At TradeStation, a cancel of an exit pair, or of an order from before Taji's last start, is not sent where its order read fails just before. The window says so: cancel it there.
+- A price feed that drops and reconnects (Alpaca and Coinbase among them) does not say so to a stop Taji holds: a price touched during the gap can be missed without a warning.
+- A rate limit at Schwab, Robinhood or Alpaca can hold back a cancel for a few seconds.
+- A stop Taji holds for you is switched off when its close could not be sent for about a minute, or the venue refused it twice. One whose price is crossed while an account is linked or reconnects is switched off, as if Taji had been closed. The window says so each time: move the stop or close the position yourself.
+- A spread's stop is sent once, at the price it tripped at. Where that order rests unfilled, or could not be sent, Taji neither moves it nor watches the spread again: work it yourself.
+- A stop set in Taji while your computer's clock runs ahead of the market's does not fire until the market's time passes the time it was set.
+- An approval waiting for your answer keeps the words it was made with, such as "reduces your position", after the position changes.
+- An Interactive Brokers futures stop is sent without leave to trigger outside regular hours: do not count on one overnight.
+- Where Robinhood answers the close of an option or crypto stop Taji holds in words Taji does not know, the close can be sent a second time. Check Robinhood's orders where the window asks you to.
+- A Databento futures contract that an earlier version stored keeps its old point value until it is read again: up to seven days for a root's list, sooner where the read says `refresh`.
+- An IBKR option chain on a future that an earlier version stored shows no multiplier until it is read again.
+- Volume delta, and CVD over it, asks for the last 24 hours of trades alone, whatever the data source. On a chart that reaches further back (most 1h, 4h and daily charts), older bars read 0 where Taji has no stored rows for them, where they should be empty, and the session those 24 hours begin in reads too low. Use it for the last 24 hours only.
+- An alert on an indicator over a product can miss a cross that lands in the same half second as older rows it was waiting for: it takes the new history as its starting point.
+- A 4h bar built from 1h bars with an hour missing does not say so.
+
 ## [0.5.5] - 2026-12-24
 
 Fixes since 0.5.4. Orders, brackets and exits work as in 0.5.4; Known limits names the order faults both versions have. The wire stays at 0.12.0 and the plugin contract at 0.4.0.

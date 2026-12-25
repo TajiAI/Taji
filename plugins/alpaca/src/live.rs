@@ -453,13 +453,18 @@ pub struct Ticks {
 }
 
 impl Ticks {
-    /// The next frame. Frames this receiver lagged past are counted, never
-    /// replayed.
+    /// The next frame. Frames this receiver lagged past are never replayed.
     ///
     /// # Errors
-    /// [`broadcast::error::RecvError`] as the channel reports it.
+    /// [`broadcast::error::RecvError`] as the channel reports it, `Lagged` for
+    /// lost prints alone.
     pub async fn recv(&mut self) -> Result<TickFrame, broadcast::error::RecvError> {
-        self.rx.recv().await
+        loop {
+            match self.rx.recv().await {
+                Err(broadcast::error::RecvError::Lagged(_)) if self.key.0 != Channel::Trades => {}
+                got => return got,
+            }
+        }
     }
 }
 
@@ -3224,6 +3229,24 @@ mod tests {
         let redial = tokio::time::timeout(Duration::from_secs(60), listener.accept()).await;
         assert!(redial.is_ok(), "a silent socket is redialled");
         drop(silent);
+    }
+
+    /// A consumer that fell behind is told of lost prints, never of lost quotes.
+    #[tokio::test]
+    async fn only_lost_prints_are_counted() {
+        let core = Arc::new(LiveCore::new(crate::test_login(), String::new()));
+        for (channel, lost) in [(Channel::Trades, Some(3)), (Channel::Quotes, None)] {
+            let mut ticks = core.hold_ticks(channel, "AAPL").unwrap();
+            for i in 0..BROADCAST_CAPACITY + 3 {
+                core.forward(channel, serde_json::json!({"S": "AAPL", "i": i}));
+            }
+            let said = match ticks.recv().await {
+                Err(broadcast::error::RecvError::Lagged(n)) => Some(n),
+                Ok(TickFrame::Envelope(_)) => None,
+                other => panic!("{channel:?}: {other:?}"),
+            };
+            assert_eq!(said, lost, "{channel:?}");
+        }
     }
 
     /// The overnight socket dials with a symbol held from 20:00 ET to 04:00 ET

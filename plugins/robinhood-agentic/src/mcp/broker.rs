@@ -59,7 +59,7 @@ use crate::mcp::calls::{
     EquitySize, EquityTif, McpError, OcoOrder, OrderAck, OrderCall, RawFill, RawOrder, RawPosition,
     data_of, decode_accepted, decode_approvals_off, is_refusal_text, text, tool_payload,
 };
-use crate::mcp::session::McpSession;
+use crate::mcp::session::{McpSession, Pages};
 
 /// The word the broker map keys this arm under, and what
 /// the venue's `broker_id()` spells.
@@ -73,9 +73,6 @@ const _: () = assert!(CALL_BUDGET.as_millis() < VENUE_CALL_WAIT.as_millis());
 
 /// The zone the venue's sessions are named in.
 const ET_ZONE: &str = "America/New_York";
-
-/// The cap on cursor pages one listing follows.
-const MAX_PAGES: usize = 50;
 
 /// The wait before an ambiguous place is read back, for the row to list.
 const READBACK_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
@@ -673,7 +670,8 @@ impl RhAgenticBroker {
         // Taji places only the pair; an app-placed OTO's legs list as equity orders.
         req.contingency_type = Some("oco".to_string());
         req.created_at_gte = since;
-        for _ in 0..MAX_PAGES {
+        let mut pages = Pages::default();
+        loop {
             let value = self
                 .session
                 .read(DataCall::AdvancedOrders(req.clone()))
@@ -681,14 +679,14 @@ impl RhAgenticBroker {
                 .map_err(read_failure)?;
             let (page, next) = advanced::groups(&value)?;
             out.extend(page);
-            match next {
+            match pages
+                .follow("get_advanced_orders", next)
+                .map_err(read_failure)?
+            {
                 None => return Ok(out),
                 next => req.cursor = next,
             }
         }
-        Err(BrokerageError::Provider(format!(
-            "get_advanced_orders kept answering a cursor past {MAX_PAGES} pages"
-        )))
     }
 
     /// `group`'s snapshot, each leg named by id alone taken from `equity`, else
@@ -725,7 +723,8 @@ impl RhAgenticBroker {
     ) -> Result<Vec<OrderSnapshot>, BrokerageError> {
         let mut out = Vec::new();
         let mut cursor = None;
-        for _ in 0..MAX_PAGES {
+        let mut pages = Pages::default();
+        loop {
             let mut req = crate::mcp::calls::options::OptionOrders::new(self.venue_account.clone());
             req.order_id = order_id.map(str::to_string);
             req.created_at_gte = since.map(str::to_string);
@@ -737,14 +736,14 @@ impl RhAgenticBroker {
                 .map_err(read_failure)?;
             let (page, next) = option::snapshots(&value)?;
             out.extend(page);
-            match next {
+            match pages
+                .follow("get_option_orders", next)
+                .map_err(read_failure)?
+            {
                 None => return Ok(out),
                 next => cursor = next,
             }
         }
-        Err(BrokerageError::Provider(format!(
-            "get_option_orders kept answering a cursor past {MAX_PAGES} pages"
-        )))
     }
 
     /// Every crypto order row created at or after `since`, or the one `order_id`
@@ -756,7 +755,8 @@ impl RhAgenticBroker {
     ) -> Result<Vec<OrderSnapshot>, BrokerageError> {
         let mut out = Vec::new();
         let mut cursor = None;
-        for _ in 0..MAX_PAGES {
+        let mut pages = Pages::default();
+        loop {
             let mut req =
                 crate::mcp::calls::crypto::CryptoOrders::new(self.crypto_account()?.clone());
             req.order_id = order_id.map(str::to_string);
@@ -769,14 +769,14 @@ impl RhAgenticBroker {
                 .map_err(read_failure)?;
             let (page, next) = crypto::snapshots(&value)?;
             out.extend(page);
-            match next {
+            match pages
+                .follow("get_crypto_orders", next)
+                .map_err(read_failure)?
+            {
                 None => return Ok(out),
                 next => cursor = next,
             }
         }
-        Err(BrokerageError::Provider(format!(
-            "get_crypto_orders kept answering a cursor past {MAX_PAGES} pages"
-        )))
     }
 
     /// Every open contract, following the cursor, each keyed OCC as its fill is.
@@ -784,7 +784,8 @@ impl RhAgenticBroker {
         let mut rows = Vec::new();
         let mut req = crate::mcp::calls::options::OptionPositions::new(self.venue_account.clone());
         req.nonzero = Some(true);
-        for _ in 0..MAX_PAGES {
+        let mut pages = Pages::default();
+        loop {
             let value = self
                 .session
                 .read(crate::mcp::DataCall::OptionPositions(Box::new(req.clone())))
@@ -792,14 +793,14 @@ impl RhAgenticBroker {
                 .map_err(read_failure)?;
             let (page, next) = option::position_rows(&value)?;
             rows.extend(page);
-            match next {
+            match pages
+                .follow("get_option_positions", next)
+                .map_err(read_failure)?
+            {
                 None => return option::positions(self, &rows).await,
                 next => req.cursor = next,
             }
         }
-        Err(BrokerageError::Provider(format!(
-            "get_option_positions kept answering a cursor past {MAX_PAGES} pages"
-        )))
     }
 
     /// Every held coin, following the cursor.
@@ -807,7 +808,8 @@ impl RhAgenticBroker {
         let mut out = Vec::new();
         let mut req =
             crate::mcp::calls::crypto::CryptoPositions::new(self.crypto_account()?.clone());
-        for _ in 0..MAX_PAGES {
+        let mut pages = Pages::default();
+        loop {
             let value = self
                 .session
                 .read(crate::mcp::DataCall::CryptoPositions(req.clone()))
@@ -815,14 +817,14 @@ impl RhAgenticBroker {
                 .map_err(read_failure)?;
             let (page, next) = crypto::positions(&value)?;
             out.extend(page);
-            match next {
+            match pages
+                .follow("get_crypto_positions", next)
+                .map_err(read_failure)?
+            {
                 None => return Ok(out),
                 next => req.cursor = next,
             }
         }
-        Err(BrokerageError::Provider(format!(
-            "get_crypto_positions kept answering a cursor past {MAX_PAGES} pages"
-        )))
     }
 
     async fn cancel_impl(&self, order_id: &str) -> Result<(), BrokerageError> {
@@ -3307,5 +3309,50 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// A listing is followed to its last page however many it has, 51 here. A cursor answered twice,
+    /// at once or a page later, is an error and never the pages read so far.
+    #[tokio::test]
+    async fn a_listing_runs_to_its_last_page_and_a_repeated_cursor_is_an_error() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        let list = serde_json::json!({
+            "method": "tools/call", "params": {"name": "get_equity_orders"},
+        });
+        for (case, last, back_to, listed) in [
+            ("51 pages", 51, None, Some(51)),
+            ("stuck on page 2", 2, Some(2), None),
+            ("round from page 3 to 2", 3, Some(2), None),
+        ] {
+            let pairs = serde_json::json!({"advanced_orders": []});
+            let none = serde_json::json!({"orders": []});
+            let server =
+                venue(&[("get_advanced_orders", pairs), ("get_option_orders", none)]).await;
+            wiremock::Mock::given(method("POST"))
+                .and(path("/mcp/trading"))
+                .and(body_partial_json(list.clone()))
+                .respond_with(move |request: &wiremock::Request| {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    let page: u32 = (body["params"]["arguments"]["cursor"].as_str())
+                        .map_or(1, |cursor| cursor.parse().unwrap());
+                    let row = advanced::tests::leg(&format!("ord-{page}"), "filled", false, "10");
+                    let next = if page < last { Some(page + 1) } else { back_to };
+                    wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {
+                            "data": {"orders": [row], "next": next.map(|page| page.to_string())},
+                        }},
+                    }))
+                })
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            let broker = broker_at(&server);
+            // The pages alone are judged here, not the wait each second of them takes.
+            (broker.session.account).set_quota(1_000, std::time::Duration::from_secs(1));
+            let read = broker
+                .orders_since("", "robinhood_live_999000008", jiff::Timestamp::UNIX_EPOCH)
+                .await;
+            assert_eq!(read.as_ref().ok().map(Vec::len), listed, "{case}: {read:?}");
+        }
     }
 }

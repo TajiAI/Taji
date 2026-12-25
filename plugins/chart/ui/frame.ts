@@ -22,7 +22,7 @@ export function timeAt(rows: Row[], i: number): number {
 }
 
 /** The first bar at or after an instant, or the last one there is. */
-export function atOrAfter(rows: Row[], t: number): number {
+function atOrAfter(rows: Row[], t: number): number {
   let low = 0;
   let high = rows.length - 1;
   if (rows.length === 0 || rows[high]!.t < t) return high;
@@ -32,6 +32,17 @@ export function atOrAfter(rows: Row[], t: number): number {
     else low = mid + 1;
   }
   return low;
+}
+
+/** The last bar at or before an instant, -1 before them all. */
+export function atOrBefore(rows: Row[], t: number): number {
+  let [low, high] = [0, rows.length];
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (rows[mid]!.t <= t) low = mid + 1;
+    else high = mid;
+  }
+  return low - 1;
 }
 
 /** A keyboard-aimed crosshair's bar: its time, its place `k` among the rows at that time (a brick style's bar that

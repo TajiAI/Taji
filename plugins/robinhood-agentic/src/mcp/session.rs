@@ -14,7 +14,7 @@
 //! | Price basis | `adjustment_type="split"` is split **+ spin-off** — see `DataCall::arguments` |
 //! | Dropped symbols | `data.not_found` on a mixed batch; a bad symbol ALONE errors `API error 404 {"missing_instruments":[..]}` or `API error 400 {"inactive_instruments":[..]}` |
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{self, AtomicU64};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 
@@ -54,10 +54,27 @@ const LANE_QUIET: std::time::Duration = std::time::Duration::from_secs(2);
 /// How long a throttle shuts the lane.
 const LANE_PAUSE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// How many pages a cursor-following read will walk before it refuses. The venue
-/// states no page count, so this is a loop guard rather than a limit: a server that
-/// answered the same cursor forever would otherwise hang a boot.
-const MAX_PAGES: usize = 50;
+/// The cursors one listing has followed. The venue states no page count, so a listing
+/// ends where a page names no next one: a cursor answered twice is a server going round,
+/// an error and never the part read as the whole.
+#[derive(Default)]
+pub(crate) struct Pages(HashSet<String>);
+
+impl Pages {
+    /// The next page's cursor off `tool`'s answer, `None` at the end.
+    pub(crate) fn follow(
+        &mut self,
+        tool: &str,
+        next: Option<String>,
+    ) -> Result<Option<String>, McpError> {
+        match next {
+            Some(next) if !self.0.insert(next.clone()) => Err(McpError::Vendor(format!(
+                "{tool} answered one cursor twice, so its list has no end"
+            ))),
+            next => Ok(next),
+        }
+    }
+}
 
 /// The bound on one MCP HTTP request, body included: the measured p95 is under
 /// 0.4 s (`plugins/robinhood-agentic/README.md`), and a caller that gave up (the router's
@@ -373,8 +390,8 @@ impl McpSession {
     /// [`McpError`], as [`Self::accounts`].
     pub async fn positions(&self, account: &AccountRef) -> Result<Vec<RawPosition>, McpError> {
         let mut out = Vec::new();
-        let mut cursor = None;
-        for _ in 0..MAX_PAGES {
+        let (mut pages, mut cursor) = (Pages::default(), None);
+        loop {
             let value = self
                 .dispatch(&DataCall::EquityPositions {
                     account: account.clone(),
@@ -384,14 +401,11 @@ impl McpSession {
                 .await?;
             let (page, next) = decode_positions(&value)?;
             out.extend(page);
-            match next {
+            match pages.follow("get_equity_positions", next)? {
                 None => return Ok(out),
-                Some(next) => cursor = Some(next),
+                next => cursor = next,
             }
         }
-        Err(McpError::Vendor(format!(
-            "get_equity_positions kept answering a cursor past {MAX_PAGES} pages"
-        )))
     }
 
     /// The account's orders, narrowed by whichever of the venue's own filters the
@@ -486,8 +500,8 @@ impl McpSession {
         created_at_gte: Option<&str>,
     ) -> Result<Vec<RawOrder>, McpError> {
         let mut out = Vec::new();
-        let mut cursor = None;
-        for _ in 0..MAX_PAGES {
+        let (mut pages, mut cursor) = (Pages::default(), None);
+        loop {
             let value = self
                 .dispatch_as(
                     &DataCall::EquityOrders {
@@ -509,14 +523,11 @@ impl McpSession {
                 .await?;
             let (page, next) = decode_orders(&value)?;
             out.extend(page);
-            match next {
+            match pages.follow("get_equity_orders", next)? {
                 None => return Ok(out),
-                Some(next) => cursor = Some(next),
+                next => cursor = next,
             }
         }
-        Err(McpError::Vendor(format!(
-            "get_equity_orders kept answering a cursor past {MAX_PAGES} pages"
-        )))
     }
 
     /// A place, answered as its ack (`data.order.{id,state}`). Every order-shaped

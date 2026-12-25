@@ -171,6 +171,10 @@ const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// [`ANSWER_WAIT`] on a slow Gateway or link.
 const MODIFY_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How long a fill waits for its commission: IB reports one just after the
+/// execution. Past it the fill is booked with no fee stated.
+const FEE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Who "ours" is: an order our client placed on our account.
 #[derive(Debug, Clone)]
 struct Me {
@@ -180,13 +184,16 @@ struct Me {
 
 /// Our orders by `order_ref` (a group's by each member's key), the ids that
 /// lead to them (an exercise's under [`EXERCISE`]), each execution's
-/// commission once IB reported it, each future option's Taji spelling by
-/// conid, off an intent or IB's details, and each held future's price magnifier.
+/// commission once IB reported it (`None`: it stated none, or [`FEE_WAIT`]
+/// passed), when each still `unpaid` was first read, each future option's Taji
+/// spelling by conid, off an intent or IB's details, and each held future's
+/// price magnifier.
 #[derive(Debug, Default)]
 struct Book {
     orders: HashMap<String, Tracked>,
     refs: HashMap<i32, String>,
-    fees: HashMap<String, Decimal>,
+    fees: HashMap<String, Option<Decimal>>,
+    unpaid: HashMap<String, tokio::time::Instant>,
     spelled: HashMap<i32, String>,
     magnifiers: HashMap<i32, i32>,
     /// The broker's answer wait: how long an unfilled cancel is held.
@@ -751,7 +758,8 @@ impl IbkrBroker {
                 .and_then(|(_, words)| words.clone())
         };
         if answer.is_ok() {
-            // IB refuses a modify with a notice on the order, never an answer.
+            // IB refuses a modify with a notice on the order, never an answer,
+            // and may list the order at the new price before it does.
             let deadline = tokio::time::Instant::now() + self.answer_wait;
             while tokio::time::Instant::now() < deadline && refused(&lock(&self.book)).is_none() {
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -1035,6 +1043,7 @@ async fn resync(
         // After the lists, so a relaunch's empty book already holds the
         // orders these fills belong to.
         book.fold(me, executions);
+        book.stop_awaiting_fees();
         reach_back(&book, &ours, &days)
     };
     // Today's list ends at midnight: a fill from an earlier session is read
@@ -1305,9 +1314,12 @@ impl Book {
 
     /// A combo's fill arrives twice under its id: once on the BAG, which
     /// counts it, and once per leg on the leg's contract, which the book keeps
-    /// as the leg's executions.
+    /// as the leg's executions. One under another client id is ours by the ref
+    /// of an order the book holds, as a completed row is; its order id is that
+    /// client's and names none of ours.
     fn execution(&mut self, me: &Me, contract: &Contract, e: IbExecution) {
-        if e.client_id != me.client || e.account != me.account {
+        let own = e.client_id == me.client;
+        if e.account != me.account || !(own || keyed(&e.order_ref)) {
             return;
         }
         let key = if e.order_ref.is_empty() {
@@ -1321,7 +1333,7 @@ impl Book {
         let Some(t) = self.orders.get_mut(&key) else {
             return;
         };
-        if e.order_id > 0 && t.ib_id <= 0 {
+        if own && e.order_id > 0 && t.ib_id <= 0 {
             t.ib_id = e.order_id;
         }
         // IB corrects an execution under the same stem with a higher last
@@ -1345,6 +1357,11 @@ impl Book {
                 .unwrap_or_else(|| instrument(contract));
             t.legs
                 .insert(e.execution_id.clone(), (contract.contract_id, name, side));
+        }
+        if !self.fees.contains_key(&e.execution_id) {
+            self.unpaid
+                .entry(e.execution_id.clone())
+                .or_insert_with(tokio::time::Instant::now);
         }
         let suffix = |id: &str| {
             id.rsplit_once('.')
@@ -1408,11 +1425,26 @@ impl Book {
         }
     }
 
+    /// IB spells a commission it does not state `f64::MAX`, which is no
+    /// `Decimal`: it never stands over one it stated.
     fn commission(&mut self, c: &CommissionAndFeesReport) {
-        self.fees.insert(
-            c.execution_id.clone(),
-            Decimal::from_f64(c.commission_and_fees).unwrap_or_default(),
-        );
+        self.unpaid.remove(&c.execution_id);
+        let fee = self.fees.entry(c.execution_id.clone()).or_default();
+        *fee = Decimal::from_f64(c.commission_and_fees).or(*fee);
+    }
+
+    /// Each execution read [`FEE_WAIT`] ago and still without its commission
+    /// states no fee. Called once IB's own list was folded, so a report the
+    /// stream dropped is read first.
+    fn stop_awaiting_fees(&mut self) {
+        let Self { fees, unpaid, .. } = self;
+        unpaid.retain(|id, read| {
+            let waiting = read.elapsed() < FEE_WAIT;
+            if !waiting {
+                fees.entry(id.clone()).or_default();
+            }
+            waiting
+        });
     }
 
     /// An order-bound notice: 202 confirms a cancel, an order rejection or a
@@ -3578,22 +3610,22 @@ fn spread_symbol(
     format!("{} {}", contract.symbol, legs.join(" "))
 }
 
-/// The executions whose commission IB has reported. A fill is journaled once
-/// per execution id, so one is shown only when it is whole.
-fn landed(t: &Tracked, fees: &HashMap<String, Decimal>) -> Vec<Execution> {
+/// The executions whose commission IB has reported, or never will. A fill is
+/// journaled once per execution id, so one is shown only when it is whole.
+fn landed(t: &Tracked, fees: &HashMap<String, Option<Decimal>>) -> Vec<Execution> {
     t.executions
         .iter()
         .filter_map(|e| {
             let fee = fees.get(e.execution_id.as_ref()?)?;
             Some(Execution {
-                fee: Some(*fee),
+                fee: *fee,
                 ..e.clone()
             })
         })
         .collect()
 }
 
-fn landed_qty(t: &Tracked, fees: &HashMap<String, Decimal>) -> f64 {
+fn landed_qty(t: &Tracked, fees: &HashMap<String, Option<Decimal>>) -> f64 {
     landed(t, fees)
         .iter()
         .map(|e| e.quantity.to_f64().unwrap_or_default())
@@ -3601,9 +3633,9 @@ fn landed_qty(t: &Tracked, fees: &HashMap<String, Decimal>) -> f64 {
 }
 
 /// IB is done with it, every share it filled has landed as an execution (a
-/// combo's on each leg, by its ratio), and every execution it holds carries
-/// its commission.
-fn settled(t: &Tracked, fees: &HashMap<String, Decimal>) -> bool {
+/// combo's on each leg, by its ratio), and no execution it holds still waits
+/// for its commission.
+fn settled(t: &Tracked, fees: &HashMap<String, Option<Decimal>>) -> bool {
     let whole = if t.contract.security_type == Some(SecurityType::Spread) {
         t.contract.combo_legs.iter().all(|leg| {
             let landed: f64 = landed(t, fees)
@@ -3637,7 +3669,7 @@ fn settled(t: &Tracked, fees: &HashMap<String, Decimal>) -> bool {
 /// `Inactive` one over a fill (a rejection cannot have executed), IB's own word
 /// lowercased while it is working, `pendingsubmit` for `ApiPending` and
 /// `unknown` for a word this ibapi does not model.
-fn state_word(t: &Tracked, fees: &HashMap<String, Decimal>) -> String {
+fn state_word(t: &Tracked, fees: &HashMap<String, Option<Decimal>>) -> String {
     let partly = t.filled > 0.0;
     if settled(t, fees) {
         return match &t.status {
@@ -3658,7 +3690,7 @@ fn state_word(t: &Tracked, fees: &HashMap<String, Decimal>) -> String {
     }
 }
 
-fn snapshot(key: &str, t: &Tracked, fees: &HashMap<String, Decimal>) -> OrderSnapshot {
+fn snapshot(key: &str, t: &Tracked, fees: &HashMap<String, Option<Decimal>>) -> OrderSnapshot {
     OrderSnapshot {
         order_id: key.to_string(),
         native_id: native(t),
@@ -3685,7 +3717,7 @@ fn cumulative(t: &Tracked) -> Option<Decimal> {
 
 /// The order's one leg, or a combo's legs that have landed executions, each on
 /// its contract.
-fn legs_of(t: &Tracked, fees: &HashMap<String, Decimal>) -> Vec<LegState> {
+fn legs_of(t: &Tracked, fees: &HashMap<String, Option<Decimal>>) -> Vec<LegState> {
     let executions = landed(t, fees);
     if t.contract.security_type != Some(SecurityType::Spread) {
         return vec![LegState {
@@ -10357,5 +10389,291 @@ mod tests {
         let row = broker.order_status("", &placed.order_id).await.unwrap();
         assert_eq!((row.state.as_str(), row.why), ("submitted", None), "{code}");
         assert_eq!(row.asked.unwrap().limit, Some(px(was)), "{code}");
+    }
+
+    /// The place waits its answer for IB's perm id, the order's native id.
+    #[tokio::test(start_paused = true)]
+    async fn a_placed_orders_snapshot_carries_ibs_perm_id() {
+        let (fake, mut broker) = broker().await;
+        broker.answer_wait = ANSWER_WAIT;
+        let speaker = Arc::clone(&fake);
+        tokio::spawn(async move {
+            while speaker.placed.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            let id = speaker.placed.lock().unwrap()[0].0;
+            speaker.push(status(id, OrderStatusKind::PreSubmitted, 0.0));
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            speaker.push(status_perm(id, OrderStatusKind::Submitted, 4242));
+        });
+        let placed = broker
+            .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
+            .await
+            .unwrap();
+        assert_eq!(placed.native_id.as_deref(), Some("4242"), "{placed:?}");
+    }
+
+    /// Named after the place answered: the next read carries it. Our own
+    /// client's status names no perm id once the book knows it: it is still
+    /// ours, and applied.
+    #[tokio::test]
+    async fn a_perm_id_named_late_reaches_the_next_read_and_a_status_without_it_applies() {
+        let (fake, broker) = broker().await;
+        let placed = broker
+            .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
+            .await
+            .unwrap();
+        assert_eq!(placed.native_id, None);
+        let id = fake.placed.lock().unwrap()[0].0;
+        fake.push(status_perm(id, OrderStatusKind::Submitted, 4243));
+        settle().await;
+        let row = broker.order_status("", &placed.order_id).await.unwrap();
+        assert_eq!(row.native_id.as_deref(), Some("4243"));
+
+        fake.push(status_perm(id, OrderStatusKind::Cancelled, 0));
+        settle().await;
+        let row = broker.order_status("", &placed.order_id).await.unwrap();
+        assert_eq!(row.state, "canceled", "{row:?}");
+    }
+
+    /// A fresh adapter's `orders_since` lists a client-0 completed row whose
+    /// `order_ref` is an intent id under that key, as `status` does.
+    #[tokio::test]
+    async fn a_fresh_adapters_orders_since_lists_our_completed_row_under_its_key() {
+        let (fake, broker) = broker().await;
+        let intent = intent(Exec::Limit(px(100)), Tif::Day);
+        let placed = broker.place_order("", &intent).await.unwrap();
+        let (_, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
+        order.filled_quantity = 1.0;
+        order.client_id = 0;
+        order.perm_id = 888;
+        let mut data = OrderData {
+            contract,
+            order,
+            ..OrderData::default()
+        };
+        data.order_state.status = OrderStatusKind::Filled;
+        fake.completed.lock().unwrap().push(data);
+        let relaunched = IbkrBroker::start(fake.clone(), ACCOUNT.into())
+            .await
+            .unwrap()
+            .at_once();
+        let listed = relaunched
+            .orders_since("", "", taji_plugin::clock::now())
+            .await
+            .unwrap();
+        let row = listed
+            .iter()
+            .find(|o| o.order_id == placed.order_id)
+            .unwrap_or_else(|| panic!("{listed:?}"));
+        assert_eq!(row.ref_id.as_deref(), Some(placed.order_id.as_str()));
+        assert_eq!(row.native_id.as_deref(), Some("888"));
+        assert!(
+            !listed.iter().any(|o| o.order_id == "perm:888"),
+            "{listed:?}"
+        );
+    }
+
+    /// A terminal order short of its executions reaches back from its ack, not
+    /// as far as IB keeps them.
+    #[tokio::test]
+    async fn a_terminal_order_short_of_executions_reaches_back_from_its_ack() {
+        let (fake, broker) = broker().await;
+        let intent = intent(Exec::Limit(px(100)), Tif::Day);
+        let placed = broker.place_order("", &intent).await.unwrap();
+        let (id, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
+        fake.push(status(id, OrderStatusKind::Filled, 1.0));
+        settle().await;
+        order.filled_quantity = 1.0;
+        let mut data = OrderData {
+            contract,
+            order,
+            ..OrderData::default()
+        };
+        data.order_state.status = OrderStatusKind::Filled;
+        fake.completed.lock().unwrap().push(data);
+        let before = taji_plugin::clock::now() - jiff::SignedDuration::from_mins(5);
+        broker.order_status("", &placed.order_id).await.unwrap();
+        let reached = fake.reached.lock().unwrap().clone();
+        assert_eq!(reached.len(), 1, "{reached:?}");
+        let from = jiff::civil::DateTime::strptime("%Y%m%d-%H:%M:%S", &reached[0])
+            .unwrap()
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp();
+        assert!(from >= before, "reached back to {from}, before the ack");
+    }
+
+    /// A future's GTD goes at its contract's session close off its details:
+    /// CME's 16:00 CT, 17:00 ET.
+    #[tokio::test]
+    async fn a_future_gtd_goes_at_its_contracts_session_close() {
+        let (fake, broker) = broker().await;
+        let mut contract =
+            crate::contract::contract_of(&it("future:MNQZ26"), EquitySession::Regular).unwrap();
+        contract.contract_id = 100_050;
+        contract.local_symbol = "MNQZ6".into();
+        contract.exchange = "CME".into();
+        contract.currency = "USD".into();
+        contract.multiplier = Some(2.0);
+        contract.last_trade_date_or_contract_month = Some("20261218".parse().unwrap());
+        fake.details(vec![ContractDetails {
+            contract,
+            time_zone_id: "US/Central".into(),
+            trading_hours: vec![
+                "20261130:1700-20261201:1600".into(),
+                "20261201:1700-20261202:1600".into(),
+            ],
+            ..ContractDetails::default()
+        }]);
+        let gtd = Tif::Gtd(GoodTill::Date(jiff::civil::date(2026, 12, 1)));
+        let order = sent(&broker, &fake, &future(Exec::Stop(px(15_000)), gtd, None)).await;
+        assert_eq!(order.good_till_date, "20261201-22:00:00");
+    }
+
+    /// A relink may take another client id: an order placed under the last one is ours by its
+    /// ref, and so is its fill. Its order id is that client's, and is never cancelled as ours. A
+    /// fill whose ref names no order of ours stays out.
+    #[tokio::test]
+    async fn a_fill_under_an_earlier_client_id_is_booked_by_its_ref() {
+        let earlier = crate::fake::CLIENT + 2;
+        for (case, client, known, booked) in [
+            ("this client's", crate::fake::CLIENT, true, 1),
+            ("the last link's client", earlier, true, 1),
+            ("another program's ref", earlier, false, 0),
+        ] {
+            let (fake, broker) = broker().await;
+            let ours = intent(Exec::Limit(px(100)), Tif::Gtc);
+            let placed = broker.place_order("", &ours).await.unwrap();
+            let (id, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
+            drop(broker);
+            order.filled_quantity = 1.0;
+            order.client_id = client;
+            order.order_id = -1;
+            let done = listed_as(contract, order, OrderStatusKind::Filled);
+            fake.completed.lock().unwrap().push(done);
+            let mut rows = fill_rows(id, &ours);
+            if let Executions::ExecutionData(row) = &mut rows[0] {
+                row.execution.client_id = client;
+                if !known {
+                    row.execution.order_ref = "theirs-1".into();
+                }
+            }
+            fake.executions.lock().unwrap().extend(rows);
+
+            let relaunched = relaunch(&fake).await;
+            let row = relaunched.order_status("", &placed.order_id).await.unwrap();
+            let state = ["partially_filled", "filled"][booked];
+            assert_eq!(
+                (row.state.as_str(), row.legs[0].executions.len()),
+                (state, booked),
+                "{case}"
+            );
+            let _ = relaunched.cancel_order("", &placed.order_id).await;
+            let cancelled = fake.cancelled.lock().unwrap().clone();
+            assert!(
+                client != earlier || cancelled.is_empty(),
+                "{case}: {cancelled:?}"
+            );
+        }
+    }
+
+    /// A fill waits [`FEE_WAIT`] for its commission and is then booked with no fee stated, as it
+    /// is at once where IB reports `f64::MAX`, its word for no value: never a fee of $0. A
+    /// commission in IB's list by then is its fee, and one that comes later books no second fill.
+    #[tokio::test(start_paused = true)]
+    async fn a_fill_whose_commission_ib_never_states_is_booked_with_no_fee() {
+        let report = |fee| CommissionAndFeesReport {
+            execution_id: "0001.01".into(),
+            commission_and_fees: fee,
+            ..CommissionAndFeesReport::default()
+        };
+        for (case, spoken, listed, at_once, fee) in [
+            ("no report", None, None, 0, None),
+            ("no value", Some(f64::MAX), None, 1, None),
+            ("in the list", None, Some(1.0), 0, Some(Decimal::ONE)),
+        ] {
+            let (fake, broker) = broker().await;
+            let intent = intent(Exec::Limit(px(100)), Tif::Day);
+            let placed = broker.place_order("", &intent).await.unwrap();
+            let id = fake.placed.lock().unwrap()[0].0;
+            fake.push(status(id, OrderStatusKind::Filled, 1.0));
+            fake.push(execution_row(id, &intent, "0001.01"));
+            if let Some(fee) = spoken {
+                fake.push(OrderEvent::Update(Box::new(
+                    OrderUpdate::CommissionAndFeesReport(report(fee)),
+                )));
+            }
+            let [row, _] = fill_rows(id, &intent);
+            fake.executions.lock().unwrap().push(row);
+            settle().await;
+            tokio::time::advance(FEE_WAIT - std::time::Duration::from_secs(1)).await;
+            let row = broker.order_status("", &placed.order_id).await.unwrap();
+            assert_eq!(row.legs[0].executions.len(), at_once, "{case}");
+
+            let listed = listed.map(|fee| Executions::CommissionAndFeesReport(report(fee)));
+            fake.executions.lock().unwrap().extend(listed);
+            tokio::time::advance(std::time::Duration::from_secs(1)).await;
+            let row = broker.order_status("", &placed.order_id).await.unwrap();
+            let fees: Vec<_> = row.legs[0].executions.iter().map(|e| e.fee).collect();
+            assert_eq!((row.state.as_str(), fees), ("filled", vec![fee]), "{case}");
+
+            fake.push(commission("0001.01"));
+            settle().await;
+            let row = broker.order_status("", &placed.order_id).await.unwrap();
+            assert_eq!(
+                (row.state.as_str(), row.legs[0].executions.len()),
+                ("filled", 1),
+                "{case}: a late report"
+            );
+        }
+    }
+
+    /// IB echoes a stop's change, then refuses it: the person is told so, not that it moved.
+    #[tokio::test(start_paused = true)]
+    async fn a_reprice_refused_just_after_ibs_echo_is_refused() {
+        use std::time::Duration;
+        let mut heard = Vec::new();
+        for (code, words) in [
+            (
+                201,
+                "Order rejected - reason:The modification is not allowed.",
+            ),
+            (10242, "the change is refused"),
+        ] {
+            let (fake, mut broker) = broker().await;
+            let resting = intent(Exec::Stop(px(90)), Tif::Gtc);
+            let placed = broker.place_order("", &resting).await.unwrap();
+            let id = fake.placed.lock().unwrap()[0].0;
+            fake.push(status(id, OrderStatusKind::Submitted, 0.0));
+            settle().await;
+            broker.answer_wait = ANSWER_WAIT;
+            let speaks = async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let (_, contract, order) = fake.placed.lock().unwrap()[1].clone();
+                fake.push(OrderEvent::Update(Box::new(OrderUpdate::OpenOrder(
+                    listed_as(contract, order, OrderStatusKind::Submitted),
+                ))));
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let named = if code == 10242 { 0 } else { id };
+                fake.push(notice(named, code, words));
+            };
+            let reprice = ReplaceRequest::new(None, None, Some(px(95))).unwrap();
+            let answer = broker.replace_order("", &placed.order_id, &reprice);
+            let (answer, ()) = tokio::join!(answer, speaks);
+            settle().await;
+            let rests = lock(&broker.book).orders[&placed.order_id].sent.aux_price;
+            heard.push((
+                code,
+                answer.map(|_| "moved").map_err(|e| e.to_string()),
+                rests,
+            ));
+        }
+        assert!(
+            heard
+                .iter()
+                .all(|(_, answer, rests)| answer.is_err() && *rests == Some(90.0)),
+            "{heard:?}"
+        );
     }
 }
