@@ -54,19 +54,24 @@
 //! off `corporate_actions`, earnings off `earnings`, from the earliest bar
 //! held, again each session): an anchor marks each on every bar of its
 //! session date, an entry serves the newest dated by the bar's close, a
-//! report only once out ([`Dated::knowable`]). Until they arrive the binding faults "reading corporate
-//! actions" or "reading earnings", and its key carries their digest, so new
-//! events are a new instance. A custom's `data.product` entry reads a
+//! report only once out ([`Dated::knowable`]). Until they arrive the binding
+//! waits ([`waiting`]), "reading corporate actions" or "reading earnings", and
+//! its key carries their digest, so new events are a new instance. A custom's `data.product` entry reads a
 //! `Keyed::Product` instance every reader of that product and words shares,
 //! its rows read off the pass ([`read_product`], the wire's own read, paged)
-//! and each served to the bar whose close reaches its knowable instant; until
-//! that instance's first read answers, its readers compute nothing. A
-//! later read asks from the newest row's `ts_utc` and replaces that second
-//! on ([`ProductRows::read_on`]), prompted by a bar opening or a row on the
+//! and each served to the bar whose close reaches its knowable instant. Two
+//! reads fill it, neither waiting for the other. The read back, from its
+//! readers' first bar, moves how far back it has been read when it answers
+//! ([`ProductRead::reach`]), and a reader has rows from the first bar at or
+//! after that alone; until one answers it waits, "reading
+//! taji-orderflow.delta back to 09:30 ET", and one refused is asked again a
+//! wait later ([`reread`]), or, over [`PRODUCT_ROWS_MAX`] rows, never. The
+//! read on asks from the newest row's `ts_utc` and replaces that second on
+//! ([`ProductRows::read_on`]), prompted by a bar opening or a row on the
 //! product's stream, which the instance holds while read ([`watch_product`]),
-//! or [`REREAD`] after a read refused, had a provider still reading behind,
-//! or found no stream; a reader recomputes when a row changed. An alert's product operand is a `Keyed::Pick` of one column
-//! over that same instance: each bar its newest row knowable by the bar's
+//! or [`REREAD`] after it refused, had a provider still reading behind, or
+//! found no stream; a reader recomputes when a row changed. An alert's
+//! product operand is a `Keyed::Pick` of one column over that same instance: each bar its newest row knowable by the bar's
 //! close ([`ProductRows::as_of`]), carried across bars with no new row.
 //! [`Sinks`] carries each binding's changed rows to
 //! `/ws/market`'s `indicators` streams.
@@ -267,6 +272,11 @@ impl Key {
             .map(|s| s.depth() + 1)
             .max()
             .unwrap_or(0)
+    }
+
+    /// Whether it reads `up`, itself or through a source.
+    fn reads(&self, up: &Self) -> bool {
+        self.sources.iter().any(|s| s == up || s.reads(up))
     }
 }
 
@@ -749,7 +759,8 @@ const CYCLE: &str = "source: cycle";
 const UNTIMED: &str = "a plugin layer draws on time charts only";
 
 /// Why a binding computes nothing, served as `fault`: `kind` a custom's
-/// script's (`threw`, `budget`, `memory`, `compile`), absent on a refusal;
+/// script's (`threw`, `budget`, `memory`, `compile`), `waiting` a read still
+/// out ([`waiting`]), absent on a refusal;
 /// `at` the bar it faulted on, UTC seconds; `line` and `column` in its
 /// source. Displayed as one line for a log, an alert and a reader.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -768,7 +779,7 @@ pub struct Fault {
 impl From<String> for Fault {
     fn from(message: String) -> Self {
         Self {
-            kind: None,
+            kind: waiting(&message).then_some("waiting"),
             message,
             at: None,
             line: None,
@@ -797,7 +808,7 @@ impl std::fmt::Display for Fault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let at = self.at.and_then(|t| jiff::Timestamp::from_second(t).ok());
         match (self.kind, at) {
-            (None, _) => f.write_str(&self.message)?,
+            (None | Some("waiting"), _) => f.write_str(&self.message)?,
             (Some("compile"), _) => write!(f, "compile: {}", self.message)?,
             (Some("threw"), Some(t)) => write!(f, "threw at {t}: {}", self.message)?,
             (Some("threw"), None) => write!(f, "threw in setup: {}", self.message)?,
@@ -809,6 +820,15 @@ impl std::fmt::Display for Fault {
         }
         Ok(())
     }
+}
+
+/// Why a reader of the study `name` has nothing to read: the wait `fault` is,
+/// the reader's too, else that its source faulted.
+fn unsourced(name: &str, fault: &Fault) -> String {
+    if waiting(&fault.message) {
+        return fault.message.clone();
+    }
+    format!("source: {name} faulted: {fault}")
 }
 
 /// A binding's params as a pane item or an alert slot keys them, before its
@@ -2210,7 +2230,8 @@ struct Instance {
     /// 0 with no upstreams, else one past the deepest: an event moves a
     /// series' instances in ascending depth.
     depth: usize,
-    origin: Option<i64>,
+    /// The second its rows start at: [`Store::start`] at its last recompute.
+    start: Option<i64>,
     /// Bumped by each committed close and recompute.
     generation: u64,
     /// Bumped by every row write ([`Self::changed`]) and a recompute's clear:
@@ -2366,7 +2387,7 @@ impl Instance {
             fault,
             upstreams: Vec::new(),
             depth: 0,
-            origin: None,
+            start: None,
             generation: 0,
             writes: 0,
             written: Written::default(),
@@ -2417,7 +2438,7 @@ impl Instance {
 
     /// `feed` is the step's [`Store::feed`] row (a native reads `feed[0]`, a
     /// copy and a script all of it), `end` when the bar closes, `gens` what it records of its
-    /// upstreams' generations. A bar before its origin adds no row, and so
+    /// upstreams' generations. A bar before its start adds no row, and so
     /// leaves nothing to catch up on.
     fn advance(
         &mut self,
@@ -2427,7 +2448,7 @@ impl Instance {
         end: i64,
         gens: &[u64],
     ) -> Result<(), OutOfOrder> {
-        if self.origin.is_some_and(|origin| bar.time < origin) {
+        if self.start.is_some_and(|start| bar.time < start) {
             gens.clone_into(&mut self.generations);
             return Ok(());
         }
@@ -2537,7 +2558,7 @@ impl Instance {
         Ok(())
     }
 
-    /// Over `bars`, which start at or after its origin, when unfaulted; a
+    /// Over `bars`, which start at or after its start, when unfaulted; a
     /// forming tail is a tick. `feeds` are [`Store::feeds`] over `bars`,
     /// `ends` when each bar closes, `gens` its upstreams' generations now. A
     /// script's is one batch on the lane, leaving the state the native loop
@@ -2911,15 +2932,25 @@ pub type ReadActions = Arc<dyn Fn(&Subject, i64, EventRead) -> Result<Dates, Str
 pub(crate) const WAITING: &str = "reading corporate actions";
 /// [`WAITING`] for its earnings.
 const WAITING_EARNINGS: &str = "reading earnings";
-/// How long a read waits before it is asked again with nothing to prompt
-/// it: a refused one, doubling with each refusal in a row up to
-/// [`REREAD_MAX`], and a product's with no stream ([`ProductRows::read_on`]).
+/// What each wait on a read starts with: [`WAITING`], its earnings' and a
+/// product's ([`ProductRead::unanswered`]).
+const READING: &str = "reading ";
+/// How long after a read ended it is asked again with nothing to prompt it: a
+/// refused one ([`reread`]), one answered with a provider still reading
+/// behind, and a product's with no stream ([`ProductRows::read_on`]).
 pub(crate) const REREAD: Duration = Duration::from_secs(60);
 const REREAD_MAX: Duration = Duration::from_secs(3_600);
 
-/// Whether `fault` is a binding's wait on its events: an alert on it waits.
+/// How long after the last of `refusals` in a row a read is asked again:
+/// [`REREAD`], doubling with each up to [`REREAD_MAX`].
+fn reread(refusals: u32) -> Duration {
+    let doubled = REREAD.saturating_mul(1 << refusals.saturating_sub(1).min(16));
+    doubled.min(REREAD_MAX)
+}
+
+/// Whether `fault` is a binding's wait on a read: an alert on it waits.
 pub(crate) fn waiting(fault: &str) -> bool {
-    fault == WAITING || fault == WAITING_EARNINGS
+    fault.starts_with(READING)
 }
 
 /// One hub read of a symbol's events as its readers read them.
@@ -2931,18 +2962,14 @@ struct Actions {
     /// Reads refused in a row: how long the next waits.
     refusals: u32,
     reading: Option<std::sync::mpsc::Receiver<Result<Dates, String>>>,
-    /// The last read's first second, the New York day it was asked on (one
-    /// a session later is asked again) and when.
-    asked: Option<(i64, chrono::NaiveDate, Instant)>,
+    /// The last read's first second and the New York day it was asked on (one
+    /// a session later is asked again).
+    asked: Option<(i64, chrono::NaiveDate)>,
+    /// When a refused one is asked again: [`reread`] after the refusal.
+    again: Option<Instant>,
 }
 
 impl Actions {
-    /// How long after the last read a refused one is asked again.
-    fn reread(&self) -> Duration {
-        let doubled = REREAD.saturating_mul(1 << self.refusals.saturating_sub(1).min(16));
-        doubled.min(REREAD_MAX)
-    }
-
     /// The bit of each event onto every bar whose sessions hold its date:
     /// from the bar's session date through its close's New York date (`ends`),
     /// so a week or a month carries the events inside it.
@@ -3540,9 +3567,9 @@ impl ProductRows {
     }
 
     /// `product`'s rows on `symbol` under `words`, read on through `read`:
-    /// from `newest`, the held rows' [`Self::newest`], else whole from
-    /// `first`; the second they replace the held from
-    /// ([`Self::replace_from`]), and them. The store's product instance and
+    /// from `newest`, the held rows' [`Self::newest`], else from `first`; that
+    /// second, which they replace the held from ([`Self::replace_from`]), and
+    /// them. The store's product instance and
     /// the watchlist's cells ([`crate::reach::Cells`]) each schedule this one
     /// read: a product with no stream every [`REREAD`].
     ///
@@ -3558,10 +3585,10 @@ impl ProductRows {
         columns: &[(String, Served)],
         newest: Option<i64>,
         first: i64,
-    ) -> Result<(i64, Self), String> {
-        let (from, replaces) = newest.map_or((first, i64::MIN), |t| (t, t));
+    ) -> ReadOn {
+        let from = newest.unwrap_or(first);
         let rows = Self::answered(read(symbol, product, words, from)?, columns)?;
-        Ok((replaces, rows))
+        Ok((from, rows))
     }
 
     /// [`Self::of`] over `answer`'s batches, with its providers and pending.
@@ -3606,6 +3633,36 @@ impl ProductRows {
         let moved = providers != self.providers;
         self.providers = providers;
         rows || moved
+    }
+
+    /// `back`, a read from before the held began, put under them: its rows take
+    /// the held's place up to its own newest second, and the held after that
+    /// stay. That second is whichever's holds the more rows, the held's where as
+    /// many: either may have read it still filling. Of rows newer than the held's
+    /// newest none is taken, that second on being the read on's, so what crosses
+    /// there is a live move. Whether any row or provider changed.
+    fn read_back(&mut self, back: &Self) -> bool {
+        let (Some(newest), Some(held)) = (back.newest(), self.newest()) else {
+            return self.newest().is_none() && self.replace_from(i64::MIN, back);
+        };
+        let of = |rows: &Self| rows.ts.iter().filter(|&&t| t == newest).count();
+        let from = if newest < held && of(back) > of(self) {
+            newest + 1
+        } else {
+            newest.min(held)
+        };
+        let mut after = Self {
+            providers: self.providers.clone(),
+            ..Self::default()
+        };
+        for i in (0..self.ts.len()).filter(|&i| self.ts[i] >= from) {
+            after.push(self.knowable[i], self.ts[i], self.span(i..i + 1));
+        }
+        let mut rows = back.clone();
+        rows.replace_from(from, &after);
+        let moved = !self.same(&rows) || self.providers != rows.providers;
+        *self = rows;
+        moved
     }
 
     /// [`Self::replace_from`]'s rows; whether any changed.
@@ -3724,10 +3781,29 @@ pub type ReadProducts = Arc<
             DataProduct,
             &std::collections::BTreeMap<String, String>,
             i64,
-        ) -> Result<ProductAnswer, String>
+        ) -> Result<ProductAnswer, Refused>
         + Send
         + Sync,
 >;
+
+/// Why a product's read answered nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refused {
+    /// Its words.
+    pub why: String,
+    /// No read from the same second or before it will answer: over
+    /// [`PRODUCT_ROWS_MAX`] rows.
+    pub for_good: bool,
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Self {
+        Self {
+            why,
+            for_good: false,
+        }
+    }
+}
 
 /// [`read_product`]'s answer.
 #[derive(Default)]
@@ -3751,26 +3827,121 @@ pub type WatchProducts = Arc<
         + Sync,
 >;
 
-/// One `Keyed::Product`'s read.
+/// What [`ProductRows::read_on`] answers: the UTC second its rows replace the
+/// held from, and them.
+type ReadOn = Result<(i64, ProductRows), Refused>;
+
+/// One of a [`ProductRead`]'s two reads.
 #[derive(Default)]
-struct ProductRead {
-    /// The read in flight: the UTC second its rows replace the held from,
-    /// and its rows.
-    reading: Option<std::sync::mpsc::Receiver<Result<(i64, ProductRows), String>>>,
-    /// The last whole read's first second, the newest reader bar the last
-    /// read was asked at, and when.
-    asked: Option<(i64, i64, Instant)>,
-    /// The last read refused, or answered with a provider still reading behind.
-    reread: bool,
-    /// A read has answered: until one does, its readers compute nothing.
-    answered: bool,
-    /// The product's stream, held while it is read; `None` where it refused.
-    watch: Option<taji_trading::hub::Feed>,
-    /// A row arrived on `watch` since the last read was asked.
-    moved: bool,
+struct Reading {
+    /// Its answer to come, while it is out.
+    out: Option<std::sync::mpsc::Receiver<ReadOn>>,
+    /// When it is asked again with nothing to prompt it.
+    again: Option<Instant>,
 }
 
-/// Over this many rows a product read faults rather than hold them.
+impl Reading {
+    /// Its answer, taken once it is in.
+    fn answer(&mut self) -> Option<ReadOn> {
+        use std::sync::mpsc::TryRecvError;
+        let got = match self.out.as_ref()?.try_recv() {
+            Ok(got) => got,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => {
+                Err("the read ended without an answer".to_string().into())
+            }
+        };
+        self.out = None;
+        Some(got)
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        self.again.is_some_and(|at| now >= at)
+    }
+}
+
+/// One `Keyed::Product`'s reads.
+#[derive(Default)]
+struct ProductRead {
+    /// The read back, from its readers' first bar.
+    back: Reading,
+    /// The read on, from the newest row, once a read back has answered.
+    on: Reading,
+    /// The UTC second its rows reach back to, which a read back's answer alone
+    /// moves; `None` until one does. A reader computes over the bars starting
+    /// at or after it alone ([`Store::start`]).
+    reach: Option<i64>,
+    /// The second the last read back was asked from, and its readers' newest
+    /// bar then.
+    asked: Option<(i64, i64)>,
+    /// The last read back was answered with a provider still reading behind,
+    /// so it is owed again.
+    pending: bool,
+    /// Why the last read back refused, until one answers.
+    refused: Option<Refused>,
+    /// Reads back refused in a row since one answered.
+    refusals: u32,
+    /// The product's stream, held while it is read; `None` where it refused.
+    watch: Option<taji_trading::hub::Feed>,
+    /// A row arrived on `watch` since the newest rows were last asked for.
+    moved: bool,
+    /// The newest reader bar the newest rows were last asked for at.
+    at: Option<i64>,
+}
+
+impl ProductRead {
+    /// The fault of a reader of `product` until a read of it answers: a wait,
+    /// how far back it reads in exchange time (the date where not the newest
+    /// bar's) and why the last refused, or the refusal alone where none will
+    /// answer.
+    fn unanswered(&self, product: &str) -> Option<Fault> {
+        let (first, last) = self.asked.filter(|_| self.reach.is_none())?;
+        let last_refused = match &self.refused {
+            Some(refused) if refused.for_good => return Some(refused.why.clone().into()),
+            Some(refused) => format!("; the last read refused: {}", refused.why),
+            None => String::new(),
+        };
+        let ny = |at: i64| {
+            let at = jiff::Timestamp::from_second(at).ok()?;
+            at.in_tz("America/New_York").ok()
+        };
+        let (first, last) = (ny(first)?, ny(last)?);
+        let form = if first.date() == last.date() {
+            "%H:%M"
+        } else {
+            "%Y-%m-%d %H:%M"
+        };
+        let back = first.strftime(form);
+        Some(format!("{READING}{product} back to {back} ET{last_refused}").into())
+    }
+
+    /// Whether a row or a reader's bar, its newest at `last`, came since the
+    /// newest rows were last asked for.
+    fn prompted(&self, last: i64) -> bool {
+        self.moved || self.at.is_none_or(|at| last > at)
+    }
+
+    /// The second a read back is owed from at `now`, its readers' bars from
+    /// `first` to `last`: one before what has answered, or the same again while
+    /// a provider reads behind. It is asked at once from a second none was
+    /// asked from, or, before any has answered, at a prompt, and else once
+    /// [`Reading::due`]; one refused for good from a later second alone.
+    fn owes(&self, first: i64, last: i64, now: Instant) -> Option<i64> {
+        let from = self.reach.map_or(first, |reach| reach.min(first));
+        let owed = self.back.out.is_none() && (self.pending || self.reach != Some(from));
+        let refused_for_good = self.refused.as_ref().is_some_and(|r| r.for_good);
+        let ask = match self.asked {
+            None => true,
+            Some((was, _)) if refused_for_good => from > was,
+            Some((was, _)) => {
+                from < was || self.back.due(now) || (self.reach.is_none() && self.prompted(last))
+            }
+        };
+        (owed && ask).then_some(from)
+    }
+}
+
+/// Over this many rows a product read refuses rather than hold them.
 const PRODUCT_ROWS_MAX: usize = 2_000_000;
 
 /// `product`'s rows on `item` from `from` through `now` under `words`, the
@@ -3790,7 +3961,7 @@ pub fn read_product(
     hub: &dyn taji_trading::hub::HistoryPlane,
     lane: taji_brokerage::read::Lane,
     now: i64,
-) -> Result<ProductAnswer, String> {
+) -> Result<ProductAnswer, Refused> {
     use arrow::array::AsArray;
     let mut words = words.clone();
     let stat = stat_word(product, &mut words);
@@ -3822,9 +3993,14 @@ pub fn read_product(
                 })
                 .filter_map(|part| Some(part.provider?.wire().to_string())),
         );
-        Ok((answer.parts.iter())
+        let next = (answer.parts.iter())
+            .filter(|part| part.clamped)
+            .map(|part| part.through_utc.unwrap_or(from))
+            .min();
+        let rows = (answer.parts.iter())
             .filter_map(|part| part.rows.batch().cloned())
-            .collect())
+            .collect();
+        Ok((rows, next))
     })?;
     let batches = of_stat(batches, stat)?;
     for column in batches.iter().filter_map(|b| b.column_by_name("provider")) {
@@ -3887,57 +4063,47 @@ pub(crate) fn of_stat(
         .collect()
 }
 
-/// `page`'s rows from UTC second `from` on: each full page ([`MAX_LIMIT`]
-/// rows) re-asked from its newest `ts_utc`, that second's rows replaced,
-/// until one is under it.
+/// `page`'s rows from UTC second `from` on: each page's, and, where it is cut
+/// ([`taji_brokerage::Part::clamped`], on a whole second, so under the limit it
+/// was asked at), the next's from the second it names, until one is not.
 ///
 /// # Errors
-/// `page`'s, over [`PRODUCT_ROWS_MAX`] rows, or a full page that does not
-/// advance or has no `ts_utc`.
-///
-/// [`MAX_LIMIT`]: taji_trading::hub::MAX_LIMIT
+/// `page`'s, over [`PRODUCT_ROWS_MAX`] rows, or a cut page that names no later
+/// second.
 fn paged(
     product: &str,
     mut from: i64,
-    mut page: impl FnMut(i64) -> Result<Vec<RecordBatch>, String>,
-) -> Result<Vec<RecordBatch>, String> {
+    mut page: impl FnMut(i64) -> Result<(Vec<RecordBatch>, Option<i64>), String>,
+) -> Result<Vec<RecordBatch>, Refused> {
     let mut held: Vec<RecordBatch> = Vec::new();
-    // Where the last page starts in `held`: only it can hold rows at `from`.
+    // Where the last page starts in `held`: only it can hold rows at `from`, a
+    // part of it that ran past the second another was cut at.
     let mut last = 0;
     loop {
-        let got = page(from)?;
+        let (got, next) = page(from)?;
         for batch in &mut held[last..] {
-            let ts = ts_utc(batch)?.unwrap_or_default();
+            let Some(ts) = ts_utc(batch)? else {
+                continue;
+            };
             let before: arrow::array::BooleanArray = ts.iter().map(|&t| Some(t < from)).collect();
             *batch =
                 arrow::compute::filter_record_batch(batch, &before).map_err(|e| e.to_string())?;
         }
-        let n: usize = got.iter().map(RecordBatch::num_rows).sum();
-        let mut newest = None;
-        for batch in &got {
-            newest = newest.max(ts_utc(batch)?.and_then(|ts| ts.into_iter().max()));
-        }
         last = held.len();
         held.extend(got);
         if held.iter().map(RecordBatch::num_rows).sum::<usize>() > PRODUCT_ROWS_MAX {
-            return Err(format!(
-                "`{product}` has over 2,000,000 rows on this chart: load fewer bars"
-            ));
+            return Err(Refused {
+                why: format!("`{product}` has over 2,000,000 rows on this chart: load fewer bars"),
+                for_good: true,
+            });
         }
-        if n < taji_trading::hub::MAX_LIMIT {
-            return Ok(held);
-        }
-        match newest {
-            Some(newest) if newest > from => from = newest,
+        match next {
+            None => return Ok(held),
+            Some(next) if next > from => from = next,
             Some(_) => {
-                return Err(format!(
-                    "`{product}` has more than 10,000 rows in one second"
-                ));
-            }
-            None => {
-                return Err(format!(
-                    "`{product}` has over 10,000 rows and no `ts_utc` to page on"
-                ));
+                let why =
+                    format!("`{product}` answered a part of its rows and not where the rest start");
+                return Err(why.into());
             }
         }
     }
@@ -4318,8 +4484,8 @@ impl Store {
 
     /// Each finished event read taken, and each of `wanted` started off the
     /// pass where none is held from the symbol's earliest bar on `panes` or
-    /// its holders, a session went by since, or a refusal is
-    /// [`Actions::reread`] old. Others' go.
+    /// its holders, a session went by since, or a refusal is [`reread`] old.
+    /// Others' go.
     fn ask_actions(
         &mut self,
         wanted: HashSet<(Subject, EventRead)>,
@@ -4358,10 +4524,11 @@ impl Store {
                 }
                 Some(Err(why)) => {
                     log::warn!("indicators: {} of {symbol}: {why}", read.words());
+                    actions.refusals += 1;
                     if actions.dates.is_empty() {
                         actions.refused = Some(why);
+                        actions.again = Some(now + reread(actions.refusals));
                     }
-                    actions.refusals += 1;
                     actions.reading = None;
                 }
                 None => {}
@@ -4371,12 +4538,10 @@ impl Store {
                 continue;
             };
             let day = crate::watchlist::today(symbol.class(), today);
-            let stale = actions.asked.is_none_or(|(from, asked, at)| {
-                first < from
-                    || day != asked
-                    || (actions.refused.is_some()
-                        && now.saturating_duration_since(at) >= actions.reread())
-            });
+            let stale = actions
+                .asked
+                .is_none_or(|(from, asked)| first < from || day != asked)
+                || actions.again.is_some_and(|at| now >= at);
             if !stale {
                 continue;
             }
@@ -4386,22 +4551,24 @@ impl Store {
                 let _ = tx.send(reader(&symbol, first, read));
             });
             actions.reading = Some(rx);
-            actions.asked = Some((first, day, now));
+            actions.asked = Some((first, day));
+            actions.again = None;
         }
     }
 
-    /// Each product instance read at `now`: a finished read's rows taken (its
-    /// readers recompute when any changed), and a read started off the pass
-    /// where none is held from its readers' first bar, a reader's bar opened
-    /// since, a row arrived on its stream, or a refusal, a provider still
-    /// reading behind, or a read with no stream is [`REREAD`] old
-    /// ([`ProductRows::read_on`]). Others' reads and streams go.
+    /// Each product instance's two reads at `now`, neither waiting for the
+    /// other: what each answered taken (its readers recompute when a row
+    /// changed, or how far back they reach did), then the read back asked where
+    /// owed ([`ProductRead::owes`]) and, once one has answered, the read on
+    /// where prompted or due. Each is a thread of its own, off the pass.
+    /// Others' reads and streams go.
     fn ask_products(&mut self, panes: &[Pane<'_>], now: Instant) {
         let wanted: Vec<Key> = (self.instances.iter())
             .filter(|(key, inst)| inst.seen == now && matches!(key.keyed, Keyed::Product { .. }))
             .map(|(key, _)| key.clone())
             .collect();
         self.products.retain(|key, _| wanted.contains(key));
+        let mut reworded = Vec::new();
         for key in wanted {
             let span = (self.instances.iter())
                 .filter(|(_, inst)| inst.seen == now && inst.upstreams.contains(&key))
@@ -4440,62 +4607,100 @@ impl Store {
                     )
                 });
             }
-            let got = read.reading.as_ref().and_then(|rx| match rx.try_recv() {
-                Ok(got) => Some(got),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    Some(Err("the read ended without an answer".into()))
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => None,
-            });
             let inst = self.instances.get_mut(&key).expect("wanted above");
-            match got {
+            let Recipe::Product(held) = &mut inst.recipe else {
+                continue;
+            };
+            let streamless = read.watch.is_none();
+            match read.on.answer() {
                 Some(Ok((from, rows))) => {
-                    read.reading = None;
-                    read.reread = rows.pending;
-                    read.answered = true;
-                    if let Recipe::Product(held) = &mut inst.recipe
-                        && Arc::make_mut(held).replace_from(from, &rows)
-                    {
-                        inst.generation += 1;
-                    }
+                    read.on.again = (streamless || rows.pending).then(|| now + REREAD);
+                    let moved = Arc::make_mut(held).replace_from(from, &rows);
+                    inst.generation += u64::from(moved);
                 }
-                Some(Err(why)) => {
-                    log::warn!("indicators: {key:?}: {why}");
-                    read.reading = None;
-                    read.reread = true;
+                Some(Err(refused)) => {
+                    log::warn!("indicators: {key:?}: {}", refused.why);
+                    read.on.again = Some(now + REREAD);
                 }
                 None => {}
             }
-            let (Some(reader), Some((first, last)), None) =
-                (&self.read_products, span, &read.reading)
-            else {
-                continue;
-            };
-            let whole = read.asked.is_none_or(|(from, _, _)| first < from);
-            let unprompted = read.reread || read.watch.is_none();
-            let stale = whole
-                || read.moved
-                || read.asked.is_some_and(|(_, at, when)| {
-                    last > at || (unprompted && now.saturating_duration_since(when) >= REREAD)
-                });
-            if !stale {
-                continue;
+            let mut said = false;
+            match read.back.answer() {
+                Some(Ok((_, rows))) => {
+                    read.pending = rows.pending;
+                    read.back.again = rows.pending.then(|| now + REREAD);
+                    (read.refused, read.refusals) = (None, 0);
+                    let held = Arc::make_mut(held);
+                    let mut moved = if read.reach.is_none() || held.newest().is_none() {
+                        read.on.again = streamless.then(|| now + REREAD);
+                        held.replace_from(i64::MIN, &rows)
+                    } else {
+                        read.moved |= rows.newest() > held.newest();
+                        held.read_back(&rows)
+                    };
+                    let reach = read.asked.map(|(from, _)| from);
+                    moved |= std::mem::replace(&mut read.reach, reach) != reach;
+                    if moved {
+                        // Older rows restate a sum: an alert on a reader re-baselines.
+                        inst.reloads = inst.reloads.wrapping_add(1);
+                        inst.generation += 1;
+                    }
+                }
+                Some(Err(refused)) => {
+                    log::warn!("indicators: {key:?}: {}", refused.why);
+                    said = read.reach.is_none();
+                    read.refusals += u32::from(!said);
+                    read.back.again = Some(now + reread(read.refusals));
+                    read.refused = Some(refused);
+                }
+                None => {}
             }
-            let newest = match &inst.recipe {
-                Recipe::Product(held) if !whole => held.newest(),
-                _ => None,
-            };
-            let columns = product_schema(product, &words).map_or_else(Vec::new, |s| served(&s));
-            let (tx, rx) = std::sync::mpsc::channel();
-            let (reader, item) = (reader.clone(), key.series.symbol.clone());
-            std::thread::spawn(move || {
-                let read = (&item, product, &words);
-                let _ = tx.send(ProductRows::read_on(&reader, read, &columns, newest, first));
-            });
-            read.reading = Some(rx);
-            read.moved = false;
-            let since = (read.asked.filter(|_| newest.is_some())).map_or(first, |(from, ..)| from);
-            read.asked = Some((since, last, now));
+            if let (Some(reader), Some((first, last))) = (&self.read_products, span) {
+                let ask = |newest: Option<i64>, from: i64| {
+                    let columns =
+                        product_schema(product, &words).map_or_else(Vec::new, |s| served(&s));
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let (reader, item) = (reader.clone(), key.series.symbol.clone());
+                    let words = words.clone();
+                    std::thread::spawn(move || {
+                        let read = (&item, product, &words);
+                        let _ =
+                            tx.send(ProductRows::read_on(&reader, read, &columns, newest, from));
+                    });
+                    Reading {
+                        out: Some(rx),
+                        again: None,
+                    }
+                };
+                if let Some(from) = read.owes(first, last, now) {
+                    let newest = read.reach.and(held.newest());
+                    let same = newest.is_none() && read.reach.is_none_or(|reach| reach == from);
+                    if same && read.on.out.is_none() {
+                        // With no row held, the read on would ask the same.
+                        (read.moved, read.at, read.on.again) = (false, Some(last), None);
+                    }
+                    read.refused.take_if(|refused| refused.for_good);
+                    read.back = ask(None, from);
+                    read.asked = Some((from, last));
+                    said |= read.reach.is_none();
+                }
+                if let Some(reach) = read.reach
+                    && read.on.out.is_none()
+                    && (read.prompted(last) || read.on.due(now))
+                {
+                    read.on = ask(held.newest(), reach);
+                    (read.moved, read.at) = (false, Some(last));
+                }
+            }
+            if said {
+                reworded.push(key);
+            }
+        }
+        // Their sinks are told what their readers now wait on, no row moving.
+        for (key, inst) in &mut self.instances {
+            if reworded.iter().any(|product| key.reads(product)) {
+                inst.changed(i64::MIN);
+            }
         }
     }
 
@@ -4524,7 +4729,10 @@ impl Store {
             Err(why) => return Some(Err(why.clone())),
         };
         let inst = self.instances.get(key)?;
-        if let Some(fault) = inst.fault.clone().or_else(|| self.upstream_fault(key)) {
+        let fault = (inst.fault.clone())
+            .or_else(|| self.upstream_fault(key))
+            .or_else(|| self.waits(key));
+        if let Some(fault) = fault {
             return Some(Err(fault.to_string()));
         }
         let Some(at) = inst.recipe.plot(plot) else {
@@ -4751,7 +4959,7 @@ impl Store {
         }
         .or_else(|| self.upstream_fault(&key));
         if let Some(fault) = fault {
-            return Err(format!("source: {} faulted: {fault}", look.name));
+            return Err(unsourced(&look.name, &fault));
         }
         let outputs = &look.outputs;
         let output = outputs
@@ -4820,7 +5028,7 @@ impl Store {
         let mut inst = Instance::new(recipe, fault)?;
         inst.upstreams = key.sources.clone();
         inst.depth = key.depth();
-        inst.origin = key.origin;
+        inst.start = key.origin;
         Ok(inst)
     }
 
@@ -4849,15 +5057,14 @@ impl Store {
     }
 
     /// `key`'s instance, unless faulted, recomputed over `bars` from its
-    /// origin, read by [`Self::feeds`].
+    /// [`Self::start`], read by [`Self::feeds`].
     fn recompute(&mut self, key: &Key, bars: &[Bar], ends: &[i64], forming: bool) {
         let inst = &self.instances[key];
         if inst.fault.is_some() || self.unread(&inst.upstreams) {
             return;
         }
-        let at = inst
-            .origin
-            .map_or(0, |origin| bars.partition_point(|b| b.time < origin));
+        let start = self.start(key);
+        let at = start.map_or(0, |start| bars.partition_point(|b| b.time < start));
         let (bars, ends) = (&bars[at..], &ends[at..]);
         let mut closes = extended_closes(&inst.upstreams, &key.series);
         let feeds = self.feeds(
@@ -4872,6 +5079,7 @@ impl Store {
         let info = syminfo(&key.series, bars.last().map(|b| b.close));
         self.clock.lap(PassStage::Feeds);
         let inst = self.instances.get_mut(key).expect("held");
+        inst.start = start;
         inst.recompute(bars, forming, &feeds, ends, &gens, &info);
         self.copy_drawings(key);
         self.clock.lap(PassStage::Advance);
@@ -4921,7 +5129,28 @@ impl Store {
     fn unread(&self, upstreams: &[Key]) -> bool {
         (upstreams.iter())
             .filter(|up| matches!(up.keyed, Keyed::Product { .. }))
-            .any(|up| self.products.get(up).is_none_or(|read| !read.answered))
+            .any(|up| (self.products.get(up)).is_none_or(|read| read.reach.is_none()))
+    }
+
+    /// The second `key`'s rows start at: the later of its origin and how far back each product
+    /// it reads has been read.
+    fn start(&self, key: &Key) -> Option<i64> {
+        (key.sources.iter())
+            .filter_map(|up| self.products.get(up)?.reach)
+            .chain(key.origin)
+            .max()
+    }
+
+    /// Why `key`, holding no row, computes nothing yet: a product it reads, itself or through a
+    /// source, that no read has answered ([`ProductRead::unanswered`]).
+    fn waits(&self, key: &Key) -> Option<Fault> {
+        let drawn = |key: &Key| (self.instances.get(key)).is_some_and(|i| !i.times.is_empty());
+        (key.sources.iter()).find_map(|up| match &up.keyed {
+            Keyed::Product { product, .. } if !drawn(key) => {
+                self.products.get(up)?.unanswered(product)
+            }
+            _ => self.waits(up),
+        })
     }
 
     /// Each upstream's `generation`, 0 for one gone.
@@ -5827,7 +6056,7 @@ impl Store {
             (None, None) => up.recipe.refusal().map(Fault::from),
         };
         if let Some(fault) = fault {
-            return Err(format!("source: {} faulted: {fault}", up.look.name));
+            return Err(unsourced(&up.look.name, &fault));
         }
         let outputs = &up.look.outputs;
         let output = outputs
@@ -6172,7 +6401,7 @@ impl Store {
             columns: inst.cols.iter().map(Vec::as_slice).collect(),
             paints: inst.paints.iter().map(Vec::as_slice).collect(),
             look: &b.look,
-            fault: inst.fault.clone(),
+            fault: inst.fault.clone().or_else(|| self.waits(&b.key)),
             forming: inst.dirty,
             drawings: inst.drawings.clone(),
             providers: (inst.upstreams.iter())
@@ -11862,7 +12091,7 @@ taji::export!(Boom);
     }
 
     /// A read that ends without an answer refuses, and each refusal in a row
-    /// doubles the wait before the next read.
+    /// doubles the wait before the next read, counted from the refusal.
     #[test]
     fn a_refused_read_is_asked_again_after_a_doubling_wait() {
         let (series, bars) = daily(12);
@@ -11885,9 +12114,11 @@ taji::export!(Boom);
                 )
         };
         let t0 = Instant::now();
+        pass_on(&mut store, &series, &[(1, &engine)], t0);
+        let t0 = t0 + Duration::from_secs(45);
         until(&mut store, &series, &engine, t0, "never refused", refused);
         assert_eq!(reads(), 1);
-        // One refusal: asked again 60 s after the read.
+        // One refusal: asked again 60 s after it.
         pass_on(
             &mut store,
             &series,
@@ -12009,7 +12240,9 @@ taji::export!(Boom);
             ("vwap", r#"{"anchor": "dividends"}"#),
             ("vwap", r#"{"anchor": "earnings"}"#),
         ];
-        let (engine, ids) = engine(&bars, &specs);
+        let (mut engine, ids) = engine(&bars, &specs);
+        let defaults = (defs::by_name("sma").expect("a built-in").defaults)();
+        let reader = seat(&mut engine, "sma", reading(ids[0], "vwap", defaults));
         let mut store = Store::new(IndicatorHost::of(defs::DEFS));
         let (open, gate) = std::sync::mpsc::channel::<()>();
         let gate = Mutex::new(gate);
@@ -12024,12 +12257,17 @@ taji::export!(Boom);
             )
         }));
         pass_on(&mut store, &series, &[(1, &engine)], Instant::now());
-        for (id, waits) in [(ids[0], WAITING), (ids[1], WAITING_EARNINGS)] {
+        for (id, waits) in [
+            (ids[0], WAITING),
+            (ids[1], WAITING_EARNINGS),
+            (reader, WAITING),
+        ] {
             let read = store.read(id).expect("a read");
             assert_eq!(
-                read.fault.as_ref().map(ToString::to_string).as_deref(),
-                Some(waits)
+                json!(read.fault),
+                json!({ "kind": "waiting", "message": waits })
             );
+            assert_eq!(read.fault.unwrap().to_string(), waits);
             assert!(read.times.is_empty());
         }
 
@@ -13128,80 +13366,193 @@ value: NumberColumn = d.number(p, "value");"#,
         assert_eq!((read.columns[0][1], read.columns[0][3]), (0.0, 0.0));
     }
 
-    /// A store whose pages are `rows`' first [`MAX_LIMIT`] at or past each
-    /// `from`, as the hub's read answers, every `from` asked noted.
+    /// A store whose pages are `rows`' at or past each `from`, cut as the hub
+    /// cuts one (`taji_trading`'s `page`): over [`MAX_LIMIT`] rows, the whole
+    /// seconds before the row at the limit, else the first second whole, and the
+    /// second after the last. Every `from` asked is noted.
     ///
     /// [`MAX_LIMIT`]: taji_trading::hub::MAX_LIMIT
     fn pages(
         product: DataProduct,
         rows: Arc<std::sync::Mutex<Vec<Value>>>,
         asked: Arc<std::sync::Mutex<Vec<i64>>>,
-    ) -> impl FnMut(i64) -> Result<Vec<RecordBatch>, String> {
+    ) -> impl FnMut(i64) -> Result<(Vec<RecordBatch>, Option<i64>), String> {
         move |from| {
             asked.lock().unwrap().push(from);
-            let page: Vec<Value> = (rows.lock().unwrap().iter())
-                .filter(|row| row["ts_utc"].as_i64().unwrap() >= from)
-                .take(taji_trading::hub::MAX_LIMIT)
-                .cloned()
-                .collect();
-            Ok(vec![product.batch(&Value::Array(page))?])
+            let second = |row: &Value| row["ts_utc"].as_i64().unwrap();
+            let mut page = since(&rows.lock().unwrap(), from);
+            let mut next = None;
+            if page.len() > taji_trading::hub::MAX_LIMIT {
+                let edge = second(&page[taji_trading::hub::MAX_LIMIT - 1]);
+                let edge = edge.max(second(&page[0]) + 1);
+                let whole = page.iter().take_while(|row| second(row) < edge).count();
+                next = (whole < page.len()).then(|| second(&page[whole - 1]) + 1);
+                page.truncate(whole);
+            }
+            Ok((vec![product.batch(&Value::Array(page))?], next))
         }
     }
 
-    /// A read past one page re-asks from each page's newest second, that
-    /// second's rows read once; a second over a page, and over 2,000,000
-    /// rows, fault.
+    /// `rows` at or past UTC second `from`.
+    fn since(rows: &[Value], from: i64) -> Vec<Value> {
+        (rows.iter())
+            .filter(|row| row["ts_utc"].as_i64() >= Some(from))
+            .cloned()
+            .collect()
+    }
+
+    /// Streams `store`'s products by hand: each call sends one row on the stream held.
+    fn ticked(store: &mut Store) -> impl Fn() + use<> {
+        use taji_trading::hub::{Feed, TickEvent};
+        let ticks = Arc::new(std::sync::Mutex::new(None));
+        let tx = ticks.clone();
+        store.set_watch_products(Arc::new(move |item, p, _| {
+            let (ticks, feed) = Feed::fed(p, item, EquitySession::H24, taji_databento::provider());
+            *tx.lock().unwrap() = Some(ticks);
+            Ok(feed)
+        }));
+        move || {
+            let batch = toy_levels().batch(&json!([])).unwrap();
+            let ticks = ticks.lock().unwrap();
+            let held = ticks.as_ref().expect("a stream held");
+            held.send(TickEvent::Batch(batch)).unwrap();
+        }
+    }
+
+    /// A read past one page reads on from the second each cut page names until
+    /// one is whole, though a page cut on a whole second is under the limit; a
+    /// second wider than a page is one page. Over 2,000,000 rows it refuses for
+    /// good, and a cut page naming no later second is refused for now.
     #[test]
     fn a_product_read_pages_from_each_newest_second() {
         let product = toy_levels();
         let row = |ts: i64, value: i64| json!({ "ts_utc": ts, "value": value, "strike": "1", "levels": [] });
-        let rows: Vec<Value> = (0..25_000).map(|i| row(1_000 + i / 3, i)).collect();
-        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let read = paged(
-            "toy-p5.levels",
-            1_000,
-            pages(product, Arc::new(rows.into()), asked.clone()),
-        )
-        .expect("pages");
-        let values: Vec<f64> = (read.iter())
-            .flat_map(|b| {
-                let col = b.column_by_name("value").unwrap();
-                let col = arrow::compute::cast(col, &DataType::Float64).unwrap();
-                arrow::array::AsArray::as_primitive::<arrow::datatypes::Float64Type>(&col)
-                    .values()
-                    .to_vec()
-            })
-            .collect();
-        assert_eq!(values, (0..25_000).map(f64::from).collect::<Vec<_>>());
-        assert_eq!(*asked.lock().unwrap(), [1_000, 4_333, 7_666]);
-
-        let crowded: Vec<Value> = (0..10_001).map(|i| row(5, i)).collect();
-        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
-        assert_eq!(
-            paged(
+        let crowded = |i: i64| if i < 10_001 { 1_000 } else { 1_001 + i / 9_000 };
+        type Second<'a> = &'a dyn Fn(i64) -> i64;
+        for (what, second, froms) in [
+            (
+                "three a second",
+                &(|i: i64| 1_000 + i / 3) as Second,
+                &[1_000, 4_333, 7_666][..],
+            ),
+            ("a crowded second", &crowded, &[1_000, 1_001, 1_003]),
+        ] {
+            let rows: Vec<Value> = (0..25_000).map(|i| row(second(i), i)).collect();
+            let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let read = paged(
                 "toy-p5.levels",
-                0,
-                pages(product, Arc::new(crowded.into()), asked)
+                1_000,
+                pages(product, Arc::new(rows.into()), asked.clone()),
             )
-            .err(),
-            Some("`toy-p5.levels` has more than 10,000 rows in one second".into())
-        );
+            .expect(what);
+            let values: Vec<f64> = (read.iter())
+                .flat_map(|b| {
+                    let col = b.column_by_name("value").unwrap();
+                    let col = arrow::compute::cast(col, &DataType::Float64).unwrap();
+                    arrow::array::AsArray::as_primitive::<arrow::datatypes::Float64Type>(&col)
+                        .values()
+                        .to_vec()
+                })
+                .collect();
+            let every = (0..25_000).map(f64::from).collect::<Vec<_>>();
+            assert_eq!(values.len(), every.len(), "{what}");
+            assert_eq!(values, every, "{what}");
+            assert_eq!(*asked.lock().unwrap(), froms, "{what}");
+        }
 
-        let endless = |from: i64| {
-            let ts = Arc::new(arrow::array::Int64Array::from_iter_values(
-                from + 1..=from + 10_000,
-            )) as ArrayRef;
-            let schema = Arc::new(Schema::new(vec![Field::new(
-                "ts_utc",
-                DataType::Int64,
-                false,
-            )]));
-            Ok(vec![RecordBatch::try_new(schema, vec![ts]).unwrap()])
-        };
         assert_eq!(
             paged("toy-p5.levels", 0, endless).err(),
-            Some("`toy-p5.levels` has over 2,000,000 rows on this chart: load fewer bars".into())
+            Some(Refused {
+                why: "`toy-p5.levels` has over 2,000,000 rows on this chart: load fewer bars"
+                    .into(),
+                for_good: true,
+            })
         );
+        assert_eq!(
+            paged("toy-p5.levels", 0, |from| Ok((Vec::new(), Some(from)))).err(),
+            Some(
+                "`toy-p5.levels` answered a part of its rows and not where the rest start"
+                    .to_string()
+                    .into()
+            )
+        );
+    }
+
+    /// A page of 10,000 rows, a second each, after which more always follow.
+    #[allow(clippy::unnecessary_wraps)]
+    fn endless(from: i64) -> Result<(Vec<RecordBatch>, Option<i64>), String> {
+        let ts = arrow::array::Int64Array::from_iter_values(from..from + 10_000);
+        let schema = Schema::new(vec![Field::new("ts_utc", DataType::Int64, false)]);
+        let batch = RecordBatch::try_new(Arc::new(schema), vec![Arc::new(ts)]).unwrap();
+        Ok((vec![batch], Some(from + 10_000)))
+    }
+
+    /// A product's read off the hub, which cuts a page on a whole second under
+    /// the limit, is every row, not its oldest page.
+    #[test]
+    fn a_product_read_past_a_page_is_every_row_off_the_hub() {
+        use taji_plugin::vendor::{Facts, Plan, Seated, Source, Span, Unit, VendorError};
+        struct Long(&'static Facts, Value);
+        #[taji_plugin::async_trait]
+        impl Source for Long {
+            fn facts(&self) -> &'static Facts {
+                self.0
+            }
+            fn seat(&self, _: &taji_plugin::Cx) -> Option<Seated> {
+                Some(Seated {
+                    history: None,
+                    live: None,
+                    kept: true,
+                })
+            }
+            async fn probe(&self, _: &taji_plugin::Cx) -> Option<Plan> {
+                None
+            }
+            async fn read(&self, _: &taji_plugin::Cx, _: &Unit) -> Result<Value, VendorError> {
+                Ok(self.1.clone())
+            }
+        }
+        let columns = ["ts_utc", "knowable_utc", "value"];
+        let columns = columns.map(|c| Field::new(c, DataType::Int64, false));
+        let schema = Arc::new(Schema::new(columns.to_vec()));
+        let product = DataProduct::register("toy-long.sums", "Toy sums.", &[], schema);
+        let product = product.expect("registers");
+        let index = taji_brokerage::InstrumentClass::Index;
+        let facts = Box::leak(Box::new(Facts {
+            id: "toy-long",
+            reads: Box::leak(Box::new([(index, product, Span::History)])),
+            permits: 2,
+            ..Facts::NONE
+        }));
+        let now = taji_types::clock::now().as_second();
+        let from = now - 20_000;
+        let rows: Vec<Value> = (0..25_000)
+            .map(|i| (from + i / 3, i))
+            .map(|(at, i)| json!({ "ts_utc": at, "knowable_utc": at, "value": i }))
+            .collect();
+        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+        let hub = taji_trading::hub::Hub::sourced(
+            Vec::new(),
+            vec![Arc::new(Long(facts, json!({ "rows": rows })))],
+            runtime.handle().clone(),
+            taji_trading::hub::store::Store::temp(),
+        );
+        let provider = taji_brokerage::ProviderId::from_wire("toy-long").expect("registered");
+        taji_trading::hub::fake::reseat(&hub, provider);
+        let answer = read_product(
+            &"index:$TOY".parse().expect("an item"),
+            product,
+            &Default::default(),
+            from,
+            &*hub,
+            taji_brokerage::read::Lane::Interactive,
+            now,
+        )
+        .expect("rows");
+        let columns = [("value".to_string(), Served::Number)];
+        let rows = ProductRows::answered(answer, &columns).expect("its columns");
+        assert_eq!(rows.data.len(), 25_000);
+        assert_eq!(rows.data.last(), Some(&24_999.0));
     }
 
     /// A row on the product's stream reads again from the newest held
@@ -13209,7 +13560,6 @@ value: NumberColumn = d.number(p, "value");"#,
     /// opening; a read that changed no row moves no generation.
     #[test]
     fn heavy_a_row_on_the_products_stream_reads_from_the_newest_second() {
-        use taji_trading::hub::{Feed, TickEvent};
         let product = toy_levels();
         let body = "out.set(a, ctx.number(self.value));";
         let (mut store, _, _) = scripted(&[("tail", 1, &reach(TOY_VALUE, body))]);
@@ -13226,13 +13576,7 @@ value: NumberColumn = d.number(p, "value");"#,
                 ..Default::default()
             })
         }));
-        let ticks = Arc::new(std::sync::Mutex::new(None));
-        let tx = ticks.clone();
-        store.set_watch_products(Arc::new(move |item, p, _| {
-            let (ticks, feed) = Feed::fed(p, item, EquitySession::H24, taji_databento::provider());
-            *tx.lock().unwrap() = Some(ticks);
-            Ok(feed)
-        }));
+        let tick = ticked(&mut store);
         let now = Instant::now();
         let last = |s: &Store| s.read(custom).and_then(|r| r.columns[0].last().copied());
         until(
@@ -13244,15 +13588,6 @@ value: NumberColumn = d.number(p, "value");"#,
             |s| last(s) == Some(5.0),
         );
         let key = store.bound[&custom].key.sources.last().cloned().unwrap();
-        let tick = || {
-            let batch = product.batch(&json!([])).unwrap();
-            let ticks = ticks.lock().unwrap();
-            ticks
-                .as_ref()
-                .expect("a stream held")
-                .send(TickEvent::Batch(batch))
-                .unwrap();
-        };
 
         rows.lock().unwrap().push(row(bars[7].time + 1, 7.0));
         tick();
@@ -13274,7 +13609,7 @@ value: NumberColumn = d.number(p, "value");"#,
             &engine,
             now,
             "the read never answered",
-            |s| asked.lock().unwrap().len() == 3 && s.products[&key].reading.is_none(),
+            |s| asked.lock().unwrap().len() == 3 && s.products[&key].on.out.is_none(),
         );
         assert_eq!(asked.lock().unwrap()[2], bars[7].time + 1);
         assert_eq!(store.instances[&key].generation, generation);
@@ -13303,21 +13638,302 @@ value: NumberColumn = d.number(p, "value");"#,
         }));
         let now = Instant::now();
         until(&mut store, &series, &engine, now, "never asked", |s| {
-            s.products.values().any(|r| r.reading.is_some())
+            s.products.values().any(|r| r.back.out.is_some())
         });
         for _ in 0..3 {
             pass_on(&mut store, &series, &[(1, &engine)], now);
         }
         let counts = |s: &Store| s.read(custom).map(|r| r.columns[0].to_vec());
         assert_eq!(counts(&store), Some(Vec::new()), "computed before its read");
+        let said = |s: &Store| s.read(custom).and_then(|r| Some(r.fault?.message));
+        let why = said(&store).expect("says what it waits on");
+        assert_eq!(why, "reading toy-p5.levels back to 2024-01-01 19:00 ET");
+        assert!(waiting(&why), "an alert on it waits");
         answer.send(()).unwrap();
         until(&mut store, &series, &engine, now, "never computed", |s| {
             counts(s).is_some_and(|c| c.len() == 8 && c.iter().sum::<f64>() == 1.0)
         });
+        assert_eq!(said(&store), None, "it draws");
+    }
+
+    /// Bars loaded behind a product's first read have no value until the read of their rows
+    /// answers, never a sum over rows not read. While it is out newer rows still arrive and the
+    /// bars read still move; refused, it is asked again a wait after the refusal, however long it
+    /// took to refuse, and once it answers every bar is the sum over its rows.
+    #[test]
+    fn heavy_bars_older_than_a_products_read_have_no_value_until_their_rows_are_read() {
+        let product = toy_levels();
+        let body = "let mut sum = 0.0; for i in 0..ctx.rows(self.p) { sum += ctx.number_at(self.value, i); } out.set(a, sum);";
+        let (mut store, _, _) = scripted(&[("sums", 1, &reach(TOY_VALUE, body))]);
+        let (series, bars) = daily(8);
+        let row = |ts: i64, value: f64| json!({ "ts_utc": ts, "value": value, "strike": "1", "levels": [] });
+        let rows: Vec<Value> = (bars.iter().zip(1..))
+            .map(|(o, v)| row(o.time + 1, f64::from(v)))
+            .collect();
+        let rows = Arc::new(std::sync::Mutex::new(rows));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (refuse, refusal) = std::sync::mpsc::channel::<String>();
+        let refusal = std::sync::Mutex::new(refusal);
+        let (held, log, oldest) = (rows.clone(), asked.clone(), bars[0].time);
+        store.set_read_products(Arc::new(move |_, _, _, from| {
+            let mut asked = log.lock().unwrap();
+            asked.push(from);
+            let slow = from == oldest && asked.iter().filter(|&&at| at == oldest).count() == 1;
+            drop(asked);
+            if slow {
+                let why = refusal.lock().unwrap().recv().map_err(|e| e.to_string())?;
+                return Err(why.into());
+            }
+            let rows = since(&held.lock().unwrap(), from);
+            Ok(ProductAnswer {
+                batches: vec![product.batch(&json!(rows)).expect("a batch")],
+                ..Default::default()
+            })
+        }));
+        let tick = ticked(&mut store);
+        let (mut engine, _) = engine(&bars[4..], &[]);
+        let custom = seat(&mut engine, "sums", json!({}));
+        let sums = |s: &Store| {
+            let read = s.read(custom).expect("listed");
+            (read.times.to_vec(), read.columns[0].to_vec())
+        };
+        let from = |at: usize, last: f64| -> (Vec<i64>, Vec<f64>) {
+            let values = (at + 1..8).map(|v| v as f64).chain([last]);
+            (bars[at..].iter().map(|o| o.time)).zip(values).unzip()
+        };
+        let back = |s: &Store| s.products.values().any(|r| r.back.out.is_some());
+        let t0 = Instant::now();
+        until(&mut store, &series, &engine, t0, "never read", |s| {
+            sums(s) == from(4, 8.0)
+        });
+
+        engine.set_data(bars.clone());
+        store.event(&series, &Event::Reload, &bars, false);
+        until(&mut store, &series, &engine, t0, "never asked", back);
+        rows.lock().unwrap().push(row(bars[7].time + 2, 0.5));
+        tick();
+        let t1 = t0 + Duration::from_secs(600);
+        until(
+            &mut store,
+            &series,
+            &engine,
+            t1,
+            "a newer row waited for the older",
+            |s| sums(s) == from(4, 8.5),
+        );
+        refuse.send("its timeout passed".into()).unwrap();
+        until(&mut store, &series, &engine, t1, "never refused", |s| {
+            !back(s)
+        });
+        assert_eq!(sums(&store), from(4, 8.5), "a sum over rows not read");
+
+        let soon = t1 + REREAD - Duration::from_secs(1);
+        pass_on(&mut store, &series, &[(1, &engine)], soon);
+        assert!(!back(&store), "asked again before its wait");
+        until(
+            &mut store,
+            &series,
+            &engine,
+            t1 + REREAD,
+            "never read whole",
+            |s| sums(s) == from(0, 8.5),
+        );
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.iter().filter(|&&at| at == oldest).count(), 2);
+    }
+
+    /// A cross on live rows fires as it happens while a read back is out. The older rows' landing
+    /// moves a running sum over the level again and fires nothing; a row newer than the live ones
+    /// that the read back answered too is still a live move after it.
+    #[test]
+    fn heavy_a_live_cross_fires_while_older_rows_are_read_and_their_landing_fires_none() {
+        let product = toy_levels();
+        let data = format!("{TOY_VALUE}\nsum: f64 = 0.0;");
+        let body = "for i in 0..ctx.rows(self.p) { self.sum += ctx.number_at(self.value, i); } out.set(a, self.sum);";
+        let (mut store, _, desk) = scripted(&[("run", 1, &reach(&data, body))]);
+        let (_, bars) = daily(8);
+        let row = |ts: i64, value: f64| json!({ "ts_utc": ts, "value": value, "strike": "1", "levels": [] });
+        let rows: Vec<Value> = (bars.iter().enumerate())
+            .map(|(i, o)| row(o.time + 1, if i < 4 { -10.0 } else { -1.0 }))
+            .collect();
+        let rows = Arc::new(std::sync::Mutex::new(rows));
+        let (land, gate) = std::sync::mpsc::channel::<()>();
+        let gate = std::sync::Mutex::new(gate);
+        let (held, oldest) = (rows.clone(), bars[0].time);
+        store.set_read_products(Arc::new(move |_, _, _, from| {
+            if from == oldest {
+                gate.lock().unwrap().recv().map_err(|e| e.to_string())?;
+            }
+            let rows = since(&held.lock().unwrap(), from);
+            Ok(ProductAnswer {
+                batches: vec![product.batch(&json!(rows)).expect("a batch")],
+                ..Default::default()
+            })
+        }));
+        let tick = ticked(&mut store);
+        let body = json!({"symbol": "equity:AAPL", "when": "crosses", "price": 0, "trigger": "every",
+            "of": {"indicator": {"name": "run@1", "params": {}, "plot": "a"}}});
+        let (mut trigger, alert) =
+            crate::watches::adding(&serde_json::from_value(body).expect("a body"), 0)
+                .expect("takes");
+        crate::watches::chart_interval(&mut trigger, Timeframe::Daily);
+        crate::watches::bind(
+            &mut trigger,
+            &alert,
+            &crate::watches::Sets::new(),
+            true,
+            0,
+            &store.host,
+            desk,
+            taji_pane_layout::desk::BarSession::Extended,
+            false,
+        )
+        .expect("binds");
+        let mut watch: taji_pane_layout::Watch = crate::watches::new(trigger, alert, 0);
+        let watched = crate::watches::watched(desk, std::slice::from_ref(&watch));
+        let series = watched[0].series.clone();
+        store.set_watched(watched);
+        let (mut engine, _) = engine(&bars[4..], &[]);
+        let zone = crate::watches::zone("America/New_York");
+        let now = Instant::now();
+        let id = watch.id;
+        let reads = |want: f64| move |s: &Store| matches!(s.watched(id, 0, "a"), Some(Ok((rows, _))) if rows.last() == Some(&want));
+        let mut minute = 0;
+        let mut poll = |store: &Store| {
+            minute += 1;
+            let plots = crate::watches::slots(store, &mut watch);
+            let (why, closes) =
+                crate::watches::replot(&mut watch, plots, Some(1.0), &store.host, DeskId::new());
+            assert_eq!(why, None);
+            crate::watches::trip(&mut watch, 1.0, &closes, minute * 60, &zone).is_some()
+        };
+        let sum = |store: &mut Store, engine: &ChartEngine, want: f64, what: &str| {
+            until(store, &series, engine, now, what, reads(want));
+        };
+        sum(&mut store, &engine, -4.0, "never read");
+        assert!(!poll(&store), "the first poll seeds");
+
+        engine.set_data(bars.clone());
+        store.event(&series, &Event::Reload, &bars, false);
+        until(&mut store, &series, &engine, now, "never asked", |s| {
+            s.products.values().any(|r| r.back.out.is_some())
+        });
+        rows.lock().unwrap().push(row(bars[7].time + 2, 6.0));
+        tick();
+        sum(&mut store, &engine, 2.0, "a live row waited for the older");
+        assert!(poll(&store), "the live cross never fired");
+        assert!(!poll(&store), "it fired twice");
+
+        // Printed as the read back answers, before its tick.
+        rows.lock().unwrap().push(row(bars[7].time + 3, 60.0));
+        land.send(()).unwrap();
+        sum(&mut store, &engine, -38.0, "the older rows never landed");
+        assert!(!poll(&store), "the older rows' landing fired");
+        sum(&mut store, &engine, 22.0, "the row past them never read on");
+        assert!(poll(&store), "a live cross was taken for older rows");
+    }
+
+    /// Before any read of a product has answered, a refused one is asked again at once by a row
+    /// on its stream or a bar, and with neither a wait after; its reader waits meanwhile, saying
+    /// why.
+    #[test]
+    fn a_refused_first_read_is_asked_again_by_the_next_row_or_bar() {
+        for what in ["a row", "a bar", "neither"] {
+            let (series, bars) = daily(8);
+            let (mut engine, ids) = engine(&bars, &[("iv_rank", "{}")]);
+            let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+            let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count = asked.clone();
+            store.set_read_products(Arc::new(move |_, _, _, _| {
+                if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    return Err("its places are taken".to_string().into());
+                }
+                Ok(ProductAnswer::default())
+            }));
+            let tick = ticked(&mut store);
+            let reads = || asked.load(std::sync::atomic::Ordering::SeqCst);
+            let fault = |s: &Store| json!(s.read(ids[0]).expect("listed").fault);
+            let said = |why: &str| json!({ "kind": "waiting", "message": format!("reading statistics back to 2024-01-01 19:00 ET{why}") });
+            let t0 = Instant::now();
+            pass_on(&mut store, &series, &[(1, &engine)], t0);
+            assert_eq!(fault(&store), said(""), "{what}");
+            let refused = said("; the last read refused: its places are taken");
+            until(&mut store, &series, &engine, t0, what, |s| {
+                fault(s) == refused
+            });
+            assert_eq!(store.drain_changed(), [(ids[0], i64::MIN)], "{what}");
+            let soon = t0 + REREAD - Duration::from_secs(1);
+            pass_on(&mut store, &series, &[(1, &engine)], soon);
+            assert_eq!(reads(), 1, "{what}: asked again unprompted");
+            let mut now = soon;
+            match what {
+                "a row" => tick(),
+                "a bar" => {
+                    let next = OHLCV {
+                        time: bars[7].time + 86_400,
+                        ..bars[7]
+                    };
+                    live_on(&mut store, &mut engine, &series, next, true);
+                }
+                _ => now = t0 + REREAD,
+            }
+            until(&mut store, &series, &engine, now, what, |s| {
+                fault(s) == Value::Null
+            });
+            assert_eq!(reads(), 2, "{what}");
+        }
+    }
+
+    /// A product over the row limit is asked once: its reader says the refusal, no wait, and
+    /// neither time, a row nor a bar asks again, but a later first bar does.
+    #[test]
+    fn a_product_over_the_row_limit_is_asked_again_from_a_later_first_bar_alone() {
+        let (series, bars) = daily(8);
+        let (mut engine, ids) = engine(&bars, &[("iv_rank", "{}")]);
+        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (log, later) = (asked.clone(), bars[4].time);
+        store.set_read_products(Arc::new(move |_, p, _, from| {
+            log.lock().unwrap().push(from);
+            if from < later {
+                paged(p.wire(), from, endless)?;
+            }
+            Ok(ProductAnswer::default())
+        }));
+        let tick = ticked(&mut store);
+        let fault = |s: &Store| json!(s.read(ids[0]).expect("listed").fault);
+        let over = json!({ "message": "`statistics` has over 2,000,000 rows on this chart: load fewer bars" });
+        let t0 = Instant::now();
+        until(&mut store, &series, &engine, t0, "never refused", |s| {
+            fault(s) == over
+        });
+        tick();
+        let next = OHLCV {
+            time: bars[7].time + 86_400,
+            ..bars[7]
+        };
+        live_on(&mut store, &mut engine, &series, next, true);
+        pass_on(
+            &mut store,
+            &series,
+            &[(1, &engine)],
+            t0 + Duration::from_secs(86_400),
+        );
+        let out = store.products.values().any(|r| r.back.out.is_some());
+        assert!(!out, "asked again from the same bar");
+        assert_eq!(fault(&store), over);
+
+        engine.set_data(bars[4..].to_vec());
+        store.event(&series, &Event::Reload, &bars[4..], false);
+        until(&mut store, &series, &engine, t0, "never read", |s| {
+            fault(s) == Value::Null
+        });
+        assert_eq!(*asked.lock().unwrap(), [bars[0].time, later]);
     }
 
     /// A read answered while a provider still reads behind may lack that
-    /// provider's rows, so it is asked again [`REREAD`] after, like a refusal.
+    /// provider's rows, older ones too, so it is asked again whole [`REREAD`]
+    /// after, like a refusal, until none does.
     #[test]
     fn heavy_a_product_read_with_a_provider_pending_is_asked_again_after_a_wait() {
         let product = toy_levels();
@@ -13326,27 +13942,35 @@ value: NumberColumn = d.number(p, "value");"#,
         let (series, bars) = daily(8);
         let (mut engine, _) = engine(&bars, &[]);
         let custom = seat(&mut engine, "behind", json!({}));
-        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let count = asked.clone();
-        let at = bars[2].time + 1;
-        store.set_read_products(Arc::new(move |_, _, _, _| {
-            let first = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
-            let rows = if first {
-                json!([])
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let row = |ts: i64, value: f64| json!({ "ts_utc": ts, "value": value, "strike": "1", "levels": [] });
+        let (late, first) = (row(bars[2].time + 1, 5.0), row(bars[5].time + 1, 7.0));
+        store.set_read_products(Arc::new(move |_, _, _, from| {
+            let mut asked = log.lock().unwrap();
+            asked.push(from);
+            let pending = asked.len() == 1;
+            let rows = if pending {
+                vec![first.clone()]
             } else {
-                json!([{ "ts_utc": at, "value": 5.0, "strike": "1", "levels": [] }])
+                since(&[late.clone(), first.clone()], from)
             };
             Ok(ProductAnswer {
-                batches: vec![product.batch(&rows).expect("a batch")],
-                pending: first,
+                batches: vec![product.batch(&json!(rows)).expect("a batch")],
+                pending,
                 ..Default::default()
             })
         }));
-        let reads = || asked.load(std::sync::atomic::Ordering::SeqCst);
-        let last = |s: &Store| s.read(custom).and_then(|r| r.columns[0].last().copied());
+        let _tick = ticked(&mut store);
+        let values = |s: &Store| s.read(custom).map(|r| r.columns[0].to_vec());
+        let drawn = |s: &Store, want: [f64; 8]| {
+            let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            values(s).is_some_and(|got| bits(&got) == bits(&want))
+        };
+        let nan = f64::NAN;
         let t0 = Instant::now();
-        until(&mut store, &series, &engine, t0, "never asked", |s| {
-            reads() == 1 && s.products.values().all(|r| r.reading.is_none())
+        until(&mut store, &series, &engine, t0, "never read", |s| {
+            drawn(s, [nan, nan, nan, nan, nan, 7.0, 7.0, 7.0])
         });
         pass_on(
             &mut store,
@@ -13354,17 +13978,19 @@ value: NumberColumn = d.number(p, "value");"#,
             &[(1, &engine)],
             t0 + Duration::from_secs(59),
         );
-        assert_eq!(reads(), 1);
+        assert_eq!(asked.lock().unwrap().len(), 1);
         let t1 = t0 + Duration::from_secs(60);
         until(
             &mut store,
             &series,
             &engine,
             t1,
-            "the rows never arrived",
-            |s| last(s) == Some(5.0),
+            "the late provider's older row never arrived",
+            |s| drawn(s, [nan, nan, 5.0, 5.0, 5.0, 7.0, 7.0, 7.0]),
         );
-        assert_eq!(reads(), 2);
+        pass_on(&mut store, &series, &[(1, &engine)], t1 + REREAD_MAX);
+        assert!(store.products.values().all(|r| r.back.out.is_none()));
+        assert_eq!(*asked.lock().unwrap(), [bars[0].time; 2]);
     }
 
     /// Rows replaced from a second on keep the rows before it, append past
@@ -13385,6 +14011,63 @@ value: NumberColumn = d.number(p, "value");"#,
         assert!(held.replace_from(i64::MIN, &rows(&[(0, 0.0)])));
         assert!(held.same(&rows(&[(0, 0.0)])));
         assert_eq!(held.newest(), Some(0));
+
+        // A read back of the older rows, against 5, 5, 6 held.
+        for (what, back, want) in [
+            (
+                "older",
+                &[(1, 1.0), (4, 4.0)][..],
+                &[(1, 1.0), (4, 4.0), (5, 5.0), (5, 5.5), (6, 6.0)][..],
+            ),
+            ("none", &[], &[(5, 5.0), (5, 5.5), (6, 6.0)]),
+            (
+                "a second it read half of",
+                &[(4, 4.0), (5, 5.0)],
+                &[(4, 4.0), (5, 5.0), (5, 5.5), (6, 6.0)],
+            ),
+            (
+                "a late provider's in that second",
+                &[(4, 4.0), (5, 5.0), (5, 5.5), (5, 9.0)],
+                &[(4, 4.0), (5, 5.0), (5, 5.5), (5, 9.0), (6, 6.0)],
+            ),
+            (
+                "one restated",
+                &[(5, 5.0), (5, 8.5), (5, 9.0)],
+                &[(5, 5.0), (5, 8.5), (5, 9.0), (6, 6.0)],
+            ),
+            (
+                "newer",
+                &[(4, 4.0), (6, 6.0), (7, 7.0)],
+                &[(4, 4.0), (6, 6.0)],
+            ),
+        ] {
+            let was = [(5, 5.0), (5, 5.5), (6, 6.0)];
+            let mut held = rows(&was);
+            assert_eq!(held.read_back(&rows(back)), want != was, "{what}");
+            assert!(
+                held.same(&rows(want)),
+                "{what}: {:?} {:?}",
+                held.ts,
+                held.data
+            );
+        }
+
+        // A read on asked from 3 with no row held, landing after a read back of older rows.
+        let product = toy_levels();
+        let reader: ReadProducts = Arc::new(move |_, _, _, from| {
+            let row = |ts: i64| json!({ "ts_utc": ts, "value": ts, "strike": "1", "levels": [] });
+            Ok(ProductAnswer {
+                batches: vec![product.batch(&json!([row(from + 1), row(from + 2)]))?],
+                ..Default::default()
+            })
+        });
+        let columns = [("value".to_string(), Served::Number)];
+        let item = "equity:AAPL".parse().expect("an item");
+        let read = (&item, product, &Default::default());
+        let (from, on) = ProductRows::read_on(&reader, read, &columns, None, 3).expect("two rows");
+        let mut held = rows(&[(1, 1.0), (4, 4.0)]);
+        assert!(held.replace_from(from, &on));
+        assert_eq!((held.ts, held.data), (vec![1, 4, 5], vec![1.0, 4.0, 5.0]));
     }
 
     /// A write refuses a snapshot product with the sentence, a word the

@@ -537,6 +537,20 @@ test("a fault's ! is a popover's trigger; its card says the kind, the message an
   expect(card).toBe('<div class="lg-fault-kind">threw at Wed, Oct 21 · 10:30 AM</div><div class="lg-fault-msg">Error: boom</div><div class="lg-fault-line">Line 9:11</div>');
 });
 
+test("a row whose read is still out is quiet, its words on its tip and to a screen reader; a refusal is still a !", () => {
+  const words = "reading taji-orderflow.delta back to 09:30 ET; the last read refused: timed out";
+  const row = (fault: object) => rowOf(indicated([{ ...output("c", "cvd@1", { fault } as never), v: [] }]), "CVD");
+  const waiting = row({ kind: "waiting", message: words });
+  const open = waiting.match(/^<div [^>]*>/)?.[0] ?? "";
+  expect(open).toContain('data-state="waiting"');
+  expect(open).toContain(`data-tip="${words}"`);
+  expect(waiting).toContain(`data-eid="pane.legend.waiting" role="img" aria-label="${words}"`);
+  for (const loud of ["lg-fault", "Error in", "data-fault", 'class="iv"']) expect(waiting).not.toContain(loud);
+  const refused = row({ message: "`taji-orderflow.delta` has over 2,000,000 rows on this chart: load fewer bars" });
+  for (const loud of ["lg-fault", "Error in CVD", 'data-fault="true"', 'data-state="fault"']) expect(refused).toContain(loud);
+  expect(refused).not.toContain("pane.legend.waiting");
+});
+
 test("a Desk custom's row states its condition, its versions' base and its fault; a built-in's states its condition alone", () => {
   const fault = { kind: "compile", message: "error[E0425]: cannot find value `x`" };
   const tree = { "desk/d/chart/1/indicators": [{ id: "f", definition: { id: "tilt", source: "Tilt" } }, { id: "h", definition: { id: "drift", source: "Drift" } }, { id: "r", definition: { id: "rsi", source: "RSI" } }] };

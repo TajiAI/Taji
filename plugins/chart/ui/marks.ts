@@ -132,7 +132,7 @@ export type DrawnLabel = Omit<ScriptLabel, "x" | "y" | "tooltip" | "off"> & { i:
 export type DrawnBox = Omit<ScriptBox, "left" | "top" | "right" | "bottom" | "off"> & { i1: number; top: number; i2: number; bottom: number };
 export type DrawnPolyline = Omit<ScriptPolyline, "points" | "off"> & { points: [number, number][] };
 
-/** What stopped a custom indicator: its `kind` (`threw`, `compile`), `message`, the bar's instant `at` and the script's `line` and `column`. */
+/** Why an indicator computes nothing: its `kind` (`threw`, `compile`; `waiting`, a read still out, nothing stopped), `message`, the bar's instant `at` and the script's `line` and `column`. */
 export type Fault = { kind?: string; message: string; at?: number; line?: number; column?: number };
 
 /** A binding's look as the kernel streams it: `legend` the inputs after the name, each with the param it sets; `levels` and `fills` as `looks.ts` reads them. */
@@ -146,7 +146,7 @@ export type Meta = {
   /** Decimals the binding's values print with, when set. */
   precision?: number;
   drawings?: Drawings;
-  /** Why a custom indicator stopped, as the kernel words it (`at` a UTC instant in seconds); its batch then holds no rows. */
+  /** Why it computes nothing, as the kernel words it (`at` a UTC instant in seconds); its batch then holds no rows. */
   fault?: Fault;
   /** UTC seconds it computes from, when set. */
   origin?: number;
