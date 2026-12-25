@@ -1426,11 +1426,16 @@ impl Book {
     }
 
     /// IB spells a commission it does not state `f64::MAX`, which is no
-    /// `Decimal`: it never stands over one it stated.
+    /// `Decimal`: it never stands over one it stated. A fill's fee is in
+    /// dollars, so one IB charged in another currency is not stated.
     fn commission(&mut self, c: &CommissionAndFeesReport) {
+        let currency = c.currency.trim();
+        let dollars = currency.is_empty() || currency.eq_ignore_ascii_case("USD");
         self.unpaid.remove(&c.execution_id);
         let fee = self.fees.entry(c.execution_id.clone()).or_default();
-        *fee = Decimal::from_f64(c.commission_and_fees).or(*fee);
+        *fee = Decimal::from_f64(c.commission_and_fees)
+            .filter(|_| dollars)
+            .or(*fee);
     }
 
     /// Each execution read [`FEE_WAIT`] ago and still without its commission
@@ -10579,19 +10584,35 @@ mod tests {
     }
 
     /// A fill waits [`FEE_WAIT`] for its commission and is then booked with no fee stated, as it
-    /// is at once where IB reports `f64::MAX`, its word for no value: never a fee of $0. A
+    /// is at once where IB reports `f64::MAX`, its word for no value, or a commission in another
+    /// currency than the dollars a fee is counted in: never a fee of $0. A
     /// commission in IB's list by then is its fee, and one that comes later books no second fill.
     #[tokio::test(start_paused = true)]
     async fn a_fill_whose_commission_ib_never_states_is_booked_with_no_fee() {
-        let report = |fee| CommissionAndFeesReport {
+        let report = |(fee, currency): (f64, &str)| CommissionAndFeesReport {
             execution_id: "0001.01".into(),
             commission_and_fees: fee,
+            currency: currency.into(),
             ..CommissionAndFeesReport::default()
         };
         for (case, spoken, listed, at_once, fee) in [
             ("no report", None, None, 0, None),
-            ("no value", Some(f64::MAX), None, 1, None),
-            ("in the list", None, Some(1.0), 0, Some(Decimal::ONE)),
+            ("no value", Some((f64::MAX, "")), None, 1, None),
+            (
+                "in dollars",
+                Some((1.0, " usd ")),
+                None,
+                1,
+                Some(Decimal::ONE),
+            ),
+            ("in euros", Some((1.0, "EUR")), None, 1, None),
+            (
+                "in the list",
+                None,
+                Some((1.0, "USD")),
+                0,
+                Some(Decimal::ONE),
+            ),
         ] {
             let (fake, broker) = broker().await;
             let intent = intent(Exec::Limit(px(100)), Tif::Day);

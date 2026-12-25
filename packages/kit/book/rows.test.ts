@@ -9,6 +9,13 @@ test("money is the venue's decimal, or a dash", () => {
   expect(money("n/a")).toBe("—");
 });
 
+test("an account's money is drawn in the currency it is kept in: none stated is dollars, a word that is no code follows the figure", () => {
+  expect([money("15000000", "JPY"), money("-12.5", "eur"), money(null, "JPY")]).toEqual(["¥15,000,000", "−€12.50", "—"]);
+  expect([money("1000", "USD"), money("1000", null), money("1000", undefined)]).toEqual(["$1,000.00", "$1,000.00", "$1,000.00"]);
+  expect([dollars("15000000.4", false, "JPY"), dollars("981.9", true, "GBP"), dollars("981.9", true, "USD")]).toEqual(["¥15,000,000", "+£982", "+$982"]);
+  expect([money("1000", "BASE"), dollars("1000", false, "BASE")]).toEqual(["1,000.00 BASE", "1,000 BASE"]);
+});
+
 test("sum adds the wire's decimals exactly, or is null when any is missing", () => {
   expect(sum(["0.10", "0.20"])).toBe("0.30");
   expect(sum(["100000.35", "2500.1", "-3"])).toBe("102497.45");

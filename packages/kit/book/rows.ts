@@ -6,7 +6,7 @@ import type { Order } from "./trades";
 
 const MINUS = "−"; // U+2212, never a hyphen
 export const DASH = "—";
-export const TODAY_TIP = "Today: what your positions made since the prior close (a coin's day starts 16:00 ET), fees included; deposits and withdrawals excluded";
+export const TODAY_TIP = "Today: what your positions made since the prior close (a coin's day starts 16:00 ET), with the fees your broker states; deposits and withdrawals excluded";
 
 /** A status word in sentence case: the wire's `not_connected` reads "Not connected". */
 export const sentence = (word: string) => {
@@ -14,34 +14,47 @@ export const sentence = (word: string) => {
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 };
 
-// `negative` drops the minus from a figure that rounds to zero: -0.004 reads $0.00, never a loss of zero.
-const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", signDisplay: "negative" });
-
 const parses = (text: string) => text.trim() !== "" && Number.isFinite(Number(text));
 
-export function money(text: string | null | undefined): string {
-  if (text == null || !parses(text)) return DASH;
-  return USD.format(Number(text)).replace("-", MINUS);
+/** The currency an account is kept in, its venue's ISO code; none stated is dollars. */
+type Kept = string | null | undefined;
+
+const FORMATS = new Map<string, Intl.NumberFormat>();
+
+/** `n` in `kept`; a word that is no ISO code, which `Intl` throws on, follows the figure. `negative` drops the minus
+ *  from a figure that rounds to zero: -0.004 reads $0.00, never a loss of zero. */
+function inCurrency(n: number, kept: Kept, signDisplay: "negative" | "exceptZero", whole: boolean): string {
+  const currency = kept ?? "USD";
+  const code = /^[a-z]{3}$/i.test(currency);
+  const key = `${currency} ${signDisplay} ${whole}`;
+  let format = FORMATS.get(key);
+  if (!format) {
+    const digits = whole ? { maximumFractionDigits: 0 } : code ? {} : { minimumFractionDigits: 2, maximumFractionDigits: 2 };
+    FORMATS.set(key, (format = new Intl.NumberFormat("en-US", { ...(code && { style: "currency", currency }), ...digits, signDisplay })));
+  }
+  return `${format.format(n).replace("-", MINUS)}${code ? "" : ` ${currency}`}`;
 }
 
-const SIGNED_USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", signDisplay: "exceptZero" });
-const WHOLE_USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0, signDisplay: "negative" });
-const SIGNED_WHOLE_USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0, signDisplay: "exceptZero" });
+/** Money to the cent, or the least unit of the currency it is `kept` in. */
+export function money(text: string | null | undefined, kept?: Kept): string {
+  if (text == null || !parses(text)) return DASH;
+  return inCurrency(Number(text), kept, "negative", false);
+}
 
 /** A P&L in dollars with its sign: `+$612.30`, `−$96.00`. */
 export function signedMoney(text: string | null | undefined): string {
   if (text == null || !parses(text)) return DASH;
-  return SIGNED_USD.format(Number(text)).replace("-", MINUS);
+  return inCurrency(Number(text), null, "exceptZero", false);
 }
 
-/** Dollars to the whole dollar, for a chip's glance (`$260,000`); `sign` an explicit `+` (`+$982`). */
-export function dollars(text: string | null | undefined, sign = false): string {
+/** Dollars, or the currency it is `kept` in, to the whole one, for a chip's glance (`$260,000`); `sign` an explicit `+` (`+$982`). */
+export function dollars(text: string | null | undefined, sign = false, kept?: Kept): string {
   if (text == null || !parses(text)) return DASH;
-  return (sign ? SIGNED_WHOLE_USD : WHOLE_USD).format(Number(text)).replace("-", MINUS);
+  return inCurrency(Number(text), kept, sign ? "exceptZero" : "negative", true);
 }
 
 /** `trading/<acct>/account`'s `money`: the venue's decimal text, a figure it does not send `null`. */
-export type Money = { cash: string | null; equity: string | null; buying_power: string | null };
+export type Money = { currency?: string | null; cash: string | null; equity: string | null; buying_power: string | null };
 
 const DECIMAL = /^([+-]?)(\d*)(?:\.(\d*))?$/;
 

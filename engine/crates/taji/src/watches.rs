@@ -3863,6 +3863,12 @@ mod tests {
             adding(&unpriced, 10).unwrap_err(),
             "price is missing: send the level as a number above 0"
         );
+        let mut futures = ok.clone();
+        futures["symbol"] = json!("spread:buy:1:ESH27,sell:1:ESZ26");
+        assert_eq!(
+            adding(&futures, 10).unwrap_err(),
+            "symbol spread:buy:1:ESH27,sell:1:ESZ26: ESH27 is not an option contract"
+        );
         let every_instant =
             json!({"fire": {"kind": "et_wall", "hour": 9, "minute": 35}, "trigger": "every"});
         assert!(adding(&every_instant, 10).is_err());

@@ -25,6 +25,9 @@ type Reply<'a, T> = Pin<Box<dyn Future<Output = Result<T, BrokerageError>> + Sen
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Money {
+    /// The ISO code the figures are kept in (`JPY`), as the venue states it; absent where it states none, read as dollars.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
     /// The venue's cash balance.
     pub cash: Option<String>,
     /// The account's net liquidating value, the one figure every venue states.
@@ -45,6 +48,14 @@ pub struct Money {
     pub shorting_enabled: Option<bool>,
     /// When the venue answered, Unix seconds.
     pub asof_utc: i64,
+}
+
+impl Money {
+    /// Whether the figures are dollars: a reader that sizes, weighs or sums them asks first.
+    #[must_use]
+    pub fn in_dollars(&self) -> bool {
+        (self.currency.as_deref()).is_none_or(|code| code.eq_ignore_ascii_case("USD"))
+    }
 }
 
 /// The venue's own margin and liquidation state, decimals as text.

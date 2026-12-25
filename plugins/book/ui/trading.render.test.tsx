@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { texts } from "@taji/kit/test/texts";
 import { until, turn } from "@taji/kit/test/until";
 import { readFileSync } from "node:fs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -83,11 +84,22 @@ test("buying power reads per account, never a sum, and every tab leads with the 
   }
 });
 
+test("one account's available funds are its own buying power, in the currency it is kept in", async () => {
+  await streamed(NONE_HELD);
+  for (const [currency, funds] of [[undefined, "$2,000.00"], ["JPY", "¥2,000"]] as const) {
+    const book = { ...BOOK, accounts: [{ id: ACCOUNT, buying_power: "2000", currency }] };
+    expect(strip(shown({ ...ANSWERED, "trading/book?stage=paper": book }))).toContain(`>${funds}<`);
+  }
+});
+
 test("the sim, stating no balance, is named beside the totals that leave it out", async () => {
   await streamed(NONE_HELD);
   const book = { ...BOOK, totals: { ...BOOK.totals, unstated: { ...unstated, cash: [ACCOUNT], equity: [ACCOUNT] } } };
   // One account alone states nothing to exclude it from.
   expect(shown({ ...ANSWERED, "trading/book?stage=paper": book })).not.toContain('data-eid="trading.excluded"');
+  // One kept in euros states a balance the dollar totals cannot show, so its dashes say why.
+  const euros = shown({ ...ANSWERED, "trading/book?stage=paper": { ...book, accounts: [{ id: ACCOUNT, buying_power: "2000", currency: "EUR" }] } });
+  expect(euros).toContain("it states no balance in dollars");
 });
 
 test("with ui and the account answered, a tab whose own reads pend shows no count, no 0 and no empty line", async () => {
@@ -153,6 +165,22 @@ test("the orders table has a Filled column and says Partially filled for a part-
   expect(markup).toMatch(/<th[^>]*>(<button[^>]*>)?Filled</);
   expect(markup).toContain("Partially filled");
   expect(markup).toContain(">60<");
+});
+
+test("a closed trade's PnL is headed as the gross figure it is, beside the fees the kernel states", async () => {
+  await streamed(NONE_HELD);
+  setTab(PLACE, "trades");
+  const trade = { id: "t1", instrument: { Equity: { symbol: "AAPL" } }, side: "long", qty: "1", entry_price: "100", exit_price: "105", opened_at: 1_700_000_000, closed_at: 1_700_000_600, last_at: 1_700_000_600, pnl: "5", fees: "4.5", return_pct: "5", fills: ["x1", "x2"] };
+  const cells = (fees: string | null) => {
+    const markup = shown({ ...ANSWERED, [`trading/${ACCOUNT}/orders`]: [], [`trading/${ACCOUNT}/trades`]: { rows: [{ ...trade, fees }], rows_total: 1 } });
+    const heads = texts(markup, ".tp-table th");
+    const body = texts(markup, ".tp-table tbody td");
+    const pnl = heads.indexOf("PnL");
+    return [0, 1, 2].map((row) => (row ? body.slice((row - 1) * heads.length) : heads).slice(pnl, pnl + 2));
+  };
+  // The exit's row states the trade's money; the entry's states none.
+  expect(cells("4.5")).toEqual([["PnL", "Fees"], ["+5.00 USD", "4.50"], ["", ""]]);
+  expect(cells(null)).toEqual([["PnL", "Fees"], ["+5.00 USD", "—"], ["", ""]]);
 });
 
 test("two places keep separate tabs, and a new place opens on the last pick", () => {

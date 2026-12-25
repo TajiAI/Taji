@@ -2062,6 +2062,7 @@ impl VenueReads for TradovateReads {
             }
             let figure = |k: &str| cash[k].as_number().map(ToString::to_string);
             Ok(Money {
+                currency: None,
                 cash: figure("totalCashValue"),
                 equity: figure("netLiq").ok_or_else(|| shape("cash balance"))?,
                 buying_power: None,

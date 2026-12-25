@@ -43,15 +43,18 @@ impl VenueReads for IbkrReads {
         Box::pin(async move {
             let summary = self.tws.account_summary(SUMMARY_TAGS).await?;
             let rows = summary.rows;
-            let tag = |name: &str| {
+            let row = |name: &str| {
                 rows.iter()
                     .find(|r| r.account == self.account && r.tag == name)
-                    .map(|r| r.value.clone())
             };
+            let tag = |name: &str| row(name).map(|r| r.value.clone());
+            let equity = row("NetLiquidation").ok_or_else(|| {
+                BrokerageError::Provider("ibkr: no NetLiquidation for the account".into())
+            })?;
+            let currency = equity.currency.trim();
             Ok(Money {
-                equity: tag("NetLiquidation").ok_or_else(|| {
-                    BrokerageError::Provider("ibkr: no NetLiquidation for the account".into())
-                })?,
+                currency: (!currency.is_empty()).then(|| currency.to_string()),
+                equity: equity.value.clone(),
                 cash: tag("TotalCashValue"),
                 buying_power: tag("BuyingPower"),
                 regt_buying_power: None,
@@ -104,12 +107,13 @@ mod tests {
     async fn money_is_the_accounts_own_summary_verbatim() {
         let fake = Arc::new(FakeTws::default());
         *fake.summary.lock().unwrap() = [
-            ("DU1", "NetLiquidation", "1000000.00"),
-            ("DU1", "TotalCashValue", "999000.50"),
-            ("DU1", "BuyingPower", "4000000.00"),
-            ("DU2", "NetLiquidation", "5.00"),
+            ["DU1", "NetLiquidation", "1000000.00", "USD"],
+            ["DU1", "TotalCashValue", "999000.50", "USD"],
+            ["DU1", "BuyingPower", "4000000.00", "USD"],
+            ["DU2", "NetLiquidation", "15000000.00", "JPY"],
+            ["DU4", "NetLiquidation", "5.00", " "],
         ]
-        .map(|(a, t, v)| (a.to_string(), t.to_string(), v.to_string()))
+        .map(|row| row.map(String::from))
         .to_vec();
         let money = IbkrReads::new(fake.clone(), "DU1".into())
             .money("")
@@ -118,6 +122,11 @@ mod tests {
         assert_eq!(money.equity, "1000000.00");
         assert_eq!(money.cash.as_deref(), Some("999000.50"));
         assert_eq!(money.maintenance_margin, None);
+        for (account, stated) in [("DU1", Some("USD")), ("DU2", Some("JPY")), ("DU4", None)] {
+            let reads = IbkrReads::new(fake.clone(), account.into());
+            let money = reads.money("").await.unwrap();
+            assert_eq!(money.currency.as_deref(), stated, "{account}");
+        }
         assert!(IbkrReads::new(fake, "DU3".into()).money("").await.is_err());
     }
 

@@ -346,7 +346,34 @@ impl crate::read::Subject {
 /// # Errors
 /// The first leg off the grammar, in words.
 pub fn parse_legs(raw: &str) -> Result<Vec<crate::intent::Leg>, String> {
-    use crate::intent::{Instrument, Leg, Side};
+    use crate::intent::Instrument;
+    legs_of(raw, |contract| {
+        Instrument::of_symbol(contract)
+            .filter(|i| matches!(i, Instrument::Option { .. }))
+            .ok_or_else(|| format!("{contract} is not an option contract"))
+    })
+}
+
+/// [`parse_legs`], each contract one an order's spread holds: an option, or a
+/// dated future with its year in two digits, so no clock is read.
+pub(crate) fn parse_order_legs(raw: &str) -> Result<Vec<crate::intent::Leg>, String> {
+    use crate::intent::Instrument;
+    legs_of(raw, |contract| {
+        Instrument::of_symbol(contract)
+            .filter(|i| match i {
+                Instrument::Option { .. } => true,
+                Instrument::Future { .. } => i.id() == contract,
+                _ => false,
+            })
+            .ok_or_else(|| format!("{contract} is not an option or a dated future such as ESZ26"))
+    })
+}
+
+fn legs_of(
+    raw: &str,
+    contract_of: impl Fn(&str) -> Result<crate::intent::Instrument, String>,
+) -> Result<Vec<crate::intent::Leg>, String> {
+    use crate::intent::{Leg, Side};
     raw.split(',')
         .map(|leg| {
             let mut parts = leg.splitn(3, ':');
@@ -365,11 +392,8 @@ pub fn parse_legs(raw: &str) -> Result<Vec<crate::intent::Leg>, String> {
                 .ok()
                 .filter(|r| *r > 0)
                 .ok_or_else(|| format!("ratio {ratio} is not a whole number above zero"))?;
-            let instrument = Instrument::of_symbol(contract)
-                .filter(|i| matches!(i, Instrument::Option { .. }))
-                .ok_or_else(|| format!("{contract} is not an option contract"))?;
             Ok(Leg {
-                instrument,
+                instrument: contract_of(contract)?,
                 side,
                 ratio,
                 effect: None,

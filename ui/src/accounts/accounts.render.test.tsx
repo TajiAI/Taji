@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import book from "../../../engine/crates/taji/tests/fixtures/wire/trading-book.json";
 import trades from "../../../engine/crates/taji/tests/fixtures/wire/trading-book-trades.json";
 import { TODAY_TIP } from "@taji/kit/book/rows";
+import { texts } from "@taji/kit/test/texts";
 import { bookPath, Refused, type BookNode } from "@taji/plugin";
 import { hold } from "@taji/plugin/window";
 import { PERIODS, tradesPath } from "./model";
@@ -44,7 +45,26 @@ test("the totals sum nothing themselves: each is the kernel's, and buying power 
 
 test("a total that leaves an account out names it", () => {
   const tradovate = LIVE.accounts.find((one) => one.brokerage === "tradovate")!;
-  expect(live()).toContain(`Leaves out ${tradovate.alias}, which states none`);
+  expect(live()).toContain(`Leaves out ${tradovate.alias}, which states none"`);
+});
+
+test("an account kept in yen draws its own figures in yen, and the totals it joins none of say so", () => {
+  const ibkr = LIVE.accounts.find((one) => one.brokerage === "ibkr")!;
+  const { totals } = LIVE;
+  const yen: BookNode = {
+    ...LIVE,
+    accounts: LIVE.accounts.map((one) => (one === ibkr ? { ...one, currency: "JPY", equity: "15000000", cash: "9000000", buying_power: "30000000", share_pct: null } : one)),
+    totals: { ...totals, equity: "160000", unstated: { ...totals.unstated, equity: [ibkr.id] } },
+  };
+  const markup = shown({ [bookPath("live")]: yen });
+  const from = markup.indexOf(`data-eid="accounts.card.${ibkr.id}"`);
+  const card = markup.slice(from, markup.indexOf('data-eid="accounts.card.', from + 1));
+  for (const figure of ["¥15,000,000", "¥9,000,000", "¥30,000,000"]) expect(card).toContain(`>${figure}<`);
+  expect(markup).not.toContain("$15,000,000");
+  expect(markup).toContain(`Leaves out ${ibkr.alias}, which states none in dollars"`);
+  const grid = matrix({ [bookPath("live")]: yen });
+  expect(grid).toContain("¥15,000,000");
+  expect(grid).toContain(`Excludes ${ibkr.alias}: no balance stated in dollars"`);
 });
 
 test("a card per account, its brokerage's mark, its kind and its share of the book; a futures row shows its margin", () => {
@@ -125,10 +145,10 @@ test("the page shows the window's stage and draws no switch of its own", () => {
   expect(shown({}, "paper")).toContain('data-stage="paper"');
 });
 
-function matrix() {
+function matrix(more: Record<string, unknown> = {}) {
   hold("taji.accounts.positions", "matrix");
   try {
-    return live();
+    return live(more);
   } finally {
     hold("taji.accounts.positions", null);
   }
@@ -142,6 +162,17 @@ test("trade history: every round trip with its account's mark and who placed it,
   expect(markup).toContain("+0.89%");
   expect(markup).toContain("The newest 5 of 7");
   expect(PERIODS.map((one) => one.label)).toContain("Last 7 days");
+});
+
+test("trade history: the P&L is headed as the gross figure it is, beside the fees the kernel states", () => {
+  const [paid, ...rest] = trades.rows;
+  const markup = live({ [tradesPath("live", "7", LIVE.since_utc)]: { ...trades, rows: [{ ...paid, fees: "4.5" }, ...rest] } });
+  const heads = texts(markup, '[data-eid="accounts.trades"] th');
+  const pnl = heads.indexOf("P&amp;L");
+  expect(heads.slice(pnl, pnl + 2)).toEqual(["P&amp;L", "Fees"]);
+  const cells = (trip: { account: string; id: string }) => texts(markup, `[data-eid="accounts.trade.${trip.account}.${trip.id}"] td`).slice(pnl, pnl + 2);
+  expect(cells(paid!)).toEqual(["+$225.00", "$4.50"]);
+  expect(cells(rest[1]!)).toEqual(["−$96.00", "—"]);
 });
 
 test("one account: no Held at, no share bar, and the totals show its own buying power", () => {

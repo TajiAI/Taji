@@ -443,7 +443,7 @@ fn itemed(batch: &RecordBatch, class: InstrumentClass) -> (RecordBatch, Vec<Stri
                 return (None, Some(true));
             }
             let item = if held.is_valid(i) && !held.value(i).is_empty() {
-                held.value(i).parse::<Subject>()
+                Subject::asked(held.value(i))
             } else {
                 Subject::of_row(class, symbols.value(i))
             };

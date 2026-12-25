@@ -416,8 +416,10 @@ impl From<ExitPair> for PairAsk {
 
 /// What a relative size or exit is measured against; `None` is unknown, and
 /// an input needing it is refused rather than guessed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Funds {
+    /// What the account is kept in where that is not dollars: `equity` and `buying_power` are then `None`.
+    pub currency: Option<String>,
     /// [`TradingModel::per_point`] for the draft's symbol.
     pub per_point: Option<Decimal>,
     pub equity: Option<Decimal>,
@@ -425,17 +427,17 @@ pub struct Funds {
     pub buying_power: Option<Decimal>,
 }
 
-/// An `…/account` node's `money`'s buying power for `class`:
+/// `money`'s buying power for `class`, in the currency the account is kept in:
 /// `options_buying_power` for an option, `non_marginable_buying_power` for
 /// crypto (a venue that does not margin it), else or where absent `buying_power`.
 #[must_use]
-pub fn buying_power_of(money: &Value, class: InstrumentClass) -> Option<Decimal> {
+pub fn buying_power_of(money: &Money, class: InstrumentClass) -> Option<Decimal> {
     let own = match class {
-        InstrumentClass::Option => money["options_buying_power"].as_str(),
-        InstrumentClass::Crypto => money["non_marginable_buying_power"].as_str(),
+        InstrumentClass::Option => money.options_buying_power.as_ref(),
+        InstrumentClass::Crypto => money.non_marginable_buying_power.as_ref(),
         _ => None,
     };
-    own.or_else(|| money["buying_power"].as_str())?.parse().ok()
+    own.or(money.buying_power.as_ref())?.parse().ok()
 }
 
 /// The open break on `symbol` ([`Instrument::id`]'s spelling) among `breaks`, whose instruments are the
@@ -904,10 +906,16 @@ impl Draft {
     /// `funds`, into the fields an order is composed from.
     ///
     /// # Errors
-    /// [`Refusal::Shape`] for a relative statement that cannot resolve.
+    /// [`Refusal::Shape`] for a relative statement that cannot resolve,
+    /// [`Refusal::NotDollars`] for a percent of an account not kept in dollars.
     pub fn apply(&mut self, patch: &DraftPatch, funds: &Funds) -> Result<(), Refusal> {
         patch.bounded()?;
         patch.relative()?;
+        if let Some(currency) = &funds.currency
+            && patch.of_balance()
+        {
+            return Err(Refusal::NotDollars(currency.clone()));
+        }
         let snap = |price| crate::instrument::snap(&self.symbol, price);
         if let Field::Set(price) = patch.price {
             let price = snap(price);
@@ -1339,6 +1347,19 @@ impl DraftPatch {
             intent::capped("a price", price, intent::MAX_PRICE).map_err(Refusal::TooLarge)?;
         }
         Ok(())
+    }
+
+    /// Whether a size or an exit is stated as a percent of the account.
+    fn of_balance(&self) -> bool {
+        let exits = match &self.pairs {
+            Field::Set(asks) => asks.as_slice(),
+            _ => &[],
+        };
+        self.risk_pct.is_some()
+            || self.funds_pct.is_some()
+            || (exits.iter())
+                .flat_map(|a| a.take.into_iter().chain([a.stop]))
+                .any(|at| matches!(at, ExitAt::By(ExitUnit::BalancePct, _)))
     }
 
     /// The relative inputs are above zero, in their own words on every door.
@@ -3508,6 +3529,9 @@ pub enum Refusal {
     /// replaces nothing of.
     #[error("{0}")]
     Unsendable(String),
+    /// A percent of an account kept in this currency.
+    #[error("this account is kept in {0}; Taji sizes in dollars only")]
+    NotDollars(String),
     /// A distance in ticks on a symbol whose tick the kernel does not know.
     #[error("{0} has no known tick; state a price")]
     NoTick(String),
@@ -11480,7 +11504,9 @@ impl TradingModel {
                     &book,
                     steps,
                     &prior,
-                    money.as_ref().and_then(|m| m.equity.parse().ok()),
+                    (money.as_ref())
+                        .filter(|m| m.in_dollars())
+                        .and_then(|m| m.equity.parse().ok()),
                     fees.as_deref(),
                 );
                 let sources = self.stop_sources();
@@ -11495,6 +11521,7 @@ impl TradingModel {
                         .map(|(row, stops)| {
                             let day_pnl = day_pnl(
                                 row,
+                                &fills,
                                 steps,
                                 day_start(row.instrument.class(), now),
                                 prior.get(&row.symbol()).copied(),
@@ -11631,6 +11658,7 @@ impl TradingModel {
                 let view = self.root.read_model().account(&self.account);
                 let day_pnl = day_pnl(
                     &row,
+                    view.as_ref().map_or(&[][..], |view| &view.fills),
                     view.as_ref().map_or(&[][..], |view| &view.steps),
                     day_start(row.instrument.class(), now),
                     self.root.marks().prior_close(&row.instrument, now),
@@ -13126,13 +13154,17 @@ impl TradingModel {
     #[must_use]
     pub fn funds(&self, item: &Subject) -> Funds {
         let (money, _) = self.root.read_model().money().get(&self.account);
-        let money = money.map_or(Value::Null, |money| json!(money));
+        let money = money.as_ref();
+        let dollars = money.filter(|m| m.in_dollars());
         Funds {
+            currency: money
+                .filter(|m| !m.in_dollars())
+                .and_then(|m| m.currency.clone()),
             per_point: self.per_point(item),
-            equity: money["equity"].as_str().and_then(|e| e.parse().ok()),
-            buying_power: item
-                .class()
-                .and_then(|class| buying_power_of(&money, class)),
+            equity: dollars.and_then(|m| m.equity.parse().ok()),
+            buying_power: dollars
+                .zip(item.class())
+                .and_then(|(money, class)| buying_power_of(money, class)),
         }
     }
 
@@ -13370,8 +13402,14 @@ pub fn describe_trading_node(node_tail: &str, value: &Value) -> Option<String> {
             let venue = node.positions.iter().filter(|row| row.venue_held).count();
             let bp = node
                 .money
-                .and_then(|money| money.buying_power)
-                .map_or_else(String::new, |bp| format!(" · bp {bp}"));
+                .and_then(|money| {
+                    let kept = (!money.in_dollars()).then_some(money.currency).flatten();
+                    Some((money.buying_power?, kept))
+                })
+                .map_or_else(String::new, |(bp, kept)| {
+                    let kept = kept.map_or_else(String::new, |code| format!(" {code}"));
+                    format!(" · bp {bp}{kept}")
+                });
             let day = node
                 .day
                 .pnl
@@ -13646,6 +13684,7 @@ pub struct PlacedOrder {
     #[schemars(with = "String")]
     pub intent_id: Uuid,
     /// What it trades: its instrument, or a spread's `spread:` legs, as an item.
+    #[serde(with = "taji_brokerage::read::order_item")]
     #[schemars(with = "String")]
     pub item: Subject,
     /// When Taji received the order, UTC seconds.
@@ -14809,7 +14848,7 @@ pub struct Position {
     pub mark: Option<Decimal>,
     /// In dollars on the fills' multiplier; `null` where it is not known.
     pub unrealized: Option<Decimal>,
-    /// The row's part of `day.pnl`: what today's executions on the symbol `closed`, what the row made today, and today's `fee_rows` naming the symbol. `null` where the row has no mark or multiplier, or a part held into the day has no prior close; a symbol closed flat today has no row, so its part is in `day.pnl` alone. A coin's today starts at 16:00 ET of the previous NYSE session's date.
+    /// The row's part of `day.pnl`: what today's executions on the symbol `closed`, what the row made today, and today's fees on the symbol, read as `day.fees` is. `null` where the row has no mark or multiplier, or a part held into the day has no prior close; a symbol closed flat today has no row, so its part is in `day.pnl` alone. A coin's today starts at 16:00 ET of the previous NYSE session's date.
     pub day_pnl: Option<Decimal>,
     /// `(mark − basis) / basis × 100`, signed by the side held.
     pub pct: Option<Decimal>,
@@ -14883,13 +14922,13 @@ pub struct Day {
     pub closed: Decimal,
     /// What the open rows made today by the same rule: the part held into the day from its prior close, the rest from today's entry. `null` where no row has one.
     pub unrealized: Option<Decimal>,
-    /// The sum of `fee_rows`; `null` from a venue that states none.
+    /// What today's fees come to, a charge negative: the sum of `fee_rows` where the venue answers that list, else of the fees today's fills state (a corrected fill's as corrected; a fee in kind is in the cost, never here). `null` where neither states any.
     pub fees: Option<Decimal>,
-    /// The fees the venue charged since, booked against the day and never a fill (the key-and-secret venue's `FEE` and `CFEE` activities, posted end of day, asked every ten minutes); `[]` and `fees` `"0"` when it charged none, both `null` from a venue that states none.
+    /// The fees the venue charged since, booked against the day and never a fill (the key-and-secret venue's `FEE` and `CFEE` activities, posted end of day, asked every ten minutes); `[]` and `fees` `"0"` when it charged none, `null` from a venue that answers no such list.
     pub fee_rows: Option<Vec<Fee>>,
     /// `closed`, `unrealized` and `fees` together; `null` with no fill, fee or open row, and while an open row has no mark.
     pub pnl: Option<Decimal>,
-    /// `pnl` over the equity the day started on (the venue's equity less `pnl`); `null` until the venue answers its equity.
+    /// `pnl` over the equity the day started on (the venue's equity less `pnl`); `null` until the venue answers its equity, and on an account not kept in dollars.
     pub pct: Option<Decimal>,
 }
 
@@ -14943,10 +14982,10 @@ fn position_node(
 /// Today's P&L, as the brokers' day P&L states it: what today's executions
 /// `closed` (a lot held into the day from its prior close, one opened today
 /// from its entry), plus what the book's open rows made today
-/// ([`day_unrealized`]), plus the fees the venue charged today, and that over
-/// the equity the day started on. `realized` is what the same executions
-/// booked against the average cost each met (gross of money fees, a buy's fee
-/// in kind in that cost), the journal's
+/// ([`day_unrealized`]), plus today's fees (the venue's list alone where it
+/// answers one, else [`fill_fees`]), and that over the equity the day started
+/// on. `realized` is what the same executions booked against the average cost
+/// each met (gross of money fees, a buy's fee in kind in that cost), the journal's
 /// fills and the venue's `outside` ones alike. `unpriced` counts today's
 /// executions that closed a lot whose basis the fold cannot state
 /// (`fold_unpriced`; nothing into `realized`) or closed a held lot with no
@@ -14956,9 +14995,9 @@ fn position_node(
 ///
 /// `null` rather than a confident zero wherever there is nothing to state — no
 /// fill of either set, fee or marked row today is no P&L, nor is a day whose
-/// open row has no mark, a venue that states
-/// no fees has `fees` `null`, and a venue that has not answered its equity
-/// gives no percentage.
+/// open row has no mark, a venue that states no fee on its list or its fills
+/// has `fees` `null`, and a venue that has not answered its equity gives no
+/// percentage, nor does one in another currency.
 #[allow(clippy::too_many_arguments)]
 fn day_node(
     now: jiff::Timestamp,
@@ -15028,9 +15067,10 @@ fn day_node(
             })
             .collect()
     });
-    let fee_total = fee_rows
-        .as_ref()
-        .map(|rows| rows.iter().map(|f| f.amount).sum::<Decimal>());
+    let fee_total = match &fee_rows {
+        Some(rows) => Some(rows.iter().map(|f| f.amount).sum::<Decimal>()),
+        None => fill_fees(today.iter().copied()),
+    };
     let pnl = (unmarked == 0
         && (!today.is_empty()
             || !today_outside.is_empty()
@@ -15056,6 +15096,15 @@ fn day_node(
         pnl,
         pct,
     }
+}
+
+/// What `fills` state they cost, at the fee list's sign: a charge negative.
+/// `None` where none states a money fee; a fee in kind is in the cost already.
+fn fill_fees<'a>(fills: impl Iterator<Item = &'a taji_brokerage::Fill>) -> Option<Decimal> {
+    fills
+        .filter_map(|f| f.fee)
+        .map(|fee| -fee)
+        .reduce(|a, b| a + b)
 }
 
 /// One symbol's fold steps since its day began split as the brokers' day P&L
@@ -15161,11 +15210,12 @@ fn day_unrealized(
 }
 
 /// `row`'s part of [`day_node`]'s `pnl`, by its rule: what today's executions
-/// on the symbol `closed`, what the row made today, and today's fees naming
+/// on the symbol `closed`, what the row made today, and today's fees on
 /// the symbol. `None` where a part has no price: no mark or multiplier, or a
 /// part held into the day with no prior close.
 fn day_pnl(
     row: &crate::read_model::BookRow,
+    fills: &[taji_brokerage::Fill],
     steps: &[taji_brokerage::trips::Step],
     since_utc: i64,
     prior: Option<Decimal>,
@@ -15177,12 +15227,16 @@ fn day_pnl(
     if held_unpriced || !walk.unpriced.is_empty() {
         return None;
     }
-    let fees: Decimal = fees
-        .unwrap_or_default()
-        .iter()
-        .filter(|f| f.at_utc >= since_utc && f.symbol.as_deref() == Some(symbol.as_str()))
-        .map(|f| f.amount)
-        .sum();
+    let fees: Decimal = match fees {
+        Some(list) => (list.iter())
+            .filter(|f| f.at_utc >= since_utc && f.symbol.as_deref() == Some(symbol.as_str()))
+            .map(|f| f.amount)
+            .sum(),
+        None => {
+            fill_fees((fills.iter()).filter(|f| f.at >= since_utc && f.instrument.id() == symbol))
+                .unwrap_or_default()
+        }
+    };
     Some(walk.closed + made? + fees)
 }
 
@@ -16637,10 +16691,20 @@ mod tests {
 
     fn funds(per_point: Option<i64>, equity: Option<i64>, buying_power: Option<i64>) -> Funds {
         Funds {
+            currency: None,
             per_point: per_point.map(Decimal::from),
             equity: equity.map(Decimal::from),
             buying_power: buying_power.map(Decimal::from),
         }
+    }
+
+    /// ¥15,000,000, as the venue states it.
+    fn yen() -> Money {
+        serde_json::from_value(json!({
+            "currency": "JPY", "cash": "9000000", "equity": "15000000", "buying_power": "30000000",
+            "options_buying_power": "15000000", "asof_utc": 1_788_465_400,
+        }))
+        .expect("money")
     }
 
     /// A take rounds to the nearest tick; a stop floors in every unit, so it
@@ -17119,8 +17183,9 @@ mod tests {
 
     #[test]
     fn buying_power_is_the_classes_own() {
-        let money = json!({"buying_power": "4000", "options_buying_power": "1000",
-            "non_marginable_buying_power": null});
+        let money: Money = serde_json::from_value(json!({"buying_power": "4000",
+            "options_buying_power": "1000", "equity": "0", "asof_utc": 0}))
+        .expect("money");
         assert_eq!(
             buying_power_of(&money, InstrumentClass::Option),
             Some(d(1000, 0))
@@ -17133,11 +17198,11 @@ mod tests {
             buying_power_of(&money, InstrumentClass::Equity),
             Some(d(4000, 0))
         );
-        assert_eq!(buying_power_of(&Value::Null, InstrumentClass::Equity), None);
     }
 
     /// The model's funds are its venue's last money and the symbol's point
-    /// value; nothing polled, nothing known.
+    /// value; nothing polled, nothing known. Money in yen sizes nothing: every
+    /// percent of it is refused by name, and a size in units or dollars stages.
     #[tokio::test]
     async fn a_models_funds_are_its_money() {
         let dir = tempfile::tempdir().unwrap();
@@ -17152,6 +17217,7 @@ mod tests {
         model.root.read_model().money().set(
             ACCOUNT,
             Some(crate::read_model::Money {
+                currency: None,
                 cash: None,
                 equity: "30000".to_string(),
                 buying_power: Some("60000".to_string()),
@@ -17175,6 +17241,86 @@ mod tests {
                 .funds(&item("option:AAPL261016C00200000"))
                 .buying_power,
             Some(d(15_000, 0))
+        );
+
+        (model.root.read_model().money()).set(ACCOUNT, Some(yen()), None, None);
+        let kept = Err(Refusal::NotDollars("JPY".into()));
+        let by = |unit, value| ExitAt::By(unit, value);
+        let pair = |take, stop| {
+            let on = None;
+            Field::Set(vec![PairAsk { take, stop, on }])
+        };
+        let base = DraftPatch::default;
+        let (mut got, mut wanted) = (Vec::new(), Vec::new());
+        for (case, patch, want) in [
+            (
+                "a risk percent",
+                DraftPatch {
+                    risk_pct: Some(d(1, 0)),
+                    ..base()
+                },
+                &kept,
+            ),
+            (
+                "a funds percent",
+                DraftPatch {
+                    funds_pct: Some(d(25, 0)),
+                    ..base()
+                },
+                &kept,
+            ),
+            (
+                "a balance percent stop",
+                DraftPatch {
+                    pairs: pair(None, by(ExitUnit::BalancePct, d(1, 0))),
+                    ..base()
+                },
+                &kept,
+            ),
+            (
+                "a balance percent take",
+                DraftPatch {
+                    pairs: pair(
+                        Some(by(ExitUnit::BalancePct, d(1, 0))),
+                        ExitAt::Price(d(20000, 2)),
+                    ),
+                    ..base()
+                },
+                &kept,
+            ),
+            (
+                "units and a dollar stop",
+                DraftPatch {
+                    pairs: pair(None, by(ExitUnit::Usd, d(50, 0))),
+                    ..base()
+                },
+                &Ok((d(10, 0), None)),
+            ),
+            (
+                "a dollar risk",
+                DraftPatch {
+                    risk_budget: Field::Set(d(50, 0)),
+                    ..base()
+                },
+                &Ok((d(10, 0), Some(d(50, 0)))),
+            ),
+        ] {
+            let mut staged = draft();
+            staged.qty = d(10, 0);
+            let staged = applied(staged, patch, &model.funds(&item("equity:AMD")));
+            got.push((case, staged.map(|s| (s.qty, s.risk_budget))));
+            wanted.push((case, want.clone()));
+        }
+        assert_eq!(got, wanted);
+        assert_eq!(
+            Refusal::NotDollars("JPY".into()).to_string(),
+            "this account is kept in JPY; Taji sizes in dollars only"
+        );
+        let line = model.describe(&format!("trading/{ACCOUNT}/account"));
+        assert!(
+            line.as_deref()
+                .is_some_and(|l| l.ends_with("· bp 30000000 JPY")),
+            "{line:?}"
         );
     }
 
@@ -18632,6 +18778,7 @@ mod tests {
         model.root.read_model().money().set(
             ACCOUNT,
             Some(crate::read_model::Money {
+                currency: None,
                 cash: Some("100000".to_string()),
                 equity: "100000".to_string(),
                 buying_power: Some("400000".to_string()),
@@ -18653,6 +18800,7 @@ mod tests {
         model.root.read_model().money().set(
             ACCOUNT,
             Some(crate::read_model::Money {
+                currency: None,
                 cash: Some("12345.67".to_string()),
                 equity: "98765.43".to_string(),
                 buying_power: Some("197530.86".to_string()),
@@ -20361,7 +20509,8 @@ mod tests {
         .expect("a day")
     }
 
-    /// The day nets the venue's fee rows; `realized` stays gross.
+    /// The day nets the venue's fee list alone where it answers one, else what
+    /// its fills today state; `realized` stays gross.
     #[test]
     fn the_day_nets_the_venues_fees_and_realized_stays_gross() {
         let now = today().as_second();
@@ -20403,57 +20552,94 @@ mod tests {
             amount,
             description: None,
         };
-        let fees = [fee("a", d(-2, 2)), fee("b", d(-1, 2))];
         let steps = [aapl_step(now, 2, -1, 110)];
         let prior = BTreeMap::from([("AAPL".to_string(), d(100, 0))]);
-        let none = BTreeSet::new();
-
-        let day = day_node(
-            today(),
-            std::slice::from_ref(&fill),
-            &[],
-            &none,
-            std::slice::from_ref(&row),
-            &steps,
-            &prior,
-            None,
-            Some(&fees),
-        );
-        assert_eq!(
-            (&day["pnl"], &day["realized"], &day["fees"]),
-            (&json!("14.97"), &json!("10"), &json!("-0.03")),
-            "{day}"
-        );
-        assert_eq!(day["fee_rows"].as_array().map(Vec::len), Some(2), "{day}");
-
-        let answered_none = day_node(
-            today(),
-            std::slice::from_ref(&fill),
-            &[],
-            &none,
-            std::slice::from_ref(&row),
-            &steps,
-            &prior,
-            None,
-            Some(&[]),
-        );
-        assert_eq!(answered_none["fees"], json!("0"), "{answered_none}");
-        let states_none = day_node(
-            today(),
-            &[fill],
-            &[],
-            &none,
-            &[row],
-            &steps,
-            &prior,
-            None,
-            None,
-        );
-        assert_eq!(
-            (&states_none["fees"], &states_none["pnl"]),
-            (&Value::Null, &json!("15")),
-            "{states_none}"
-        );
+        let charged = |at, fee| taji_brokerage::Fill {
+            at,
+            fee,
+            ..fill.clone()
+        };
+        let in_kind = taji_brokerage::Fill {
+            fee_in_kind: Some(d(1, 2)),
+            ..fill.clone()
+        };
+        let yesterday = day_start(InstrumentClass::Equity, today()) - 1;
+        let (paid, more) = (charged(now, Some(d(125, 2))), charged(now, Some(d(1, 0))));
+        let earlier = charged(yesterday, Some(d(9, 0)));
+        let listed = [fee("a", d(-2, 2)), fee("b", d(-1, 2))];
+        for (case, list, fills, fees, fee_rows, pnl) in [
+            (
+                "a list, no fill's fee",
+                Some(&listed[..]),
+                vec![fill.clone()],
+                json!("-0.03"),
+                Some(2),
+                "14.97",
+            ),
+            (
+                "a list over a fill's fee",
+                Some(&listed[..]),
+                vec![paid.clone()],
+                json!("-0.03"),
+                Some(2),
+                "14.97",
+            ),
+            (
+                "an empty list over a fill's fee",
+                Some(&[][..]),
+                vec![paid.clone()],
+                json!("0"),
+                Some(0),
+                "15",
+            ),
+            (
+                "no list, today's fills' fees",
+                None,
+                vec![earlier.clone(), paid, more],
+                json!("-2.25"),
+                None,
+                "12.75",
+            ),
+            (
+                "no list, a rebate",
+                None,
+                vec![charged(now, Some(d(-5, 1)))],
+                json!("0.5"),
+                None,
+                "15.5",
+            ),
+            (
+                "no list, a fee in kind and yesterday's",
+                None,
+                vec![earlier, in_kind],
+                Value::Null,
+                None,
+                "15",
+            ),
+        ] {
+            let day = day_node(
+                today(),
+                &fills,
+                &[],
+                &BTreeSet::new(),
+                std::slice::from_ref(&row),
+                &steps,
+                &prior,
+                None,
+                list,
+            );
+            let realized = 10 * day["fills"].as_i64().expect("a count");
+            assert_eq!(
+                (&day["fees"], &day["pnl"], &day["realized"]),
+                (&fees, &json!(pnl), &json!(realized.to_string())),
+                "{case}: {day}"
+            );
+            assert_eq!(
+                day["fee_rows"].as_array().map(Vec::len),
+                fee_rows,
+                "{case}: {day}"
+            );
+        }
     }
 
     /// The day over a journal sell that booked 10, an open row 5 up, and an
@@ -21032,35 +21218,37 @@ mod tests {
             ("AAPL".to_string(), d(110, 0)),
             ("MSFT".to_string(), d(402, 0)),
         ]);
-        let day = day_node(
-            today(),
-            &fills,
-            &[],
-            &BTreeSet::new(),
-            &book,
-            &steps,
-            &prior,
-            None,
-            Some(&fees),
-        );
-        let rows: Vec<Option<Decimal>> = book
-            .iter()
-            .map(|row| {
-                day_pnl(
-                    row,
-                    &steps,
-                    since,
-                    prior.get(&row.symbol()).copied(),
-                    Some(&fees),
-                )
-            })
-            .collect();
-        assert_eq!(rows, [Some(d(3297, 2)), Some(d(210, 0))], "{day}");
-        assert_eq!(
-            day["pnl"],
-            json!(rows.iter().flatten().sum::<Decimal>().to_string()),
-            "{day}"
-        );
+        let mut charged = fills.clone();
+        charged[1].fee = Some(d(3, 2));
+        for (case, fills, fees) in [
+            ("the venue's list", &fills, Some(&fees[..])),
+            ("the fills' own", &charged, None),
+        ] {
+            let day = day_node(
+                today(),
+                fills,
+                &[],
+                &BTreeSet::new(),
+                &book,
+                &steps,
+                &prior,
+                None,
+                fees,
+            );
+            let rows: Vec<Option<Decimal>> = book
+                .iter()
+                .map(|row| {
+                    let prior = prior.get(&row.symbol()).copied();
+                    day_pnl(row, fills, &steps, since, prior, fees)
+                })
+                .collect();
+            assert_eq!(rows, [Some(d(3297, 2)), Some(d(210, 0))], "{case}: {day}");
+            assert_eq!(
+                day["pnl"],
+                json!(rows.iter().flatten().sum::<Decimal>().to_string()),
+                "{case}: {day}"
+            );
+        }
     }
 
     /// A close of a part held into the day with no prior close, a row held
@@ -21073,18 +21261,25 @@ mod tests {
         let unpriced_close = [carried.clone(), aapl_step(now, 10, -4, 113)];
         let row = aapl_held(6, 10_000);
         assert_eq!(
-            day_pnl(&row, &unpriced_close, since, None, None),
+            day_pnl(&row, &[], &unpriced_close, since, None, None),
             None,
             "the sale closed held shares with no prior close"
         );
         assert_eq!(
-            day_pnl(&row, std::slice::from_ref(&carried), since, None, None),
+            day_pnl(&row, &[], std::slice::from_ref(&carried), since, None, None),
             None,
             "held into the day with no prior close"
         );
         let unmarked = BookRow { mark: None, ..row };
         assert_eq!(
-            day_pnl(&unmarked, &unpriced_close, since, Some(d(110, 0)), None),
+            day_pnl(
+                &unmarked,
+                &[],
+                &unpriced_close,
+                since,
+                Some(d(110, 0)),
+                None
+            ),
             None,
             "no mark"
         );
@@ -31087,6 +31282,19 @@ mod tests {
         assert_eq!(row["tick"], "0.01", "{row}");
         assert_eq!(row["pnl_per_point"], "100", "{row}");
         assert!(row["pct"].is_string() && row["ticks"].is_string(), "{row}");
+
+        // The day's percent is of dollars: the same figure in yen gives none.
+        let pnl: Decimal = node["day"]["pnl"].as_str().unwrap().parse().unwrap();
+        for (currency, pct) in [("USD", json!("100")), ("JPY", Value::Null)] {
+            let money = Money {
+                currency: Some(currency.into()),
+                equity: (pnl * d(2, 0)).to_string(),
+                ..yen()
+            };
+            (model.root.read_model().money()).set(ACCOUNT, Some(money), None, None);
+            let day = &model.read(&format!("trading/{ACCOUNT}/account")).unwrap()["day"];
+            assert_eq!(day["pct"], pct, "{currency}: {day}");
+        }
     }
 
     /// A watched symbol no book holds is fed while any guard lives, and its
@@ -40840,7 +41048,7 @@ mod tests {
                     side: Side::Buy,
                     price: d(19995, 2),
                     quantity: d(fill, 0),
-                    fee: None,
+                    fee: Some(d(100, 2)),
                     fee_in_kind: None,
                     execution_id: "exec-1".to_string(),
                     fill_source: taji_brokerage::FillSource::ReconcilerDiscovery,
@@ -40867,7 +41075,7 @@ mod tests {
                     replaces: "exec-1".to_string(),
                     price: d(*price, 2),
                     quantity: d(*quantity, 0),
-                    fee: None,
+                    fee: Some(d(100 + *quantity, 2)),
                 };
                 journal_all(&model, &journal, vec![correction]).await;
                 model.settle().await;
@@ -40881,6 +41089,15 @@ mod tests {
                 picked(&row, &["state", "filled_qty"]),
                 json!({"state": state, "filled_qty": left}),
                 "{corrections:?}"
+            );
+            let account = model
+                .read(&format!("trading/{ACCOUNT}/account"))
+                .expect("the account");
+            let (_, last) = corrections.last().expect("a correction");
+            assert_eq!(
+                account["day"]["fees"],
+                json!(d(-100 - last, 2).normalize().to_string()),
+                "the fee the last correction states, once: {corrections:?}"
             );
             let said: Vec<_> = outcomes_of(&model)
                 .into_iter()

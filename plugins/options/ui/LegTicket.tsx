@@ -13,6 +13,7 @@ import { BookStrip, heldAsk as heldOf, inflight, sendDraft, Stats, Track, trackK
 import { decimalsOf, stepOn } from "@taji/kit/chart/instrument";
 import { HeldConfirm, useConfirmGo } from "@taji/kit/trade/Confirm";
 import { OrderTo, StageTag } from "@taji/kit/book/AccountFace";
+import { money as kept } from "@taji/kit/book/rows";
 import { decimalNumber } from "@taji/kit/state/arrow";
 import { said as sentenceOf } from "@taji/kit/trade/refusal";
 import { editAfter, fieldCommit } from "@taji/kit/trade/rules";
@@ -110,7 +111,7 @@ export default function LegTicket({
 }) {
   const account = book.id;
   const ticket = faced(useNode<TicketRead>(`trading/${account}/ticket`).data);
-  const money = useNode<{ money?: { buying_power: string | null } | null }>(`trading/${account}/account`).data?.money;
+  const money = useNode<{ money?: { currency?: string | null; buying_power: string | null } | null }>(`trading/${account}/account`).data?.money;
   const legs = byStrike(staged);
   const single = !draft.legs?.length;
   const [said, setSaid] = useState<string | null>(null);
@@ -262,7 +263,7 @@ export default function LegTicket({
         {ticket?.preview && "error" in ticket.preview && <p className="oxt-said">{ticket.preview.error}</p>}
         <span className="oxt-figs">
           {collateral !== null && <small data-eid="options.ticket.collateral">{dollars(Number(collateral))} collateral</small>}
-          {money?.buying_power != null && <small>{dollars(Number(money.buying_power))} buying power</small>}
+          {money?.buying_power != null && <small>{kept(money.buying_power, money.currency)} buying power</small>}
           {fee !== null && <small>{dollars(Number(fee))} est fee</small>}
         </span>
         <OrderTo row={book} live={stage === "live"} routing={false} eid="options.ticket.to" />

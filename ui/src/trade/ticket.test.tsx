@@ -732,11 +732,14 @@ test("the ticket draws the kernel's spread, where its price sits against the boo
     ticket: { spread: "0.02", price_against: "Ask − 34", stats: [{ label: "Tick", value: "$0.0001", basis: "$0.0001 = 0.0001 pt × $1" }] },
   });
   for (const [k, v] of Object.entries(seed)) client.setQueryData(["read", k], v);
+  // The funds are the account's own, in the currency it is kept in.
+  client.setQueryData(["read", `trading/${SCHWAB}/account`], { money: { currency: "JPY", buying_power: "30000000", equity: "15000000" } });
   const host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
   await act(async () => root!.render(createElement(QueryClientProvider, { client }, createElement(TicketBody, { chart: null }))));
   expect(host.querySelector('[data-eid="tk.book.spread"]')?.textContent).toBe("Spread 0.02");
   expect(host.querySelector('[data-eid="tk.price"]')!.closest(".tk-row")!.querySelector(".tk-ann")?.textContent).toBe("Ask − 34");
+  expect(host.querySelector('[data-eid="tk.info"]')?.textContent).toContain("Available funds30,000,000.00 JPY");
   expect(host.querySelector('[data-eid="tk.info"]')?.textContent).toContain("Tick value0.0001 USD");
 });
 

@@ -927,6 +927,7 @@ impl VenueReads for AlpacaHttpClient {
         Box::pin(async move {
             let a = self.get_account().await?;
             Ok(Money {
+                currency: None,
                 cash: Some(a.cash),
                 equity: a.equity,
                 buying_power: Some(a.buying_power),

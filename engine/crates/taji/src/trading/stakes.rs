@@ -8,11 +8,11 @@ use rust_decimal::Decimal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use taji_brokerage::InstrumentClass;
 use taji_brokerage::intent::{Exec, NetPrice, OrderKind, Side};
+use taji_brokerage::{InstrumentClass, Money};
 use taji_trading::{buying_power_of, funds_pct};
 
-use super::ticket::{face, px, shares, usd, words};
+use super::ticket::{px, shares, side, usd, words};
 
 /// The side of the account an act acts on, as a strategy's row names it.
 pub type StakeSide = crate::strategies::registry::Side;
@@ -30,7 +30,7 @@ pub struct Stakes {
     pub standing: bool,
     /// The order's size in dollars, a strategy's cap; `null` for any other act and where Taji knows no price or point value.
     pub notional: Option<Decimal>,
-    /// `notional` as a percent of the account's buying power for the order's class, two decimals; `null` with no `notional`, no buying power, for an order that reduces the position and for a strategy.
+    /// `notional` as a percent of the account's buying power for the order's class, two decimals; `null` with no `notional`, no buying power in dollars, for an order that reduces the position and for a strategy.
     pub buying_power_pct: Option<Decimal>,
     /// Each stop price that protects the order, tranche order; `[]` for none and any act but a place.
     pub stops: Vec<Decimal>,
@@ -215,7 +215,7 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
     let spread = !kind.legs().is_empty();
     let entry = kind.entry();
     let qty = kind.qty();
-    let side = face(kind).map_or(Side::Buy, |face| face.side);
+    let side = side(kind);
     let priced = match kind {
         OrderKind::Spread { net, .. } => Some(match *net {
             NetPrice::Debit(p) | NetPrice::Credit(p) => p,
@@ -241,7 +241,10 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
     let protective = entry.is_some_and(stops_itself) || entry.is_none();
     let opens = !spread && !reduces && !protective;
     let buying_power_pct = notional.filter(|_| !reduces && !protective).and_then(|n| {
-        let power = buying_power_of(inputs.money, class?)?;
+        let money = Money::deserialize(inputs.money)
+            .ok()
+            .filter(Money::in_dollars)?;
+        let power = buying_power_of(&money, class?)?;
         funds_pct(Decimal::ONE, n, Decimal::ONE, power)
     });
     let stops: Vec<Decimal> = kind.tranches().iter().map(|t| t.stop.price).collect();
@@ -695,7 +698,7 @@ mod tests {
                 limit("185", "Buy"),
                 None,
                 json!({ "fee": "0" }),
-                json!({ "buying_power": "102777.78" }),
+                json!({ "buying_power": "102777.78", "equity": "0", "asof_utc": 0 }),
                 "Buy 10 AAPL at 185.00 limit · $1,850.00 · 1.8% of buying power · no stop",
                 [Some("1850"), Some("1.80"), None, Some("0")],
                 vec![],
@@ -736,7 +739,7 @@ mod tests {
                 market(),
                 None,
                 json!({ "notional": "1849.50" }),
-                json!({ "buying_power": "100000" }),
+                json!({ "buying_power": "100000", "equity": "0", "asof_utc": 0 }),
                 "Buy 10 AAPL at market · about $1,849.50 · 1.85% of buying power · no stop",
                 [Some("1849.50"), Some("1.85"), None, None],
                 vec![],
@@ -748,11 +751,30 @@ mod tests {
                 ],
             ),
             (
+                "a limit buy on an account kept in yen",
+                limit("185", "Buy"),
+                None,
+                Value::Null,
+                json!({ "currency": "JPY", "buying_power": "30000000", "equity": "0", "asof_utc": 0 }),
+                "Buy 10 AAPL at 185.00 limit · $1,850.00 · no stop",
+                [Some("1850"), None, None, None],
+                vec![],
+                vec![
+                    (
+                        "Order",
+                        "AAPL · BUY · LIMIT 185.00 · 10 shares · DAY",
+                        false,
+                    ),
+                    ("Cost", "$1,850.00", false),
+                    ("Stop", "None", true),
+                ],
+            ),
+            (
                 "a sell that reduces the position",
                 limit("190", "Sell"),
                 Some(d("25")),
                 Value::Null,
-                json!({ "buying_power": "100000" }),
+                json!({ "buying_power": "100000", "equity": "0", "asof_utc": 0 }),
                 "Sell 10 AAPL at 190.00 limit · $1,900.00 · reduces your position",
                 [Some("1900"), None, None, None],
                 vec![],
@@ -784,7 +806,7 @@ mod tests {
                 future,
                 None,
                 Value::Null,
-                json!({ "buying_power": "100000" }),
+                json!({ "buying_power": "100000", "equity": "0", "asof_utc": 0 }),
                 "Buy 1 ESZ26 at 6000.00 limit · no stop",
                 [None, None, None, None],
                 vec![],
@@ -796,6 +818,22 @@ mod tests {
                     ),
                     ("Stop", "None", true),
                 ],
+            ),
+            (
+                "an exit pair over shares held",
+                aapl(
+                    Value::Null,
+                    "Sell",
+                    "10",
+                    json!([{ "qty": "10", "take": "195", "stop": { "price": "182" } }]),
+                ),
+                Some(d("10")),
+                Value::Null,
+                Value::Null,
+                "Sell 10 AAPL on its exits · reduces your position",
+                [None, None, None, None],
+                vec!["182"],
+                vec![("Stop", "182.00", false)],
             ),
         ] {
             let stakes = of_order(&OrderInputs {

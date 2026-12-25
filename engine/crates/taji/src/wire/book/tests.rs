@@ -900,7 +900,9 @@ fn the_totals_sum_the_accounts_and_never_buying_power() {
 
 /// A figure a row does not state (TradeStation's `Equity` can be `null`) is
 /// named, not summed, in every total; a leg with none nulls the merged row's,
-/// as a partial sum would understate; with none stated the total is `null`.
+/// as a partial sum would understate; with none stated the total is `null`. A
+/// row kept in yen is left out of equity and cash the same way, its own figures as
+/// its venue sent them; its P&L is its instruments', in dollars, and joins theirs.
 #[test]
 fn a_figure_a_row_does_not_state_is_named_and_left_out_of_its_total() {
     let without = |ids: &[&str], unstate: fn(&mut Value)| {
@@ -944,6 +946,28 @@ fn a_figure_a_row_does_not_state_is_named_and_left_out_of_its_total() {
     assert_eq!(none["totals"]["equity"], Value::Null);
     assert_eq!(none["totals"]["day_pct"], Value::Null);
     assert_eq!(none["totals"]["unstated"]["equity"], json!(every));
+
+    let yen = without(&[IBKR], |node| node["money"]["currency"] = json!("JPY"));
+    let mut left_out = stated["totals"].clone();
+    left_out["equity"] = json!("160000");
+    left_out["cash"] = json!("55000");
+    left_out["day_pct"] = json!("0.4");
+    left_out["unstated"]["equity"] = json!([IBKR]);
+    left_out["unstated"]["cash"] = json!([IBKR, TRADOVATE]);
+    assert_eq!(yen["totals"], left_out);
+    let (schwab, ibkr) = (&yen["accounts"][0], &yen["accounts"][1]);
+    for (key, want) in [
+        ("currency", json!("JPY")),
+        ("equity", json!("100000")),
+        ("cash", json!("50000")),
+        ("buying_power", json!("200000")),
+        ("share_pct", Value::Null),
+    ] {
+        assert_eq!(ibkr[key], want, "{key}: {ibkr}");
+    }
+    assert_eq!(schwab.get("currency"), None, "its venue states none");
+    let dollars = without(&every, |node| node["money"]["currency"] = json!("USD"));
+    assert_eq!(dollars["totals"], stated["totals"]);
 }
 
 /// AMD held in two accounts is one row: the signed net, the blended
@@ -1296,6 +1320,53 @@ fn the_fills_and_orders_lists() {
             &json!("00000000-0000-4000-8000-000000000001")
         ),
         "{ours}"
+    );
+
+    // A spread of futures at work costs its account's other orders nothing.
+    let leg = |year, month, side| taji_brokerage::intent::Leg {
+        instrument: Instrument::Future {
+            root: "ES".into(),
+            year,
+            month,
+        },
+        side,
+        ratio: 1,
+        effect: None,
+    };
+    let kind = OrderKind::Spread {
+        legs: vec![leg(2026, 12, Side::Sell), leg(2027, 3, Side::Buy)],
+        qty: d("1"),
+        net: taji_brokerage::intent::NetPrice::Debit(d("55")),
+        tif: Tif::Day,
+        session: EquitySession::Regular,
+        constraints: None,
+        chase: None,
+        exits: Vec::new(),
+    };
+    let id = "00000000-0000-4000-8000-000000000002";
+    let Order::Placed(mut order) = stop_of_ours(id, SCHWAB, "98.5", "1", et(9, 50)) else {
+        unreachable!("an order of ours")
+    };
+    order.item = kind.item();
+    let Intent::Whole(intent) = &mut order.intent else {
+        unreachable!("an order's own intent")
+    };
+    intent.kind = kind;
+    let mut nodes = nodes();
+    let node = (nodes.get_mut(&format!("trading/{SCHWAB}/orders?working=1"))).expect("orders");
+    let rows = node["rows"].as_array_mut().expect("rows");
+    rows.push(serde_json::to_value(Order::Placed(order)).expect("an order"));
+    node["rows_total"] = json!(2);
+    let all = read("trading/book/orders", &link(), Stage::Live, &|p| {
+        nodes.get(p).cloned()
+    });
+    let all = all.expect("a list");
+    let ids =
+        (all["rows"].as_array().expect("rows").iter()).filter_map(|r| r["intent_id"].as_str());
+    assert_eq!(
+        ids.collect::<Vec<_>>(),
+        ["00000000-0000-4000-8000-000000000001", id],
+        "{all}"
     );
 }
 

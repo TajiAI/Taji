@@ -21,7 +21,7 @@ import { usePicked } from "@taji/kit/ui/picked";
 import PhoneSheet from "@taji/kit/ui/Sheet";
 import { useCompact } from "@taji/kit/shell/compact";
 import { useHeld } from "@taji/kit/table/held";
-import { AccountAt, AccountFace, accountName, Partial } from "@taji/kit/book/AccountFace";
+import { AccountAt, AccountFace, accountName, inDollars, Partial } from "@taji/kit/book/AccountFace";
 import SymbolScope from "./SymbolScope";
 import { MarkChip } from "@taji/kit/book/mark";
 import OrderConfirm from "@taji/kit/trade/Confirm";
@@ -400,7 +400,8 @@ export default function Trading({ chart, place }: { chart: string | null; place:
     { head: "Order ID", cell: (t) => <span className="tp-id">{orderOf.get((exit(t) ? t.fills.at(-1) : t.fills[0]) ?? "") ?? "—"}</span> },
     { head: "Price", cell: (t) => avgPrice(exit(t) ? t.exit_price : t.entry_price, t.instrument), n: true },
     { head: "Size", cell: (t) => qty(t.qty), n: true },
-    { head: "Net PnL", cell: (t) => (exit(t) ? <Pnl text={t.pnl} /> : null), n: true },
+    { head: "PnL", cell: (t) => (exit(t) ? <Pnl text={t.pnl} /> : null), n: true },
+    { head: "Fees", cell: (t) => (exit(t) ? cents(t.fees) : null), n: true },
     {
       head: "Return",
       cell: (t) => (exit(t) ? <Pnl text={t.return_pct} pct /> : null),
@@ -519,6 +520,7 @@ export default function Trading({ chart, place }: { chart: string | null; place:
       />
     );
 
+  const other = known ? inDollars(left.map((row) => row.id), book.data!.accounts) : "";
   // The money strip's notes; on the phone, where the book chip carries the money, they stand alone.
   const notes = (
     <>
@@ -532,7 +534,7 @@ export default function Trading({ chart, place }: { chart: string | null; place:
           {fresh.text}
         </span>
       )}
-      {known && left.length > 0 && left.length < shown.length && (
+      {known && left.length > 0 && (left.length < shown.length || other !== "") && (
         <span className="tp-ro-note" data-eid="trading.excluded">
           Excludes{" "}
           {left.map((row, i) => (
@@ -541,7 +543,7 @@ export default function Trading({ chart, place }: { chart: string | null; place:
               <AccountFace row={row} />
             </Fragment>
           ))}
-          : {left.length === 1 ? "it states" : "they state"} no balance
+          : {left.length === 1 ? "it states" : "they state"} no balance{other}
         </span>
       )}
     </>
@@ -610,7 +612,7 @@ export default function Trading({ chart, place }: { chart: string | null; place:
                     // One account's own buying power is no sum; two or more keep theirs each.
                     known &&
                       (book.data!.accounts.length === 1 ? (
-                        money(book.data!.accounts[0]!.buying_power)
+                        money(book.data!.accounts[0]!.buying_power, book.data!.accounts[0]!.currency)
                       ) : (
                         <span className="tp-per" data-tip="Not summed: no one account can spend the total" data-eid="trading.per-account">
                           Per account

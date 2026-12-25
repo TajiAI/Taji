@@ -1290,7 +1290,7 @@ fn closed(
     [from, to]: [i64; 2],
     reads: &feature::Reads,
 ) -> Result<(SubscriptionKey, Vec<Bar>, Vec<i64>), String> {
-    let symbol = symbol.parse::<Subject>().map_err(|e| e.to_string())?;
+    let symbol = Subject::asked(symbol)?;
     let key = plan.key(symbol);
     let ohlcv = (reads.bars)(&key, from, to.min(plan.to)).map_err(|unread| unread.why)?;
     let (mut held, mut ends) = crate::indicators::classified_on(&key, &ohlcv.ohlcv);

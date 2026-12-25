@@ -4776,8 +4776,8 @@ async fn a_percentage_of_the_account_stages_the_size_it_comes_to() {
         (
             taji_trading::Funds {
                 per_point: Some(rust_decimal::Decimal::ONE),
-                equity: None,
                 buying_power: Some(rust_decimal::Decimal::new(10_000, 0)),
+                ..Default::default()
             },
             json!({"funds_pct": "25"}),
             json!({"qty": "50"}),
@@ -4788,7 +4788,7 @@ async fn a_percentage_of_the_account_stages_the_size_it_comes_to() {
             taji_trading::Funds {
                 per_point: Some(rust_decimal::Decimal::ONE),
                 equity: Some(rust_decimal::Decimal::new(30_000, 0)),
-                buying_power: None,
+                ..Default::default()
             },
             json!({"risk_pct": "1", "pairs": [{"stop": "49.75"}]}),
             json!({"risk_budget": "300.00", "pairs": [{"stop": "49.75"}]}),
@@ -18391,8 +18391,16 @@ fn a_route_skips_a_row_its_account_money_refuses() {
     let leg = |strike: &str, side: &str| json!({"instrument": option_item(json!({"root": "XSP", "expiry": "2026-12-18", "strike": strike, "right": "Put"})), "side": side, "effect": "Open", "ratio": 1});
     for (money, plain, door, kind, reason) in [
         (
-            json!({ "buying_power": "100" }),
-            json!({ "buying_power": "10000" }),
+            json!({ "buying_power": "100", "equity": "0", "asof_utc": 0 }),
+            json!({ "buying_power": "10000", "equity": "0", "asof_utc": 0 }),
+            "equity/preview",
+            equity_kind("Buy", "10", json!({ "Limit": "50" })),
+            "buying_power",
+        ),
+        // Weighed as its venue states it: €100 buys none of a $500 order either.
+        (
+            json!({ "currency": "EUR", "buying_power": "100", "equity": "0", "asof_utc": 0 }),
+            json!({ "buying_power": "10000", "equity": "0", "asof_utc": 0 }),
             "equity/preview",
             equity_kind("Buy", "10", json!({ "Limit": "50" })),
             "buying_power",
@@ -19153,15 +19161,18 @@ async fn a_slow_instrument_read_neither_blocks_nor_skips() {
 }
 
 /// An option weighs `options_buying_power` and crypto
-/// `non_marginable_buying_power`, each falling back to `buying_power`.
+/// `non_marginable_buying_power`, each falling back to `buying_power`, in
+/// whatever currency the account is kept in.
 #[test]
 fn buying_power_is_read_per_class() {
     use rust_decimal::Decimal;
     use taji_brokerage::InstrumentClass::{Crypto, Equity, Option as Opt};
     let trading = TradingNode::pinned(json!({
-        "alpaca": { "account": { "money": { "buying_power": "400",
+        "alpaca": { "account": { "money": { "buying_power": "400", "equity": "0", "asof_utc": 0,
             "options_buying_power": "100", "non_marginable_buying_power": "200" } } },
-        "plain": { "account": { "money": { "buying_power": "400" } } },
+        "plain": { "account": { "money": { "buying_power": "400", "equity": "0", "asof_utc": 0 } } },
+        "yen": { "account": { "money": { "currency": "JPY", "buying_power": "400",
+            "options_buying_power": "100", "equity": "0", "asof_utc": 0 } } },
     }));
     let power = |account, class| super::buying_power(&trading, account, class);
     assert_eq!(power("alpaca", Equity), Some(Decimal::new(400, 0)));
@@ -19169,6 +19180,8 @@ fn buying_power_is_read_per_class() {
     assert_eq!(power("alpaca", Crypto), Some(Decimal::new(200, 0)));
     assert_eq!(power("plain", Opt), Some(Decimal::new(400, 0)));
     assert_eq!(power("plain", Crypto), Some(Decimal::new(400, 0)));
+    assert_eq!(power("yen", Equity), Some(Decimal::new(400, 0)));
+    assert_eq!(power("yen", Opt), Some(Decimal::new(100, 0)));
     assert_eq!(power("absent", Opt), None);
 }
 
@@ -26751,7 +26764,7 @@ fn live_a1() -> Vec<(&'static str, String, u16, Value)> {
             "GET",
             "/read/trading/a1/account".into(),
             200,
-            json!({ "money": { "buying_power": "102777.78" }, "positions": [] }),
+            json!({ "money": { "buying_power": "102777.78", "equity": "0", "asof_utc": 0 }, "positions": [] }),
         ),
     ]
 }

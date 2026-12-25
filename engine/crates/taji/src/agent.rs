@@ -7962,7 +7962,7 @@ pub(crate) mod tests {
                 "GET",
                 "/read/trading/a1/account",
                 200,
-                json!({ "money": { "buying_power": "102777.78" }, "positions": [] }),
+                json!({ "money": { "buying_power": "102777.78", "equity": "0", "asof_utc": 0 }, "positions": [] }),
             ),
             (
                 "POST",

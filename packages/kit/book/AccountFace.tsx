@@ -146,13 +146,17 @@ export function AccountShort({ row, size = 16, eid, side }: { row: Named; size?:
   );
 }
 
+/** The end of "states none" over the rows a total leaves out: one kept in another currency states its own figure, not one in dollars. */
+export const inDollars = (left: string[], rows: { id: string; currency?: string | null }[]): string =>
+  rows.some((row) => left.includes(row.id) && row.currency != null && row.currency.toUpperCase() !== "USD") ? " in dollars" : "";
+
 /** A total the kernel sums over the rows that state it, `left` the rows it leaves out (`totals.unstated`): a partial one
  *  is underlined dotted and its tip names them, so it never reads as the whole book's. */
-export function Partial({ left, rows, what, children }: { left: string[]; rows: (Named & { id: string })[]; what: string; children: React.ReactNode }) {
+export function Partial({ left, rows, what, children }: { left: string[]; rows: (Named & { id: string; currency?: string | null })[]; what: string; children: React.ReactNode }) {
   if (left.length === 0) return <>{children}</>;
   const names = left.map((id) => accountName(rows.find((row) => row.id === id) ?? { alias: id, brokerage: id, tail: "" }));
   return (
-    <span className="acct-part" data-partial={left.join(" ")} data-tip={`Excludes ${names.join(", ")}: no ${what} stated`}>
+    <span className="acct-part" data-partial={left.join(" ")} data-tip={`Excludes ${names.join(", ")}: no ${what} stated${inDollars(left, rows)}`}>
       {children}
     </span>
   );

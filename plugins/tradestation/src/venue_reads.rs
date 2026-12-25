@@ -107,6 +107,7 @@ impl VenueReads for TsVenueReads {
                 .await
                 .map_err(map_err)?;
             Ok(Money {
+                currency: None,
                 cash: money.cash,
                 equity: money.equity.normalize().to_string(),
                 buying_power: money.buying_power,

@@ -534,14 +534,14 @@ test("a spread's legs each disclose their figures under their name and their bes
 
 const SINCE = 1_790_000_000;
 /** No draft on the Schwab row, a pane beside a chart of NQZ26: the account's money and day, today's closed trades. */
-async function idle() {
+async function idle(currency?: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, staleTime: Infinity } } });
   const seed = {
     ui: { stage: "live" },
     link: { accounts: ROWS },
     [`trading/${SCHWAB}/ticket`]: null,
     [`trading/${SCHWAB}/draft`]: null,
-    [`trading/${SCHWAB}/account`]: { money: { cash: "41880", equity: "52000", buying_power: "41880" }, day: { since_utc: SINCE, pnl: "312" } },
+    [`trading/${SCHWAB}/account`]: { money: { cash: "41880", equity: "52000", buying_power: "41880", currency }, day: { since_utc: SINCE, pnl: "312" } },
     [`trading/${SCHWAB}/analytics?from=${SINCE}`]: { curve: [{ at: SINCE + 60, pnl: "-40" }, { at: SINCE + 120, pnl: "180" }] },
     "c1/view": { symbol: "future:NQZ26" },
   };
@@ -584,6 +584,15 @@ test("with no draft, the pane's ticket is the chart's symbol: its last, Buy and 
     expect(at("tk.idle.today")?.textContent).toBe("+$312");
     expect(at("tk.idle.line")?.querySelector("path")?.getAttribute("d")?.split(/[ML]/).filter(Boolean)).toHaveLength(4);
     expect(one.host.textContent).not.toContain("limit");
+  } finally {
+    await one.done();
+  }
+});
+
+test("an account kept in yen reads its buying power in yen", async () => {
+  const one = await idle("JPY");
+  try {
+    expect(one.host.querySelector('[data-eid="tk.idle.power"]')?.textContent).toBe("¥41,880");
   } finally {
     await one.done();
   }

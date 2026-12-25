@@ -3,7 +3,7 @@
 import { createColumnHelper } from "@tanstack/react-table";
 import { useState } from "react";
 import { AccountFace, accountName } from "@taji/kit/book/AccountFace";
-import { avgPrice, hue, qty, signedMoney } from "@taji/kit/book/rows";
+import { avgPrice, hue, money, qty, signedMoney } from "@taji/kit/book/rows";
 import type { DeskRow } from "@taji/kit/shell/layout";
 import { useNode, type BookNode } from "@taji/plugin";
 import Table, { features } from "@taji/kit/table/Table";
@@ -16,7 +16,7 @@ const ALL = "all";
 function columns(book: BookNode, desks: DeskRow[]) {
   const row = (id: string) => book.accounts.find((one) => one.id === id);
   return col.columns([
-    col.accessor("account", { header: "Account", meta: { width: "17%" }, cell: (c) => <AccountFace row={row(c.getValue()) ?? { alias: c.getValue(), brokerage: "", tail: "" }} size={16} /> }),
+    col.accessor("account", { header: "Account", meta: { width: "14%" }, cell: (c) => <AccountFace row={row(c.getValue()) ?? { alias: c.getValue(), brokerage: "", tail: "" }} size={16} /> }),
     col.accessor("symbol", { header: "Symbol", meta: { width: "8%", td: "ink" } }),
     col.accessor("side", { header: "Side", meta: { width: "6%" }, cell: (c) => (c.getValue() === "short" ? "Short" : "Long") }),
     col.accessor("qty", { header: "Qty", meta: { width: "5%", n: true }, cell: (c) => <span className="ink">{qty(c.getValue())}</span> }),
@@ -24,9 +24,10 @@ function columns(book: BookNode, desks: DeskRow[]) {
     col.accessor("exit_price", { header: "Exit", meta: { width: "8%", n: true }, cell: (c) => avgPrice(c.getValue(), c.row.original.instrument) }),
     col.accessor("opened_at", { header: "Opened", meta: { width: "9%" }, cell: (c) => whenWords(c.getValue(), book.since_utc) }),
     col.accessor("closed_at", { header: "Closed", meta: { width: "9%" }, cell: (c) => (c.getValue() === null ? <span className="ink2">Open</span> : whenWords(c.getValue(), book.since_utc)) }),
-    col.accessor("pnl", { header: "Net P&L", meta: { width: "9%", n: true }, cell: (c) => <span className={hue(c.getValue())}>{signedMoney(c.getValue())}</span> }),
+    col.accessor("pnl", { header: "P&L", meta: { width: "9%", n: true }, cell: (c) => <span className={hue(c.getValue())}>{signedMoney(c.getValue())}</span> }),
+    col.accessor("fees", { header: "Fees", meta: { width: "8%", n: true }, cell: (c) => money(c.getValue()) }),
     col.accessor("return_pct", { header: "Return", meta: { width: "7%", n: true }, cell: (c) => <span className={hue(c.getValue())}>{pnlPct(c.getValue())}</span> }),
-    col.accessor("placed_by", { header: "Placed by", meta: { width: "14%" }, cell: (c) => placedWords(c.getValue(), desks) }),
+    col.accessor("placed_by", { header: "Placed by", meta: { width: "9%" }, cell: (c) => placedWords(c.getValue(), desks) }),
   ]);
 }
 

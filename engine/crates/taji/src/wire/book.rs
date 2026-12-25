@@ -2,9 +2,10 @@
 //! row's own `trading/<acct>/…` nodes and the `link.accounts` rows, built on
 //! ask; the loop frames `trading/book` after a frame on what it reads
 //! ([`moves`]). Every figure is decimal text as the venue nodes carry
-//! it, summed in `Decimal`; every money figure is assumed USD (the wire states
-//! no currency). Buying power is each account's alone: no total states it,
-//! since no one account can spend the sum.
+//! it, summed in `Decimal`, dollars alone: a row kept in another currency joins
+//! neither equity's total nor cash's and is named in both ([`Unstated`]); its
+//! P&L and risk are its instruments', in dollars. Buying power is each account's
+//! alone: no total states it, since no one account can spend the sum.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -15,7 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use taji_brokerage::trips::RoundTrip;
-use taji_brokerage::{Margin, Subject};
+use taji_brokerage::{Margin, Money, Subject};
 use taji_trading::{
     AccountBook, AccountFills, ArmWord, Fill, HeldOrder, MarkState, Order, Orders, PlacedOrder,
     Position, RefreshFailure, RoundTrips, StopCover, VenueOrder,
@@ -95,6 +96,9 @@ pub struct BookAccount {
     pub approved: bool,
     /// The capital the row's strategies in force set aside (`link.accounts[].allocated_usd`), dollars.
     pub allocated_usd: Decimal,
+    /// The ISO code `equity`, `cash`, `buying_power` and `margin` are kept in, off the same `money`; absent where the venue states none, read as dollars.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
     /// The account's equity off its `account` node's `money`; `null` until the venue first answers.
     pub equity: Option<Decimal>,
     /// The cash off the same `money`; `null` where the venue states none.
@@ -110,7 +114,7 @@ pub struct BookAccount {
     pub open_risk: Option<Decimal>,
     /// How many positions it holds.
     pub positions: Option<usize>,
-    /// Its `equity` over `totals.equity` × 100, to two places.
+    /// Its `equity` over `totals.equity` × 100, to two places; `null` on a row not kept in dollars.
     pub share_pct: Option<Decimal>,
     /// The stalest of its positions' marks.
     pub liveness: Option<MarkState>,
@@ -124,7 +128,7 @@ pub struct BookAccount {
 pub struct AccountDay {
     /// Today's P&L: what closed, the open rows and the fees made together; `null` with no fill, fee or open row.
     pub pnl: Option<Decimal>,
-    /// `pnl` over the equity the day started on; `null` until the venue answers its equity.
+    /// `pnl` over the equity the day started on; `null` until the venue answers its equity, and on a row not kept in dollars.
     pub pct: Option<Decimal>,
     /// What today's executions booked against the average cost each met, gross of fees.
     pub realized: Option<Decimal>,
@@ -132,7 +136,7 @@ pub struct AccountDay {
     pub unpriced: Option<u64>,
 }
 
-/// Each figure the sum over the rows that state it, `null` where none does.
+/// Each figure the sum over the rows that state it, `equity` and `cash` over those that state dollars; `null` where none does.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct BookTotals {
     /// How many rows the stage has.
@@ -161,7 +165,7 @@ pub struct BookTotals {
 /// The handles each total leaves out.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Unstated {
-    /// The rows `totals.equity` sums none of.
+    /// The rows `totals.equity` sums none of, one not kept in dollars among them.
     pub equity: Vec<String>,
     /// The rows `totals.cash` sums none of.
     pub cash: Vec<String>,
@@ -546,11 +550,28 @@ struct Held<'a> {
 
 impl Held<'_> {
     fn equity(&self) -> Option<Decimal> {
-        Decimal::from_str(&self.account.as_ref()?.money.as_ref()?.equity).ok()
+        Decimal::from_str(&self.money()?.equity).ok()
+    }
+
+    fn money(&self) -> Option<&Money> {
+        self.account.as_ref()?.money.as_ref()
+    }
+
+    /// `figure` where a total can sum it: the venue keeps the row in dollars.
+    fn dollars(&self, figure: Option<Decimal>) -> Option<Decimal> {
+        figure.filter(|_| self.money().is_some_and(Money::in_dollars))
+    }
+
+    fn equity_usd(&self) -> Option<Decimal> {
+        self.dollars(self.equity())
+    }
+
+    fn cash_usd(&self) -> Option<Decimal> {
+        self.dollars(self.cash())
     }
 
     fn cash(&self) -> Option<Decimal> {
-        figure(self.account.as_ref()?.money.as_ref()?.cash.as_deref())
+        figure(self.money()?.cash.as_deref())
     }
 
     fn day_pnl(&self) -> Option<Decimal> {
@@ -630,11 +651,11 @@ fn realized_since<'a>(fills: impl IntoIterator<Item = &'a Fill>, since: i64) -> 
 fn book(stage: Stage, rows: &[Row], read: &dyn Fn(&str) -> Option<Value>) -> Book {
     let held = held(rows, read);
     let since = since_of(&held);
-    let equity = sum(held.iter().map(Held::equity));
+    let equity = sum(held.iter().map(Held::equity_usd));
     // The day's start over the rows stating both, as each row's own `pct` is.
-    let started = sum(held.iter().map(|h| Some(h.equity()? - h.day_pnl()?)));
+    let started = sum(held.iter().map(|h| Some(h.equity_usd()? - h.day_pnl()?)));
     let paired = sum(held.iter().map(|h| {
-        h.equity()?;
+        h.equity_usd()?;
         h.day_pnl()
     }));
     let accounts: Vec<BookAccount> = held.iter().map(|h| account_row(h, equity)).collect();
@@ -647,7 +668,7 @@ fn book(stage: Stage, rows: &[Row], read: &dyn Fn(&str) -> Option<Value>) -> Boo
             accounts: held.len(),
             positions: positions.len(),
             equity: plain(equity),
-            cash: plain(sum(held.iter().map(Held::cash))),
+            cash: plain(sum(held.iter().map(Held::cash_usd))),
             day_pnl: plain(sum(held.iter().map(Held::day_pnl))),
             day_pct: plain(pct(paired, started)),
             realized_today: plain(sum(held.iter().map(Held::realized))),
@@ -655,8 +676,8 @@ fn book(stage: Stage, rows: &[Row], read: &dyn Fn(&str) -> Option<Value>) -> Boo
             open_risk: plain(sum(held.iter().map(Held::open_risk))),
             capital_allocated_usd: plain(sum(held.iter().map(|h| Some(h.row.allocated_usd)))),
             unstated: Unstated {
-                equity: unstated(&held, Held::equity),
-                cash: unstated(&held, Held::cash),
+                equity: unstated(&held, Held::equity_usd),
+                cash: unstated(&held, Held::cash_usd),
                 day_pnl: unstated(&held, Held::day_pnl),
                 open_risk: unstated(&held, Held::open_risk),
                 realized_today: unstated(&held, Held::realized),
@@ -684,7 +705,7 @@ fn unstated<'a>(held: &[Held<'a>], figure: impl Fn(&Held<'a>) -> Option<Decimal>
 /// its `account` node, each `null` with no node.
 fn account_row(h: &Held, total_equity: Option<Decimal>) -> BookAccount {
     let node = h.account.as_ref();
-    let money = node.and_then(|n| n.money.as_ref());
+    let money = h.money();
     let equity = h.equity();
     let margin = node.and_then(|n| n.margin.clone());
     let used = margin
@@ -705,6 +726,7 @@ fn account_row(h: &Held, total_equity: Option<Decimal>) -> BookAccount {
         classes: row.classes.clone(),
         approved: row.approved,
         allocated_usd: row.allocated_usd,
+        currency: money.and_then(|m| m.currency.clone()),
         equity: plain(equity),
         cash: plain(h.cash()),
         buying_power: plain(figure(money.and_then(|m| m.buying_power.as_deref()))),
@@ -718,7 +740,7 @@ fn account_row(h: &Held, total_equity: Option<Decimal>) -> BookAccount {
         }),
         open_risk: h.open_risk(),
         positions: node.map(|n| n.positions.len()),
-        share_pct: plain(pct(equity, total_equity)),
+        share_pct: plain(pct(h.equity_usd(), total_equity)),
         liveness: node.and_then(|n| stalest(n.positions.iter().filter_map(|p| p.liveness))),
         as_of: node.and_then(|n| n.as_of.clone()),
         refresh_failed: node.and_then(|n| n.refresh_failed.clone()),

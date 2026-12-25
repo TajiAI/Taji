@@ -442,7 +442,7 @@ export interface components {
         AccountChanged: (components["schemas"]["LinkedAccount"] | components["schemas"]["Changed"]);
         /** An account's day since ET midnight (a coin's from 16:00 ET of the previous NYSE session's date). */
         AccountDay: {
-            /** `pnl` over the equity the day started on; `null` until the venue answers its equity. */
+            /** `pnl` over the equity the day started on; `null` until the venue answers its equity, and on a row not kept in dollars. */
             pct: (string | null);
             /** Today's P&L: what closed, the open rows and the fees made together; `null` with no fill, fee or open row. */
             pnl: (string | null);
@@ -1836,6 +1836,8 @@ export interface components {
             cash: (string | null);
             /** The classes the row's venue declares it trades. */
             classes: string[];
+            /** The ISO code `equity`, `cash`, `buying_power` and `margin` are kept in, off the same `money`; absent where the venue states none, read as dollars. */
+            currency?: (string | null);
             day: (components["schemas"]["AccountDay"] | null);
             /** The account's equity off its `account` node's `money`; `null` until the venue first answers. */
             equity: (string | null);
@@ -1858,7 +1860,7 @@ export interface components {
             /** Why the row is not bound, `null` when it is. */
             reason: (string | null);
             refresh_failed: (components["schemas"]["RefreshFailure"] | null);
-            /** Its `equity` over `totals.equity` × 100, to two places. */
+            /** Its `equity` over `totals.equity` × 100, to two places; `null` on a row not kept in dollars. */
             share_pct: (string | null);
             state: components["schemas"]["AccountState"];
             /** The last four of the venue's own account number. */
@@ -1957,7 +1959,7 @@ export interface components {
             /** The venues the book joins, by MIC. */
             venues: (string[] | null);
         };
-        /** Each figure the sum over the rows that state it, `null` where none does. */
+        /** Each figure the sum over the rows that state it, `equity` and `cash` over those that state dollars; `null` where none does. */
         BookTotals: {
             /** How many rows the stage has. */
             accounts: number;
@@ -4092,13 +4094,13 @@ export interface components {
         Day: {
             /** What the same executions made today as a brokerage's day P&L states it: a part held into the day (today's reductions take it first) from its prior close, a lot opened today from its entry, never from an older one. The prior close is the daily bar's close of the trading day before the day's date exactly as the vendor serves it (`quotes::prior_close`, the quote's `prev_close` rule), read for each day until it is served, then fixed until the next; a read of another day (a Mac that slept through midnight) is none. An equity's or index's is its last regular session's (never a minute's close), a future's its last trade date's (a lot held from Friday is measured from Friday's on Saturday, Sunday and Monday, and the 18:00 Globex roll changes nothing), a coin's the close of its last 1-minute bar before its day starts; each is unpriced until that bar is served, and an option has none. */
             closed: string;
-            /** The fees the venue charged since, booked against the day and never a fill (the key-and-secret venue's `FEE` and `CFEE` activities, posted end of day, asked every ten minutes); `[]` and `fees` `"0"` when it charged none, both `null` from a venue that states none. */
+            /** The fees the venue charged since, booked against the day and never a fill (the key-and-secret venue's `FEE` and `CFEE` activities, posted end of day, asked every ten minutes); `[]` and `fees` `"0"` when it charged none, `null` from a venue that answers no such list. */
             fee_rows: (components["schemas"]["FeeRow"][] | null);
-            /** The sum of `fee_rows`; `null` from a venue that states none. */
+            /** What today's fees come to, a charge negative: the sum of `fee_rows` where the venue answers that list, else of the fees today's fills state (a corrected fill's as corrected; a fee in kind is in the cost, never here). `null` where neither states any. */
             fees: (string | null);
             /** How many executions `…/fills` lists since, whoever placed them. */
             fills: number;
-            /** `pnl` over the equity the day started on (the venue's equity less `pnl`); `null` until the venue answers its equity. */
+            /** `pnl` over the equity the day started on (the venue's equity less `pnl`); `null` until the venue answers its equity, and on an account not kept in dollars. */
             pct: (string | null);
             /** `closed`, `unrealized` and `fees` together; `null` with no fill, fee or open row, and while an open row has no mark. */
             pnl: (string | null);
@@ -7904,6 +7906,8 @@ export interface components {
             buying_power: (string | null);
             /** The venue's cash balance. */
             cash: (string | null);
+            /** The ISO code the figures are kept in (`JPY`), as the venue states it; absent where it states none, read as dollars. */
+            currency?: (string | null);
             /** The account's net liquidating value, the one figure every venue states. */
             equity: string;
             /** The venue's maintenance margin requirement across the account. */
@@ -10549,7 +10553,7 @@ export interface components {
             as_of: (string | null);
             /** What the open position cost; `null` on a lot whose basis Taji cannot state (see `day.unpriced`). */
             basis: (string | null);
-            /** The row's part of `day.pnl`: what today's executions on the symbol `closed`, what the row made today, and today's `fee_rows` naming the symbol. `null` where the row has no mark or multiplier, or a part held into the day has no prior close; a symbol closed flat today has no row, so its part is in `day.pnl` alone. A coin's today starts at 16:00 ET of the previous NYSE session's date. */
+            /** The row's part of `day.pnl`: what today's executions on the symbol `closed`, what the row made today, and today's fees on the symbol, read as `day.fees` is. `null` where the row has no mark or multiplier, or a part held into the day has no prior close; a symbol closed flat today has no row, so its part is in `day.pnl` alone. A coin's today starts at 16:00 ET of the previous NYSE session's date. */
             day_pnl: (string | null);
             /** The Desk whose seat owns it; `null` on a human, agent or venue-held row. */
             desk_id: (string | null);
@@ -13048,7 +13052,7 @@ export interface components {
         };
         /** What an act puts at stake. */
         Stakes: {
-            /** `notional` as a percent of the account's buying power for the order's class, two decimals; `null` with no `notional`, no buying power, for an order that reduces the position and for a strategy. */
+            /** `notional` as a percent of the account's buying power for the order's class, two decimals; `null` with no `notional`, no buying power in dollars, for an order that reduces the position and for a strategy. */
             buying_power_pct: (string | null);
             /** Rows the kernel labelled, drawn verbatim. */
             details: components["schemas"]["StakeRow"][];
@@ -14462,7 +14466,7 @@ export interface components {
             cash: string[];
             /** The rows `totals.day_pnl` sums none of. */
             day_pnl: string[];
-            /** The rows `totals.equity` sums none of. */
+            /** The rows `totals.equity` sums none of, one not kept in dollars among them. */
             equity: string[];
             /** The rows `totals.open_risk` sums none of. */
             open_risk: string[];
