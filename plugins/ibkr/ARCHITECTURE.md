@@ -288,7 +288,7 @@ assert_eq!(order.account, "<ACCT>");
 assert_eq!(order.order_ref, "p1");
 ```
 
-The same test pushes IB's statuses on the order stream: Submitted with 0 filled reads `submitted`; Submitted with 0.5 reads `partially_filled`; and Filled still reads `partially_filled` until the execution and its commission report land.
+The same test pushes IB's statuses on the order stream: Submitted with 0 filled reads `submitted`; Submitted with 0.5 reads `partially_filled`; and Filled still reads `partially_filled` until the execution lands with its commission report. A fill whose report never comes is booked after a minute (`FEE_WAIT`) with no fee stated.
 
 **The account's money.** IB's summary rows come back verbatim, one account's only (`money_is_the_accounts_own_summary_verbatim`, `plugins/ibkr/src/reads.rs`):
 
