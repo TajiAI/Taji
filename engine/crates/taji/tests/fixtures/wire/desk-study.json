@@ -392,9 +392,9 @@
           "n": 41,
           "test": {
             "bar": 0.05,
-            "base_hits": 17,
-            "p": 0.7536944772171413,
-            "verdict": "usual"
+            "base_hits": 28,
+            "p": 0.0012690073001017871,
+            "verdict": "less_often"
           }
         },
         "days": 40,
@@ -485,7 +485,7 @@
         },
         "events": 41,
         "finding": {
-          "base": 0.4146341463414634,
+          "base": 0.6829268292682925,
           "mean": 0.00010492073395784458,
           "median_abs": 0.006009013520280382,
           "quantiles": [
@@ -500,7 +500,7 @@
         "horizon": {
           "bars": 6
         },
-        "lead": "closed below 100 18 of 41 times; any six 5m bars, 17 of 41",
+        "lead": "closed below 100 18 of 41 times; any six 5m bars, 28 of 41",
         "paths": {
           "cases": [],
           "events": 41,
@@ -1102,12 +1102,12 @@
           "n": 32,
           "test": {
             "bar": 0.05,
-            "base_hits": 13,
-            "p": 0.8582369772587887,
-            "verdict": "usual"
+            "base_hits": 22,
+            "p": 0.003890091064168834,
+            "verdict": "less_often"
           }
         },
-        "verdict": "no different from usual"
+        "verdict": "less often than usual"
       }
     ],
     "since_kept": null,
@@ -1129,9 +1129,9 @@
               "n": 41,
               "test": {
                 "bar": 0.025,
-                "base_hits": 17,
-                "p": 0.7536944772171413,
-                "verdict": "usual"
+                "base_hits": 28,
+                "p": 0.0012690073001017871,
+                "verdict": "less_often"
               }
             },
             "days": 40,
@@ -1144,7 +1144,7 @@
             },
             "events": 41,
             "finding": {
-              "base": 0.4146341463414634,
+              "base": 0.6829268292682925,
               "mean": 0.00010492073395784458,
               "median_abs": 0.006009013520280382,
               "quantiles": [
@@ -1159,7 +1159,7 @@
             "horizon": {
               "bars": 6
             },
-            "lead": "closed below 100 18 of 41 times; any six 5m bars, 17 of 41",
+            "lead": "closed below 100 18 of 41 times; any six 5m bars, 28 of 41",
             "recent": {
               "hits": 4,
               "interval": [
@@ -1178,12 +1178,12 @@
               "n": 32,
               "test": {
                 "bar": 0.025,
-                "base_hits": 13,
-                "p": 0.8582369772587887,
-                "verdict": "usual"
+                "base_hits": 22,
+                "p": 0.003890091064168834,
+                "verdict": "less_often"
               }
             },
-            "verdict": "no different from usual"
+            "verdict": "less often than usual"
           },
           {
             "above": false,

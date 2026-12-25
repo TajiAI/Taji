@@ -916,6 +916,7 @@ mod tests {
                 touched: false,
                 reach: [0.0; 2],
                 level: 0.0,
+                usual: None,
                 points: 1.0,
             };
             let events = (0..3)

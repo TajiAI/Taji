@@ -1020,12 +1020,21 @@ mod tests {
 
     /// AAPL's events under `spec`, measured.
     fn measured(spec: &Spec, cx: &run::Context) -> Measured {
+        measured_against(spec, None, cx)
+    }
+
+    /// [`measured`], against a benchmark's close by bar start.
+    fn measured_against(
+        spec: &Spec,
+        bench: Option<&HashMap<i64, f64>>,
+        cx: &run::Context,
+    ) -> Measured {
         let plan = run::plan(spec, cx.now).expect("plans");
         let key = plan.key(crate::it("equity:AAPL"));
         let ohlcv = (cx.bars)(&key, plan.from, plan.to).unwrap();
         let (bars, ends) = crate::indicators::classified_on(&key, &ohlcv.ohlcv);
         let rows = super::rows(spec, &plan, &key.symbol, None, cx).expect("rows");
-        run::measure(spec, &plan, &key, &bars, &ends, None, &rows, cx).expect("measures")
+        run::measure(spec, &plan, &key, &bars, &ends, bench, &rows, cx).expect("measures")
     }
 
     /// A row is entered at the first session open from the instant it is
@@ -1275,10 +1284,12 @@ mod tests {
     }
 
     /// A hit on a column is judged on each event's own row: an annualised
-    /// threshold scaled to each horizon, a `touches` level as it stands, each
-    /// session open's reach kept for the events' mean to judge.
+    /// threshold scaled to each horizon, a `touches` level, one price for all
+    /// too, as far as it stood from the entry close. Its base bars are judged
+    /// at that same threshold, less the benchmark's move too, or that same
+    /// distance.
     #[test]
-    fn a_hit_on_a_column_judges_each_event_at_its_own_rows_threshold_or_level() {
+    fn a_hit_judges_each_event_and_its_usual_at_its_own_threshold_or_distance() {
         let sixty = bars(60);
         let read = earnings_reader(vec![earning(sixty[10].time, None, Some(0.32))]);
         let exceeds = spec(json!({
@@ -1300,11 +1311,46 @@ mod tests {
         let why = run::plan(&unscaled, MONDAY).unwrap_err();
         assert!(why.contains("per_year"), "{why}");
 
+        // Flat, against a benchmark 4% up on bar 20 and back on bar 21: of 39
+        // moves, one of 4% and one of 3.8%.
+        let flat: Vec<OHLCV> = (bars(40).into_iter())
+            .map(|bar| {
+                let [open, high, low, close] = [px::from_f64(100.0).unwrap(); 4];
+                OHLCV {
+                    open,
+                    high,
+                    low,
+                    close,
+                    ..bar
+                }
+            })
+            .collect();
+        let bench = (flat.iter().enumerate())
+            .map(|(i, bar)| (bar.time, if i == 20 { 104.0 } else { 100.0 }))
+            .collect();
+        let read = earnings_reader(vec![
+            earning(flat[5].time, None, Some(0.039)),
+            earning(flat[10].time, None, Some(0.03)),
+        ]);
+        let relative = spec(json!({
+            "events": {"product": "earnings", "symbols": ["equity:AAPL"]},
+            "horizons": [1], "hit": "exceeds", "benchmark": "equity:SPY",
+            "threshold": {"column": "eps_surprise_pct"},
+        }));
+        let m = with(&flat, &read, |cx| {
+            measured_against(&relative, Some(&bench), cx)
+        });
+        let usual: Vec<Option<f64>> = (m.events.iter())
+            .map(|e| e.outcomes[0].expect("fits").usual)
+            .collect();
+        assert_eq!(usual, [Some(1.0 / 39.0), Some(2.0 / 39.0)]);
+
         let bars: Vec<OHLCV> = bars(40)
             .into_iter()
             .enumerate()
             .map(|(i, bar)| {
-                let d = |v: f64| px::from_f64(v).unwrap();
+                // Twice the price from bar 25 on.
+                let d = |v: f64| px::from_f64(if i < 25 { v } else { 2.0 * v }).unwrap();
                 OHLCV {
                     open: d(100.0),
                     high: d(if i == 12 { 102.0 } else { 100.5 }),
@@ -1315,7 +1361,7 @@ mod tests {
             })
             .collect();
         // Settlements stamped after the close of bars 10, 20 and 30.
-        let rows: Vec<statistics::Row> = [(10, 101.5), (20, 101.5), (30, 99.0)]
+        let rows: Vec<statistics::Row> = [(10, 101.5), (20, 101.5), (30, 198.0)]
             .map(|(i, price)| {
                 let init = (bars[i].time + 22 * 3_600) * NS;
                 statistics::Row {
@@ -1329,27 +1375,88 @@ mod tests {
             })
             .to_vec();
         let read = move |_: &Get| Ok(vec![statistics::to_batch(&rows).unwrap().into()]);
-        let spec = spec(json!({
-            "events": {"product": "statistics", "symbols": ["equity:AAPL"]},
-            "horizons": [2], "hit": {"touches": {"level": {"column": "price"}}},
-        }));
-        let m = with(&bars, &read, |cx| measured(&spec, cx));
-        let judged: Vec<(i64, f64, bool)> = (m.events.iter())
-            .map(|e| {
-                let o = e.outcomes[0].expect("fits");
-                (e.at, o.level, o.touched)
+        // Of 38 opens, the two before bar 12 and the two before the doubling at
+        // bar 25 reach 1.5% up; none reaches 1% or 49% down.
+        let up = 101.5 / 100.0 - 1.0;
+        for (level, last) in [
+            (json!({"column": "price"}), 198.0 / 200.0 - 1.0),
+            (json!(101.5), 101.5 / 200.0 - 1.0),
+        ] {
+            let spec = spec(json!({
+                "events": {"product": "statistics", "symbols": ["equity:AAPL"]},
+                "horizons": [2], "hit": {"touches": {"level": level}},
+            }));
+            let m = with(&bars, &read, |cx| measured(&spec, cx));
+            let judged: Vec<_> = (m.events.iter())
+                .map(|e| {
+                    let o = e.outcomes[0].expect("fits");
+                    (e.at, o.level, o.touched, o.usual)
+                })
+                .collect();
+            assert_eq!(
+                judged,
+                [
+                    (bars[11].time, up, true, Some(4.0 / 38.0)),
+                    (bars[21].time, up, false, Some(4.0 / 38.0)),
+                    (bars[31].time, last, false, Some(0.0))
+                ],
+                "{level}"
+            );
+        }
+    }
+
+    /// Price doubles in 700 days of one run of seven moves over and over, so no
+    /// day has an edge; every fifth day's row holds a price 1% or 0.5% above or
+    /// below its entry close. Each of the 28 pairs of a move and a distance
+    /// comes five times, and 11 of them reach.
+    #[test]
+    fn a_level_with_no_edge_reads_as_usual_though_price_has_doubled() {
+        let six = [1.012, 0.992, 1.004, 0.988, 1.010, 0.997];
+        let seventh = 2.0_f64.powf(0.01) / six.iter().product::<f64>();
+        let d = |v: f64| px::from_f64(v).unwrap();
+        let mut closes = vec![100.0];
+        let bars: Vec<OHLCV> = (bars(702).into_iter().enumerate())
+            .map(|(i, bar)| {
+                let open = closes[i];
+                let close = open * six.get(i % 7).unwrap_or(&seventh);
+                closes.push(close);
+                OHLCV {
+                    open: d(open),
+                    high: d(open.max(close) * 1.003),
+                    low: d(open.min(close) * 0.997),
+                    close: d(close),
+                    ..bar
+                }
             })
             .collect();
-        assert_eq!(
-            judged,
-            [
-                (bars[11].time, 101.5, true),
-                (bars[21].time, 101.5, false),
-                (bars[31].time, 99.0, false)
-            ]
-        );
-        let reaches = m.base[0].reaches.as_ref().expect("kept for the mean");
-        assert_eq!((reaches.len(), reaches[10]), (38, [99.5, 102.0]));
+        let rows: Vec<statistics::Row> = (1..=140)
+            .map(|k| {
+                let known = (bars[5 * k - 1].time + 22 * 3_600) * NS;
+                let away = [0.01, -0.01, 0.005, -0.005][k % 4];
+                statistics::Row {
+                    symbol: "AAPL".into(),
+                    ts_event: known,
+                    ts_init: known,
+                    stat: Some(Stat::Settlement),
+                    price: Decimal::try_from(px::to_f64(bars[5 * k].close) * (1.0 + away)).ok(),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let read = move |_: &Get| Ok(vec![statistics::to_batch(&rows).unwrap().into()]);
+        let spec = spec(json!({
+            "events": {"product": "statistics", "symbols": ["equity:AAPL"]},
+            "horizons": [1], "hit": {"touches": {"level": {"column": "price"}}},
+            "from_utc": MONDAY,
+        }));
+        let study = with(&bars, &read, |cx| run::run(spec, cx)).expect("runs");
+        let scored = &study.card.rows[0].scored;
+        let stat::Finding::Rate { base, .. } = scored.finding else {
+            panic!("over the floor: {}", study.card.text())
+        };
+        assert_eq!((scored.all.hits, scored.all.n), (55, 140));
+        assert!((base - 55.0 / 140.0).abs() < 0.02, "usual {base}");
+        assert_eq!(scored.verdict, "no different from usual");
     }
 
     /// A plane whose every read its one linked provider refuses.

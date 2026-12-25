@@ -21736,7 +21736,7 @@
             "type": "string"
           },
           {
-            "description": "Price traded through `level` within the horizon, in most of the\nperiod's events. Its base rate is the same test at every session open,\nat the events' mean level under a level column.",
+            "description": "Price traded through `level` within the horizon, in most of the\nperiod's events. Each event's base rate is the share of its symbol's\nsession opens from which price went as far as the level stood from\nthat event's own first close.",
             "properties": {
               "touches": {
                 "properties": {
@@ -21793,7 +21793,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Price traded through `level` within the horizon, in most of the\nperiod's events. Its base rate is the same test at every session open,\nat the events' mean level under a level column.",
+            "description": "Price traded through `level` within the horizon, in most of the\nperiod's events. Each event's base rate is the share of its symbol's\nsession opens from which price went as far as the level stood from\nthat event's own first close.",
             "properties": {
               "touches": {
                 "properties": {
@@ -43458,7 +43458,7 @@
             "description": "At or over the floor: the base rate and the periods' distribution.",
             "properties": {
               "base": {
-                "description": "The share of eligible bars that hit.",
+                "description": "The share of eligible bars that hit; under `touches` or a threshold\nfrom each event's row, the mean over the periods of the share that\nhit at each event's own distance or threshold.",
                 "format": "double",
                 "type": "number"
               },
@@ -45196,7 +45196,7 @@
             "type": "number"
           },
           {
-            "description": "A column of the event's own row, a fraction; the base rate takes the\nevents' mean.",
+            "description": "A column of the event's own row, a fraction; its base rate is its\nsymbol's bars judged at that same threshold.",
             "properties": {
               "column": {
                 "description": "The row's column.",

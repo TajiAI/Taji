@@ -385,8 +385,8 @@ pub enum Each {
 pub enum Threshold {
     /// A fraction: 0.02 is 2%.
     Figure(f64),
-    /// A column of the event's own row, a fraction; the base rate takes the
-    /// events' mean.
+    /// A column of the event's own row, a fraction; its base rate is its
+    /// symbol's bars judged at that same threshold.
     Column {
         /// The row's column.
         column: String,
@@ -665,19 +665,22 @@ pub struct Outcome {
     pub favour: f64,
     pub against: f64,
     /// `exceeds`: the size the return must pass, as given, or a row's
-    /// annualised column scaled to the bars this outcome spans. A base bar
-    /// under a threshold from each event's row is judged at the events' mean.
+    /// annualised column scaled to the bars this outcome spans.
     pub threshold: f64,
     /// `touches`: price traded through the level within the horizon, or
     /// under `closes` closed past it.
     pub touched: bool,
     /// `touches`: the lowest and highest price reached from the measure's
     /// first close through the horizon, under `closes` the lowest and highest
-    /// close, which a base bar under a level column is judged on at the
-    /// events' mean level.
+    /// close, each as its distance from that first close (price ÷ close − 1).
     pub reach: [f64; 2],
-    /// `touches`: the level tested, the event's own under a level column.
+    /// `touches`: the level tested, as its distance from the same close; a
+    /// base bar's is unread.
     pub level: f64,
+    /// Under a threshold column or `touches`, the share of its symbol's base
+    /// bars that hit at this event's own threshold or distance
+    /// ([`stat::Base::judge`]); `None` for a base bar and any other hit.
+    pub usual: Option<f64>,
     /// The move from the measure's first close to its last, in price units.
     pub points: f64,
 }
@@ -695,8 +698,9 @@ pub enum Hit {
     /// The `excursion` measure's: the run in favour was larger than the run against.
     Excursion,
     /// Price traded through `level` within the horizon, in most of the
-    /// period's events. Its base rate is the same test at every session open,
-    /// at the events' mean level under a level column.
+    /// period's events. Each event's base rate is the share of its symbol's
+    /// session opens from which price went as far as the level stood from
+    /// that event's own first close.
     Touches {
         level: Level,
         /// `below`/`above`: a hit is a close from entry through the horizon

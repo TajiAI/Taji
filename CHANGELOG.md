@@ -2,6 +2,12 @@
 
 Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. From 0.5.1, each release is a signed tag, and its GitHub release carries the same text; the versions before it predate this repository and have no public tag. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
 
+## Unreleased
+
+### Fixed
+
+- A study that asks whether price reaches a level (a prior close, a gamma wall, a fixed price), or moves more than a figure from each event's own row, works out "usual" from that event's own distance or figure. It compared each event with days when the level stood nowhere near, so ordinary results could read "more often than usual". Counts of what happened were right, and so were studies of plain up or down moves. Run those studies again; ones you kept correct themselves at their next update.
+
 ## [0.5.6] - 2026-12-25
 
 Order and money fixes since 0.5.5. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
