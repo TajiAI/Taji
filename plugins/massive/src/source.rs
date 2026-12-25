@@ -26,9 +26,10 @@ use taji_plugin::vendor::brokerage::facts::Style;
 use taji_plugin::vendor::brokerage::queue::Spend;
 use taji_plugin::vendor::brokerage::read::OptionPrint;
 use taji_plugin::vendor::brokerage::reference::{self, FundamentalKind, knowable};
-use taji_plugin::vendor::brokerage::traits::Raw;
+use taji_plugin::vendor::brokerage::traits::{LiveStream as _, Raw};
 use taji_plugin::vendor::brokerage::{
-    BrokerageError, DataProduct, InstrumentClass, OptionRight, QuoteTick, Subject, TradeTick,
+    BrokerageError, DataProduct, InstrumentClass, OptionRight, QuoteTick, StreamStatus, Subject,
+    TradeTick,
 };
 use tokio::sync::broadcast;
 
@@ -844,6 +845,12 @@ impl Massive {
         lock(&self.seat).client = Some(Arc::new(client));
     }
 
+    /// Seat `stream` alone, no client. Tests only.
+    #[cfg(test)]
+    pub(crate) fn seat_stream(&self, stream: MassiveStream) {
+        lock(&self.seat).stream = Some(Arc::new(stream));
+    }
+
     /// The seated client.
     fn seated(&self) -> Result<Arc<MassiveClient>, VendorError> {
         lock(&self.seat)
@@ -1125,13 +1132,15 @@ fn open_ticks(
     let (item, class, symbol) = (ask.asked.clone(), ask.class, ask.asked.key());
     let delayed = delayed(cx, class);
     Ok(cx.spawn(async move {
+        let status = stream.stream_status_rx(&item);
         let end = match stream.subscribe_ticks(channel, &item) {
             Err(e) => Some(TickEvent::Lapsed(e.to_string())),
-            Ok(ticks) => {
-                relay_ticks(ticks, &tx, &symbol, class, channel, delayed)
-                    .await
-                    .0
-            }
+            // The rows first: a break is said after those heard before it.
+            Ok(ticks) => tokio::select! {
+                biased;
+                (end, _) = relay_ticks(ticks, &tx, &symbol, class, channel, delayed) => end,
+                () = relay_breaks(status, &tx) => None,
+            },
         };
         if let Some(end) = end {
             let _ = tx.send(end);
@@ -1139,6 +1148,29 @@ fn open_ticks(
     }))
 }
 
+/// A `Shut` onto `tx` at each `status` of a dropped socket, until no consumer listens.
+async fn relay_breaks(status: Option<broadcast::Receiver<StreamStatus>>, tx: &TickTx) {
+    let Some(mut status) = status else {
+        return std::future::pending().await;
+    };
+    loop {
+        match status.recv().await {
+            Ok(StreamStatus::Reconnecting) => {
+                // One more poll of the rows beside this: the socket's last may have come since.
+                tokio::task::yield_now().await;
+                let shut = TickEvent::Shut("reconnecting: the Massive socket dropped".into());
+                if tx.send(shut).is_err() {
+                    return;
+                }
+            }
+            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => return std::future::pending().await,
+        }
+    }
+}
+
+/// `ticks` as `channel`'s events onto `tx`, until its last frame, which is answered; the
+/// frames a lag lost are counted lost where each is a print.
 async fn relay_ticks(
     mut ticks: broadcast::Receiver<Value>,
     tx: &TickTx,
@@ -1177,6 +1209,10 @@ async fn relay_ticks(
             }
             Err(broadcast::error::RecvError::Lagged(n)) => {
                 lagged = lagged.saturating_add(n);
+                // An index value is its trade.
+                if matches!(channel, Channel::Trade | Channel::Value) {
+                    tx.lost(n);
+                }
                 log::warn!("massive tick relay lagged by {n} frames for {symbol}");
             }
             Err(broadcast::error::RecvError::Closed) => {
@@ -4723,6 +4759,13 @@ pub(crate) mod tests {
         .await;
         assert_eq!(lagged, 1);
         assert!(
+            matches!(
+                out_rx.try_recv(),
+                Err(broadcast::error::TryRecvError::Lagged(1))
+            ),
+            "the lost print is counted"
+        );
+        assert!(
             matches!(out_rx.try_recv(), Ok(TickEvent::Trade(_))),
             "relay must keep forwarding prints after lag"
         );
@@ -4755,7 +4798,7 @@ pub(crate) mod tests {
 
     /// Prints that overran the relay are counted to the consumer, never skipped unsaid.
     #[tokio::test]
-    async fn audit_12_3_a_bursts_lost_prints_are_counted() {
+    async fn a_bursts_lost_prints_are_counted() {
         let (prints, burst) = broadcast::channel(2);
         for price in 101..=105 {
             prints

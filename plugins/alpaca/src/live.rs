@@ -432,10 +432,12 @@ enum ControlMsg {
 }
 
 /// What a tick subscription hears: a vendor envelope with the answering
-/// `feed` added, or the words the socket ended on for good.
+/// `feed` added, that the socket dropped and why, or the words it ended on for good.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TickFrame {
     Envelope(serde_json::Value),
+    /// The socket dropped and redials: what it would have carried meanwhile is lost.
+    Dropped(String),
     Ended(String),
     /// The venue refused this symbol past its plan's limit: terminal like
     /// `Ended`, and the ask's own doing.
@@ -453,13 +455,18 @@ pub struct Ticks {
 }
 
 impl Ticks {
-    /// The next frame. Frames this receiver lagged past are counted, never
-    /// replayed.
+    /// The next frame. Frames this receiver lagged past are never replayed.
     ///
     /// # Errors
-    /// [`broadcast::error::RecvError`] as the channel reports it.
+    /// [`broadcast::error::RecvError`] as the channel reports it, `Lagged` for
+    /// lost prints alone.
     pub async fn recv(&mut self) -> Result<TickFrame, broadcast::error::RecvError> {
-        self.rx.recv().await
+        loop {
+            match self.rx.recv().await {
+                Err(broadcast::error::RecvError::Lagged(_)) if self.key.0 != Channel::Trades => {}
+                got => return got,
+            }
+        }
     }
 }
 
@@ -925,17 +932,22 @@ impl LiveCore {
         let _ = tx.send(TickFrame::Envelope(env));
     }
 
-    /// The session is over for good: every tick consumer hears why, and a
-    /// later subscribe is refused with the same words.
-    fn end(&self, why: String) {
+    /// `frame` to every tick consumer.
+    fn tell(&self, frame: &TickFrame) {
         for tx in self
             .ticks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
         {
-            let _ = tx.send(TickFrame::Ended(why.clone()));
+            let _ = tx.send(frame.clone());
         }
+    }
+
+    /// The session is over for good: every tick consumer hears why, and a
+    /// later subscribe is refused with the same words.
+    fn end(&self, why: String) {
+        self.tell(&TickFrame::Ended(why.clone()));
         *self
             .ended
             .lock()
@@ -1028,6 +1040,7 @@ async fn ws_main_loop(
             }
             Err(SessionError::Transient(e)) => {
                 warn!("Alpaca live: WS session error: {e}");
+                core.tell(&TickFrame::Dropped(e));
                 // Reset aggregators across disconnect — the SIP trade stream
                 // has no replay, so any in-flight minute's partial state
                 // would emit a corrupt bar (missing trades from
@@ -3224,6 +3237,24 @@ mod tests {
         let redial = tokio::time::timeout(Duration::from_secs(60), listener.accept()).await;
         assert!(redial.is_ok(), "a silent socket is redialled");
         drop(silent);
+    }
+
+    /// A consumer that fell behind is told of lost prints, never of lost quotes.
+    #[tokio::test]
+    async fn only_lost_prints_are_counted() {
+        let core = Arc::new(LiveCore::new(crate::test_login(), String::new()));
+        for (channel, lost) in [(Channel::Trades, Some(3)), (Channel::Quotes, None)] {
+            let mut ticks = core.hold_ticks(channel, "AAPL").unwrap();
+            for i in 0..BROADCAST_CAPACITY + 3 {
+                core.forward(channel, serde_json::json!({"S": "AAPL", "i": i}));
+            }
+            let said = match ticks.recv().await {
+                Err(broadcast::error::RecvError::Lagged(n)) => Some(n),
+                Ok(TickFrame::Envelope(_)) => None,
+                other => panic!("{channel:?}: {other:?}"),
+            };
+            assert_eq!(said, lost, "{channel:?}");
+        }
     }
 
     /// The overnight socket dials with a symbol held from 20:00 ET to 04:00 ET

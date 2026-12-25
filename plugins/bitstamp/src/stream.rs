@@ -2,8 +2,8 @@
 //! held until a REST snapshot lands no older than every held event; then it sends `Clear` and the snapshot, the held
 //! events newer than it, and the live ones, each trade as a `Fill` of its resting maker
 //! (it arrives before the maker's own event: README § A trade against its maker's order
-//! event). `trades` holds `live_trades` alone. A dropped socket redials; a by-order one
-//! sends `Gap` first and opens on a fresh snapshot.
+//! event). `trades` holds `live_trades` alone. A dropped socket redials: the prints say
+//! `Shut` first; a by-order one sends `Gap` and opens on a fresh snapshot.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -71,7 +71,13 @@ pub async fn run(vendor: Vendor, symbol: String, product: DataProduct, tx: TickT
                     last: true,
                     ..mark(OrderAction::Gap, stamp)
                 };
-                if product == DataProduct::Depth && served && tx.order(gap).await.is_err() {
+                let gone = if product == DataProduct::Depth {
+                    served && tx.order(gap).await.is_err()
+                } else {
+                    let shut = TickEvent::Shut(format!("reconnecting: {why}"));
+                    tx.send(shut).is_err()
+                };
+                if gone {
                     return;
                 }
                 if served {

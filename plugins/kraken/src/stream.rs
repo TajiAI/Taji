@@ -1,5 +1,5 @@
 //! One socket per ask: `book` or `trade` of one symbol, redialled with backoff
-//! when it drops or goes silent. The book is folded here and emitted whole every
+//! when it drops or goes silent, `Shut` meanwhile. The book is folded here and emitted whole every
 //! [`EMIT`] when it changed, since a 1,000-level frame per message is too many
 //! rows to build.
 
@@ -37,10 +37,15 @@ enum End {
 
 /// `product` of `symbol` onto `tx` until the task is aborted or no consumer is left.
 pub async fn run(product: DataProduct, symbol: String, tx: TickTx) {
+    redialled(crate::URL, product, &symbol, &tx).await;
+}
+
+/// [`run`] off the socket at `url`.
+async fn redialled(url: &str, product: DataProduct, symbol: &str, tx: &TickTx) {
     let mut attempt = 0u32;
     loop {
         let began = tokio::time::Instant::now();
-        match session(crate::URL, product, &symbol, &tx).await {
+        match session(url, product, symbol, tx).await {
             End::Gone => return,
             End::Final(event) => {
                 let _ = tx.send(event);
@@ -57,6 +62,10 @@ pub async fn run(product: DataProduct, symbol: String, tx: TickTx) {
                     "hub: kraken {symbol} {}: {why}; redialling in {wait:?}",
                     product.wire()
                 );
+                let shut = TickEvent::Shut(format!("reconnecting: {why}"));
+                if tx.send(shut).is_err() {
+                    return;
+                }
                 tokio::time::sleep(wait).await;
             }
         }
@@ -261,6 +270,43 @@ mod tests {
         assert!(matches!(end, End::Dropped(_)));
         vendor.abort();
         (before, rx.heard())
+    }
+
+    /// A feed that dropped and was redialled says so between the two sessions' prints: what
+    /// printed meanwhile is unknown.
+    #[tokio::test]
+    async fn a_redialled_feed_says_it_broke() {
+        // Past this a wait is a hang, not a slow machine.
+        let hang = Duration::from_secs(60);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (tx, mut rows) = tick_channel(8);
+        let feed = tokio::spawn(async move {
+            redialled(&url, DataProduct::Trades, "BTC/USD", &tx).await;
+        });
+        let mut heard = Vec::new();
+        for price in [101, 102] {
+            let dialled = tokio::time::timeout(hang, listener.accept()).await;
+            let (tcp, _) = dialled.expect("the feed dials").unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            ws.next().await.unwrap().unwrap();
+            let print = json!({"channel": "trade", "type": "update", "data": [
+                {"symbol": "BTC/USD", "side": "buy", "price": price, "qty": 0.5,
+                 "ord_type": "market", "trade_id": price,
+                 "timestamp": "2026-12-16T17:00:00.000000Z"}]});
+            ws.send(Message::text(print.to_string())).await.unwrap();
+            let last = format!("print {price}");
+            while heard.last() != Some(&last) {
+                let next = tokio::time::timeout(hang, rows.recv()).await;
+                heard.push(match next.expect("a frame") {
+                    Ok(TickEvent::Trade(print)) => format!("print {}", print.price),
+                    Ok(TickEvent::Shut(_)) => "shut".into(),
+                    other => format!("{other:?}"),
+                });
+            }
+        }
+        feed.abort();
+        assert_eq!(heard, ["print 101", "shut", "print 102"]);
     }
 
     fn heartbeat() -> Message {

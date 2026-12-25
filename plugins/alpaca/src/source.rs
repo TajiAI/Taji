@@ -2646,11 +2646,17 @@ async fn relay(
                     return None;
                 }
             }
+            Some(Ok(TickFrame::Dropped(why))) => {
+                let shut = TickEvent::Shut(format!("reconnecting: {why}"));
+                if tx.send(shut).is_err() {
+                    return None;
+                }
+            }
             Some(Ok(TickFrame::Ended(why))) => return Some(ended(why)),
             Some(Ok(TickFrame::Refused(why))) => {
                 return Some(TickEvent::Refused { status: 400, why });
             }
-            Some(Err(broadcast::error::RecvError::Lagged(_))) => {}
+            Some(Err(broadcast::error::RecvError::Lagged(n))) => tx.lost(n),
             Some(Err(broadcast::error::RecvError::Closed)) | None => {
                 return Some(TickEvent::Lapsed("the Alpaca stream closed".to_string()));
             }
@@ -3977,7 +3983,7 @@ pub(crate) mod tests {
     /// A feed that dropped and was redialled says so between the two sessions' prints: what
     /// printed meanwhile is unknown.
     #[tokio::test]
-    async fn audit_12_1_a_redialled_feed_says_it_broke() {
+    async fn a_redialled_feed_says_it_broke() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let client = AlpacaClient::new(
             crate::test_login(),
@@ -4009,7 +4015,7 @@ pub(crate) mod tests {
 
     /// Prints that overran the relay are counted to the consumer, never skipped unsaid.
     #[tokio::test]
-    async fn audit_12_3_a_bursts_lost_prints_are_counted() {
+    async fn a_bursts_lost_prints_are_counted() {
         let (prints, burst) = broadcast::channel(2);
         for price in 101..=105 {
             prints

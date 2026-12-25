@@ -1,6 +1,6 @@
 //! One socket per stream: it subscribes its channel and `heartbeats` (which keep an idle
 //! subscription open), relays [`Feed`]'s events, sends the book every [`EMIT`] where it
-//! changed, and redials a dropped socket with a fresh snapshot.
+//! changed, and redials a dropped socket with a fresh snapshot, `Shut` meanwhile.
 
 use std::time::Duration;
 
@@ -50,6 +50,10 @@ pub async fn run(url: String, mut feed: Feed, tx: TickTx) {
                 let wait = backoff(attempt);
                 attempt = attempt.saturating_add(1);
                 log::warn!("hub: coinbase socket dropped ({why}); redialing in {wait:?}");
+                let shut = TickEvent::Shut(format!("reconnecting: {why}"));
+                if tx.send(shut).is_err() {
+                    return;
+                }
                 tokio::time::sleep(wait).await;
             }
         }
@@ -273,7 +277,7 @@ mod tests {
     /// A feed that dropped and was redialled says so between the two sessions' prints: what
     /// printed meanwhile is unknown.
     #[tokio::test]
-    async fn audit_12_1_a_redialled_feed_says_it_broke() {
+    async fn a_redialled_feed_says_it_broke() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let (tx, mut rows) = tick_channel(8);
