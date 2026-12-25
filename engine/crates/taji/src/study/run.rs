@@ -1434,13 +1434,13 @@ pub fn measure(
     // `plan` refuses a column in `near`.
     let near_series: Vec<Vec<f64>> = series.flatten().collect();
     let ended = ended(key, bars, ends);
-    let outcome = |e: usize, from: Option<usize>, h: Horizon, row: Option<f64>| {
+    let outcome = |e: usize, from: Option<usize>, h: Horizon, own: Option<&Knowable>| {
         from.map_or(Err(Unmeasured::Unfit), |from| {
             let to = match h {
                 Horizon::Bars(h) => from + h,
                 Horizon::Session => ended[e].ok_or(Unmeasured::Unfit)?,
             };
-            self::outcome(plan, bars, &close, &starts, bench, from, to, row)
+            self::outcome(plan, bars, &close, &starts, bench, from, to, own)
         })
     };
     let mut unbenched = Unbenched::default();
@@ -1452,17 +1452,9 @@ pub fn measure(
     let judged = plan.judged();
     let row_threshold =
         judged == Hit::Exceeds && matches!(spec.threshold, Some(Threshold::Column { .. }));
-    let row_level = matches!(
-        plan.hit,
-        Hit::Touches {
-            level: Level::Column { .. },
-            ..
-        }
-    );
     let mut base = vec![
         stat::Base {
-            sizes: row_threshold.then(Vec::new),
-            reaches: row_level.then(Vec::new),
+            own: (row_threshold || touches).then(Default::default),
             bins: plan.bins.map(|_| BTreeMap::new()),
             ..stat::Base::default()
         };
@@ -1518,16 +1510,7 @@ pub fn measure(
             e,
             report.map(|(day, timing)| stat::earnings_base(&starts, day, timing)),
         );
-        let scored = |h: Horizon| {
-            outcome(e, from, h, k.threshold).map(|o| {
-                let level = k.level.unwrap_or(o.level);
-                Outcome {
-                    level,
-                    touched: touches && stat::touched(&plan.hit, o.reach, level),
-                    ..o
-                }
-            })
-        };
+        let scored = |h: Horizon| outcome(e, from, h, Some(&k));
         let mut outcomes: Vec<Option<Outcome>> = Vec::with_capacity(plan.horizons.len());
         let mut lacks = false;
         for (&h, last) in plan.horizons.iter().zip(&mut last) {
@@ -1603,6 +1586,9 @@ pub fn measure(
         if !near_series.is_empty() {
             (measured.features).push(near_series.iter().map(|series| series[e]).collect());
         }
+    }
+    for (at, base) in measured.base.iter().enumerate() {
+        base.judge(&judged, &mut measured.events, at);
     }
     measured.unbenched = unbenched;
     Ok(measured)
@@ -1738,7 +1724,7 @@ enum Unmeasured {
 
 /// The outcome measured from bar `from` ([`start`]) to bar `end`, a
 /// benchmark's return taken between its bars at the same two starts, judged
-/// at its own `row` threshold where it has one.
+/// at the threshold or level of `own`'s row where it has one.
 #[allow(clippy::too_many_arguments)]
 fn outcome(
     plan: &Plan,
@@ -1748,7 +1734,7 @@ fn outcome(
     bench: Option<&HashMap<i64, f64>>,
     from: usize,
     end: usize,
-    row: Option<f64>,
+    own: Option<&Knowable>,
 ) -> Result<Outcome, Unmeasured> {
     if end <= from {
         return Err(Unmeasured::Unfit);
@@ -1789,10 +1775,11 @@ fn outcome(
             };
             let level = match level {
                 Level::Figure(level) => *level,
-                // Each event's own; a base bar's is judged at the events' mean.
-                Level::Column { .. } => f64::NAN,
+                Level::Column { .. } => own.and_then(|own| own.level).unwrap_or(f64::NAN),
             };
-            (reach, level, stat::touched(&plan.hit, reach, level))
+            let away = |price: f64| price / close[from] - 1.0;
+            let touched = stat::touched(&plan.hit, reach, level);
+            (reach.map(away), away(level), touched)
         }
         _ => ([0.0; 2], 0.0, false),
     };
@@ -1800,10 +1787,12 @@ fn outcome(
         ret,
         favour,
         against,
-        threshold: row.map_or(plan.threshold, |row| scaled(row, h, plan.per_year)),
+        threshold: (own.and_then(|own| own.threshold))
+            .map_or(plan.threshold, |row| scaled(row, h, plan.per_year)),
         touched,
         reach,
         level,
+        usual: None,
         points: close[end] - close[from],
     })
 }
@@ -2490,9 +2479,9 @@ pub(crate) mod tests {
         let base = |hit: &dyn Fn(usize) -> bool| {
             (0..len - 5).filter(|&e| hit(e)).count() as f64 / (len - 5) as f64
         };
-        // The reach runs from the base bar's own close.
-        let traded = base(&|e| closes[e] <= 97.0 || (e + 1..=e + 5).any(|i| lows[i] <= 97.0));
-        let closed = base(&|e| (e..=e + 5).any(|i| closes[i] < 97.0));
+        // As far as 97 stood from the events' 100: 3% under the base bar's own close.
+        let traded = base(&|e| (e + 1..=e + 5).any(|i| lows[i] <= 0.97 * closes[e]));
+        let closed = base(&|e| (e + 1..=e + 5).any(|i| closes[i] < 0.97 * closes[e]));
         let (n, hits, rate, lead) = scored(None);
         assert_eq!((n, hits, rate), (40, 40, traded));
         assert!(lead.starts_with("traded through 97 40 of 40"), "{lead}");

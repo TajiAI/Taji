@@ -13527,7 +13527,11 @@ export interface components {
             cases: components["schemas"]["Period"][];
             state: "each_event";
         } | {
-            /** The share of eligible bars that hit. */
+            /**
+             * The share of eligible bars that hit; under `touches` or a threshold
+             * from each event's row, the mean over the periods of the share that
+             * hit at each event's own distance or threshold.
+             */
             base: number;
             /** Of the periods' returns. */
             mean: number;

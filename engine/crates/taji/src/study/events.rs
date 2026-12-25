@@ -1,7 +1,8 @@
 //! Events from a product's rows: `earnings`, `economic`, `statistics` or a
 //! plugin's registered product, read as of the study's end (C4) and kept
 //! where `where` holds. A row is knowable at its `knowable_utc`, a tick row
-//! (`statistics`) at its `ts_init` (correction 5), and enters by
+//! (`statistics`) at its `ts_init` (correction 5), an earnings report from
+//! before the open at that open ([`before_open`]), and enters by
 //! [`stat::entry`]. `economic` is not stored, so it is paged live,
 //! [`economic::MAX_DAYS`] New York days a read, once for every symbol: its
 //! rows name none. A rank study's events are a stored ranked table's top rows,
@@ -19,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use taji_brokerage::calendar::{self, SessionCalendar};
 use taji_brokerage::read::Lane as ReadLane;
 use taji_brokerage::read::open_end;
-use taji_brokerage::reference::Caev;
+use taji_brokerage::reference::{Caev, before_open};
 use taji_brokerage::{DataProduct, Get, Policy, ProviderId, Subject};
 use taji_trading::hub::sources::economic;
 use taji_trading::hub::store::knowable;
@@ -99,7 +100,7 @@ pub fn product(word: &str) -> Result<DataProduct, String> {
 /// One row as an event.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
-    /// UTC seconds.
+    /// UTC seconds, a report's from before the open its day's open.
     pub knowable: i64,
     /// An earnings row's report day (UTC midnight) and its `timing`, where
     /// it states bmo or amc.
@@ -464,6 +465,21 @@ fn decode(
             .column_by_name(stated)
             .and_then(|c| c.as_boolean_opt());
         for (i, knowable) in knowable.into_iter().enumerate() {
+            let report = day.filter(|d| d.is_valid(i)).and_then(|d| {
+                let timing = match timing.filter(|t| t.is_valid(i))?.value(i) {
+                    "bmo" => Timing::Bmo,
+                    "amc" => Timing::Amc,
+                    _ => return None,
+                };
+                Some((i64::from(d.value(i)) * 86_400, timing))
+            });
+            let knowable = knowable.map(|known| match (product, report) {
+                (DataProduct::Earnings, Some((day, Timing::Bmo))) => {
+                    chrono::DateTime::from_timestamp(day, 0)
+                        .map_or(known, |day| before_open(known, day.date_naive()))
+                }
+                _ => known,
+            });
             // Look-ahead: a row knowable after the span's end is no event (C4).
             let Some(knowable) = knowable.filter(|&k| k <= to) else {
                 continue;
@@ -474,14 +490,6 @@ fn decode(
                 continue;
             }
             let (threshold, level) = (threshold.flatten(), level.flatten());
-            let report = day.filter(|d| d.is_valid(i)).and_then(|d| {
-                let timing = match timing.filter(|t| t.is_valid(i))?.value(i) {
-                    "bmo" => Timing::Bmo,
-                    "amc" => Timing::Amc,
-                    _ => return None,
-                };
-                Some((i64::from(d.value(i)) * 86_400, timing))
-            });
             rows.push(Row {
                 knowable,
                 report,
@@ -1020,36 +1028,105 @@ mod tests {
 
     /// AAPL's events under `spec`, measured.
     fn measured(spec: &Spec, cx: &run::Context) -> Measured {
+        measured_against(spec, None, cx)
+    }
+
+    /// [`measured`], against a benchmark's close by bar start.
+    fn measured_against(
+        spec: &Spec,
+        bench: Option<&HashMap<i64, f64>>,
+        cx: &run::Context,
+    ) -> Measured {
         let plan = run::plan(spec, cx.now).expect("plans");
         let key = plan.key(crate::it("equity:AAPL"));
         let ohlcv = (cx.bars)(&key, plan.from, plan.to).unwrap();
         let (bars, ends) = crate::indicators::classified_on(&key, &ohlcv.ohlcv);
         let rows = super::rows(spec, &plan, &key.symbol, None, cx).expect("rows");
-        run::measure(spec, &plan, &key, &bars, &ends, None, &rows, cx).expect("measures")
+        run::measure(spec, &plan, &key, &bars, &ends, bench, &rows, cx).expect("measures")
     }
 
     /// A row is entered at the first session open from the instant it is
-    /// knowable; one knowable after the span's end is no event, and every
-    /// read is as of that end.
+    /// knowable, on 5-minute bars the first bar; a report from before the open
+    /// on its own day's. One knowable after the span's end is no event, and
+    /// every read is as of that end.
     #[test]
     fn a_row_enters_at_the_first_open_from_its_instant_and_after_the_span_scores_nothing() {
-        let all = bars(30);
-        // Mondays: one dated, one knowable at 10:00 ET, after the open.
-        let (dated, ten) = (all[5].time, all[10].time);
-        let read = earnings_reader(vec![
-            earning(dated, None, None),
-            earnings::Row {
-                knowable_utc: ten + 15 * 3_600,
-                ..earning(ten, None, None)
-            },
-        ]);
-        let entering = spec(json!({
-            "events": {"product": "earnings", "symbols": ["equity:AAPL"]},
-            "horizons": [1],
-        }));
-        let m = with(&all, &read, |cx| measured(&entering, cx));
-        let entered: Vec<i64> = m.events.iter().map(|e| e.at).collect();
-        assert_eq!(entered, [all[6].time, all[11].time]);
+        // 2024's first half: a day's bar, or its 09:25, 09:30 and 09:35.
+        let sessions = calendar::sessions(
+            SessionCalendar::UsEquities,
+            jiff::civil::date(2024, 1, 2),
+            jiff::civil::date(2024, 7, 12),
+        );
+        let (mut daily, mut fives) = (Vec::new(), Vec::new());
+        for session in sessions {
+            let open = session.open.as_second();
+            let flat = |time: i64| OHLCV { time, ..bars(1)[0] };
+            daily.push(flat(open.div_euclid(86_400) * 86_400));
+            fives.extend([-300, 0, 300].map(|past| flat(open + past)));
+        }
+        let utc = |day: &str, hour: i64| {
+            let day: NaiveDate = day.parse().unwrap();
+            day.and_time(chrono::NaiveTime::MIN).and_utc().timestamp() + hour * 3_600
+        };
+        let (bmo, amc) = (Some("bmo"), Some("amc"));
+        // Each report's day, hour and own instant; the day it enters on, and
+        // how far from 09:30 its 5-minute bar starts.
+        for (day, timing, known, enters, past) in [
+            ("2024-01-08", bmo, None, "2024-01-08", 0),
+            ("2024-01-08", amc, None, "2024-01-09", -300),
+            ("2024-01-08", None, None, "2024-01-09", -300),
+            // A holiday, and a day closing at 13:00 before one.
+            ("2024-01-15", bmo, None, "2024-01-16", -300),
+            ("2024-07-03", bmo, None, "2024-07-03", 0),
+            ("2024-07-03", amc, None, "2024-07-05", -300),
+            // Known at 08:00, 10:00, 14:00, and 10:00 two days on.
+            (
+                "2024-01-08",
+                bmo,
+                Some(utc("2024-01-08", 13)),
+                "2024-01-08",
+                -300,
+            ),
+            (
+                "2024-01-08",
+                None,
+                Some(utc("2024-01-08", 15)),
+                "2024-01-09",
+                -300,
+            ),
+            (
+                "2024-01-08",
+                bmo,
+                Some(utc("2024-01-08", 19)),
+                "2024-01-08",
+                0,
+            ),
+            (
+                "2024-01-08",
+                bmo,
+                Some(utc("2024-01-10", 15)),
+                "2024-01-11",
+                -300,
+            ),
+        ] {
+            let mut row = earning(utc(day, 0), timing, None);
+            row.knowable_utc = known.unwrap_or(row.knowable_utc);
+            let read = earnings_reader(vec![row]);
+            let entered = |timeframe: &str, bars: &[OHLCV]| -> Vec<i64> {
+                let entering = spec(json!({
+                    "events": {"product": "earnings", "symbols": ["equity:AAPL"],
+                               "timeframe": timeframe},
+                    "horizons": [1],
+                }));
+                let m = with(bars, &read, |cx| measured(&entering, cx));
+                m.events.iter().map(|e| e.at).collect()
+            };
+            let case = format!("{day} {timing:?} {known:?}");
+            let date: jiff::civil::Date = enters.parse().unwrap();
+            let open = calendar::session_open_utc(date).unwrap().as_second();
+            assert_eq!(entered("D", &daily), [utc(enters, 0)], "{case}");
+            assert_eq!(entered("5m", &fives), [open + past], "{case}, 5m");
+        }
 
         let bars = bars(60);
         let to = bars[40].time;
@@ -1137,7 +1214,7 @@ mod tests {
     fn an_earnings_window_starts_at_the_close_before_its_report_and_only_each_event_reads_a_move_there()
      {
         let bars = bars(60);
-        // Mondays; a date-only row enters on Tuesday.
+        // Mondays; the first enters that day, the others on Tuesday.
         let (bmo, amc) = (20, 30);
         let read = earnings_reader(vec![
             earning(bars[bmo].time, Some("bmo"), None),
@@ -1154,6 +1231,8 @@ mod tests {
             .collect();
         assert_eq!(rets, [window(bmo - 1), window(amc), window(40)]);
         assert_ne!(window(bmo - 1), window(bmo + 1));
+        let entered: Vec<i64> = m.events.iter().map(|e| e.at).collect();
+        assert_eq!(entered, [bmo, amc + 1, 41].map(|i| bars[i].time));
 
         let asked = RefCell::new(Vec::new());
         let implied = |symbol: &Subject, day: jiff::civil::Date, close: i64, until: i64| {
@@ -1210,7 +1289,7 @@ mod tests {
             (
                 json!({"timing": {"eq_latest": true}}),
                 &timings[..],
-                [6, 16, 26],
+                [5, 15, 25],
             ),
         ] {
             let rows: Vec<_> = (cells.iter().enumerate())
@@ -1275,10 +1354,12 @@ mod tests {
     }
 
     /// A hit on a column is judged on each event's own row: an annualised
-    /// threshold scaled to each horizon, a `touches` level as it stands, each
-    /// session open's reach kept for the events' mean to judge.
+    /// threshold scaled to each horizon, a `touches` level, one price for all
+    /// too, as far as it stood from the entry close. Its base bars are judged
+    /// at that same threshold, less the benchmark's move too, or that same
+    /// distance.
     #[test]
-    fn a_hit_on_a_column_judges_each_event_at_its_own_rows_threshold_or_level() {
+    fn a_hit_judges_each_event_and_its_usual_at_its_own_threshold_or_distance() {
         let sixty = bars(60);
         let read = earnings_reader(vec![earning(sixty[10].time, None, Some(0.32))]);
         let exceeds = spec(json!({
@@ -1300,11 +1381,46 @@ mod tests {
         let why = run::plan(&unscaled, MONDAY).unwrap_err();
         assert!(why.contains("per_year"), "{why}");
 
+        // Flat, against a benchmark 4% up on bar 20 and back on bar 21: of 39
+        // moves, one of 4% and one of 3.8%.
+        let flat: Vec<OHLCV> = (bars(40).into_iter())
+            .map(|bar| {
+                let [open, high, low, close] = [px::from_f64(100.0).unwrap(); 4];
+                OHLCV {
+                    open,
+                    high,
+                    low,
+                    close,
+                    ..bar
+                }
+            })
+            .collect();
+        let bench = (flat.iter().enumerate())
+            .map(|(i, bar)| (bar.time, if i == 20 { 104.0 } else { 100.0 }))
+            .collect();
+        let read = earnings_reader(vec![
+            earning(flat[5].time, None, Some(0.039)),
+            earning(flat[10].time, None, Some(0.03)),
+        ]);
+        let relative = spec(json!({
+            "events": {"product": "earnings", "symbols": ["equity:AAPL"]},
+            "horizons": [1], "hit": "exceeds", "benchmark": "equity:SPY",
+            "threshold": {"column": "eps_surprise_pct"},
+        }));
+        let m = with(&flat, &read, |cx| {
+            measured_against(&relative, Some(&bench), cx)
+        });
+        let usual: Vec<Option<f64>> = (m.events.iter())
+            .map(|e| e.outcomes[0].expect("fits").usual)
+            .collect();
+        assert_eq!(usual, [Some(1.0 / 39.0), Some(2.0 / 39.0)]);
+
         let bars: Vec<OHLCV> = bars(40)
             .into_iter()
             .enumerate()
             .map(|(i, bar)| {
-                let d = |v: f64| px::from_f64(v).unwrap();
+                // Twice the price from bar 25 on.
+                let d = |v: f64| px::from_f64(if i < 25 { v } else { 2.0 * v }).unwrap();
                 OHLCV {
                     open: d(100.0),
                     high: d(if i == 12 { 102.0 } else { 100.5 }),
@@ -1315,7 +1431,7 @@ mod tests {
             })
             .collect();
         // Settlements stamped after the close of bars 10, 20 and 30.
-        let rows: Vec<statistics::Row> = [(10, 101.5), (20, 101.5), (30, 99.0)]
+        let rows: Vec<statistics::Row> = [(10, 101.5), (20, 101.5), (30, 198.0)]
             .map(|(i, price)| {
                 let init = (bars[i].time + 22 * 3_600) * NS;
                 statistics::Row {
@@ -1329,27 +1445,88 @@ mod tests {
             })
             .to_vec();
         let read = move |_: &Get| Ok(vec![statistics::to_batch(&rows).unwrap().into()]);
-        let spec = spec(json!({
-            "events": {"product": "statistics", "symbols": ["equity:AAPL"]},
-            "horizons": [2], "hit": {"touches": {"level": {"column": "price"}}},
-        }));
-        let m = with(&bars, &read, |cx| measured(&spec, cx));
-        let judged: Vec<(i64, f64, bool)> = (m.events.iter())
-            .map(|e| {
-                let o = e.outcomes[0].expect("fits");
-                (e.at, o.level, o.touched)
+        // Of 38 opens, the two before bar 12 and the two before the doubling at
+        // bar 25 reach 1.5% up; none reaches 1% or 49% down.
+        let up = 101.5 / 100.0 - 1.0;
+        for (level, last) in [
+            (json!({"column": "price"}), 198.0 / 200.0 - 1.0),
+            (json!(101.5), 101.5 / 200.0 - 1.0),
+        ] {
+            let spec = spec(json!({
+                "events": {"product": "statistics", "symbols": ["equity:AAPL"]},
+                "horizons": [2], "hit": {"touches": {"level": level}},
+            }));
+            let m = with(&bars, &read, |cx| measured(&spec, cx));
+            let judged: Vec<_> = (m.events.iter())
+                .map(|e| {
+                    let o = e.outcomes[0].expect("fits");
+                    (e.at, o.level, o.touched, o.usual)
+                })
+                .collect();
+            assert_eq!(
+                judged,
+                [
+                    (bars[11].time, up, true, Some(4.0 / 38.0)),
+                    (bars[21].time, up, false, Some(4.0 / 38.0)),
+                    (bars[31].time, last, false, Some(0.0))
+                ],
+                "{level}"
+            );
+        }
+    }
+
+    /// Price doubles in 700 days of one run of seven moves over and over, so no
+    /// day has an edge; every fifth day's row holds a price 1% or 0.5% above or
+    /// below its entry close. Each of the 28 pairs of a move and a distance
+    /// comes five times, and 11 of them reach.
+    #[test]
+    fn a_level_with_no_edge_reads_as_usual_though_price_has_doubled() {
+        let six = [1.012, 0.992, 1.004, 0.988, 1.010, 0.997];
+        let seventh = 2.0_f64.powf(0.01) / six.iter().product::<f64>();
+        let d = |v: f64| px::from_f64(v).unwrap();
+        let mut closes = vec![100.0];
+        let bars: Vec<OHLCV> = (bars(702).into_iter().enumerate())
+            .map(|(i, bar)| {
+                let open = closes[i];
+                let close = open * six.get(i % 7).unwrap_or(&seventh);
+                closes.push(close);
+                OHLCV {
+                    open: d(open),
+                    high: d(open.max(close) * 1.003),
+                    low: d(open.min(close) * 0.997),
+                    close: d(close),
+                    ..bar
+                }
             })
             .collect();
-        assert_eq!(
-            judged,
-            [
-                (bars[11].time, 101.5, true),
-                (bars[21].time, 101.5, false),
-                (bars[31].time, 99.0, false)
-            ]
-        );
-        let reaches = m.base[0].reaches.as_ref().expect("kept for the mean");
-        assert_eq!((reaches.len(), reaches[10]), (38, [99.5, 102.0]));
+        let rows: Vec<statistics::Row> = (1..=140)
+            .map(|k| {
+                let known = (bars[5 * k - 1].time + 22 * 3_600) * NS;
+                let away = [0.01, -0.01, 0.005, -0.005][k % 4];
+                statistics::Row {
+                    symbol: "AAPL".into(),
+                    ts_event: known,
+                    ts_init: known,
+                    stat: Some(Stat::Settlement),
+                    price: Decimal::try_from(px::to_f64(bars[5 * k].close) * (1.0 + away)).ok(),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let read = move |_: &Get| Ok(vec![statistics::to_batch(&rows).unwrap().into()]);
+        let spec = spec(json!({
+            "events": {"product": "statistics", "symbols": ["equity:AAPL"]},
+            "horizons": [1], "hit": {"touches": {"level": {"column": "price"}}},
+            "from_utc": MONDAY,
+        }));
+        let study = with(&bars, &read, |cx| run::run(spec, cx)).expect("runs");
+        let scored = &study.card.rows[0].scored;
+        let stat::Finding::Rate { base, .. } = scored.finding else {
+            panic!("over the floor: {}", study.card.text())
+        };
+        assert_eq!((scored.all.hits, scored.all.n), (55, 140));
+        assert!((base - 55.0 / 140.0).abs() < 0.02, "usual {base}");
+        assert_eq!(scored.verdict, "no different from usual");
     }
 
     /// A plane whose every read its one linked provider refuses.

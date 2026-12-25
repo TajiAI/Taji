@@ -47,6 +47,8 @@ test("a new device-pixel box of the canvas renders no pane", async () => {
   const renders = () => Number(document.querySelector<HTMLElement>(".chart")!.dataset.renders);
   // The view is read and drawn once the pane asks for its bars.
   await until(() => sent.some((ask) => ask.product === "bars" && ask.timeframe === "5m"));
+  // The renderer, made on its own time, lands as the pane's problem (happy-dom has no GL), which is a render.
+  await until(() => document.querySelector(".chart > .problem") !== null);
   await quiet(() => String(renders()));
   expect(devices.length).toBeGreaterThan(0);
   const before = renders();
