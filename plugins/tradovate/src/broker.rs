@@ -5226,4 +5226,63 @@ mod tests {
         broker.cancel_order("", "112345").await.unwrap();
         assert_eq!(writes(&server).await, [cancel_of(112345)]);
     }
+
+    /// An outage has spent the five failed logins an hour, and Tradovate now answers no login at
+    /// all: a stop's close, which never leaves, is said not to have left, never "unconfirmed".
+    #[tokio::test]
+    async fn a_close_whose_login_hangs_is_said_unsent() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let server = MockServer::start().await;
+        let hangs = Arc::new(AtomicBool::new(false));
+        for (after, answer) in [
+            (false, ResponseTemplate::new(503)),
+            (
+                true,
+                ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60)),
+            ),
+        ] {
+            let hangs = hangs.clone();
+            Mock::given(move |_: &wiremock::Request| hangs.load(Ordering::SeqCst) == after)
+                .respond_with(answer)
+                .with_priority(1)
+                .mount(&server)
+                .await;
+        }
+        let broker = broker_on(&server).await;
+        for _ in 0..6 {
+            (broker.orders_since("", "tradovate_paper_0000", jiff::Timestamp::UNIX_EPOCH))
+                .await
+                .expect_err("Tradovate is down");
+        }
+        hangs.store(true, Ordering::SeqCst);
+        tokio::time::pause();
+        let close = broker
+            .place_order("", &intent(Exec::Market, Tif::Day))
+            .await;
+        assert!(writes(&server).await.is_empty(), "no order left");
+        assert!(
+            matches!(close, Err(BrokerageError::NotSent(_))),
+            "{close:?}"
+        );
+    }
+
+    /// Tradovate asks a login to wait a second and send its ticket: a cancel does, and goes.
+    #[tokio::test]
+    async fn a_cancel_waits_out_a_one_second_penalty() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/auth/accesstokenrequest"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"p-ticket": "tk", "p-time": 1})),
+            )
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        cancelled().mount(&server).await;
+        let broker = broker_on(&server).await;
+        let cancel = broker.cancel_order("", "112345").await;
+        assert!(cancel.is_ok(), "{cancel:?}");
+        assert_eq!(writes(&server).await, [cancel_of(112345)]);
+    }
 }

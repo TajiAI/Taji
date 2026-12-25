@@ -209,7 +209,7 @@ Two fields are filled without a page to hold them. `session_time_zone` is the co
 
 **Penalties are errors, never results.**
 
-- A ticketed call was not handled, so it is never resent automatically, with one exception: a read's sign-in retries once with its ticket when `p-time` is at most 60 s (`PENALTY_MAX_SECS`). A write's waits none out, its call being shorter. A penalty not waited out holds every login until it ends, since one sent inside it lengthens it. The link verb blocks its caller, and the token lock stays held through the sleep.
+- A ticketed call was not handled, so it is never resent automatically, with one exception: a sign-in retries once with its ticket when `p-time` is at most 60 s (`PENALTY_MAX_SECS`), or 2 s for a write (`WRITE_PENALTY_MAX_SECS`), whose call is shorter. A penalty not waited out holds that login on that host until it ends, since one sent inside it lengthens it. A write that gets no sign-in in 3 s (`WRITE_SIGN_IN`) answers that it was not sent. The link verb blocks its caller, and the token lock stays held through the sleep.
 - A 429 or captcha holds every call for an hour, because any call inside the hour restarts it.
 - The hold is written to a file under the plugin home, so a restart honours it. The file is named `hold-<sha256(base, name)>.json`, so no filename carries the username.
 

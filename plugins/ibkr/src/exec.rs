@@ -148,9 +148,6 @@ struct Tracked {
     /// While a replace is in flight: the status before it, and IB's words
     /// once it refused the modify.
     replacing: Option<(OrderStatusKind, Option<String>)>,
-    /// The order as a replace in flight re-sent it, until IB lists it working
-    /// at the new prices.
-    unechoed: Option<Order>,
     /// The last modify's send and the order as it was before it.
     modified: Option<(tokio::time::Instant, Order)>,
     /// `Inactive` off a refusal notice alone, never IB's own status: a later
@@ -366,7 +363,6 @@ impl IbkrBroker {
                         erred: false,
                         hold: None,
                         replacing: None,
-                        unechoed: None,
                         modified: None,
                         inferred: false,
                         combo_fills: HashMap::new(),
@@ -748,7 +744,6 @@ impl IbkrBroker {
         order.transmit = true;
         if let Some(t) = lock(&self.book).orders.get_mut(&key) {
             t.replacing = Some((t.status.clone(), None));
-            t.unechoed = Some(order.clone());
             t.modified = Some((tokio::time::Instant::now(), t.sent.clone()));
         }
         sent.store(true, Ordering::Relaxed);
@@ -764,13 +759,9 @@ impl IbkrBroker {
         };
         if answer.is_ok() {
             // IB refuses a modify with a notice on the order, never an answer,
-            // and shows one it took by listing the order at the new prices.
-            let answered = |book: &Book| {
-                refused(book).is_some()
-                    || book.orders.get(&key).is_none_or(|t| t.unechoed.is_none())
-            };
+            // and may list the order at the new price before it does.
             let deadline = tokio::time::Instant::now() + self.answer_wait;
-            while tokio::time::Instant::now() < deadline && !answered(&lock(&self.book)) {
+            while tokio::time::Instant::now() < deadline && refused(&lock(&self.book)).is_none() {
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
             }
         }
@@ -779,7 +770,6 @@ impl IbkrBroker {
         let Book { orders, fees, .. } = &mut *book;
         let t = orders.get_mut(&key).expect("held above");
         t.replacing = None;
-        t.unechoed = None;
         answer.map_err(sent_err)?;
         if let Some(why) = why {
             return Err(BrokerageError::OrderRejected(format!("ibkr: {why}")));
@@ -1272,12 +1262,6 @@ impl Book {
         if order.perm_id != 0 {
             t.perm_id = order.perm_id;
         }
-        t.unechoed.take_if(|new| {
-            matches!(
-                fresh.status,
-                OrderStatusKind::PreSubmitted | OrderStatusKind::Submitted
-            ) && echoes(&t.sent, new, order)
-        });
         // While a replace is in flight the row may be either side of it.
         if !done && t.replacing.is_none() && !t.status.is_terminal() && terms_moved(&t.sent, order)
         {
@@ -1552,21 +1536,6 @@ fn terms_moved(sent: &Order, row: &Order) -> bool {
             && sent.total_quantity != row.total_quantity)
         || priced(sent.limit_price, row.limit_price)
         || priced(sent.aux_price, row.aux_price)
-}
-
-/// Whether IB's `row` holds each price a modify moved from `was` to `new`.
-fn echoes(was: &Order, new: &Order, row: &Order) -> bool {
-    [
-        (was.limit_price, new.limit_price, row.limit_price),
-        (was.aux_price, new.aux_price, row.aux_price),
-        (
-            was.trail_stop_price,
-            new.trail_stop_price,
-            row.trail_stop_price,
-        ),
-    ]
-    .iter()
-    .all(|(was, new, row)| was == new || row == new)
 }
 
 /// IB has not yet said a word of its own on the order.
@@ -3578,7 +3547,6 @@ fn tracked_of(data: &OrderData, spelled: &HashMap<i32, String>) -> Tracked {
         erred: false,
         hold: None,
         replacing: None,
-        unechoed: None,
         modified: None,
         inferred: false,
         combo_fills: HashMap::new(),
@@ -10661,38 +10629,51 @@ mod tests {
         }
     }
 
-    /// A reprice ends when IB lists the order working at the new price. A row at the old price,
-    /// or one IB has not yet taken, ends nothing: the whole wait for a refusal runs.
+    /// IB echoes a stop's change, then refuses it: the person is told so, not that it moved.
     #[tokio::test(start_paused = true)]
-    async fn a_reprice_ends_when_ib_echoes_the_new_price() {
+    async fn a_reprice_refused_just_after_ibs_echo_is_refused() {
         use std::time::Duration;
-        for (status, limit, ends) in [
-            (OrderStatusKind::Submitted, 101.0, true),
-            (OrderStatusKind::PreSubmitted, 101.0, true),
-            (OrderStatusKind::Submitted, 100.0, false),
-            (OrderStatusKind::PendingSubmit, 101.0, false),
+        let mut heard = Vec::new();
+        for (code, words) in [
+            (
+                201,
+                "Order rejected - reason:The modification is not allowed.",
+            ),
+            (10242, "the change is refused"),
         ] {
-            let case = format!("{status:?} at {limit}");
             let (fake, mut broker) = broker().await;
-            let resting = intent(Exec::Limit(px(100)), Tif::Gtc);
+            let resting = intent(Exec::Stop(px(90)), Tif::Gtc);
             let placed = broker.place_order("", &resting).await.unwrap();
+            let id = fake.placed.lock().unwrap()[0].0;
+            fake.push(status(id, OrderStatusKind::Submitted, 0.0));
+            settle().await;
             broker.answer_wait = ANSWER_WAIT;
-            let echo = async {
+            let speaks = async {
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                let (_, contract, mut order) = fake.placed.lock().unwrap()[1].clone();
-                order.limit_price = Some(limit);
-                fake.push(open_order(listed_as(contract, order, status)));
+                let (_, contract, order) = fake.placed.lock().unwrap()[1].clone();
+                fake.push(OrderEvent::Update(Box::new(OrderUpdate::OpenOrder(
+                    listed_as(contract, order, OrderStatusKind::Submitted),
+                ))));
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let named = if code == 10242 { 0 } else { id };
+                fake.push(notice(named, code, words));
             };
-            let reprice = ReplaceRequest::new(None, Some(px(101)), None).unwrap();
-            let began = tokio::time::Instant::now();
-            let answer = async {
-                let answer = broker.replace_order("", &placed.order_id, &reprice).await;
-                (answer, began.elapsed())
-            };
-            let ((answer, took), ()) = tokio::join!(answer, echo);
-            answer.unwrap();
-            assert_eq!(took < Duration::from_millis(500), ends, "{case}: {took:?}");
-            assert_eq!(took >= ANSWER_WAIT, !ends, "{case}: {took:?}");
+            let reprice = ReplaceRequest::new(None, None, Some(px(95))).unwrap();
+            let answer = broker.replace_order("", &placed.order_id, &reprice);
+            let (answer, ()) = tokio::join!(answer, speaks);
+            settle().await;
+            let rests = lock(&broker.book).orders[&placed.order_id].sent.aux_price;
+            heard.push((
+                code,
+                answer.map(|_| "moved").map_err(|e| e.to_string()),
+                rests,
+            ));
         }
+        assert!(
+            heard
+                .iter()
+                .all(|(_, answer, rests)| answer.is_err() && *rests == Some(90.0)),
+            "{heard:?}"
+        );
     }
 }

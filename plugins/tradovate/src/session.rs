@@ -46,6 +46,10 @@ const RENEW_RETRY: SignedDuration = SignedDuration::from_secs(15);
 /// The longest `p-time` a read's login waits out: the link verb blocks its
 /// caller and the held-token lock stays taken through the sleep.
 const PENALTY_MAX_SECS: u64 = 60;
+/// How long a write waits for a sign-in, and the longest `p-time` inside it:
+/// the write that follows still fits its call (`broker::CALL_BUDGET`).
+const WRITE_SIGN_IN: Duration = Duration::from_secs(3);
+const WRITE_PENALTY_MAX_SECS: u64 = 2;
 /// A 429 or captcha locks the user out for an hour, restarted by any call.
 const HOLD: SignedDuration = SignedDuration::from_hours(1);
 const LOGIN: &str = "/auth/accesstokenrequest";
@@ -150,6 +154,8 @@ struct State {
     /// The user's 5,000 an hour; the documented minute and second rows equal
     /// it, so they never refuse first.
     user: Arc<Budget>,
+    /// Held by a penalty: this login's on this host alone.
+    signing: Arc<Budget>,
     subnet: Subnet,
 }
 
@@ -195,6 +201,7 @@ impl Session {
                 lockout: Mutex::new(hold_file.as_deref().and_then(read_hold)),
                 hold_file,
                 user: Budget::new("tradovate-user", 5000, HOUR),
+                signing: Budget::unlimited("tradovate-login"),
                 subnet: Subnet::shared(),
             }),
         };
@@ -237,8 +244,23 @@ impl Session {
         Ok(self.token(Kind::Read).await?.user_id)
     }
 
-    /// The token held, renewed or signed in for as a `kind`.
+    /// The token held, renewed or signed in for as a `kind`: a write waits
+    /// [`WRITE_SIGN_IN`] for one, and then never left.
     async fn token(&self, kind: Kind) -> Result<Token> {
+        match kind {
+            Kind::Read => self.live_token(kind).await,
+            Kind::Write => tokio::time::timeout(WRITE_SIGN_IN, self.live_token(kind))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(TradovateError::Connect(format!(
+                        "no sign-in in {} s",
+                        WRITE_SIGN_IN.as_secs()
+                    )))
+                }),
+        }
+    }
+
+    async fn live_token(&self, kind: Kind) -> Result<Token> {
         let mut tokens = self.state.tokens.lock().await;
         let now = taji_plugin::clock::now();
         let token = match tokens.held.take() {
@@ -270,8 +292,8 @@ impl Session {
     }
 
     /// One login for a `kind`, retried once after `p-time` with its ticket when
-    /// a read's wait is at most [`PENALTY_MAX_SECS`]; a write waits none out,
-    /// its call being shorter. A penalty not waited out here holds every
+    /// its wait is at most [`PENALTY_MAX_SECS`], a write's
+    /// [`WRITE_PENALTY_MAX_SECS`]. A penalty not waited out here holds this
     /// login until it ends: one sent inside it lengthens it.
     async fn sign_in(&self, kind: Kind, minted: &mut u64) -> Result<Token> {
         let l = &self.login;
@@ -286,7 +308,7 @@ impl Session {
         });
         let most = match kind {
             Kind::Read => PENALTY_MAX_SECS,
-            Kind::Write => 0,
+            Kind::Write => WRITE_PENALTY_MAX_SECS,
         };
         loop {
             let answer = self.login_once(kind, &body).await?;
@@ -295,8 +317,7 @@ impl Session {
             };
             let wait = answer.body["p-time"].as_u64().unwrap_or(0);
             if wait > most || !body["p-ticket"].is_null() {
-                (self.state.subnet.login)
-                    .hold(tokio::time::Instant::now() + Duration::from_secs(wait));
+                (self.state.signing).hold(tokio::time::Instant::now() + Duration::from_secs(wait));
                 return Err(TradovateError::Penalized(wait));
             }
             tokio::time::sleep(Duration::from_secs(wait)).await;
@@ -312,6 +333,7 @@ impl Session {
             vec![
                 Charge::one(&self.state.user),
                 Charge::one(&self.state.subnet.login),
+                Charge::one(&self.state.signing),
             ],
         )?;
         let request = self.state.http.post(self.url(LOGIN)).json(body);
@@ -1564,5 +1586,54 @@ pub(crate) mod tests {
         for e in errors {
             assert!(!e.contains("SECRET") && !e.contains("DEMO0000000"), "{e}");
         }
+    }
+
+    /// Tradovate penalises the demo login for over a minute. The live login, on its own host, is
+    /// not penalised: its cancel signs in and goes.
+    #[tokio::test]
+    async fn a_penalty_on_the_demo_login_stops_no_live_cancel() {
+        let (demo_host, live_host) = (MockServer::start().await, MockServer::start().await);
+        for (host, answer) in [
+            (&demo_host, json!({"p-ticket": "tk", "p-time": 61})),
+            (&live_host, token_json("t1", SignedDuration::from_mins(90))),
+        ] {
+            Mock::given(method("POST"))
+                .and(path("/v1/auth/accesstokenrequest"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+                .mount(host)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path("/v1/order/cancelorder"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"commandId": 1})))
+            .mount(&live_host)
+            .await;
+        // One process, one [`Subnet`], as [`Subnet::shared`] gives outside a test.
+        let subnet = Subnet::new();
+        let on = |host: &MockServer, name: &str| Session {
+            base: format!("{}/v1", host.uri()),
+            login: login(name, "p"),
+            state: Arc::new(State {
+                http: taji_plugin::vendor::brokerage::http::order_client(TIMEOUT)
+                    .build()
+                    .unwrap(),
+                tokens: tokio::sync::Mutex::default(),
+                lockout: Mutex::new(None),
+                hold_file: None,
+                user: Budget::new("tradovate-user", 5000, HOUR),
+                signing: Budget::unlimited("tradovate-login"),
+                subnet: subnet.clone(),
+            }),
+        };
+        let (demo, live) = (on(&demo_host, "demo"), on(&live_host, "live"));
+        let pass = demo.get("/order/list").await;
+        assert!(
+            matches!(pass, Err(TradovateError::Penalized(61))),
+            "{pass:?}"
+        );
+        let cancel = live
+            .post_write("/order/cancelorder", &json!({"orderId": 1}))
+            .await;
+        assert!(cancel.is_ok(), "{cancel:?}");
     }
 }
