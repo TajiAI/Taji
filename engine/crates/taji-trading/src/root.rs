@@ -5271,6 +5271,7 @@ pub(crate) mod tests {
                     ));
                 }
                 Ok(taji_brokerage::Money {
+                    currency: None,
                     cash: None,
                     equity: "1000.00".into(),
                     buying_power: Some("4000.00".into()),

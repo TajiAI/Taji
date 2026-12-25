@@ -416,8 +416,10 @@ impl From<ExitPair> for PairAsk {
 
 /// What a relative size or exit is measured against; `None` is unknown, and
 /// an input needing it is refused rather than guessed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Funds {
+    /// What the account is kept in where that is not dollars: `equity` and `buying_power` are then `None`.
+    pub currency: Option<String>,
     /// [`TradingModel::per_point`] for the draft's symbol.
     pub per_point: Option<Decimal>,
     pub equity: Option<Decimal>,
@@ -425,17 +427,20 @@ pub struct Funds {
     pub buying_power: Option<Decimal>,
 }
 
-/// An `…/account` node's `money`'s buying power for `class`:
+/// `money`'s buying power for `class`, `None` where it is not in dollars:
 /// `options_buying_power` for an option, `non_marginable_buying_power` for
 /// crypto (a venue that does not margin it), else or where absent `buying_power`.
 #[must_use]
-pub fn buying_power_of(money: &Value, class: InstrumentClass) -> Option<Decimal> {
+pub fn buying_power_of(money: &Money, class: InstrumentClass) -> Option<Decimal> {
+    if !money.in_dollars() {
+        return None;
+    }
     let own = match class {
-        InstrumentClass::Option => money["options_buying_power"].as_str(),
-        InstrumentClass::Crypto => money["non_marginable_buying_power"].as_str(),
+        InstrumentClass::Option => money.options_buying_power.as_ref(),
+        InstrumentClass::Crypto => money.non_marginable_buying_power.as_ref(),
         _ => None,
     };
-    own.or_else(|| money["buying_power"].as_str())?.parse().ok()
+    own.or(money.buying_power.as_ref())?.parse().ok()
 }
 
 /// The open break on `symbol` ([`Instrument::id`]'s spelling) among `breaks`, whose instruments are the
@@ -904,10 +909,16 @@ impl Draft {
     /// `funds`, into the fields an order is composed from.
     ///
     /// # Errors
-    /// [`Refusal::Shape`] for a relative statement that cannot resolve.
+    /// [`Refusal::Shape`] for a relative statement that cannot resolve,
+    /// [`Refusal::NotDollars`] for a percent of an account not kept in dollars.
     pub fn apply(&mut self, patch: &DraftPatch, funds: &Funds) -> Result<(), Refusal> {
         patch.bounded()?;
         patch.relative()?;
+        if let Some(currency) = &funds.currency
+            && patch.of_balance()
+        {
+            return Err(Refusal::NotDollars(currency.clone()));
+        }
         let snap = |price| crate::instrument::snap(&self.symbol, price);
         if let Field::Set(price) = patch.price {
             let price = snap(price);
@@ -1339,6 +1350,19 @@ impl DraftPatch {
             intent::capped("a price", price, intent::MAX_PRICE).map_err(Refusal::TooLarge)?;
         }
         Ok(())
+    }
+
+    /// Whether a size or an exit is stated as a percent of the account.
+    fn of_balance(&self) -> bool {
+        let exits = match &self.pairs {
+            Field::Set(asks) => asks.as_slice(),
+            _ => &[],
+        };
+        self.risk_pct.is_some()
+            || self.funds_pct.is_some()
+            || (exits.iter())
+                .flat_map(|a| a.take.into_iter().chain([a.stop]))
+                .any(|at| matches!(at, ExitAt::By(ExitUnit::BalancePct, _)))
     }
 
     /// The relative inputs are above zero, in their own words on every door.
@@ -3508,6 +3532,9 @@ pub enum Refusal {
     /// replaces nothing of.
     #[error("{0}")]
     Unsendable(String),
+    /// A percent of an account kept in this currency.
+    #[error("this account is kept in {0}; Taji sizes in dollars only")]
+    NotDollars(String),
     /// A distance in ticks on a symbol whose tick the kernel does not know.
     #[error("{0} has no known tick; state a price")]
     NoTick(String),
@@ -11480,7 +11507,9 @@ impl TradingModel {
                     &book,
                     steps,
                     &prior,
-                    money.as_ref().and_then(|m| m.equity.parse().ok()),
+                    (money.as_ref())
+                        .filter(|m| m.in_dollars())
+                        .and_then(|m| m.equity.parse().ok()),
                     fees.as_deref(),
                 );
                 let sources = self.stop_sources();
@@ -13128,13 +13157,17 @@ impl TradingModel {
     #[must_use]
     pub fn funds(&self, item: &Subject) -> Funds {
         let (money, _) = self.root.read_model().money().get(&self.account);
-        let money = money.map_or(Value::Null, |money| json!(money));
+        let money = money.as_ref();
+        let dollars = money.filter(|m| m.in_dollars());
         Funds {
+            currency: money
+                .filter(|m| !m.in_dollars())
+                .and_then(|m| m.currency.clone()),
             per_point: self.per_point(item),
-            equity: money["equity"].as_str().and_then(|e| e.parse().ok()),
-            buying_power: item
-                .class()
-                .and_then(|class| buying_power_of(&money, class)),
+            equity: dollars.and_then(|m| m.equity.parse().ok()),
+            buying_power: money
+                .zip(item.class())
+                .and_then(|(money, class)| buying_power_of(money, class)),
         }
     }
 
@@ -13372,8 +13405,14 @@ pub fn describe_trading_node(node_tail: &str, value: &Value) -> Option<String> {
             let venue = node.positions.iter().filter(|row| row.venue_held).count();
             let bp = node
                 .money
-                .and_then(|money| money.buying_power)
-                .map_or_else(String::new, |bp| format!(" · bp {bp}"));
+                .and_then(|money| {
+                    let kept = (!money.in_dollars()).then_some(money.currency).flatten();
+                    Some((money.buying_power?, kept))
+                })
+                .map_or_else(String::new, |(bp, kept)| {
+                    let kept = kept.map_or_else(String::new, |code| format!(" {code}"));
+                    format!(" · bp {bp}{kept}")
+                });
             let day = node
                 .day
                 .pnl
@@ -14892,7 +14931,7 @@ pub struct Day {
     pub fee_rows: Option<Vec<Fee>>,
     /// `closed`, `unrealized` and `fees` together; `null` with no fill, fee or open row, and while an open row has no mark.
     pub pnl: Option<Decimal>,
-    /// `pnl` over the equity the day started on (the venue's equity less `pnl`); `null` until the venue answers its equity.
+    /// `pnl` over the equity the day started on (the venue's equity less `pnl`); `null` until the venue answers its equity, and on an account not kept in dollars.
     pub pct: Option<Decimal>,
 }
 
@@ -14961,7 +15000,7 @@ fn position_node(
 /// fill of either set, fee or marked row today is no P&L, nor is a day whose
 /// open row has no mark, a venue that states no fee on its list or its fills
 /// has `fees` `null`, and a venue that has not answered its equity gives no
-/// percentage.
+/// percentage, nor does one in another currency.
 #[allow(clippy::too_many_arguments)]
 fn day_node(
     now: jiff::Timestamp,
@@ -16655,10 +16694,20 @@ mod tests {
 
     fn funds(per_point: Option<i64>, equity: Option<i64>, buying_power: Option<i64>) -> Funds {
         Funds {
+            currency: None,
             per_point: per_point.map(Decimal::from),
             equity: equity.map(Decimal::from),
             buying_power: buying_power.map(Decimal::from),
         }
+    }
+
+    /// ¥15,000,000, as the venue states it.
+    fn yen() -> Money {
+        serde_json::from_value(json!({
+            "currency": "JPY", "cash": "9000000", "equity": "15000000", "buying_power": "30000000",
+            "options_buying_power": "15000000", "asof_utc": 1_788_465_400,
+        }))
+        .expect("money")
     }
 
     /// A take rounds to the nearest tick; a stop floors in every unit, so it
@@ -17137,8 +17186,9 @@ mod tests {
 
     #[test]
     fn buying_power_is_the_classes_own() {
-        let money = json!({"buying_power": "4000", "options_buying_power": "1000",
-            "non_marginable_buying_power": null});
+        let money: Money = serde_json::from_value(json!({"buying_power": "4000",
+            "options_buying_power": "1000", "equity": "0", "asof_utc": 0}))
+        .expect("money");
         assert_eq!(
             buying_power_of(&money, InstrumentClass::Option),
             Some(d(1000, 0))
@@ -17151,11 +17201,14 @@ mod tests {
             buying_power_of(&money, InstrumentClass::Equity),
             Some(d(4000, 0))
         );
-        assert_eq!(buying_power_of(&Value::Null, InstrumentClass::Equity), None);
+        for class in [InstrumentClass::Equity, InstrumentClass::Option] {
+            assert_eq!(buying_power_of(&yen(), class), None, "{class:?} in yen");
+        }
     }
 
     /// The model's funds are its venue's last money and the symbol's point
-    /// value; nothing polled, nothing known.
+    /// value; nothing polled, nothing known. Money in yen sizes nothing: every
+    /// percent of it is refused by name, and a size in units or dollars stages.
     #[tokio::test]
     async fn a_models_funds_are_its_money() {
         let dir = tempfile::tempdir().unwrap();
@@ -17170,6 +17223,7 @@ mod tests {
         model.root.read_model().money().set(
             ACCOUNT,
             Some(crate::read_model::Money {
+                currency: None,
                 cash: None,
                 equity: "30000".to_string(),
                 buying_power: Some("60000".to_string()),
@@ -17193,6 +17247,86 @@ mod tests {
                 .funds(&item("option:AAPL261016C00200000"))
                 .buying_power,
             Some(d(15_000, 0))
+        );
+
+        (model.root.read_model().money()).set(ACCOUNT, Some(yen()), None, None);
+        let kept = Err(Refusal::NotDollars("JPY".into()));
+        let by = |unit, value| ExitAt::By(unit, value);
+        let pair = |take, stop| {
+            let on = None;
+            Field::Set(vec![PairAsk { take, stop, on }])
+        };
+        let base = DraftPatch::default;
+        let (mut got, mut wanted) = (Vec::new(), Vec::new());
+        for (case, patch, want) in [
+            (
+                "a risk percent",
+                DraftPatch {
+                    risk_pct: Some(d(1, 0)),
+                    ..base()
+                },
+                &kept,
+            ),
+            (
+                "a funds percent",
+                DraftPatch {
+                    funds_pct: Some(d(25, 0)),
+                    ..base()
+                },
+                &kept,
+            ),
+            (
+                "a balance percent stop",
+                DraftPatch {
+                    pairs: pair(None, by(ExitUnit::BalancePct, d(1, 0))),
+                    ..base()
+                },
+                &kept,
+            ),
+            (
+                "a balance percent take",
+                DraftPatch {
+                    pairs: pair(
+                        Some(by(ExitUnit::BalancePct, d(1, 0))),
+                        ExitAt::Price(d(20000, 2)),
+                    ),
+                    ..base()
+                },
+                &kept,
+            ),
+            (
+                "units and a dollar stop",
+                DraftPatch {
+                    pairs: pair(None, by(ExitUnit::Usd, d(50, 0))),
+                    ..base()
+                },
+                &Ok((d(10, 0), None)),
+            ),
+            (
+                "a dollar risk",
+                DraftPatch {
+                    risk_budget: Field::Set(d(50, 0)),
+                    ..base()
+                },
+                &Ok((d(10, 0), Some(d(50, 0)))),
+            ),
+        ] {
+            let mut staged = draft();
+            staged.qty = d(10, 0);
+            let staged = applied(staged, patch, &model.funds(&item("equity:AMD")));
+            got.push((case, staged.map(|s| (s.qty, s.risk_budget))));
+            wanted.push((case, want.clone()));
+        }
+        assert_eq!(got, wanted);
+        assert_eq!(
+            Refusal::NotDollars("JPY".into()).to_string(),
+            "this account is kept in JPY; Taji sizes in dollars only"
+        );
+        let line = model.describe(&format!("trading/{ACCOUNT}/account"));
+        assert!(
+            line.as_deref()
+                .is_some_and(|l| l.ends_with("· bp 30000000 JPY")),
+            "{line:?}"
         );
     }
 
@@ -18650,6 +18784,7 @@ mod tests {
         model.root.read_model().money().set(
             ACCOUNT,
             Some(crate::read_model::Money {
+                currency: None,
                 cash: Some("100000".to_string()),
                 equity: "100000".to_string(),
                 buying_power: Some("400000".to_string()),
@@ -18671,6 +18806,7 @@ mod tests {
         model.root.read_model().money().set(
             ACCOUNT,
             Some(crate::read_model::Money {
+                currency: None,
                 cash: Some("12345.67".to_string()),
                 equity: "98765.43".to_string(),
                 buying_power: Some("197530.86".to_string()),
@@ -31152,6 +31288,19 @@ mod tests {
         assert_eq!(row["tick"], "0.01", "{row}");
         assert_eq!(row["pnl_per_point"], "100", "{row}");
         assert!(row["pct"].is_string() && row["ticks"].is_string(), "{row}");
+
+        // The day's percent is of dollars: the same figure in yen gives none.
+        let pnl: Decimal = node["day"]["pnl"].as_str().unwrap().parse().unwrap();
+        for (currency, pct) in [("USD", json!("100")), ("JPY", Value::Null)] {
+            let money = Money {
+                currency: Some(currency.into()),
+                equity: (pnl * d(2, 0)).to_string(),
+                ..yen()
+            };
+            (model.root.read_model().money()).set(ACCOUNT, Some(money), None, None);
+            let day = &model.read(&format!("trading/{ACCOUNT}/account")).unwrap()["day"];
+            assert_eq!(day["pct"], pct, "{currency}: {day}");
+        }
     }
 
     /// A watched symbol no book holds is fed while any guard lives, and its

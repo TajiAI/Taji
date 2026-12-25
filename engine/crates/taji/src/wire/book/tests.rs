@@ -900,7 +900,9 @@ fn the_totals_sum_the_accounts_and_never_buying_power() {
 
 /// A figure a row does not state (TradeStation's `Equity` can be `null`) is
 /// named, not summed, in every total; a leg with none nulls the merged row's,
-/// as a partial sum would understate; with none stated the total is `null`.
+/// as a partial sum would understate; with none stated the total is `null`. A
+/// row kept in yen is left out of equity and cash the same way, its own figures as
+/// its venue sent them; its P&L is its instruments', in dollars, and joins theirs.
 #[test]
 fn a_figure_a_row_does_not_state_is_named_and_left_out_of_its_total() {
     let without = |ids: &[&str], unstate: fn(&mut Value)| {
@@ -944,6 +946,28 @@ fn a_figure_a_row_does_not_state_is_named_and_left_out_of_its_total() {
     assert_eq!(none["totals"]["equity"], Value::Null);
     assert_eq!(none["totals"]["day_pct"], Value::Null);
     assert_eq!(none["totals"]["unstated"]["equity"], json!(every));
+
+    let yen = without(&[IBKR], |node| node["money"]["currency"] = json!("JPY"));
+    let mut left_out = stated["totals"].clone();
+    left_out["equity"] = json!("160000");
+    left_out["cash"] = json!("55000");
+    left_out["day_pct"] = json!("0.4");
+    left_out["unstated"]["equity"] = json!([IBKR]);
+    left_out["unstated"]["cash"] = json!([IBKR, TRADOVATE]);
+    assert_eq!(yen["totals"], left_out);
+    let (schwab, ibkr) = (&yen["accounts"][0], &yen["accounts"][1]);
+    for (key, want) in [
+        ("currency", json!("JPY")),
+        ("equity", json!("100000")),
+        ("cash", json!("50000")),
+        ("buying_power", json!("200000")),
+        ("share_pct", Value::Null),
+    ] {
+        assert_eq!(ibkr[key], want, "{key}: {ibkr}");
+    }
+    assert_eq!(schwab.get("currency"), None, "its venue states none");
+    let dollars = without(&every, |node| node["money"]["currency"] = json!("USD"));
+    assert_eq!(dollars["totals"], stated["totals"]);
 }
 
 /// AMD held in two accounts is one row: the signed net, the blended

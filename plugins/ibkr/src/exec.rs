@@ -10596,9 +10596,21 @@ mod tests {
         for (case, spoken, listed, at_once, fee) in [
             ("no report", None, None, 0, None),
             ("no value", Some((f64::MAX, "")), None, 1, None),
-            ("in dollars", Some((1.0, "USD")), None, 1, Some(Decimal::ONE)),
+            (
+                "in dollars",
+                Some((1.0, "USD")),
+                None,
+                1,
+                Some(Decimal::ONE),
+            ),
             ("in euros", Some((1.0, "EUR")), None, 1, None),
-            ("in the list", None, Some((1.0, "USD")), 0, Some(Decimal::ONE)),
+            (
+                "in the list",
+                None,
+                Some((1.0, "USD")),
+                0,
+                Some(Decimal::ONE),
+            ),
         ] {
             let (fake, broker) = broker().await;
             let intent = intent(Exec::Limit(px(100)), Tif::Day);

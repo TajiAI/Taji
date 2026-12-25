@@ -442,7 +442,7 @@ export interface components {
         AccountChanged: (components["schemas"]["LinkedAccount"] | components["schemas"]["Changed"]);
         /** An account's day since ET midnight (a coin's from 16:00 ET of the previous NYSE session's date). */
         AccountDay: {
-            /** `pnl` over the equity the day started on; `null` until the venue answers its equity. */
+            /** `pnl` over the equity the day started on; `null` until the venue answers its equity, and on a row not kept in dollars. */
             pct: (string | null);
             /** Today's P&L: what closed, the open rows and the fees made together; `null` with no fill, fee or open row. */
             pnl: (string | null);
@@ -1836,6 +1836,8 @@ export interface components {
             cash: (string | null);
             /** The classes the row's venue declares it trades. */
             classes: string[];
+            /** The ISO code `equity`, `cash`, `buying_power` and `margin` are kept in, off the same `money`; absent where the venue states none, read as dollars. */
+            currency?: (string | null);
             day: (components["schemas"]["AccountDay"] | null);
             /** The account's equity off its `account` node's `money`; `null` until the venue first answers. */
             equity: (string | null);
@@ -1858,7 +1860,7 @@ export interface components {
             /** Why the row is not bound, `null` when it is. */
             reason: (string | null);
             refresh_failed: (components["schemas"]["RefreshFailure"] | null);
-            /** Its `equity` over `totals.equity` × 100, to two places. */
+            /** Its `equity` over `totals.equity` × 100, to two places; `null` on a row not kept in dollars. */
             share_pct: (string | null);
             state: components["schemas"]["AccountState"];
             /** The last four of the venue's own account number. */
@@ -1957,7 +1959,7 @@ export interface components {
             /** The venues the book joins, by MIC. */
             venues: (string[] | null);
         };
-        /** Each figure the sum over the rows that state it, `null` where none does. */
+        /** Each figure the sum over the rows that state it, `equity` and `cash` over those that state dollars; `null` where none does. */
         BookTotals: {
             /** How many rows the stage has. */
             accounts: number;
@@ -4098,7 +4100,7 @@ export interface components {
             fees: (string | null);
             /** How many executions `…/fills` lists since, whoever placed them. */
             fills: number;
-            /** `pnl` over the equity the day started on (the venue's equity less `pnl`); `null` until the venue answers its equity. */
+            /** `pnl` over the equity the day started on (the venue's equity less `pnl`); `null` until the venue answers its equity, and on an account not kept in dollars. */
             pct: (string | null);
             /** `closed`, `unrealized` and `fees` together; `null` with no fill, fee or open row, and while an open row has no mark. */
             pnl: (string | null);
@@ -7904,6 +7906,8 @@ export interface components {
             buying_power: (string | null);
             /** The venue's cash balance. */
             cash: (string | null);
+            /** The ISO code the figures are kept in (`JPY`), as the venue states it; absent where it states none, read as dollars. */
+            currency?: (string | null);
             /** The account's net liquidating value, the one figure every venue states. */
             equity: string;
             /** The venue's maintenance margin requirement across the account. */
@@ -13048,7 +13052,7 @@ export interface components {
         };
         /** What an act puts at stake. */
         Stakes: {
-            /** `notional` as a percent of the account's buying power for the order's class, two decimals; `null` with no `notional`, no buying power, for an order that reduces the position and for a strategy. */
+            /** `notional` as a percent of the account's buying power for the order's class, two decimals; `null` with no `notional`, no buying power in dollars, for an order that reduces the position and for a strategy. */
             buying_power_pct: (string | null);
             /** Rows the kernel labelled, drawn verbatim. */
             details: components["schemas"]["StakeRow"][];
@@ -14462,7 +14466,7 @@ export interface components {
             cash: string[];
             /** The rows `totals.day_pnl` sums none of. */
             day_pnl: string[];
-            /** The rows `totals.equity` sums none of. */
+            /** The rows `totals.equity` sums none of, one not kept in dollars among them. */
             equity: string[];
             /** The rows `totals.open_risk` sums none of. */
             open_risk: string[];

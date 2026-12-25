@@ -83,6 +83,14 @@ test("buying power reads per account, never a sum, and every tab leads with the 
   }
 });
 
+test("one account's available funds are its own buying power, in the currency it is kept in", async () => {
+  await streamed(NONE_HELD);
+  for (const [currency, funds] of [[undefined, "$2,000.00"], ["JPY", "¥2,000"]] as const) {
+    const book = { ...BOOK, accounts: [{ id: ACCOUNT, buying_power: "2000", currency }] };
+    expect(strip(shown({ ...ANSWERED, "trading/book?stage=paper": book }))).toContain(`>${funds}<`);
+  }
+});
+
 test("the sim, stating no balance, is named beside the totals that leave it out", async () => {
   await streamed(NONE_HELD);
   const book = { ...BOOK, totals: { ...BOOK.totals, unstated: { ...unstated, cash: [ACCOUNT], equity: [ACCOUNT] } } };

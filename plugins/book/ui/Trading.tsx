@@ -21,7 +21,7 @@ import { usePicked } from "@taji/kit/ui/picked";
 import PhoneSheet from "@taji/kit/ui/Sheet";
 import { useCompact } from "@taji/kit/shell/compact";
 import { useHeld } from "@taji/kit/table/held";
-import { AccountAt, AccountFace, accountName, Partial } from "@taji/kit/book/AccountFace";
+import { AccountAt, AccountFace, accountName, inDollars, Partial } from "@taji/kit/book/AccountFace";
 import SymbolScope from "./SymbolScope";
 import { MarkChip } from "@taji/kit/book/mark";
 import OrderConfirm from "@taji/kit/trade/Confirm";
@@ -542,7 +542,7 @@ export default function Trading({ chart, place }: { chart: string | null; place:
               <AccountFace row={row} />
             </Fragment>
           ))}
-          : {left.length === 1 ? "it states" : "they state"} no balance
+          : {left.length === 1 ? "it states" : "they state"} no balance{inDollars(left.map((row) => row.id), book.data!.accounts)}
         </span>
       )}
     </>
@@ -611,7 +611,7 @@ export default function Trading({ chart, place }: { chart: string | null; place:
                     // One account's own buying power is no sum; two or more keep theirs each.
                     known &&
                       (book.data!.accounts.length === 1 ? (
-                        money(book.data!.accounts[0]!.buying_power)
+                        money(book.data!.accounts[0]!.buying_power, book.data!.accounts[0]!.currency)
                       ) : (
                         <span className="tp-per" data-tip="Not summed: no one account can spend the total" data-eid="trading.per-account">
                           Per account

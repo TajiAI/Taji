@@ -21,7 +21,7 @@ setProviders([
   { id: "robinhood-agentic", mark: { src: "feather.svg", optical: 1.1 } },
 ]);
 
-const book = fixture<{ accounts: (AccountRow & Pick<BookAccount, "buying_power" | "margin_used_pct">)[] }>("wire/trading-book.json");
+const book = fixture<{ accounts: (AccountRow & Pick<BookAccount, "buying_power" | "currency" | "margin_used_pct">)[] }>("wire/trading-book.json");
 const rows = book.accounts.map((row) => ({ ...row, record: row.brokerage, linked_at: "" })) as unknown as AccountRow[];
 const SCHWAB = rows.find((row) => row.brokerage === "schwab")!;
 const IBKR = rows.find((row) => row.brokerage === "ibkr")!;
@@ -65,6 +65,7 @@ test("an account wears the mark its brokerage's plugin declares, at its optical 
 test("a row can still spend its buying power, a futures row its margin used; its state is the user's word", () => {
   const [ibkr, , , tradovate] = book.accounts;
   expect(spendWords(ibkr!)).toBe("$200,000.00");
+  expect(spendWords({ ...ibkr!, currency: "JPY" })).toBe("¥200,000");
   expect(spendWords(tradovate!)).toBe("margin 10%");
   expect(stateWords(ibkr! as never).word).toBe("Linked · delayed");
   expect(stateWords({ state: "connecting", liveness: null }).word).toBe("Connecting…");

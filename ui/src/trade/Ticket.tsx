@@ -231,7 +231,7 @@ function Halted({ account }: { account: string }) {
 function Idle({ chart, symbol, account, live }: { chart: string; symbol: string; account: string; live: boolean }) {
   const quote = useQuote(symbol, true);
   const bars = useChartBars(chart).data;
-  const book = useNode<{ money?: { buying_power: string | null } | null; day?: { since_utc: number; pnl: string | null } }>(`trading/${account}/account`).data;
+  const book = useNode<{ money?: { currency?: string | null; buying_power: string | null } | null; day?: { since_utc: number; pnl: string | null } }>(`trading/${account}/account`).data;
   const since = book?.day?.since_utc;
   const curve = useNode<{ curve?: { pnl: string }[] }>(since === undefined ? null : `trading/${account}/analytics?from=${since}`).data?.curve ?? [];
   const [said, say] = useSaid();
@@ -271,7 +271,7 @@ function Idle({ chart, symbol, account, live }: { chart: string; symbol: string;
       <Said as="p" className="tk-said" data-eid="tk.idle.said" said={said} />
       <dl className="tk-idle-kv">
         <dt>Buying power</dt>
-        <dd data-eid="tk.idle.power">{dollars(book?.money?.buying_power)}</dd>
+        <dd data-eid="tk.idle.power">{dollars(book?.money?.buying_power, false, book?.money?.currency)}</dd>
       </dl>
       <div className="tk-idle-today">
         <div className="tk-idle-pnl">
@@ -319,7 +319,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
   const draft = draftRead.data ?? null;
   const opens = useOpensTicket(draft ? `${draft.symbol}|${draft.replaces ?? ""}` : null);
   const capability = useNode<Capability>(account ? `trading/${account}/capability` : null).data;
-  const money = useNode<{ money?: { buying_power: string | null; equity: string | null } | null }>(account ? `trading/${account}/account` : null).data?.money;
+  const money = useNode<{ money?: { currency?: string | null; buying_power: string | null; equity: string | null } | null }>(account ? `trading/${account}/account` : null).data?.money;
   const works = useNode<unknown>(account && draft?.replaces ? `trading/${account}/orders?working=1` : null).data;
   const working = orderList(works);
   const stage = useStage();
@@ -939,7 +939,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
 
         <div className="tk-info" data-eid="tk.info">
           {cost && <Info k="Trade value" v={settled ? usd(cost)! : DASH} />}
-          {Number.isFinite(buying) && <Info k="Available funds" v={`${groupText(buying.toFixed(2))} USD`} />}
+          {Number.isFinite(buying) && <Info k="Available funds" v={`${groupText(buying.toFixed(2))} ${money?.currency ?? "USD"}`} />}
           {perTick && <Info k="Tick value" v={usd(perTick)!} />}
         </div>
 

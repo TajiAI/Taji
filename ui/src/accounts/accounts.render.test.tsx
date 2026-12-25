@@ -44,7 +44,26 @@ test("the totals sum nothing themselves: each is the kernel's, and buying power 
 
 test("a total that leaves an account out names it", () => {
   const tradovate = LIVE.accounts.find((one) => one.brokerage === "tradovate")!;
-  expect(live()).toContain(`Leaves out ${tradovate.alias}, which states none`);
+  expect(live()).toContain(`Leaves out ${tradovate.alias}, which states none"`);
+});
+
+test("an account kept in yen draws its own figures in yen, and the totals it joins none of say so", () => {
+  const ibkr = LIVE.accounts.find((one) => one.brokerage === "ibkr")!;
+  const { totals } = LIVE;
+  const yen: BookNode = {
+    ...LIVE,
+    accounts: LIVE.accounts.map((one) => (one === ibkr ? { ...one, currency: "JPY", equity: "15000000", cash: "9000000", buying_power: "30000000", share_pct: null } : one)),
+    totals: { ...totals, equity: "160000", unstated: { ...totals.unstated, equity: [ibkr.id] } },
+  };
+  const markup = shown({ [bookPath("live")]: yen });
+  const from = markup.indexOf(`data-eid="accounts.card.${ibkr.id}"`);
+  const card = markup.slice(from, markup.indexOf('data-eid="accounts.card.', from + 1));
+  for (const figure of ["¥15,000,000", "¥9,000,000", "¥30,000,000"]) expect(card).toContain(`>${figure}<`);
+  expect(markup).not.toContain("$15,000,000");
+  expect(markup).toContain(`Leaves out ${ibkr.alias}, which states none in dollars"`);
+  const grid = matrix({ [bookPath("live")]: yen });
+  expect(grid).toContain("¥15,000,000");
+  expect(grid).toContain(`Excludes ${ibkr.alias}: no balance stated in dollars"`);
 });
 
 test("a card per account, its brokerage's mark, its kind and its share of the book; a futures row shows its margin", () => {
@@ -125,10 +144,10 @@ test("the page shows the window's stage and draws no switch of its own", () => {
   expect(shown({}, "paper")).toContain('data-stage="paper"');
 });
 
-function matrix() {
+function matrix(more: Record<string, unknown> = {}) {
   hold("taji.accounts.positions", "matrix");
   try {
-    return live();
+    return live(more);
   } finally {
     hold("taji.accounts.positions", null);
   }

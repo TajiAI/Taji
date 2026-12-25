@@ -80,6 +80,7 @@ impl RhAgenticVenueReads {
             .await
             .map_err(refusal)?;
         Ok(Money {
+            currency: None,
             // `get_portfolio` does publish `cash` (key measured 2026-09-19), but
             // `Portfolio` does not carry it yet.
             cash: None,

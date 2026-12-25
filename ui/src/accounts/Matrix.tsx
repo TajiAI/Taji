@@ -60,7 +60,7 @@ export default function Matrix({ book, desks, chart, onView }: { book: BookNode;
       kind: "foot",
       id: "equity",
       label: "Equity",
-      of: (row) => dollars(row.equity),
+      of: (row) => dollars(row.equity, false, row.currency),
       total: (
         <Partial left={book.totals.unstated.equity} rows={book.accounts} what="balance">
           {dollars(book.totals.equity)}

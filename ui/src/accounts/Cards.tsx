@@ -1,6 +1,6 @@
 // The book's totals strip and one card per account: each a figure the kernel states, worded here. Buying power
 // is never summed: a total no one account can spend, so the strip says so, and each card keeps its own.
-import { AccountMark, accountName, fullName, nameParts, stateWords } from "@taji/kit/book/AccountFace";
+import { AccountMark, accountName, fullName, inDollars, nameParts, stateWords } from "@taji/kit/book/AccountFace";
 import { hue, money, qty, signedMoney, TODAY_TIP } from "@taji/kit/book/rows";
 import type { BookAccount, BookNode, Stage } from "@taji/plugin";
 import { useHalted } from "@taji/plugin/window";
@@ -15,7 +15,7 @@ function leftOut(book: BookNode, ids: string[]): string | null {
     const row = book.accounts.find((one) => one.id === id);
     return row ? accountName(row) : id;
   });
-  return `Leaves out ${new Intl.ListFormat("en", { type: "conjunction" }).format(names)}, which states none`;
+  return `Leaves out ${new Intl.ListFormat("en", { type: "conjunction" }).format(names)}, which states none${inDollars(ids, book.accounts)}`;
 }
 
 function Cell({ label, value, cls, caption, tip, eid }: { label: string; value: string; cls?: string; caption?: string | null; tip?: string | null; eid: string }) {
@@ -55,7 +55,7 @@ export function Totals({ book }: { book: BookNode }) {
       />
       <Cell eid="accounts.totals.cash" label="Cash" value={money(totals.cash)} tip={leftOut(book, totals.unstated.cash)} />
       {one ? (
-        <Cell eid="accounts.totals.bp" label="Buying power" value={money(one.buying_power)} />
+        <Cell eid="accounts.totals.bp" label="Buying power" value={money(one.buying_power, one.currency)} />
       ) : (
         <Cell eid="accounts.totals.bp" label="Buying power" value="Per account" cls="words" caption="Not summed: no one account can spend the total" />
       )}
@@ -65,8 +65,8 @@ export function Totals({ book }: { book: BookNode }) {
 
 /** A card's two figure lines: a futures row's margin used and where it liquidates, else its cash and buying power. */
 function figures(row: BookAccount): [string, string][] {
-  if (row.margin) return [["Margin used", money(row.margin.used)], ["Auto-liquidate at", money(row.margin.auto_liq_level)]];
-  return [["Cash", money(row.cash)], ["Buying power", money(row.buying_power)]];
+  if (row.margin) return [["Margin used", money(row.margin.used, row.currency)], ["Auto-liquidate at", money(row.margin.auto_liq_level, row.currency)]];
+  return [["Cash", money(row.cash, row.currency)], ["Buying power", money(row.buying_power, row.currency)]];
 }
 
 function AccountCard({ row, stage, alone, onPick }: { row: BookAccount; stage: Stage; alone: boolean; onPick: () => void }) {
@@ -99,7 +99,7 @@ function AccountCard({ row, stage, alone, onPick }: { row: BookAccount; stage: S
         </div>
       )}
       <div className="ac-card-fig">
-        <span className="eq num">{money(row.equity)}</span>
+        <span className="eq num">{money(row.equity, row.currency)}</span>
         <span className={`day num ${hue(row.day?.pnl ?? null) ?? ""}`} tabIndex={0} data-tip={TODAY_TIP}>{signedMoney(row.day?.pnl)}</span>
       </div>
       <div className="ac-card-lines">

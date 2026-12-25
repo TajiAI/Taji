@@ -102,7 +102,8 @@ pub struct FakeTws {
     /// error), and each ask as `<iv|price> <conid> <input> <underlying>`.
     pub computed: Mutex<Option<Greeks>>,
     pub computed_asked: Mutex<Vec<String>>,
-    pub summary: Mutex<Vec<(String, String, String)>>,
+    /// `(account, tag, value, currency)`.
+    pub summary: Mutex<Vec<[String; 4]>>,
     pub pages: Mutex<VecDeque<Result<Vec<Bar>, IbkrError>>>,
     pub asked: Mutex<Vec<Asked>>,
     pub placed: Mutex<Vec<(i32, Contract, Order)>>,
@@ -353,11 +354,12 @@ impl Tws for FakeTws {
     fn account_summary(&self, _tags: &'static [&'static str]) -> TwsFut<'_, Summary> {
         let rows = lock(&self.summary)
             .iter()
-            .map(|(account, tag, value)| AccountSummary {
-                account: account.clone(),
-                tag: tag.clone(),
-                value: value.clone(),
-                currency: "USD".into(),
+            .cloned()
+            .map(|[account, tag, value, currency]| AccountSummary {
+                account,
+                tag,
+                value,
+                currency,
             })
             .collect();
         Box::pin(async move {

@@ -328,7 +328,7 @@ pub struct RouteRow {
     pub approved: bool,
     /// This row holds the order or the position the intent touches (rule 2).
     pub holds: bool,
-    /// The book's `money.buying_power`; `None` is unknown, which passes.
+    /// The book's `money.buying_power`; `None` is unknown or not in dollars, which passes.
     pub buying_power: Option<Decimal>,
     pub can: Capable,
     pub asset: AssetFacts,

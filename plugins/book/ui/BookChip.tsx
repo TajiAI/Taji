@@ -16,7 +16,7 @@ import { useCompact } from "@taji/kit/shell/compact";
 import { MenuPop } from "@taji/kit/ui/Pop";
 import { Item } from "@taji/kit/ui/bar";
 import { Updown } from "@taji/kit/ui/Select";
-import { AccountFace, AccountShort, accountName, Partial, stateWords } from "@taji/kit/book/AccountFace";
+import { AccountFace, AccountShort, accountName, inDollars, Partial, stateWords } from "@taji/kit/book/AccountFace";
 import { dollars, hue, money, orderRow, signedMoney, TODAY_TIP } from "@taji/kit/book/rows";
 import { orderList } from "@taji/kit/book/trades";
 import "./chip.css";
@@ -27,8 +27,8 @@ export const WAITING: Partial<Record<BookAccount["state"], string>> = { connecti
 const STAGES: readonly Stage[] = ["paper", "live"];
 
 /** What a row can still spend: its buying power, or on a futures row the share of its equity its margin holds. */
-export function spendWords(row: Pick<BookAccount, "buying_power" | "margin_used_pct">): string {
-  return row.margin_used_pct !== null ? `margin ${row.margin_used_pct}%` : money(row.buying_power);
+export function spendWords(row: Pick<BookAccount, "buying_power" | "currency" | "margin_used_pct">): string {
+  return row.margin_used_pct !== null ? `margin ${row.margin_used_pct}%` : money(row.buying_power, row.currency);
 }
 
 /** A row's state, or that its trading is halted, why on its tip. */
@@ -225,7 +225,7 @@ export default function BookChip({ link, refused, onView }: { link: LinkNode | u
                           <Check size={14} strokeWidth={1.75} aria-hidden />
                         </Menu.RadioItemIndicator>
                         <AccountFace row={row} />
-                        <span className="n num">{money(row.equity)}</span>
+                        <span className="n num">{money(row.equity, row.currency)}</span>
                         <span className={`n num ${hue(row.day?.pnl ?? null) ?? ""}`} tabIndex={0} data-tip={TODAY_TIP}>{signedMoney(row.day?.pnl)}</span>
                         <span className="n num">{spendWords(row)}</span>
                         <State row={row} />
@@ -249,7 +249,7 @@ export default function BookChip({ link, refused, onView }: { link: LinkNode | u
                     )}
                     {stageTotals && stageTotals.unstated.equity.length > 0 && (
                       <div className="bk-note" data-eid="toolbar.book.unstated" data-stage={to}>
-                        Total excludes {stageTotals.unstated.equity.map((id) => accountName(stageShown.find((row) => row.id === id) ?? { alias: id, brokerage: id, tail: "" })).join(", ")}: no balance stated
+                        Total excludes {stageTotals.unstated.equity.map((id) => accountName(stageShown.find((row) => row.id === id) ?? { alias: id, brokerage: id, tail: "" })).join(", ")}: no balance stated{inDollars(stageTotals.unstated.equity, stageShown)}
                       </div>
                     )}
                     {stageBound.length > 1 && (

@@ -308,6 +308,7 @@ pub fn money(body: &Value) -> Result<Money, SchwabError> {
     let current = &body["securitiesAccount"]["currentBalances"];
     let first = |keys: &[&Value]| keys.iter().find_map(|value| text(value));
     Ok(Money {
+        currency: None,
         equity: first(&[
             &body["aggregatedBalance"]["currentLiquidationValue"],
             &current["liquidationValue"],

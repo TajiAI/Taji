@@ -10,12 +10,20 @@ import LegTicket from "./LegTicket";
 const ROW = { id: "acct", brokerage: "schwab", live: true, alias: "Roth", tail: "0000", state: "bound", bound: true, approved: true } as unknown as AccountRow;
 const DRAFT = { rev: "r1", symbol: "AAPL", price: "2.50", spot: "180.00", qty: "1", side: "Buy", order_type: "limit", trail: null, pairs: [], risk_budget: null, notional: null, tif: "DAY", session: "regular" } as unknown as DraftNode;
 const LEGS: SpreadLeg[] = [{ instrument: "option:AAPL261218C00180000", side: "Buy", ratio: 1 }];
-const draw = () =>
-  renderToStaticMarkup(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } })}>
+const draw = (money?: { buying_power: string; currency?: string }) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
+  if (money) client.setQueryData(["read", "trading/acct/account"], { money });
+  return renderToStaticMarkup(
+    <QueryClientProvider client={client}>
       <LegTicket row={ROW} stage="live" draft={DRAFT} legs={LEGS} rowOf={() => undefined} onDrop={() => {}} />
     </QueryClientProvider>,
   );
+};
+
+test("the account's buying power is drawn in the currency it is kept in", () => {
+  expect(draw({ buying_power: "5000" })).toContain("<small>$5,000.00 buying power</small>");
+  expect(draw({ buying_power: "5000", currency: "JPY" })).toContain("<small>¥5,000 buying power</small>");
+});
 
 test("the desktop ticket names its account and its stage above the foot", () => {
   const markup = draw();

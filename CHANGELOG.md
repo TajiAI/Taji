@@ -27,6 +27,7 @@ Order and money fixes since 0.5.5. The wire stays at 0.12.0 and the plugin contr
 - A trade is marked on the bar it was made in.
 - The card that asks you to approve a stop and target over shares you hold names the side they close on. It said Buy for ones that sell; what Taji sent was right.
 - An account with a spread of futures at work shows its other orders too. The window, the count on a close card and your agent showed none of them.
+- An Interactive Brokers account kept in another currency than dollars is no longer sized as if it were: a size or a stop as a percent of the account is refused and says why, no order is held back by its buying power, its balance shows in its own currency, and it joins neither the total equity nor the total cash. The wire's `money` and each account of `trading/book` gain an optional `currency` (additive).
 - Today's P&L counts the fees Interactive Brokers and Tradovate state on your fills, which it left out.
 - Trade history heads a trade's profit "P&L", where it said "Net" of a figure before fees, and shows its fees beside it.
 

@@ -2311,6 +2311,7 @@ pub(crate) mod tests {
             per_point: Some(Decimal::ONE),
             equity: Some(d(10_000, 0)),
             buying_power: Some(d(20_000, 0)),
+            ..Funds::default()
         };
         let face = |staged: &Draft, size: Size, funds: &Funds| {
             let order = staged.order(ACCOUNT);

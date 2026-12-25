@@ -857,11 +857,18 @@ impl MoneyTable {
         let moved = money.as_ref().is_some_and(|m| {
             slot.money.as_ref().is_none_or(|held| {
                 (
+                    &held.currency,
                     &held.cash,
                     &held.equity,
                     &held.buying_power,
                     &held.regt_buying_power,
-                ) != (&m.cash, &m.equity, &m.buying_power, &m.regt_buying_power)
+                ) != (
+                    &m.currency,
+                    &m.cash,
+                    &m.equity,
+                    &m.buying_power,
+                    &m.regt_buying_power,
+                )
             })
         }) || margin.as_ref().is_some_and(|m| {
             slot.margin.as_ref().is_none_or(|held| {
@@ -4763,6 +4770,7 @@ mod tests {
 
     fn money(buying_power: &str, asof_utc: i64) -> Money {
         Money {
+            currency: None,
             cash: Some("1000.00".to_string()),
             equity: "2500.00".to_string(),
             buying_power: Some(buying_power.to_string()),
@@ -4812,6 +4820,14 @@ mod tests {
                 })
             ),
             "a later poll of the same figures is not news"
+        );
+        let yen = Money {
+            currency: Some("JPY".to_string()),
+            ..money("4000.00", 99)
+        };
+        assert!(
+            table.set(ACCOUNT, Some(yen), None, None),
+            "the same figures in another currency are news"
         );
         assert!(table.set(ACCOUNT, Some(money("3800.00", 100)), None, None));
 
