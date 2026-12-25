@@ -11,15 +11,16 @@
 //! declares every shape it builds; `plugins/tradestation/README.md` names the
 //! order id of each one SIM took.
 //!
-//! # One submit, a read-back on a lost equity ack
+//! # One submit, a read-back where its answer is lost
 //!
 //! [`crate::futures_broker::TsFuturesBroker`] carries a two-budget
 //! placement-uncertainty machine. None of that is reproduced here: this adapter
 //! sends the one `POST` and answers from its body's `OrderID`s; Stadium's
-//! refresh pass reads the order after. A transport failure after an equity
-//! order's bytes left reads the orders back and adopts the one that matches
-//! (`readback`), else answers `AckedUnconfirmed`; a group's or an option's is
-//! `AckedUnconfirmed` outright. Every other outcome is an `Err`.
+//! refresh pass reads the order after. An answer that leaves one order's fate
+//! unknown ([`map_place_err`]'s `AckedUnconfirmed`, or a 2xx naming no order) reads
+//! the orders back and adopts the one that matches (`readback`), else answers
+//! `AckedUnconfirmed`; an exit pair's or a tranche's is `AckedUnconfirmed`
+//! outright. Every other outcome is an `Err`.
 //!
 //! # A MultiBracket is one bracket per tranche
 //!
@@ -331,7 +332,7 @@ impl TsEquityBroker {
             return self.fan_out(intent).await;
         }
         let confirm = orders::order_confirm_id(*intent.intent_id.as_bytes());
-        self.place_one(intent, &confirm).await
+        self.place_one(intent, &confirm, true).await
     }
 
     /// One bracket per tranche, every body built before the first POST. A member
@@ -359,7 +360,8 @@ impl TsEquityBroker {
         }
         let mut placed: Vec<OrderSnapshot> = Vec::with_capacity(members.len());
         for (member, confirm) in &members {
-            match self.place_one(member, confirm).await {
+            // Never read back: one adopted would send the next tranche.
+            match self.place_one(member, confirm, false).await {
                 Ok(ack) => placed.push(ack),
                 Err(e) if placed.is_empty() => return Err(e),
                 Err(e) => {
@@ -403,10 +405,13 @@ impl TsEquityBroker {
         Ok(snap)
     }
 
+    /// One POST, sent once. `find` reads an order whose answer was lost back
+    /// ([`Self::readback`]).
     async fn place_one(
         &self,
         intent: &OrderIntent,
         confirm: &str,
+        find: bool,
     ) -> Result<OrderSnapshot, BrokerageError> {
         let (endpoint, body) = order_body(
             &self.venue_account,
@@ -414,6 +419,8 @@ impl TsEquityBroker {
             Some(confirm),
             taji_plugin::clock::now(),
         )?;
+        // An exit pair is two orders, with no entry to find it by.
+        let find = find && endpoint == Endpoint::Order;
         // The token first, so its failure is known to precede the send.
         tokio::time::timeout(self.place_phase_budget, self.client.token())
             .await
@@ -436,22 +443,13 @@ impl TsEquityBroker {
         });
         let resp = match posted {
             Ok(resp) => resp,
-            // The bytes left and no answer came: the order may rest. Read it
-            // back, never re-POST.
-            Err(TsError::Transport(t))
-                if !t.is_connect()
-                    && intent.kind.class() == InstrumentClass::Equity
-                    && intent.kind.tranches().is_empty() =>
-            {
-                return self.readback(&body, t_pre, &t.to_string()).await;
-            }
-            Err(TsError::Lost(why))
-                if intent.kind.class() == InstrumentClass::Equity
-                    && intent.kind.tranches().is_empty() =>
-            {
-                return self.readback(&body, t_pre, &why).await;
-            }
-            Err(e) => return Err(map_place_err(e)),
+            Err(e) => match map_place_err(e) {
+                // The order may rest. Read it back, never re-POST.
+                BrokerageError::AckedUnconfirmed(why) if find => {
+                    return self.readback(&body, t_pre, &why).await;
+                }
+                e => return Err(e),
+            },
         };
         // A 2xx is not an acceptance: the venue refuses inside a 200 body, per
         // member of a group, and names every member it took (measured:
@@ -499,10 +497,15 @@ impl TsEquityBroker {
             });
         }
         if accepted.is_empty() {
-            return Err(BrokerageError::AckedUnconfirmed(format!(
+            let why = format!(
                 "the vendor returned 2xx with no OrderID at Orders[].OrderID -- the order WAS \
-                 accepted and this adapter cannot name it; reconcile will settle it. Raw \
-                 response: {resp}"
+                 accepted and its answer does not name it. Raw response: {resp}"
+            );
+            if find {
+                return self.readback(&body, t_pre, &why).await;
+            }
+            return Err(BrokerageError::AckedUnconfirmed(format!(
+                "{why}; reconcile will settle it"
             )));
         }
         let ids = accepted.join(", ");
@@ -644,11 +647,12 @@ impl TsEquityBroker {
         format!("accepted member {id} NOT cancelled ({e}), {status}, reconcile will settle it")
     }
 
-    /// After an equity POST whose answer never arrived: the one order opened
-    /// since [`orders::readback_floor`]`(t_pre)` that
-    /// [`orders::Placed::may_adopt`] allows, matching the
-    /// body's symbol, action, quantity and prices ([`orders::matches_readback`]);
-    /// none or several is `AckedUnconfirmed`.
+    /// After a POST whose answer does not say what became of its order: the one
+    /// opened since [`orders::readback_floor`]`(t_pre)` that
+    /// [`orders::Placed::may_adopt`] allows, matching the body's symbol, action,
+    /// quantity and prices ([`orders::matches_readback`]) and linked to as many
+    /// exits as it sent; none, several, or one with an exit the venue refused is
+    /// `AckedUnconfirmed`.
     async fn readback(
         &self,
         body: &Value,
@@ -661,6 +665,7 @@ impl TsEquityBroker {
             field("TradeAction").unwrap_or_default(),
             field("Quantity").unwrap_or_default(),
         );
+        let exits = posted_members(Endpoint::Order, body) - 1;
         let floor = orders::readback_floor(t_pre);
         let rows = tokio::time::timeout(self.place_phase_budget, async {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -680,10 +685,13 @@ impl TsEquityBroker {
             ))
         })?;
         let mut candidates = Vec::new();
-        for order in rows {
-            if self.placed.may_adopt(&order)
+        for order in &rows {
+            let links = &order.conditional_orders;
+            if self.placed.may_adopt(order)
+                && links.len() == exits
+                && links.iter().all(|link| link.relationship == "OSO")
                 && orders::matches_readback(
-                    &order,
+                    order,
                     symbol,
                     action,
                     quantity,
@@ -693,13 +701,24 @@ impl TsEquityBroker {
                 )
                 .map_err(map_err)?
             {
-                candidates.push(order);
+                candidates.push(order.clone());
             }
         }
         match orders::resolve_readback(&candidates) {
             orders::ReadbackOutcome::One(order) => {
                 self.placed.add(&order.order_id);
-                self.snapshot_from_order(order, orders::SnapshotPurpose::PlacementOrTracking)
+                if let Some(refused) = rows.iter().find(|row| {
+                    orders::is_rejected(row)
+                        && (order.conditional_orders.iter()).any(|c| c.order_id == row.order_id)
+                }) {
+                    return Err(BrokerageError::AckedUnconfirmed(format!(
+                        "place_order: {cause}; order {} is on the account, but the venue refused \
+                         its exit {}; reconcile will settle it",
+                        order.order_id, refused.order_id
+                    )));
+                }
+                // Found part filled and ended, it is still this order.
+                self.snapshot_from_order(order, orders::SnapshotPurpose::ReconcileView)
             }
             orders::ReadbackOutcome::NoMatch => Err(BrokerageError::AckedUnconfirmed(format!(
                 "place_order: {cause}; the read-back found ZERO orders matching (Symbol={symbol}, \
@@ -867,9 +886,7 @@ impl TsEquityBroker {
     async fn cancel_impl(&self, order_id: &str) -> Result<(), BrokerageError> {
         let mut answers = Vec::new();
         for member in fan_out::members(order_id).unwrap_or_else(|| vec![order_id]) {
-            if let Err(e) = self.cancel_group(member, &mut answers).await {
-                answers.push(Err(e));
-            }
+            self.cancel_group(member, &mut answers).await;
         }
         fan_out::cancelled(answers)
     }
@@ -879,13 +896,29 @@ impl TsEquityBroker {
         sent.map(drop).map_err(map_err)
     }
 
-    /// Each DELETE's answer goes in `answers`; an `Err` is a row unread.
-    async fn cancel_group(
-        &self,
-        order_id: &str,
-        answers: &mut Vec<Result<(), BrokerageError>>,
-    ) -> Result<(), BrokerageError> {
-        let row = self.locate(Kind::Write, order_id).await?;
+    /// Each DELETE's answer goes in `answers`. The reads only spare an order
+    /// already done and find the linked ones: one that fails holds back no DELETE.
+    async fn cancel_group(&self, order_id: &str, answers: &mut Vec<Result<(), BrokerageError>>) {
+        let row = match self.locate(Kind::Write, order_id).await {
+            Ok(row) => row,
+            Err(unread) => {
+                let sent = match self.delete(order_id).await {
+                    // Nothing was sent: the answer that says so stands alone.
+                    Err(held @ BrokerageError::RateLimited { .. }) => {
+                        return answers.push(Err(held));
+                    }
+                    Err(e) => format!("errored ({e})"),
+                    Ok(()) => {
+                        answers.push(Ok(()));
+                        "was sent".to_string()
+                    }
+                };
+                return answers.push(Err(BrokerageError::Provider(format!(
+                    "order {order_id}'s cancel {sent}; its linked orders were not read \
+                     ({unread}), so one may still be working"
+                ))));
+            }
+        };
         let done = is_done(&row);
         if !done {
             answers.push(self.delete(order_id).await);
@@ -900,14 +933,10 @@ impl TsEquityBroker {
             })
         {
             match self.locate(Kind::Write, &link.order_id).await {
-                Ok(linked) if orders::is_terminal_status(&linked.status) == Some(false) => {
-                    answers.push(self.delete(&linked.order_id).await);
-                }
-                Ok(_) => {}
-                Err(e) => answers.push(Err(e)),
+                Ok(linked) if orders::is_terminal_status(&linked.status) != Some(false) => {}
+                Ok(_) | Err(_) => answers.push(self.delete(&link.order_id).await),
             }
         }
-        Ok(())
     }
 
     /// The id of `order_id`'s group member that is `leg`: the target is the
@@ -996,12 +1025,11 @@ impl TsEquityBroker {
                 )));
             }
         }
-        let after = self.locate(Kind::Write, &target).await?;
         Ok(ReplaceAck {
             replaced_order_id: target.clone(),
             new_order_id: target,
             new_ref: None,
-            state: orders::normalize_order_state(&after).map_err(map_err)?,
+            state: orders::normalize_state("ACK", Decimal::ZERO).map_err(map_err)?,
         })
     }
 }
@@ -4198,22 +4226,30 @@ mod tests {
         assert_eq!(ack.replaced_order_id, "100000053");
     }
 
-    /// Limits whose order read the venue answered 429: it is held, a DELETE's own budget is not.
-    fn held_reads() -> Arc<RateLimits> {
-        let limits = Arc::new(RateLimits::new());
+    /// Limits on which the venue answered `op` 429, naming `resource`: it is held, no other is.
+    fn held(limits: Arc<RateLimits>, op: &'static str, resource: &str) -> Arc<RateLimits> {
         let mut refused = reqwest::header::HeaderMap::new();
         for (k, v) in [
-            ("x-ratelimit-resource", "sim-get-orders"),
+            ("x-ratelimit-resource", resource),
             ("x-ratelimit-limit", "320"),
             ("x-ratelimit-remaining", "0"),
             ("x-ratelimit-period", "300"),
             ("x-ratelimit-reset", "300"),
         ] {
-            refused.insert(k, reqwest::header::HeaderValue::from_static(v));
+            refused.insert(k, v.parse().expect("a header value"));
         }
-        let held = limits.reply(Env::Sim, "orders-by-id", 429, &refused);
-        assert!(held.is_some(), "a 429 holds the read");
+        let held = limits.reply(Env::Sim, op, 429, &refused);
+        assert!(held.is_some(), "a 429 holds {op}");
         limits
+    }
+
+    /// Limits whose order read is held, a DELETE's own budget not.
+    fn held_reads() -> Arc<RateLimits> {
+        held(
+            Arc::new(RateLimits::new()),
+            "orders-by-id",
+            "sim-get-orders",
+        )
     }
 
     /// A broker on `limits` whose order `100000053` reads `row`, its DELETE and PUT taken.
@@ -4266,27 +4302,69 @@ mod tests {
         ]
     }
 
-    /// The person's cancel reaches the venue whatever the read before it answers.
+    /// A cancel reaches the venue whatever the read before it answers, and says so where that
+    /// left its linked orders unread; one a hold on DELETEs keeps back was never sent.
     #[tokio::test]
-    async fn audit_7_1_a_cancel_is_sent_though_the_read_before_it_fails() {
-        let mut got = Vec::new();
-        let mut said = Vec::new();
+    async fn a_cancel_is_sent_whatever_the_read_before_it_answers() {
         for (case, limits, row) in reads() {
             let (server, broker) = reading(limits, row).await;
-            said.push(broker.cancel_order("token", "100000053").await);
-            got.push((case, deleted(&server).await));
+            let answer = broker.cancel_order("token", "100000053").await;
+            assert_eq!(deleted(&server).await, ["100000053"], "{case}: {answer:?}");
+            match answer {
+                Ok(()) => assert_eq!(case, "read"),
+                Err(e) => assert!(
+                    case != "read"
+                        && e.to_string().contains("100000053's cancel was sent")
+                        && e.to_string().contains("linked orders were not read"),
+                    "{case}: {e:?}"
+                ),
+            }
         }
-        assert_eq!(
-            got,
-            ["read", "held by a 429", "answered 503"]
-                .map(|case| (case, vec!["100000053".to_string()])),
-            "the DELETEs sent; the cancels answered {said:?}"
+
+        let limits = held(held_reads(), "orderexecution", "sim-orderexecution");
+        let (server, broker) = reading(limits, answer(503, json!({}))).await;
+        let held = broker.cancel_order("token", "100000053").await;
+        assert!(
+            matches!(held, Err(BrokerageError::RateLimited { .. })),
+            "{held:?}"
         );
+        assert_eq!(deleted(&server).await, [""; 0]);
     }
 
-    /// The venue took the new price: the answer says so whatever the read after it does.
+    /// A linked order that can't be read is cancelled as one still working is.
     #[tokio::test]
-    async fn audit_7_4_a_taken_change_is_acked_though_the_read_after_it_fails() {
+    async fn a_cancel_reaches_a_linked_order_it_cannot_read() {
+        let [entry, _, _] = bracket_rows("100000052", "100000050", "100000051");
+        for (case, asked, listed, cancelled) in [
+            (
+                "a filled entry's exits",
+                "100000052",
+                done(entry, "FLL", "Buy", "5"),
+                vec!["100000050", "100000051"],
+            ),
+            (
+                "a pair's other member",
+                "100000053",
+                row("100000053", "Limit", &[("OCO", "100000054")]),
+                vec!["100000053", "100000054"],
+            ),
+        ] {
+            let server = MockServer::start().await;
+            mount_row(&server, listed).await;
+            Mock::given(method("GET"))
+                .respond_with(answer(503, json!({"Message": "Service Unavailable"})))
+                .mount(&server)
+                .await;
+            mount_deletes(&server).await;
+            let answer = broker_at(&server).cancel_order("token", asked).await;
+            assert_eq!(deleted(&server).await, cancelled, "{case}");
+            answer.expect(case);
+        }
+    }
+
+    /// A change the venue took is acked, whatever a read of the order would answer.
+    #[tokio::test]
+    async fn a_taken_change_is_acked_whatever_a_read_answers() {
         let mut got = Vec::new();
         for (case, limits, row) in reads() {
             let (server, broker) = reading(limits, row).await;
@@ -4313,79 +4391,160 @@ mod tests {
         );
     }
 
-    /// An order that landed though its answer was lost is found on the account and adopted,
-    /// whichever way the answer was lost and whatever the order's shape.
+    /// An order whose answer was lost is found on the account and adopted, whichever way the
+    /// answer was lost and whatever the order's shape; a lookalike of another shape, one of
+    /// two alike, or a bracket whose exit the venue refused is not. Each is sent once.
     #[tokio::test]
-    async fn audit_7_3_a_listed_order_is_adopted_whatever_lost_its_answer() {
+    async fn a_listed_order_is_adopted_whatever_lost_its_answer() {
         let limit = || equity_intent(Side::Buy, Exec::Limit(px("5")));
-        let call = Instrument::Option {
-            root: "SPY".into(),
-            expiry: jiff::civil::date(2026, 12, 18),
-            strike: px("700"),
-            right: OptionRight::Call,
-        };
-        let one_call = intent(one_lot(
-            call,
-            Side::Buy,
-            Some(Exec::Limit(px("5"))),
-            vec![],
-            Tif::Day,
-            Some(PositionIntentEffect::Open),
-        ));
-        let mut call_row = opened_now("102", "5");
-        call_row["Legs"] = json!([{"AssetType": "STOCKOPTION", "BuyOrSell": "Buy",
-            "ExecQuantity": "0", "OpenOrClose": "Open", "QuantityOrdered": "1",
-            "QuantityRemaining": "1", "Symbol": "SPY 261218C700", "Underlying": "SPY",
-            "OptionType": "CALL", "StrikePrice": "700", "ExpirationDate": "2026-12-18T00:00:00Z"}]);
-        let mut entry = opened_now("102", "5");
-        entry["ConditionalOrders"] = json!([
-            {"Relationship": "OSO", "OrderID": "103"}, {"Relationship": "OSO", "OrderID": "104"}
-        ]);
-        let mut got = Vec::new();
-        for (case, answered, order, listed) in [
-            ("a limit, no answer", None, limit(), opened_now("102", "5")),
-            ("a limit, 503", Some(503), limit(), opened_now("102", "5")),
-            (
-                "a bracket, no answer",
-                None,
-                bracket(Exec::Limit(px("5")), vec![pair()]),
-                entry,
-            ),
-            ("a call, no answer", None, one_call, call_row),
-        ] {
-            let server = MockServer::start().await;
-            Mock::given(method("GET"))
-                .respond_with(answer(200, json!({"Errors": [], "Orders": [listed]})))
-                .mount(&server)
-                .await;
-            let base = match answered {
-                Some(status) => {
-                    Mock::given(method("POST"))
-                        .respond_with(answer(status, json!({"Message": "Service Unavailable"})))
-                        .mount(&server)
-                        .await;
-                    server.uri()
-                }
-                None => dropping_posts(&server).await,
+        let bracketed = || bracket(Exec::Limit(px("5")), vec![pair()]);
+        let one_call = || {
+            let call = Instrument::Option {
+                root: "SPY".into(),
+                expiry: jiff::civil::date(2026, 12, 18),
+                strike: px("700"),
+                right: OptionRight::Call,
             };
-            let placed = broker()
-                .with_test_base(base)
-                .place_order("token", &order)
-                .await
-                .map(|placed| placed.order_id)
-                .map_err(|e| format!("{e:?}"));
-            got.push((case, placed));
+            let (exec, open) = (Exec::Limit(px("5")), PositionIntentEffect::Open);
+            intent(one_lot(
+                call,
+                Side::Buy,
+                Some(exec),
+                vec![],
+                Tif::Day,
+                Some(open),
+            ))
+        };
+        let plain = || opened_now("102", "5");
+        let entry = || {
+            let mut entry = plain();
+            entry["ConditionalOrders"] = json!([
+                {"Relationship": "OSO", "OrderID": "103"}, {"Relationship": "OSO", "OrderID": "104"}
+            ]);
+            entry
+        };
+        let call_row = |effect: &str| {
+            let mut call = plain();
+            call["Legs"] = json!([{"AssetType": "STOCKOPTION", "BuyOrSell": "Buy",
+                "ExecQuantity": "0", "OpenOrClose": effect, "QuantityOrdered": "1",
+                "QuantityRemaining": "1", "Symbol": "SPY 261218C700", "Underlying": "SPY",
+                "OptionType": "CALL", "StrikePrice": "700",
+                "ExpirationDate": "2026-12-18T00:00:00Z"}]);
+            call
+        };
+        let mut refused_exit = opened_now("103", "20");
+        refused_exit["Status"] = json!("REJ");
+        let mut two = limit();
+        if let OrderKind::Order { qty, .. } = &mut two.kind {
+            *qty = Decimal::TWO;
         }
-        assert_eq!(
-            got,
-            [
-                "a limit, no answer",
-                "a limit, 503",
-                "a bracket, no answer",
-                "a call, no answer"
-            ]
-            .map(|case| (case, Ok("102".to_string())))
-        );
+        let mut part_filled = done(plain(), "OUT", "Buy", "5");
+        part_filled["Legs"] = json!([{"BuyOrSell": "Buy", "ExecQuantity": "1",
+            "ExecutionPrice": "5", "QuantityOrdered": "2", "Symbol": "F"}]);
+        let error = |status| Some(answer(status, json!({"Message": "Service Unavailable"})));
+        let nameless = Some(answer(200, json!({"Orders": [{"Message": "Sent order"}]})));
+        let cut = Some(ResponseTemplate::new(200).set_body_string("{\"Orders\": ["));
+        let cases = [
+            ("a limit, no answer", None, limit(), vec![plain()], true),
+            ("a limit, 503", error(503), limit(), vec![plain()], true),
+            ("a limit, 429", error(429), limit(), vec![plain()], true),
+            ("a limit, 408", error(408), limit(), vec![plain()], true),
+            ("a limit, no id", nameless, limit(), vec![plain()], true),
+            ("a limit, a cut body", cut, limit(), vec![plain()], true),
+            (
+                "part filled, ended",
+                error(503),
+                two,
+                vec![part_filled],
+                true,
+            ),
+            ("a bracket", None, bracketed(), vec![entry()], true),
+            ("a call", None, one_call(), vec![call_row("Open")], true),
+            (
+                "a call, a closing one listed",
+                None,
+                one_call(),
+                vec![call_row("Close")],
+                false,
+            ),
+            (
+                "a bracket, a plain order listed",
+                None,
+                bracketed(),
+                vec![plain()],
+                false,
+            ),
+            (
+                "a limit, a bracket's entry listed",
+                None,
+                limit(),
+                vec![entry()],
+                false,
+            ),
+            (
+                "a bracket, its exit refused",
+                None,
+                bracketed(),
+                vec![entry(), refused_exit],
+                false,
+            ),
+            (
+                "a limit, two alike listed",
+                error(503),
+                limit(),
+                vec![plain(), opened_now("105", "5")],
+                false,
+            ),
+        ];
+        // Together: each read-back waits a second first.
+        futures_util::future::join_all(cases.into_iter().map(
+            |(case, answered, order, listed, adopted)| async move {
+                let server = MockServer::start().await;
+                Mock::given(method("GET"))
+                    .respond_with(answer(200, json!({"Errors": [], "Orders": listed})))
+                    .mount(&server)
+                    .await;
+                let base = match answered {
+                    Some(lost) => {
+                        Mock::given(method("POST"))
+                            .respond_with(lost)
+                            .expect(1)
+                            .mount(&server)
+                            .await;
+                        server.uri()
+                    }
+                    None => dropping_posts(&server).await,
+                };
+                let broker = broker().with_test_base(base);
+                match broker.place_order("token", &order).await {
+                    Ok(placed) => assert!(adopted && placed.order_id == "102", "{case}"),
+                    Err(e) => assert!(
+                        !adopted && matches!(e, BrokerageError::AckedUnconfirmed(_)),
+                        "{case}: {e:?}"
+                    ),
+                }
+            },
+        ))
+        .await;
+    }
+
+    /// A tranche whose answer was lost is not read back, though the account lists it: adopting it
+    /// would send the next.
+    #[tokio::test]
+    async fn a_lost_tranche_sends_no_other() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(answer(503, json!({"Message": "Service Unavailable"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(answer(200, json!({"Errors": [], "Orders": []})))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let two = bracket(Exec::Limit(px("5")), vec![pair(), pair()]);
+        unconfirmed(&server, &two).await;
     }
 
     /// The three rows of a working bracket: entry `parent`, take, stop.
