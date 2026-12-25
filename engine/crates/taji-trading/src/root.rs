@@ -667,9 +667,6 @@ impl TradingRoot {
             hub.clone(),
             halt.clone(),
             &config.state_dir,
-            (config.carry.as_ref())
-                .map(|carry| carry.watch.clone())
-                .unwrap_or_default(),
         );
         // A relaunch holding exits asks the venue's positions and fills now,
         // not a cadence later, and once its fills back to the earliest
@@ -1080,7 +1077,6 @@ impl TradingRoot {
                 .iter()
                 .map(|(account, wake)| (account.clone(), wake.resubscribe()))
                 .collect(),
-            watch: self.exits.watch().clone(),
             #[cfg(feature = "test-support")]
             sims: self.sims.clone(),
         }

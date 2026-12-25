@@ -60,13 +60,10 @@
 //!   never prints again holds nothing. A relaunch holding levels or
 //!   bindings reads the venue at once.
 //! - Never fired on a cross while Taji was closed ([`seen`]): watching
-//!   a level restarts at a launch and its read back's landing. A print stamped
+//!   a level restarts at a boot and its read back's landing. A print stamped
 //!   before that which reached the level suspends it, as does the first print
 //!   after it beyond the level; a print stamped before the hold is not the
-//!   level's, both read on this computer's clock ([`Behind`]). While the read
-//!   back is out, nothing fires and a cross suspends. A root built in place of
-//!   another in a running Taji ([`Watch`]) restarts nothing that one watched,
-//!   and reads back only what it could not.
+//!   level's. While the read back is out, nothing fires and a cross suspends.
 //!   A suspension is framed `flagged` once, kept in `exits.json`, carried by
 //!   every hold of that tranche's leg, and lifts only by the edit that moves
 //!   it ([`Exits::lift`]). A spread's first net after a relaunch or its read
@@ -237,9 +234,6 @@ const SAVE_AGAIN: Duration = Duration::from_secs(5);
 /// How long after a corporate-actions read that failed an update asks again,
 /// in seconds of the feed's time.
 const ACTIONS_AGAIN: i64 = 60;
-/// The longest a live print is on its way, in seconds: what is more of its
-/// lateness is this computer's clock ([`Behind`]).
-const ON_ITS_WAY: i64 = 2;
 /// How old the registry's last update may be for `current` to price off it.
 const FRESH_S: i64 = 10;
 
@@ -334,8 +328,6 @@ pub struct Exits {
     quiet: std::sync::atomic::AtomicBool,
     /// The last save failed: [`Self::save_again`] is at it.
     unsaved: std::sync::atomic::AtomicBool,
-    /// Where these leave what they watch to the exits built in their place.
-    watch: Watch,
     /// Each exit decided and not yet answered, by the id it is sent under.
     fired: Mutex<BTreeMap<Uuid, Latch>>,
     /// Each position an arm bound, with or without levels Taji holds, and
@@ -343,8 +335,8 @@ pub struct Exits {
     bindings: Mutex<BTreeMap<Item, (Bound, OrderSource)>>,
     /// Each account's position steps over the outside fills read once at
     /// boot back to its earliest binding ([`Self::read_back`]), apart from
-    /// the book. `None`: a [`Watch`] brought the account, and no read of it.
-    back: Mutex<BTreeMap<String, Option<Vec<Step>>>>,
+    /// the book.
+    back: Mutex<BTreeMap<String, Vec<Step>>>,
     /// The accounts whose read back is out: none of their bindings is judged.
     reading: Mutex<BTreeSet<String>>,
     /// Held while a close is sized and latched: two trips never size off the
@@ -397,65 +389,6 @@ struct Bound {
     seen: usize,
 }
 
-/// What a running Taji's exits watch, passed from each root to the one built
-/// in its place, whose [`Exits::boot`] watches it on: Taji never closed between
-/// the two. Empty at a launch.
-#[derive(Clone, Default)]
-pub struct Watch(Arc<Mutex<Watched>>);
-
-/// What one [`Exits`] left in a [`Watch`] as it ended, beside its last save.
-#[derive(Default)]
-struct Watched {
-    /// Each account it judged, with its [`Exits::back`]. One it did not bind,
-    /// or whose read back was still out, was not watched.
-    back: BTreeMap<String, Option<Vec<Step>>>,
-    held: BTreeMap<String, Held>,
-    spreads: HashMap<Uuid, Spread>,
-}
-
-impl Watch {
-    /// Whether both are one run's.
-    #[cfg(feature = "test-support")]
-    #[must_use]
-    pub fn is(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-
-    fn take(&self) -> Watched {
-        std::mem::take(&mut *self.lock())
-    }
-
-    fn leave(&self, watched: Watched) {
-        *self.lock() = watched;
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Watched> {
-        (self.0.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-impl Watched {
-    /// The level `key` held on `symbol` as `h`, where it was watched.
-    fn level(&self, symbol: &str, key: &Key, h: &HeldLevel) -> Option<&HeldLevel> {
-        self.back.get(&key.0)?;
-        let (_, levels, _) = self.held.get(symbol)?.owners.get(key)?;
-        levels.iter().find(|was| was.level == h.level)
-    }
-
-    /// `a` where it was watched.
-    fn activation(&self, a: &Activation) -> Option<&Activation> {
-        self.back.get(&a.intent.account)?;
-        let symbol = a.intent.kind.instrument().id();
-        (self.held.get(&symbol)?.activations).get(&a.intent.intent_id)
-    }
-
-    /// Whether no net of `account`'s spread `id` was judged since watching
-    /// began ([`Spread::first`]).
-    fn first(&self, account: &str, id: Uuid) -> bool {
-        !self.back.contains_key(account) || self.spreads.get(&id).is_none_or(|was| was.first)
-    }
-}
-
 /// How an equity's corporate actions of one day stand ([`Exits::screen`]).
 enum Screen {
     /// A read is out: closed once it answered, or held an update for as long
@@ -468,59 +401,6 @@ enum Screen {
         left: Duration,
     },
     Checked,
-}
-
-/// How far a feed's stamps run behind this computer's clock, shown by the
-/// prints one hold hears: a hold is stamped on that clock, its prints by the
-/// feed, and on a fast one every print would read as from before the hold.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Behind {
-    #[default]
-    Unread,
-    /// One print came this late, taken then (ns). It alone shows nothing: a
-    /// feed's first may be an old one sent again.
-    Once { late: i64, taken: i64 },
-    /// In seconds, and kept: the clock the hold was stamped on.
-    Shown(i64),
-}
-
-impl Behind {
-    /// `update` read, and the seconds that bring its stamp onto this
-    /// computer's clock. Shown by a print as late as one taken a second or
-    /// more before it, to the second: old prints sent again come in one burst,
-    /// or each less late than the last. What a live print is late on its way
-    /// ([`ON_ITS_WAY`]) is not counted, so none from before the hold reads as
-    /// after it.
-    fn read(&mut self, update: &Update) -> i64 {
-        const SECOND: i64 = 1_000_000_000;
-        let (stamped, taken) = match update {
-            Update::Trade(t) => (t.ts_event, t.ts_init),
-            Update::Quote(q) => (q.ts_event, q.ts_init),
-            _ => return 0,
-        };
-        // One the feed does not stamp is on this computer's clock already.
-        let Some(late) = stamped.map(|at| taken - at) else {
-            return 0;
-        };
-        match *self {
-            Self::Shown(_) => {}
-            // Later than the last: an old one again.
-            Self::Once { late: was, .. } if late - was >= SECOND => {}
-            Self::Once {
-                late: was,
-                taken: at,
-            } if was - late < SECOND => {
-                if taken - at >= SECOND {
-                    *self = Self::Shown((late.min(was) / SECOND - ON_ITS_WAY).max(0));
-                }
-            }
-            Self::Unread | Self::Once { .. } => *self = Self::Once { late, taken },
-        }
-        match self {
-            Self::Shown(behind) => *behind,
-            Self::Unread | Self::Once { .. } => 0,
-        }
-    }
 }
 
 /// An exit decided and not yet answered, written before its submit: a crash
@@ -813,9 +693,6 @@ struct Activation {
     /// The first update judged since a boot is not yet seen.
     #[serde(skip)]
     first: bool,
-    /// As [`HeldLevel::behind`].
-    #[serde(skip)]
-    behind: Behind,
 }
 
 /// An activation that ended with no order the read model holds, as
@@ -837,11 +714,9 @@ struct HeldLevel {
     level: SupervisedLevel,
     /// UTC second first held at this price: no print before it is this level's.
     at: i64,
-    /// UTC second Taji last began watching it: `at`, raised by a launch or a
+    /// UTC second Taji last began watching it: `at`, raised by a boot or a
     /// read back landing.
     from: i64,
-    /// How far its feed's stamps run behind the clock `at` and `from` are on.
-    behind: Behind,
     /// Watching restarted at `from` and no print since is judged yet.
     first: bool,
     /// Why it is not judged: a cross while Taji was closed, the venue
@@ -867,7 +742,7 @@ enum Seen {
 /// Why a cross before watching restarted suspends a level.
 const CLOSED: &str = "Taji was closed";
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Held {
     /// Each owner's levels and the position they are held over.
     owners: BTreeMap<Key, (OrderSource, Vec<HeldLevel>, Bound)>,
@@ -915,17 +790,14 @@ impl Exits {
     /// supervised whose order the read model holds. A level or spread of an
     /// account this root did not bind stays on disk, unworked, noticed once
     /// per account; a feed that will not open is framed and retried; an entry
-    /// that does not read is noticed and not held. What `watch` holds is
-    /// watched on, all else from now.
+    /// that does not read is noticed and not held.
     pub(crate) fn boot(
         accounts: BTreeSet<String>,
         read_model: Arc<ReadModel>,
         hub: Arc<Hub>,
         halt: Arc<HaltController<NotifyingJournal>>,
         state_dir: &Path,
-        watch: Watch,
     ) -> Arc<Self> {
-        let watched = watch.take();
         let path = state_dir.join("exits.json");
         let mut dropped = Vec::new();
         let mut saved = match std::fs::read(&path) {
@@ -1036,11 +908,10 @@ impl Exits {
             ended: Mutex::new(ended),
             quiet: std::sync::atomic::AtomicBool::new(false),
             unsaved: std::sync::atomic::AtomicBool::new(false),
-            watch,
             // Kept until boot serves it as a notice, counted in flight meanwhile.
             fired: Mutex::new(unresolved.clone()),
             bindings: Mutex::new(bindings),
-            back: Mutex::new(watched.back.clone()),
+            back: Mutex::default(),
             reading: Mutex::default(),
             sizing: tokio::sync::Mutex::new(()),
             minted: Mutex::default(),
@@ -1097,15 +968,6 @@ impl Exits {
                         unbound.insert(account.to_string());
                     }
                     let key = (account.to_string(), owner.to_string());
-                    let levels = (levels.into_iter())
-                        .map(|h| match watched.level(symbol, &key, &h) {
-                            Some(was) => HeldLevel {
-                                suspended: h.suspended,
-                                ..was.clone()
-                            },
-                            None => h,
-                        })
-                        .collect();
                     (held.entry(symbol.clone()).or_default().owners)
                         .insert(key, (source, levels, bound));
                 }
@@ -1122,13 +984,7 @@ impl Exits {
                     expired_at_boot.push(activation.intent);
                     continue;
                 }
-                match watched.activation(&activation) {
-                    Some(was) => {
-                        (activation.from_utc, activation.first) = (was.from_utc, was.first);
-                        activation.behind = was.behind;
-                    }
-                    None => (activation.from_utc, activation.first) = (now, true),
-                }
+                (activation.from_utc, activation.first) = (now, true);
                 if !exits.accounts.contains(&activation.intent.account) {
                     unbound.insert(activation.intent.account.clone());
                 }
@@ -1160,8 +1016,7 @@ impl Exits {
                         row.note = Some(unresolved_frame(*latch_id, latch));
                     }
                 }
-                let first = watched.first(&account, id);
-                let Some(mut spread) = Spread::of(&account, owner, &view.intent.kind, rows, first)
+                let Some(mut spread) = Spread::of(&account, owner, &view.intent.kind, rows, true)
                 else {
                     continue;
                 };
@@ -1414,41 +1269,16 @@ impl Exits {
     /// Stop judging for good, as a drop would: every stream aborted, nothing
     /// judged, no exit placed and `exits.json` never written again, so the
     /// next root's [`Self::boot`] reads the last save whole, one that failed
-    /// tried once more, and what was watched beside it ([`Watch`]).
+    /// tried once more.
     pub(crate) fn quiesce(&self) {
         if self.unsaved.load(std::sync::atomic::Ordering::SeqCst) {
             self.save(&self.lock(), &self.spreads());
         }
-        self.leave();
+        self.quiet.store(true, std::sync::atomic::Ordering::SeqCst);
         for stream in self.streams().values() {
             stream.task.abort();
         }
         self.awake.lock().expect("never poisoned").set(false);
-    }
-
-    /// Quiet from here on, what was watched until now left in its [`Watch`]:
-    /// under `held`'s lock, so it is what the last save wrote.
-    fn leave(&self) {
-        let held = self.lock();
-        if self.quiet.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            return;
-        }
-        let reading = self.reading();
-        let back = self.back();
-        let left = Watched {
-            back: (self.accounts.iter())
-                .filter(|account| !reading.contains(*account))
-                .map(|account| (account.clone(), back.get(account).cloned().flatten()))
-                .collect(),
-            held: held.clone(),
-            spreads: self.spreads().clone(),
-        };
-        self.watch.leave(left);
-    }
-
-    /// Where these leave what they watch.
-    pub(crate) fn watch(&self) -> &Watch {
-        &self.watch
     }
 
     pub(crate) fn quiet(&self) -> bool {
@@ -1562,15 +1392,14 @@ impl Exits {
                                 && h.level.direction == level.direction
                         });
                         let carry = parked.then(|| carried.iter().copied().find(|h| same(h)));
-                        let (at, from, behind, first, refused) = (still.or(carry.flatten()))
-                            .map_or((now, now, Behind::Unread, false, false), |h| {
-                                (h.at, h.from, h.behind, h.first, h.refused)
+                        let (at, from, first, refused) = (still.or(carry.flatten()))
+                            .map_or((now, now, false, false), |h| {
+                                (h.at, h.from, h.first, h.refused)
                             });
                         HeldLevel {
                             level,
                             at,
                             from,
-                            behind,
                             first,
                             suspended,
                             refused,
@@ -1671,7 +1500,6 @@ impl Exits {
                 from_utc: now,
                 suspended: None,
                 first: false,
-                behind: Behind::Unread,
             };
             (held.entry(symbol).or_default().activations)
                 .insert(activation.intent.intent_id, activation);
@@ -2269,8 +2097,7 @@ impl Exits {
                     if crate::hub::chart_session(symbol, class, session, at).is_none() {
                         continue;
                     }
-                    let behind = held.behind.read(update);
-                    match seen_print(held, price, at, behind, watching) {
+                    match seen_print(held, price, at, watching) {
                         Seen::Skip => {}
                         Seen::Suspend => {
                             let reason = crossed(&held.level, at, CLOSED);
@@ -2372,7 +2199,7 @@ impl Exits {
                     a.from_utc,
                     &mut a.first,
                     suspended,
-                    at + a.behind.read(update),
+                    at,
                     watching,
                 ) {
                     Seen::Skip => true,
@@ -2564,8 +2391,8 @@ impl Exits {
     }
 
     /// Suspends for `why` every level, activation and spread tranche held on
-    /// `equity` before `since` (an option's through its underlying), each
-    /// framed `flagged` once and saved.
+    /// `equity` before `since` (an option's through its underlying, a spread's
+    /// by its entry's place), each framed `flagged` once and saved.
     fn suspend_over(&self, equity: &Subject, since: i64, why: &str) {
         let on = |item: Option<Subject>| item.and_then(|i| equity_of(&i)).as_ref() == Some(equity);
         let mut flags = Vec::new();
@@ -2596,7 +2423,10 @@ impl Exits {
                 }
             }
             for (id, s) in spreads.iter_mut() {
-                if !(s.legs.iter()).any(|l| on(Some(Subject::Instrument(l.instrument.clone())))) {
+                let placed = self.read_model.order(&s.account, *id).map(|v| v.at.as_second());
+                if placed.is_some_and(|at| at >= since)
+                    || !(s.legs.iter()).any(|l| on(Some(Subject::Instrument(l.instrument.clone()))))
+                {
                     continue;
                 }
                 for row in (s.rows.iter_mut()).filter(|r| r.state == TrancheState::Supervised) {
@@ -2665,7 +2495,7 @@ impl Exits {
     fn ended(&self, account: &str, view: &AccountView, symbol: &str, bound: Bound) -> bool {
         let listed = self.read_model.venue_held().ended_after(account, symbol);
         let back = self.back();
-        let back = (back.get(account)).map_or(&[][..], |steps| steps.as_deref().unwrap_or(&[]));
+        let back = back.get(account).map_or(&[][..], Vec::as_slice);
         ends(&view.steps, symbol).any(|s| s.at > bound.since)
             || ends(back, symbol).any(|s| s.at > bound.since)
             || ends(&view.steps, symbol)
@@ -3206,24 +3036,14 @@ impl Exits {
     }
 
     /// [`Self::read_back`] in the background; nothing on `account` is judged
-    /// until it lands or is framed. An account a [`Watch`] brought is judged
-    /// on meanwhile, and read only where the last root's read failed.
+    /// until it lands or is framed.
     pub(crate) fn read_back_soon(&self, account: String, reads: Arc<dyn VenueReads>) {
-        let watched = match self.back().get(&account) {
-            Some(Some(_)) => return,
-            Some(None) => true,
-            None => false,
-        };
-        if !watched {
-            self.reading().insert(account.clone());
-        }
+        self.reading().insert(account.clone());
         let me = self.me.clone();
         self.runtime.spawn(async move {
             if let Some(exits) = me.upgrade() {
                 exits.read_back(&account, reads.as_ref()).await;
-                if !watched {
-                    exits.landed(&account);
-                }
+                exits.landed(&account);
             }
         });
     }
@@ -3303,7 +3123,7 @@ impl Exits {
         }
         match steps {
             Some(steps) => {
-                self.back().insert(account.to_string(), Some(steps));
+                self.back().insert(account.to_string(), steps);
             }
             None => {
                 let now = taji_types::clock::now();
@@ -3546,7 +3366,6 @@ impl Exits {
             };
             (lifted.suspended, lifted.refused) = (None, false);
             (lifted.at, lifted.from, lifted.first) = (now, now, false);
-            lifted.behind = Behind::Unread;
             self.save(&held, &self.spreads());
         }
         self.changed();
@@ -3996,7 +3815,7 @@ impl Exits {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn back(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Option<Vec<Step>>>> {
+    fn back(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Vec<Step>>> {
         self.back
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -4957,7 +4776,6 @@ impl Exits {
 
 impl Drop for Exits {
     fn drop(&mut self) {
-        self.leave();
         self.wake.notify_one();
         for stream in self.streams().values() {
             stream.task.abort();
@@ -5157,9 +4975,8 @@ impl Held {
     }
 }
 
-/// [`seen`] for a level at `price`, the print stamped `at` by a feed `behind`
-/// this computer's clock.
-fn seen_print(held: &mut HeldLevel, price: Decimal, at: i64, behind: i64, watching: bool) -> Seen {
+/// [`seen`] for a level at `price`.
+fn seen_print(held: &mut HeldLevel, price: Decimal, at: i64, watching: bool) -> Seen {
     let reached = reached(held.level.level, held.level.direction, price);
     if reached
         && held
@@ -5176,14 +4993,13 @@ fn seen_print(held: &mut HeldLevel, price: Decimal, at: i64, behind: i64, watchi
         held.from,
         &mut held.first,
         suspended,
-        at + behind,
+        at,
         watching,
     )
 }
 
 /// What one update stamped `at`, `reached` or not, is to a level or an
-/// activation held at `held_at` and watched from `from`, all on this
-/// computer's clock ([`Behind`]), in order: nothing
+/// activation held at `held_at` and watched from `from`, in order: nothing
 /// while suspended or stamped before it was held; while its account's read
 /// back is out (`!watching`) a reach suspends it; a reach stamped before
 /// watching restarted suspends it, as does the first one after a restart
@@ -5984,7 +5800,6 @@ fn levels_of(rows: &Value, now: i64) -> Option<Vec<HeldLevel>> {
                 level,
                 at: row["held_utc"].as_i64()?,
                 from: now,
-                behind: Behind::Unread,
                 first: true,
                 suspended,
                 refused: false,
@@ -6534,8 +6349,9 @@ mod tests {
         assert!(exits.node()["rows"][0]["actions_unchecked"].is_null());
     }
 
-    /// A split suspends the spreads with a leg on its equity and no other,
-    /// framed: SPY's the vertical of its puts, AMD's only the stop beside it.
+    /// A split suspends the spreads with a leg on its equity held since before
+    /// that day and no other, framed: SPY's the vertical of its puts, AMD's
+    /// only the stop beside it.
     #[tokio::test]
     async fn a_split_ex_today_suspends_the_spreads_on_its_equity_alone() {
         let today = (taji_types::clock::now().in_tz("America/New_York"))
@@ -6549,7 +6365,8 @@ mod tests {
             eprintln!("case: {split} splits");
             let dir = tempfile::tempdir().unwrap();
             let nets = Arc::new(Nets::default());
-            let root = sim_root(dir.path(), &nets, &journal(), Clock::Wall).await;
+            let before = Clock::Virtual(open_clock());
+            let root = sim_root(dir.path(), &nets, &journal(), before).await;
             crate::hub::reference::hold_actions(
                 root.hub(),
                 &format!("equity:{split}").parse().unwrap(),
@@ -6581,6 +6398,28 @@ mod tests {
                 "{split}: {said:?}"
             );
         }
+    }
+
+    /// SPY split today: a vertical sold since, at the split's strikes, keeps
+    /// its stop, and the net past it closes it.
+    #[tokio::test]
+    async fn a_spread_opened_after_the_split_keeps_its_stop() {
+        let today = (taji_types::clock::now().in_tz("America/New_York"))
+            .expect("the New York zone loads")
+            .date()
+            .to_string();
+        let (dir, nets) = (tempfile::tempdir().unwrap(), Arc::new(Nets::default()));
+        let root = sim_root(dir.path(), &nets, &journal(), Clock::Wall).await;
+        crate::hub::reference::hold_actions(
+            root.hub(),
+            &"equity:SPY".parse().unwrap(),
+            &[("split", "forward", today.as_str(), (1, 2))],
+        );
+        let id = sold_vertical(&root, &nets, OrderSource::Human, vec![tranche(None, 240)]).await;
+        quote(root.exits(), &nets, &LONG, 50, 60).await;
+        quote(root.exits(), &nets, &SHORT, 300, 310).await;
+        let held = row(&root, id);
+        assert_eq!(held.state, TrancheState::Sent, "{held:?}");
     }
 
     /// Reconcile adopting 100 AMD more than Taji saw fill suspends the stop:
@@ -12687,7 +12526,6 @@ mod tests {
             level,
             at,
             from,
-            behind: Behind::Unread,
             first,
             suspended,
             refused,
@@ -12760,176 +12598,6 @@ mod tests {
                 assert_eq!(suspended(exits), vec![stop(95)]);
             }
         }
-    }
-
-    /// A root built in place of another in a running Taji (`trading::retire`,
-    /// then the boot), over the hub and arms [`TradingRoot::carry`] hands on or
-    /// over a hub of its own, watches on: the first print after it is past the
-    /// stop, and fires it as one after a feed's lapse does.
-    #[tokio::test]
-    async fn a_rebuild_in_a_running_taji_leaves_a_stop_live() {
-        for carried in [true, false] {
-            eprintln!("case: carried {carried}");
-            let dir = tempfile::tempdir().unwrap();
-            let first = root(dir.path(), &["SIM"], &FakeStream::new()).await;
-            hold_shares(&first, "SIM", 100).await;
-            let level = SupervisedLevel {
-                qty: Decimal::ONE_HUNDRED,
-                ..stop(95)
-            };
-            (first.exits())
-                .hold("SIM", "AMD", vec![level], Bind::Fresh(OrderSource::Human))
-                .expect("the feed opens");
-            print(first.exits(), 96.0, live_second()).await;
-            assert!(suspended(first.exits()).is_empty() && exits_sent(&first, "SIM").is_empty());
-
-            let hub = first.hub().clone();
-            let carry = (first.carry()).arm("B", crate::config::Armed::sim(&hub));
-            first.quiesce().await;
-            drop(first);
-            let mut config = config(dir.path(), &["SIM", "B"], hub_over(FakeStream::new()));
-            if carried {
-                config.carry = Some(carry);
-            } else if let Some(own) = &mut config.carry {
-                own.watch = carry.watch;
-            }
-            let second = TradingRoot::boot(&config).await.expect("both arms bind");
-            let exits = second.exits();
-            settle("the read back landed", || !exits.reading_back("SIM")).await;
-
-            print(exits, 94.0, live_second()).await;
-            drained(&second, "SIM").await;
-            assert_eq!(
-                (
-                    exits_sent(&second, "SIM").len(),
-                    exits.suspension("SIM", "AMD", "run", Leg::Stop)
-                ),
-                (1, None),
-                "exits sent, and why the stop is suspended"
-            );
-        }
-    }
-
-    /// What the replaced root had not watched since the launch, its account not
-    /// bound there or no print of it judged, a rebuild watches as a relaunch
-    /// does: the first print past the stop suspends it.
-    #[tokio::test]
-    async fn a_rebuild_suspends_a_crossed_stop_no_print_was_judged_on_since_the_launch() {
-        for between in [vec!["B"], vec!["SIM", "B"]] {
-            eprintln!("case: {between:?} bound between");
-            let dir = tempfile::tempdir().unwrap();
-            drop(one_under_a_stop(dir.path(), OrderSource::Human).await);
-            let launched = root(dir.path(), &between, &FakeStream::new()).await;
-            settle("the read back landed", || {
-                !launched.exits().reading_back("SIM")
-            })
-            .await;
-            let watch = launched.carry().watch;
-            launched.quiesce().await;
-            drop(launched);
-
-            let mut config = config(dir.path(), &["SIM", "B"], hub_over(FakeStream::new()));
-            config.carry.as_mut().expect("a hub").watch = watch;
-            let rebuilt = TradingRoot::boot(&config).await.expect("both arms bind");
-            let exits = rebuilt.exits();
-            settle("the read back landed", || !exits.reading_back("SIM")).await;
-            print(exits, 94.0, live_second()).await;
-            drained(&rebuilt, "SIM").await;
-            assert!(exits_sent(&rebuilt, "SIM").is_empty(), "fired unwatched");
-            assert_eq!(suspended(exits), vec![stop(95)]);
-        }
-    }
-
-    /// A read back that failed at the launch is asked again by a rebuild, which
-    /// watches on meanwhile: the user sold and bought back while Taji was
-    /// closed, so the stop is released, never fired on the new position.
-    #[tokio::test]
-    async fn a_rebuild_asks_again_for_a_read_back_that_failed() {
-        let dir = tempfile::tempdir().unwrap();
-        let (launched, _, since) = relaunched_over_a_stop(dir.path(), None, false).await;
-        settle("the read back failed", || {
-            !launched.exits().reading_back("SIM")
-        })
-        .await;
-        print(launched.exits(), 96.0, live_second()).await;
-        // The buy is made by the time the rebuild asks.
-        while taji_types::clock::now().as_second() <= since + 2 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        let (watch, journal) = (launched.carry().watch, launched.journal().clone());
-        launched.exits().quiesce();
-        drop(launched);
-
-        let mut config = config(dir.path(), &["SIM"], hub_over(FakeStream::new()));
-        config.carry.as_mut().expect("a hub").watch = watch;
-        let trip = [(Side::Sell, 1), (Side::Buy, 2)];
-        let fills = (trip.iter().enumerate())
-            .map(|(n, (side, after))| outside(*side, since + after, &n.to_string()))
-            .collect();
-        let reads = VenueFills::gated(since, fills);
-        let (_, ops) = crate::arms::sim_arm(None, Some(dir.path().join("sim.json"))).unwrap();
-        let rebuilt = TradingRoot::boot_with(
-            &config,
-            BTreeMap::from([("SIM".to_string(), ops)]),
-            BTreeMap::from([("SIM".to_string(), reads.clone() as Arc<dyn VenueReads>)]),
-            BTreeMap::new(),
-            journal,
-        )
-        .await
-        .expect("the sim boots");
-        let exits = rebuilt.exits();
-        settle("the fills are asked for again", || reads.asked(since)).await;
-        assert!(!exits.reading_back("SIM"), "watched on meanwhile");
-        reads.gate.add_permits(1);
-        settle("the read back landed", || {
-            exits.back().get("SIM").is_some_and(Option::is_some)
-        })
-        .await;
-        print(exits, 94.0, live_second()).await;
-        drained(&rebuilt, "SIM").await;
-        assert!(exits_sent(&rebuilt, "SIM").is_empty(), "never fired");
-        assert!(exits.held("SIM", "AMD").is_empty(), "released");
-    }
-
-    /// A rebuild watches a spread's exits and an order held until its rule
-    /// passes on as it does a level: the first net past the stop closes the
-    /// spread, the first print past the rule places the order.
-    #[tokio::test]
-    async fn a_rebuild_in_a_running_taji_leaves_a_spread_and_a_held_order_live() {
-        let dir = tempfile::tempdir().unwrap();
-        let (nets, journal) = (Arc::new(Nets::default()), journal());
-        let exits = vec![tranche(None, 240)];
-        let (first, id) = credit_vertical(dir.path(), &nets, &journal, exits, Clock::Wall).await;
-        let held = held_spy(&first, "SIM").await;
-        let watch = first.carry().watch;
-        first.exits().quiesce();
-        drop(first);
-        reopened(&nets);
-
-        let mut config = config(dir.path(), &["SIM"], hub_over(FakeStream::new()));
-        config.carry.as_mut().expect("a hub").watch = watch;
-        let (_, ops) = crate::arms::sim_arm(Some(nets.clone()), Some(dir.path().join("sim.json")))
-            .expect("the sim arm");
-        let second = TradingRoot::boot_clocked(
-            &config,
-            BTreeMap::from([("SIM".to_string(), ops)]),
-            BTreeMap::new(),
-            BTreeMap::new(),
-            journal,
-            Clock::Wall,
-        )
-        .await
-        .expect("the sim boots");
-        quote(second.exits(), &nets, &LONG, 50, 60).await;
-        quote(second.exits(), &nets, &SHORT, 300, 310).await;
-        assert_eq!(row(&second, id).state, TrancheState::Sent);
-
-        assert!(second.exits().holds_activation("SIM", held));
-        rule_print(second.exits(), 4_999.0, next_open() + 30).await;
-        settle("the held order is placed", || {
-            !sent_spy(&second, "SIM").is_empty()
-        })
-        .await;
     }
 
     /// The first print after a lapse is past the stop: a lapse while Taji
@@ -13644,7 +13312,6 @@ mod tests {
             level: stop(95),
             at,
             from,
-            behind: Behind::Unread,
             first,
             suspended: suspended.map(str::to_string),
             refused: false,
@@ -13667,19 +13334,16 @@ mod tests {
         for (why, mut held, price, print_at, watching, seen_as, first) in rows {
             let price = Decimal::new(price, 0);
             assert_eq!(
-                seen_print(&mut held, price, print_at, 0, watching),
+                seen_print(&mut held, price, print_at, watching),
                 seen_as,
                 "{why}"
             );
             assert_eq!(held.first, first, "{why}: first");
         }
         let mut hold = held(true, at, None);
+        assert_eq!(seen_print(&mut hold, Decimal::new(96, 0), at, true), Skip);
         assert_eq!(
-            seen_print(&mut hold, Decimal::new(96, 0), at, 0, true),
-            Skip
-        );
-        assert_eq!(
-            seen_print(&mut hold, Decimal::new(94, 0), at + 1, 0, true),
+            seen_print(&mut hold, Decimal::new(94, 0), at + 1, true),
             Fire,
             "short, then past"
         );
@@ -13897,92 +13561,6 @@ mod tests {
             print(exits, 89.0, at + 1).await;
             drained(&root, "SIM").await;
             assert_eq!(exits_sent(&root, "SIM").len(), 1, "fired once");
-        }
-    }
-
-    /// The computer's clock runs ten minutes ahead of the feed's. Prints that
-    /// arrive after the stop was held, stamped ten minutes back by the feed,
-    /// fall through it: it fires.
-    #[tokio::test]
-    async fn a_stop_held_on_a_fast_clock_fires_on_the_feeds_prints() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = one_under_a_stop(dir.path(), OrderSource::Human).await;
-        let exits = root.exits();
-        let held = MINUTE + 3_600;
-        held_since(exits, "AMD", held);
-        let mut heard = exits.subscribe();
-        for (n, price) in [(1, 96.0), (2, 94.0), (3, 90.0)] {
-            let stamped = amd_print(taji_alpaca::provider(), price, held + n - 600);
-            let Update::Trade(print) = stamped else {
-                unreachable!()
-            };
-            let arrives = Update::Trade(taji_brokerage::TradeTick {
-                ts_init: (held + n) * 1_000_000_000,
-                ..print
-            });
-            exits.judged(&amd_key(), arrives).await;
-        }
-        drained(&root, "SIM").await;
-        assert_eq!(
-            (exits_sent(&root, "SIM").len(), failures(&mut heard)),
-            (1, Vec::<String>::new()),
-            "exits sent, and what the trader is told"
-        );
-    }
-
-    /// A feed runs behind the clock only as two prints a second or more apart,
-    /// as late as each other, show it: never one, nor old ones sent again.
-    #[test]
-    fn a_feed_is_behind_the_clock_as_live_prints_show() {
-        /// A print's stamp and when it was taken, in ms.
-        type Taken = (Option<i64>, i64);
-        // (why, its prints) → behind, in s
-        #[rustfmt::skip] // one row per case reads as the rule's table
-        let rows: [(&str, &[Taken], i64); 9] = [
-            ("one print", &[(Some(-600_000), 0)], 0),
-            ("two as late", &[(Some(-600_000), 0), (Some(-599_000), 1_000)], 598),
-            ("and kept", &[(Some(-600_000), 0), (Some(-599_000), 1_000), (Some(1_900), 2_000)], 598),
-            ("old ones in a burst", &[(Some(-600_000), 0), (Some(-599_500), 10), (Some(-599_100), 20)], 0),
-            ("a backlog catching up", &[(Some(-600_000), 0), (Some(-300_000), 1_000), (Some(1_900), 2_000)], 0),
-            ("one old one again", &[(Some(-600_000), 0), (Some(-600_000), 1_000), (Some(-600_000), 5_000)], 0),
-            ("an old one, then live", &[(Some(-600_000), 0), (Some(900), 1_000), (Some(2_900), 3_000)], 0),
-            ("late on its way alone", &[(Some(-1_500), 0), (Some(-500), 1_000)], 0),
-            ("a slow clock", &[(Some(600_000), 0), (Some(601_000), 1_000)], 0),
-        ];
-        for (why, prints, behind) in rows {
-            let mut shown = Behind::default();
-            let mut last = 0;
-            for &(stamped, taken) in prints {
-                let mut update = amd_print(taji_alpaca::provider(), 96.0, MINUTE);
-                let Update::Trade(print) = &mut update else {
-                    unreachable!()
-                };
-                print.ts_event = stamped.map(|ms| ms * 1_000_000);
-                print.ts_init = taken * 1_000_000;
-                last = shown.read(&update);
-            }
-            assert_eq!(last, behind, "{why}");
-        }
-    }
-
-    /// An order held on a clock ten minutes ahead of the feed's fires on the
-    /// feed's prints from after its hold, and on none from before it.
-    #[tokio::test]
-    async fn an_order_held_on_a_fast_clock_fires_on_the_feeds_prints() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
-        let id = held_spy(&root, "SIM").await;
-        let at = next_open() + 1_200;
-        root.exits().held_at(id, at);
-        for (price, after, sent) in [(5_001.0, -2, 0), (4_999.0, -1, 0), (4_999.0, 2, 1)] {
-            let mut update = update_of(equity_print("SPX", price, at + after - 600));
-            let Update::Trade(print) = &mut update else {
-                unreachable!()
-            };
-            print.ts_init = (at + after) * 1_000_000_000;
-            root.exits().judged(&spx_key(), update).await;
-            drained(&root, "SIM").await;
-            assert_eq!(sent_spy(&root, "SIM").len(), sent, "taken {after} s after");
         }
     }
 
