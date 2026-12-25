@@ -287,7 +287,6 @@ impl TradingRoot {
         self.owned_by(source, account, intent_id).await?;
         self.chases().end(intent_id, "cancelled");
         self.exits().end_spread(intent_id, "cancelled");
-        self.exits().cancelled_by_others(intent_id);
         let handle = self.account_handle(account)?;
         if if_saved {
             handle.cancel_if_saved(intent_id, reason).await

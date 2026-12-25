@@ -23,14 +23,8 @@
 //! places the reversed spread at its natural through `place_as`. A leg not
 //! live disconnects the stream: no net, nothing judged, the gap framed once
 //! its rows return. Its tranches' states are kept beside the levels, so
-//! a relaunch re-holds a spread still supervised or whose close still rests,
-//! its legs and exits read off the order in the read model.
-//!
-//! That close is watched until the venue's orders say it is over
-//! ([`Exits::watch_close`]), by a relaunch too, and no other is sent before. A row
-//! past its tranche's stop that its price no longer crosses cancels it, once;
-//! a take's is not chased. Expired, or cancelled so, what it left unfilled is
-//! supervised again; ended by anybody else, or lost, its tranche is suspended.
+//! a relaunch re-holds a spread still supervised, its legs and exits read off
+//! the order in the read model.
 //!
 //! The rules every close keeps:
 //! - Sized at the trip, one function for every `Exit` close
@@ -91,14 +85,14 @@
 //!   answer holds up its feed.
 //!   While the account's close is out ([`Clearances::close`]) nothing fires;
 //!   once it ends, the next print through does.
-//! - A close that never reached the venue (refused here, a halt, a 429, not
-//!   sent) holds its tranche again, live: said once per reason, asked again
-//!   by a print in a later second, and once the reason repeats no sooner than
-//!   [`ASK_AGAIN`].
+//! - A close that never reached the venue holds its tranche again, live: said
+//!   once per reason, asked again by a print in a later second, then every
+//!   [`ASK_AGAIN`] where its account turned it away. [`ASKS`] of those in a
+//!   row suspend its level: some orders no ask can send.
 //! - A close the venue refuses, no order made, holds its tranche again; a
 //!   level whose own close, or its position's, was refused before is
-//!   suspended instead, the venue's reason its words, and a spread's tranche
-//!   fails. That count is this run's, never saved: a relaunch allows one more.
+//!   suspended instead, the venue's reason its words. That count is this
+//!   run's, never saved: a relaunch allows one more.
 //! - A close whose outcome is unknown, its answer lost, keeps its tranche out
 //!   and fires nothing more of its account's on the symbol until the venue's
 //!   orders say ([`settled`]): filled, it is done; lost or ended unfilled,
@@ -151,10 +145,8 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use rust_decimal::Decimal;
 use serde_json::{Map, Value, json};
-use stadium::actor::{CancelOutcome, SubmitOutcome, order_legs};
-use stadium::event::{EventKind, TerminalSource, TerminalState};
+use stadium::actor::{SubmitOutcome, order_legs};
 use stadium::halt::HaltController;
-use stadium::journal::Journal;
 use stadium::lifecycle::OrderState;
 use stadium::projection::source_key;
 use taji_brokerage::capabilities::held_rule;
@@ -180,7 +172,7 @@ use uuid::Uuid;
 
 use crate::awake::Awake;
 use crate::clearance::{Clearance, Clearances};
-use crate::commands::{HumanOrder, Track};
+use crate::commands::{HumanOrder, Placed, Track};
 use crate::error::TradingError;
 use crate::hub::{Feed, Hub, reference};
 use crate::journal::NotifyingJournal;
@@ -199,12 +191,11 @@ const FIRST_WAIT: Duration = Duration::from_millis(250);
 const MAX_WAIT: Duration = Duration::from_secs(5);
 /// A spread tranche's note, and every frame's lead, once its position is gone.
 const RELEASED: &str = "released: flat";
-/// The least seconds between two asks of a close, or of a cancel, that the
-/// same reason keeps from the venue: each ask of a close is a journal row.
+/// The seconds between two asks of a close that keeps not reaching its venue.
 const ASK_AGAIN: i64 = 5;
-/// The reason Taji's cancel of a spread's close is journaled for, by which a
-/// relaunch tells it from anybody else's.
-const OUTRUN: &str = "its stop is past and its price no longer crosses";
+/// The asks, about a minute of them, after which a close that never reached
+/// its venue suspends its level: some orders no ask can send.
+const ASKS: u32 = 12;
 /// How a release frame says a position ended, unless no fill ended it.
 const FLAT: &str = "is flat or was closed since";
 
@@ -576,58 +567,6 @@ struct Spread {
     /// The tranches whose close is decided and not yet saved sent or failed:
     /// no other update trips them meanwhile.
     closing: BTreeSet<usize>,
-    /// What this run knows of each tranche's closes, by its index.
-    closes: BTreeMap<usize, Closes>,
-}
-
-/// What this run knows of one spread tranche's closes.
-#[derive(Debug, Clone, Default)]
-struct Closes {
-    /// Its last close may still fill: watched ([`Exits::watch_close`]).
-    out: Option<Cancel>,
-    /// The combos that close filled that are off its row's `qty` already.
-    counted: Decimal,
-    /// The venue refused one: refusing another fails the tranche.
-    refused: bool,
-    /// As [`HeldLevel::unsent`].
-    unsent: Option<(String, i64)>,
-}
-
-impl Closes {
-    /// What `close`, `row`'s last, filled, off its `qty`: told of late too.
-    fn count(&mut self, row: &mut SpreadTranche, close: &OrderView) {
-        let filled = combos_filled(close);
-        row.qty -= filled - std::mem::replace(&mut self.counted, filled);
-    }
-}
-
-/// Who asked a spread tranche's close cancelled, this run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cancel {
-    Unasked,
-    /// Taji, and the venue has it or may: never asked twice.
-    Asked,
-    /// Taji, on the row stamped this second, and the venue did not take it:
-    /// asked again by one [`ASK_AGAIN`] later.
-    Untaken(i64),
-    /// Somebody else.
-    Theirs,
-}
-
-/// What a spread tranche's close, once answered or over, leaves of it.
-enum Left {
-    /// It may still fill, unconfirmed for this reason or acked.
-    Out(Option<String>),
-    Filled,
-    /// Over with this many combos filled: the rest is supervised again.
-    Again(&'static str, Decimal),
-    /// Nothing reached the venue.
-    Unsent(String),
-    /// The venue refused it.
-    Refused(String),
-    /// Not Taji's to send again.
-    Suspended(String),
-    Failed(String),
 }
 
 impl Spread {
@@ -654,23 +593,13 @@ impl Spread {
             exits: exits.clone(),
             first,
             closing: BTreeSet::new(),
-            closes: BTreeMap::new(),
         })
-    }
-
-    /// Whether `tranche`'s close may still fill.
-    fn out(&self, tranche: usize) -> bool {
-        (self.closes.get(&tranche)).is_some_and(|c| c.out.is_some())
-    }
-
-    /// Whether a tranche is still Taji's: held, or its close out.
-    fn worked(&self) -> bool {
-        (self.rows.iter()).any(|r| r.state.held() || self.out(r.tranche))
     }
 
     /// Its `spread:` quotes stream while a tranche is still Taji's.
     fn keys(&self) -> impl Iterator<Item = StreamKey> {
-        self.worked().then(|| spread_key(&self.legs)).into_iter()
+        let held = self.rows.iter().any(|r| r.state.held());
+        held.then(|| spread_key(&self.legs)).into_iter()
     }
 }
 
@@ -727,8 +656,11 @@ struct HeldLevel {
     /// a refusal of its own close next suspends it ([`Exits::send_level`]).
     refused: bool,
     /// Why its last close never reached the venue, and the last second no
-    /// reach stamped by fires ([`turned_away`]); a send clears it.
+    /// reach stamped by fires; the same reason is said once, and a send
+    /// clears it.
     unsent: Option<(String, i64)>,
+    /// How many closes in a row its account turned away before the venue.
+    turned_away: u32,
 }
 
 /// What one print is to one held level.
@@ -1016,22 +948,9 @@ impl Exits {
                         row.note = Some(unresolved_frame(*latch_id, latch));
                     }
                 }
-                let Some(mut spread) = Spread::of(&account, owner, &view.intent.kind, rows, true)
-                else {
-                    continue;
-                };
-                for row in &mut spread.rows {
-                    let close = (row.sent).and_then(|id| exits.read_model.order(&account, id));
-                    let Some(close) = close else { continue };
-                    let closes = spread.closes.entry(row.tranche).or_default();
-                    if row.state != TrancheState::Sent {
-                        closes.count(row, &close);
-                    } else if Closing::of(Some(&close)) != Closing::Filled {
-                        // Watched on from [`Self::bind`].
-                        closes.out = Some(Cancel::Unasked);
-                    }
-                }
-                if spread.worked() {
+                if rows.iter().any(|r| r.state.held())
+                    && let Some(spread) = Spread::of(&account, owner, &view.intent.kind, rows, true)
+                {
                     spreads.insert(id, spread);
                     held_again += 1;
                 }
@@ -1243,16 +1162,9 @@ impl Exits {
         }
     }
 
-    /// The root an exit places through, once it is shared: each spread's
-    /// close a boot found resting is watched from here.
+    /// The root an exit places through, once it is shared.
     pub(crate) fn bind(&self, root: Weak<TradingRoot>) {
         let _ = self.root.set(root);
-        let out: Vec<(Uuid, usize)> = (self.spreads().iter())
-            .flat_map(|(id, s)| s.closes.keys().map(|tranche| (*id, *tranche)))
-            .collect();
-        for (id, tranche) in out {
-            self.watch_close(id, tranche);
-        }
     }
 
     /// The bound accounts with a level or a supervised spread held.
@@ -1404,6 +1316,7 @@ impl Exits {
                             suspended,
                             refused,
                             unsent: None,
+                            turned_away: 0,
                         }
                     })
                     .collect();
@@ -2423,7 +2336,10 @@ impl Exits {
                 }
             }
             for (id, s) in spreads.iter_mut() {
-                let placed = self.read_model.order(&s.account, *id).map(|v| v.at.as_second());
+                let placed = self
+                    .read_model
+                    .order(&s.account, *id)
+                    .map(|v| v.at.as_second());
                 if placed.is_some_and(|at| at >= since)
                     || !(s.legs.iter()).any(|l| on(Some(Subject::Instrument(l.instrument.clone()))))
                 {
@@ -2510,7 +2426,7 @@ impl Exits {
     /// latch rewritten at that size before the submit and cleared on the
     /// answer. Nothing is sent when the position is not the one it was held
     /// over, or nothing is left to close. A close that never reached the
-    /// venue is held again, live.
+    /// venue is held again, live, until [`ASKS`] of them suspend it.
     /// A position found ended releases the owner's whole binding with one
     /// frame, `bindings` naming the binding's trips this update.
     async fn send_level(
@@ -2603,6 +2519,7 @@ impl Exits {
         }
         let root = self.root.get().and_then(Weak::upgrade);
         // `Err((why, refused))`: `refused` by the venue, else nothing reached it.
+        let mut turned_away = false;
         let placed = match (root, exit_order(&account, symbol, &level, close, asof)) {
             (None, _) => Err(("the root is gone".to_string(), false)),
             (_, Err(refused)) => Err((refused.to_string(), false)),
@@ -2621,7 +2538,10 @@ impl Exits {
                 match (root.place_as(source, id, order, Track::Terminal, &cleared)).await {
                     Ok(placed) => match placed.outcome {
                         SubmitOutcome::Accepted { .. } => Ok(()),
-                        SubmitOutcome::Rejected(why) => Err((why.to_string(), false)),
+                        SubmitOutcome::Rejected(why) => {
+                            turned_away = true;
+                            Err((why.to_string(), false))
+                        }
                         SubmitOutcome::WireRejected { reason: why, .. } => {
                             Err((why.to_string(), true))
                         }
@@ -2659,11 +2579,27 @@ impl Exits {
             // again; a reason already said is not said again.
             Err((outcome, false)) => {
                 let mut held = held;
-                let mut said = false;
+                let (mut said, mut asks) = (false, 0);
                 for h in &mut held {
                     if (&h.level.tranche_id, h.level.leg) == (&level.tranche_id, level.leg) {
-                        said = turned_away(&mut h.unsent, &outcome, print.at);
+                        said = h.unsent.as_ref().is_some_and(|(why, _)| *why == outcome);
+                        let mut until = print.at;
+                        if turned_away {
+                            if h.turned_away > 0 {
+                                (said, until) = (true, print.at + ASK_AGAIN - 1);
+                            }
+                            h.turned_away += 1;
+                            asks = h.turned_away;
+                        }
+                        h.unsent = Some((outcome.clone(), until));
                     }
+                }
+                if asks >= ASKS {
+                    let why =
+                        format!("its close never reached the venue in {asks} asks: {outcome}");
+                    self.suspend(&account, &owner, symbol, &level, bound, held, &why);
+                    self.unlatch(id);
+                    return;
                 }
                 let restored = self.restore(&account, &owner, symbol, bound, held);
                 self.unlatch(id);
@@ -2767,7 +2703,7 @@ impl Exits {
         let twice = again.iter().any(|h| same(h) && h.refused);
         let reason = format!("the venue refused the close twice: {why}; move or close it");
         for h in &mut again {
-            (h.refused, h.unsent) = (true, None);
+            (h.refused, h.unsent, h.turned_away) = (true, None, 0);
             if twice && same(h) {
                 h.suspended = Some(reason.clone());
             }
@@ -3867,7 +3803,7 @@ impl Exits {
     /// (`taji_persist::write_atomic`): the levels by symbol, each tranche whose close is decided and not known done among
     /// them as an ended close would hold it again, under `bindings` each
     /// position bound, under `spreads` each spread with a tranche still
-    /// Taji's, and under `ended` each activation ended unsent. Called
+    /// supervised, and under `ended` each activation ended unsent. Called
     /// under both locks, `held`'s first, so two writers never interleave.
     /// `false` where it was not written, said once and tried again
     /// ([`Self::save_again`]).
@@ -3948,17 +3884,11 @@ impl Exits {
         }
         let mut saved = self.kept.clone();
         for (id, spread) in spreads {
-            if spread.worked() {
-                // The quantity its last close was for: a relaunch counts that one's fills again.
-                let counted = |r: &SpreadTranche| {
-                    (spread.closes.get(&r.tranche)).map_or(Decimal::ZERO, |c| c.counted)
-                };
+            if spread.rows.iter().any(|r| r.state.held()) {
                 let tranches: Vec<Value> = spread
                     .rows
                     .iter()
-                    .map(
-                        |r| json!({"state": r.state, "qty": r.qty + counted(r), "sent": r.sent, "note": r.note}),
-                    )
+                    .map(|r| json!({"state": r.state, "sent": r.sent, "note": r.note}))
                     .collect();
                 saved.insert(
                     format!("{}|{id}", spread.account),
@@ -4083,8 +4013,7 @@ impl Exits {
     }
 
     /// Ends `id`'s supervision, if it runs, with `note` on every tranche
-    /// still supervised or suspended; a close of it still out is left as it
-    /// rests.
+    /// still supervised or suspended.
     pub(crate) fn end_spread(&self, id: Uuid, note: &str) {
         let held = self.lock();
         let mut spreads = self.spreads();
@@ -4095,21 +4024,7 @@ impl Exits {
             row.state = TrancheState::Ended;
             row.note = Some(note.to_string());
         }
-        spread.closes.clear();
         self.save(&held, &spreads);
-    }
-
-    /// Somebody other than Taji asks order `close` cancelled: a spread's
-    /// tranche whose close it is sends no other for it.
-    pub(crate) fn cancelled_by_others(&self, close: Uuid) {
-        for spread in self.spreads().values_mut() {
-            let ours = |r: &&SpreadTranche| r.sent == Some(close);
-            if let Some(out) = (spread.rows.iter().find(ours))
-                .and_then(|row| spread.closes.get_mut(&row.tranche)?.out.as_mut())
-            {
-                *out = Cancel::Theirs;
-            }
-        }
     }
 
     /// The position spread `id`'s supervision is bound to: every leg closed
@@ -4170,9 +4085,7 @@ impl Exits {
     /// leaves it: each tranche still supervised is judged on the row's net
     /// ([`Self::spread_net`]) by the backtest's own rule, a net past an exit
     /// closing it at the natural, or suspending it when no net was judged
-    /// since watching began again ([`Spread::first`]); a net past the stop of
-    /// one whose close is out, at a price short of the natural, cancels that
-    /// close ([`Self::cancel_close`]). Nothing is judged
+    /// since watching began again ([`Spread::first`]). Nothing is judged
     /// while its account's read back is out, nor without a net: the rows say
     /// why. The closes are sent one after another in a task of their own, as
     /// [`Self::send_trips`] sends a level's, which it answers.
@@ -4182,8 +4095,7 @@ impl Exits {
         arrived: std::time::Instant,
     ) -> Option<tokio::task::JoinHandle<()>> {
         let s = self.spreads().get(&id).cloned()?;
-        let held = s.rows.iter().any(|r| r.state.held());
-        if self.quiet() || self.reading_back(&s.account) || (held && self.spread_over(id, &s)) {
+        if self.quiet() || self.reading_back(&s.account) || self.spread_over(id, &s) {
             return None;
         }
         let dated = |net: NetQuote| Ok((net, net.ts.ok_or("its row has no time")?));
@@ -4200,9 +4112,7 @@ impl Exits {
         // A leg's position being closed, its tranches wait for the close to end.
         let on = s.legs.iter().map(|leg| leg.instrument.id()).collect();
         let cleared = self.clearances.in_stead(&s.account, on).ok()?;
-        // The natural now, as [`Self::close_spread`] reads it.
-        let natural = -quote.bid;
-        let (mut tripped, mut outrun, mut flags) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut tripped, mut flags) = (Vec::new(), Vec::new());
         {
             let held = self.lock();
             let mut spreads = self.spreads();
@@ -4214,50 +4124,26 @@ impl Exits {
                 net,
                 exits,
                 closing,
-                closes,
                 ..
             } = spread;
             for row in rows.iter_mut() {
-                let mut closes = closes.get_mut(&row.tranche);
-                let out = closes.as_mut().and_then(|c| c.out.as_mut());
-                if closing.contains(&row.tranche)
-                    || (row.state != TrancheState::Supervised && out.is_none())
-                {
+                if row.state != TrancheState::Supervised || closing.contains(&row.tranche) {
                     continue;
                 }
                 row.net = Some(quote);
+                row.note = None;
                 let t = &exits[row.tranche];
                 // A net through both fires the stop.
                 let legs =
                     std::iter::once((Leg::Stop, fill::Exec::Stop(t.stop.price), t.stop.price))
                         .chain(t.take.map(|px| (Leg::Take, fill::Exec::Limit(px), px)));
-                let reached = legs.into_iter().find_map(|(leg, exec, px)| {
+                let Some((leg, px)) = legs.into_iter().find_map(|(leg, exec, px)| {
                     let mut r = fill::spread_exit(net, exec, t.qty, bar.open_at, ticks.as_ref());
                     let verdict = fill::judge(Model::SpreadStop, &mut r, &bar);
                     matches!(verdict, Verdict::Fill { .. }).then_some((leg, px))
-                });
-                if let Some(cancel) = out {
-                    let again = match *cancel {
-                        Cancel::Unasked => false,
-                        Cancel::Untaken(asked) if at.as_second() >= asked + ASK_AGAIN => true,
-                        _ => continue,
-                    };
-                    if let (Some((Leg::Stop, _)), Some(close)) = (reached, row.sent)
-                        && self.rests_short_of(account, close, natural)
-                    {
-                        *cancel = Cancel::Asked;
-                        outrun.push((row.tranche, close, again));
-                    }
-                    continue;
-                }
-                row.note = None;
-                let Some((leg, px)) = reached else {
+                }) else {
                     continue;
                 };
-                let unsent = closes.and_then(|c| c.unsent.as_ref());
-                if !first && unsent.is_some_and(|(_, second)| at.as_second() <= *second) {
-                    continue;
-                }
                 if first {
                     let at = utc(at.as_second());
                     let reason =
@@ -4272,7 +4158,7 @@ impl Exits {
                     // Out of judging before any await: a second leg's update
                     // never trips it again.
                     closing.insert(row.tranche);
-                    tripped.push(row.tranche);
+                    tripped.push((row.tranche, t.qty));
                 }
             }
             if !flags.is_empty() {
@@ -4282,188 +4168,42 @@ impl Exits {
         for frame in flags {
             self.failed(&frame);
         }
-        if tripped.is_empty() && outrun.is_empty() {
+        if tripped.is_empty() {
             return None;
         }
         let me = self.me.upgrade()?;
         Some(self.runtime.spawn(async move {
-            let cancels = (outrun.into_iter()).map(|(tranche, close, again)| {
-                me.cancel_close((id, &s), tranche, close, at, again)
-            });
-            let sends = async {
-                for tranche in tripped {
-                    me.close_tranche((id, &s), tranche, (&quote, at, arrived), &cleared)
-                        .await;
-                }
-            };
-            // A close never waits on another tranche's cancel.
-            futures_util::future::join(sends, futures_util::future::join_all(cancels)).await;
+            for (tranche, qty) in tripped {
+                me.close_tranche((id, &s), tranche, qty, (&quote, at, arrived), &cleared)
+                    .await;
+            }
         }))
     }
 
-    /// Whether order `close` works at the venue at a net short of `natural`,
-    /// what fills it now.
-    fn rests_short_of(&self, account: &str, close: Uuid, natural: Decimal) -> bool {
-        self.read_model.order(account, close).is_some_and(|order| {
-            let OrderKind::Spread { net, .. } = &order.intent.kind else {
-                return false;
-            };
-            Closing::of(Some(&order)) == Closing::Out
-                && order.lifecycle.order_id().is_some()
-                && order.limit_now.unwrap_or_else(|| net.signed()) < natural
-        })
-    }
-
-    /// Cancels `tranche`'s `close`, which the net has outrun: its watch says
-    /// how it ended ([`Self::close_over`]). One the venue did not take is said
-    /// unless `again`, and asked again.
-    async fn cancel_close(
-        &self,
-        (id, s): (Uuid, &Spread),
-        tranche: usize,
-        close: Uuid,
-        at: jiff::Timestamp,
-        again: bool,
-    ) {
-        let root = self.root.get().and_then(Weak::upgrade);
-        // No handle: the next root watches it.
-        let Some(handle) = root.as_ref().and_then(|root| root.handle(&s.account)) else {
-            return;
-        };
-        let what = format!(
-            "spread {id} tranche {tranche} on {}: its close {close}",
-            s.account
-        );
-        let why = match handle.cancel_and_resolve(close, OUTRUN).await {
-            Ok(CancelOutcome::Unresolved { reason }) => {
-                self.failed(&format!(
-                    "{what} is not confirmed cancelled: {reason}; nothing more is sent until the venue's orders say"
-                ));
-                return;
-            }
-            Ok(CancelOutcome::Refused { reason }) => reason,
-            Ok(_) => return,
-            Err(err) => err.to_string(),
-        };
-        if let Some(out) = (self.spreads().get_mut(&id))
-            .and_then(|s| s.closes.get_mut(&tranche)?.out.as_mut())
-            .filter(|out| **out == Cancel::Asked)
-        {
-            *out = Cancel::Untaken(at.as_second());
-        }
-        if !again {
-            self.failed(&format!("{what} was not cancelled: {why}; asked again"));
-        }
-    }
-
-    /// Watches `tranche`'s close until it is over ([`Self::close_over`]), read
-    /// again on each append; holds neither this nor the root meanwhile.
-    fn watch_close(&self, id: Uuid, tranche: usize) {
-        let Some(mut appends) = (self.root.get().and_then(Weak::upgrade)).map(|r| r.subscribe())
-        else {
-            return;
-        };
-        let me = self.me.clone();
-        self.runtime.spawn(async move {
-            loop {
-                let Some(me) = me.upgrade().filter(|me| !me.quiet()) else {
-                    return;
-                };
-                if me.close_over(id, tranche).await {
-                    return;
-                }
-                drop(me);
-                if let Err(broadcast::error::RecvError::Closed) = appends.recv().await {
-                    return;
-                }
-            }
-        });
-    }
-
-    /// Whether `tranche`'s close needs no more watching: over in the venue's
-    /// own words, its tranche marked by them, or no longer Taji's.
-    async fn close_over(&self, id: Uuid, tranche: usize) -> bool {
-        let out = self.spreads().get(&id).and_then(|s| {
-            let sent = s.rows.get(tranche)?.sent?;
-            s.out(tranche).then(|| (s.account.clone(), sent))
-        });
-        let Some((account, close)) = out else {
-            return true;
-        };
-        let view = self.read_model.refolded(&account).await;
-        let Some(order) = view.as_ref().and_then(|v| v.orders.get(&close)) else {
-            return false;
-        };
-        let its = |ended: &str| format!("its close {close} {ended}");
-        let left = match Closing::of(Some(order)) {
-            Closing::Unsent | Closing::Out => return false,
-            Closing::Filled => Left::Filled,
-            Closing::Lost => Left::Suspended(its("was lost and may still fill")),
-            Closing::Ended(word) => {
-                let filled = combos_filled(order);
-                let whole = self.spreads().get(&id).map(|s| s.rows[tranche].qty);
-                match (order.lifecycle.terminal_claim, order.terminal) {
-                    // Over short of filled, yet no combo of it whole.
-                    _ if whole.is_some_and(|whole| filled >= whole) => {
-                        Left::Suspended(its("ended with its legs filled unevenly"))
-                    }
-                    (Some(TerminalState::Expired), _) => Left::Again("expired", filled),
-                    (Some(TerminalState::Canceled), _) => {
-                        if self.outran(id, tranche, close).await {
-                            Left::Again("was cancelled, its price outrun", filled)
-                        } else {
-                            Left::Suspended(its("was cancelled, not by Taji"))
-                        }
-                    }
-                    (
-                        Some(TerminalState::Rejected),
-                        None | Some((_, TerminalSource::ReconcilerLostIntent)),
-                    ) if filled.is_zero() => Left::Unsent(its("never reached the venue")),
-                    (Some(TerminalState::Rejected), _) if filled.is_zero() => {
-                        Left::Refused((order.why.clone()).unwrap_or_else(|| its("was rejected")))
-                    }
-                    _ => Left::Suspended(its(&format!("ended {word}"))),
-                }
-            }
-        };
-        self.mark(
-            (id, tranche),
-            taji_types::clock::now().as_second(),
-            None,
-            left,
-        );
-        true
-    }
-
-    /// Whether the cancel that ended `tranche`'s `close` was Taji's: asked
-    /// this run, or, unasked in it, on file as an earlier one's.
-    async fn outran(&self, id: Uuid, tranche: usize, close: Uuid) -> bool {
-        let out = (self.spreads().get(&id))
-            .and_then(|s| Some((s.account.clone(), s.closes.get(&tranche)?.out?)));
-        let (account, root) = match (out, self.root.get().and_then(Weak::upgrade)) {
-            (Some((_, Cancel::Asked)), _) => return true,
-            (Some((account, Cancel::Unasked)), Some(root)) => (account, root),
-            _ => return false,
-        };
-        let events = root.journal().events_since(&account, None).await;
-        events.unwrap_or_default().iter().any(|e| {
-            matches!(&e.kind, EventKind::CancelRequested { intent_id, reason, .. }
-                if *intent_id == close && reason == OUTRUN)
-        })
-    }
-
     /// Spread `id`'s `tranche` closed ([`Self::close_spread`]) and marked
-    /// with what became of it ([`Self::mark`]).
+    /// with what was sent.
     async fn close_tranche(
         &self,
         (id, s): (Uuid, &Spread),
         tranche: usize,
+        qty: Decimal,
         (quote, at, arrived): (&NetQuote, jiff::Timestamp, std::time::Instant),
         cleared: &Clearance,
     ) {
-        let close = taji_types::ids::mint("latch");
-        let left =
-            (self.close_spread((id, s), close, tranche, (quote, at, arrived), cleared)).await;
+        let latch = taji_types::ids::mint("latch");
+        let closed =
+            (self.close_spread((id, s), latch, tranche, qty, (quote, at, arrived), cleared)).await;
+        let (state, sent, note) = match closed {
+            Ok(placed) if matches!(placed.outcome, SubmitOutcome::Accepted { .. }) => {
+                (TrancheState::Sent, Some(placed.intent_id), None)
+            }
+            Ok(placed) => (
+                TrancheState::Failed,
+                None,
+                Some(format!("{:?}", placed.outcome)),
+            ),
+            Err(err) => (TrancheState::Failed, None, Some(err.to_string())),
+        };
         #[cfg(test)]
         let gate = self
             .close_gate
@@ -4474,100 +4214,26 @@ impl Exits {
         if let Some(gate) = gate {
             let _ = gate.acquire().await;
         }
-        self.mark((id, tranche), at.as_second(), Some(close), left);
-    }
-
-    /// `tranche` marked with what its close leaves of it, in one save, and
-    /// framed; `answered` names a close just answered, tripped by a row at
-    /// `at`, whose latch that save clears: a crash between the two would hold
-    /// the tranche again and send it twice.
-    fn mark(&self, (id, tranche): (Uuid, usize), at: i64, answered: Option<Uuid>, left: Left) {
-        let (mut said, mut watched) = (None, false);
-        {
-            let held = self.lock();
-            let mut spreads = self.spreads();
-            if let Some(close) = answered {
-                self.fired().remove(&close);
-            }
-            // Its supervision ended meanwhile, a watched close is nobody's here.
-            if let Some(spread) = spreads.get_mut(&id)
-                && (answered.is_some() || spread.out(tranche))
-                && let Some(row) = spread.rows.get_mut(tranche)
-            {
-                let what = format!("spread {id} tranche {tranche} on {}", spread.account);
-                let closes = spread.closes.entry(tranche).or_default();
-                closes.out = None;
-                if answered.is_some() {
-                    spread.closing.remove(&tranche);
-                } else if !matches!(left, Left::Filled) {
-                    row.state = TrancheState::Supervised;
-                }
-                // Ended or suspended while its close was answered, it stays so.
-                let ours = row.state == TrancheState::Supervised;
-                let on = if ours { "; still watching" } else { "" };
-                said = match left {
-                    Left::Filled => {
-                        if ours {
-                            row.state = TrancheState::Sent;
-                        }
-                        None
-                    }
-                    Left::Out(why) => {
-                        (row.state, row.sent, row.note) = (TrancheState::Sent, answered, None);
-                        watched = ours;
-                        closes.out = ours.then_some(Cancel::Unasked);
-                        closes.counted = Decimal::ZERO;
-                        (why.zip(answered)).map(|(why, close)| {
-                            format!("{what}: its close {close} is not confirmed: {why}; nothing more is sent until the venue's orders say")
-                        })
-                    }
-                    Left::Again(ended, filled) => {
-                        let asked = row.qty;
-                        row.qty -= filled;
-                        closes.counted = filled;
-                        Some(format!(
-                            "{what}: its close {ended}, {filled} of {asked} filled{on}"
-                        ))
-                    }
-                    Left::Unsent(why) => (!turned_away(&mut closes.unsent, &why, at))
-                        .then(|| format!("{what} did not close: {why}{on}")),
-                    Left::Refused(why) if !std::mem::replace(&mut closes.refused, true) => {
-                        Some(format!("{what} did not close: {why}{on}"))
-                    }
-                    Left::Refused(why) | Left::Failed(why) => {
-                        if ours {
-                            (row.state, row.note) = (TrancheState::Failed, Some(why.clone()));
-                        }
-                        Some(format!("{what} did not close: {why}"))
-                    }
-                    Left::Suspended(why) => {
-                        (row.state, row.note) = (TrancheState::Suspended, Some(why.clone()));
-                        Some(format!("flagged: {what} {why}; not sent: close it"))
-                    }
-                };
-            }
-            self.save(&held, &spreads);
+        if let Some(note) = &note {
+            self.failed(&format!(
+                "spread {id} tranche {tranche} on {} did not close: {note}",
+                s.account
+            ));
         }
-        if let Some(said) = said {
-            self.failed(&said);
-        }
-        self.changed();
-        if watched {
-            self.watch_close(id, tranche);
-        }
-    }
-
-    /// The combos `tranche` of spread `id` has left to close by `view`.
-    fn unfilled(&self, (id, tranche): (Uuid, usize), w: &Spread, view: &AccountView) -> Decimal {
+        // The latch cleared in the save that marks the tranche: a crash
+        // between the two would hold it again and send it twice.
+        let held = self.lock();
         let mut spreads = self.spreads();
-        let Some(spread) = spreads.get_mut(&id) else {
-            return w.rows[tranche].qty;
-        };
-        let row = &mut spread.rows[tranche];
-        if let Some(close) = row.sent.and_then(|close| view.orders.get(&close)) {
-            (spread.closes.entry(tranche).or_default()).count(row, close);
+        self.fired().remove(&latch);
+        if let Some(spread) = spreads.get_mut(&id) {
+            spread.closing.remove(&tranche);
+            if let Some(row) = spread.rows.get_mut(tranche) {
+                row.state = state;
+                row.sent = sent;
+                row.note = note;
+            }
         }
-        row.qty
+        self.save(&held, &spreads);
     }
 
     /// `legs`' net off its `spread:` stream's last row, or why there is none.
@@ -4590,22 +4256,23 @@ impl Exits {
     /// The reversed spread, every leg closing, at the natural that crosses
     /// now, placed as the owner's exit under `id`, its latch left for the
     /// caller to clear. Sized at the trip as [`Self::room`] sizes each leg:
-    /// what the tranche has left ([`Self::unfilled`]) where every leg holds
-    /// it, the combos every leg holds where they hold equally, else nothing
-    /// sent, naming the legs short of it: `Failed`
-    /// where other orders or fills left them uneven, `Unsent` where none is
-    /// left or the venue is in doubt, which may pass.
+    /// `qty` where every leg holds it, the combos every leg holds where they
+    /// hold equally, else nothing sent (`Refused`, naming the legs short of
+    /// it).
     async fn close_spread(
         &self,
         (spread, w): (Uuid, &Spread),
         id: Uuid,
         tranche: usize,
+        qty: Decimal,
         (quote, at, arrived): (&NetQuote, jiff::Timestamp, std::time::Instant),
         cleared: &Clearance,
-    ) -> Left {
-        let Some(root) = self.root.get().and_then(Weak::upgrade) else {
-            return Left::Unsent("the root is gone".into());
-        };
+    ) -> Result<Placed, TradingError> {
+        let root = self
+            .root
+            .get()
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| TradingError::Config("the root is gone".into()))?;
         let legs: Vec<intent::Leg> = w
             .legs
             .iter()
@@ -4620,13 +4287,8 @@ impl Exits {
             .collect();
         let qty = {
             let _one = self.sizing.lock().await;
-            let Some(view) = self.read_model.refolded(&w.account).await else {
-                return Left::Unsent(format!("{} has no book", w.account));
-            };
-            let qty = self.unfilled((spread, tranche), w, &view);
-            if qty <= Decimal::ZERO {
-                return Left::Filled;
-            }
+            let view = (self.read_model.refolded(&w.account).await)
+                .ok_or_else(|| TradingError::Config(format!("{} has no book", w.account)))?;
             let rooms: Vec<(String, Room)> = legs
                 .iter()
                 .map(|leg| {
@@ -4648,13 +4310,15 @@ impl Exits {
                     .filter(|(_, c)| **c < qty)
                     .map(|((symbol, room), _)| format!("{symbol}: {room}"))
                     .collect();
-                let short = short.join("; ");
-                let doubt = |room: &Room| room.broken.is_some() || room.held < room.book;
-                return if even || rooms.iter().any(|(_, room)| doubt(room)) {
-                    Left::Unsent(format!("nothing sent: {short}"))
+                let why = if even {
+                    "nothing sent"
                 } else {
-                    Left::Failed(format!("legs no longer form the combo: {short}"))
+                    "legs no longer form the combo"
                 };
+                return Err(TradingError::Refused(format!(
+                    "{why}: {}",
+                    short.join("; ")
+                )));
             };
             self.latch(
                 id,
@@ -4711,18 +4375,7 @@ impl Exits {
             at,
             arrived.elapsed().as_millis()
         );
-        match root.place_as(source, id, order, Track::Ack, cleared).await {
-            Ok(placed) => match placed.outcome {
-                SubmitOutcome::Accepted { .. } => Left::Out(None),
-                SubmitOutcome::Rejected(why) => Left::Unsent(why.to_string()),
-                SubmitOutcome::WireRejected { reason, .. } => Left::Refused(reason.to_string()),
-            },
-            // The journal takes the intent before the wire: without it, nothing left.
-            Err(err) => match root.journal().intent_stream(id).await {
-                Ok(None) => Left::Unsent(err.to_string()),
-                _ => Left::Out(Some(err.to_string())),
-            },
-        }
+        root.place_as(source, id, order, Track::Ack, cleared).await
     }
 
     /// `legs`' net off their `spread:` stream, the one a spread's tranches
@@ -4811,8 +4464,8 @@ pub fn unsupervised(kind: &OrderKind) -> Option<Vec<SpreadTranche>> {
     )
 }
 
-/// `rows` with each tranche's saved `state`, `qty`, `sent` and `note`; `None`
-/// when the saved tranches are not `rows`' own.
+/// `rows` with each tranche's saved `state`, `sent` and `note`; `None` when
+/// the saved tranches are not `rows`' own.
 fn restored(rows: Vec<SpreadTranche>, saved: &Value) -> Option<Vec<SpreadTranche>> {
     let saved = saved.as_array().filter(|saved| saved.len() == rows.len())?;
     rows.into_iter()
@@ -4820,8 +4473,6 @@ fn restored(rows: Vec<SpreadTranche>, saved: &Value) -> Option<Vec<SpreadTranche
         .map(|(row, s)| {
             Some(SpreadTranche {
                 state: serde_json::from_value(s["state"].clone()).ok()?,
-                // An older file states none: the tranche's whole.
-                qty: serde_json::from_value(s["qty"].clone()).unwrap_or(row.qty),
                 sent: serde_json::from_value(s["sent"].clone()).ok()?,
                 note: serde_json::from_value(s["note"].clone()).ok()?,
                 ..row
@@ -4870,16 +4521,6 @@ impl Closing {
             OrderState::Unknown => Self::Lost,
         }
     }
-}
-
-/// The combos of spread `order` its fills began, the leg filled furthest's:
-/// what is left never closes another tranche's.
-fn combos_filled(order: &OrderView) -> Decimal {
-    (order.lifecycle.legs.values())
-        .filter(|leg| leg.target_ratio > 0)
-        .map(|leg| (leg.filled_qty / Decimal::from(leg.target_ratio)).ceil())
-        .max()
-        .unwrap_or_default()
 }
 
 /// `account`'s order `id` as [`Closing::of`] says once it is not `Out`, the
@@ -4937,18 +4578,6 @@ fn suspended_at(
         }
     }
     levels
-}
-
-/// `unsent` after a close tripped at `at` never reached the venue for `why`:
-/// no reach stamped by that second asks again, nor before [`ASK_AGAIN`] once
-/// the reason repeats, which it answers. A reason is the same whatever its
-/// numbers: a wait counts down.
-fn turned_away(unsent: &mut Option<(String, i64)>, why: &str, at: i64) -> bool {
-    let words = |why: &str| why.replace(|c: char| c.is_ascii_digit(), "");
-    let said = (unsent.as_ref()).is_some_and(|(said, _)| words(said) == words(why));
-    let second = if said { at + ASK_AGAIN - 1 } else { at };
-    *unsent = Some((why.to_string(), second));
-    said
 }
 
 /// Drop `symbol`'s entry when nothing is held there.
@@ -5304,7 +4933,7 @@ fn unconditioned(mut kind: OrderKind) -> OrderKind {
 /// One line per thing Taji watches itself, `alias` naming its account: each
 /// level not suspended, `<symbol> <leg> [<on> ]<level> on <account>`; each
 /// activation not suspended, `<symbol> held order on <account>`; each spread
-/// tranche supervised or whose close is out, `<root> stop <stop> on <account>`.
+/// tranche supervised, `<root> stop <stop> on <account>`.
 fn holding(
     held: &BTreeMap<String, Held>,
     spreads: &HashMap<Uuid, Spread>,
@@ -5334,9 +4963,7 @@ fn holding(
             Some(other) => other.id(),
             None => "spread".into(),
         };
-        for row in (spread.rows.iter())
-            .filter(|row| row.state == TrancheState::Supervised || spread.out(row.tranche))
-        {
+        for row in (spread.rows.iter()).filter(|row| row.state == TrancheState::Supervised) {
             lines.push(format!(
                 "{root} stop {} on {}",
                 row.stop,
@@ -5804,6 +5431,7 @@ fn levels_of(rows: &Value, now: i64) -> Option<Vec<HeldLevel>> {
                 suspended,
                 refused: false,
                 unsent: None,
+                turned_away: 0,
             })
         })
         .collect()
@@ -6816,7 +6444,9 @@ mod tests {
     /// by the first print past the cause.
     #[tokio::test]
     async fn a_close_that_never_reached_the_venue_is_asked_again_live() {
+        use stadium::event::EventKind;
         use stadium::halt::{HaltScope, HaltTaxonomy};
+        use stadium::journal::Journal;
         // What the POST meets, the wait it names counting down; none: a halt.
         type Met = Option<fn(u64) -> BrokerageError>;
         let cases: [(&str, Met); 3] = [
@@ -6881,6 +6511,48 @@ mod tests {
             assert_eq!(exits.suspension("SIM", "AMD", "run", Leg::Stop), None);
             assert_eq!(net(&root, "SIM"), Decimal::ZERO, "sold whole");
         }
+    }
+
+    /// A stop whose close its account can never send is asked for about a
+    /// minute, then suspended: it never goes on looking live.
+    #[tokio::test]
+    async fn a_close_no_ask_can_send_suspends_its_stop_after_a_minute() {
+        let dir = tempfile::tempdir().unwrap();
+        let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::Nothing);
+        let root = TradingRoot::boot_with(
+            &config(dir.path(), &["SIM"], hub_over(FakeStream::new())),
+            BTreeMap::from([("SIM".to_string(), ops)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            journal(),
+        )
+        .await
+        .expect("the double boots");
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits();
+        (exits.hold(
+            "SIM",
+            "AMD",
+            vec![stop(95)],
+            Bind::Fresh(OrderSource::Human),
+        ))
+        .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        let mut heard = exits.subscribe();
+        for after in 0..=51 {
+            assert_eq!(exits.suspension("SIM", "AMD", "run", Leg::Stop), None);
+            let refusal = BrokerageError::Unsupported("no market sell here".into());
+            *gate.next_place.lock().unwrap() = Some((false, refusal));
+            print(exits, 94.0, MINUTE + after).await;
+        }
+        let why = exits.suspension("SIM", "AMD", "run", Leg::Stop);
+        assert!(why.is_some_and(|why| why.contains("no market sell here")));
+        let said = failures(&mut heard);
+        assert!(
+            matches!(&said[..], [first, last] if first.ends_with("; still watching")
+                && last.starts_with("flagged: ")),
+            "{said:?}"
+        );
     }
 
     /// A held stop whose close may have reached the venue, its answer lost:
@@ -8767,34 +8439,8 @@ mod tests {
     /// [`quote`] with a side perhaps absent, the sim's then 0.
     async fn sided(exits: &Exits, nets: &Nets, contract: &str, bid: Option<i64>, ask: Option<i64>) {
         nets.quote(contract, bid.unwrap_or(0), ask.unwrap_or(0));
-        judge(
-            exits,
-            composed(nets, contract, bid, ask, taji_types::clock::now()),
-        )
-        .await;
-    }
-
-    /// The spread stream's `event`, judged as that stream's task does.
-    async fn judge(exits: &Exits, event: Option<crate::hub::TickEvent>) {
         let key = spread_key(&vertical_legs());
-        match event {
-            Some(crate::hub::TickEvent::Quote(row)) => exits.judged(&key, Update::Quote(row)).await,
-            Some(crate::hub::TickEvent::Shut(why)) => {
-                exits.lapsed(&key, &why, "resumes with its next row")
-            }
-            _ => {}
-        }
-    }
-
-    /// The spread stream's event off `contract`'s quote in cents, stamped `at`.
-    fn composed(
-        nets: &Nets,
-        contract: &str,
-        bid: Option<i64>,
-        ask: Option<i64>,
-        at: jiff::Timestamp,
-    ) -> Option<crate::hub::TickEvent> {
-        let now = i64::try_from(at.as_nanosecond()).expect("ns in i64");
+        let now = i64::try_from(taji_types::clock::now().as_nanosecond()).expect("ns in i64");
         let quote = taji_brokerage::QuoteTick {
             volume: None,
             symbol: contract.into(),
@@ -8810,9 +8456,16 @@ mod tests {
             halted: None,
             session: None,
         };
-        (nets.1.lock().unwrap().as_mut())
+        let event = (nets.1.lock().unwrap().as_mut())
             .expect("a sim root")
-            .on(Update::Quote(quote))
+            .on(Update::Quote(quote));
+        match event {
+            Some(crate::hub::TickEvent::Quote(row)) => exits.judged(&key, Update::Quote(row)).await,
+            Some(crate::hub::TickEvent::Shut(why)) => {
+                exits.lapsed(&key, &why, "resumes with its next row")
+            }
+            _ => {}
+        }
     }
 
     /// The vertical's legs: the 500 put sold, the 495 bought, opening.
@@ -9352,453 +9005,6 @@ mod tests {
         }
     }
 
-    /// A [`sim_root`] over [`PartFills`] on the gated double, and a vertical
-    /// sold on it carrying `exits`, the long leg quoted 0.50 by 0.60.
-    struct Watched {
-        dir: tempfile::TempDir,
-        nets: Arc<Nets>,
-        journal: Arc<crate::journal::NotifyingJournal>,
-        gate: Arc<crate::arms::Gate>,
-        venue: Arc<PartFills>,
-        root: Arc<TradingRoot>,
-        id: Uuid,
-        /// What its rows are dated from.
-        from: jiff::Timestamp,
-    }
-
-    impl Watched {
-        async fn new(refuses: crate::arms::Refuses, exits: Vec<Tranche>) -> Self {
-            let (dir, nets, journal) = (tempfile::tempdir().unwrap(), Arc::default(), journal());
-            let sim = stadium::sim::SimBroker::with_marks(Clock::Wall, Arc::clone(&nets) as _);
-            let (gate, ops) = crate::arms::Refusing::gated_on(Arc::new(sim), refuses);
-            let venue = PartFills::over(ops);
-            let root = Self::launch(dir.path(), &nets, &journal, &venue).await;
-            let id = sold_vertical(&root, &nets, OrderSource::Human, exits).await;
-            quote(root.exits(), &nets, &LONG, 50, 60).await;
-            Self {
-                dir,
-                nets,
-                journal,
-                gate,
-                venue,
-                root,
-                id,
-                from: taji_types::clock::now(),
-            }
-        }
-
-        async fn launch(
-            dir: &Path,
-            nets: &Arc<Nets>,
-            journal: &Arc<crate::journal::NotifyingJournal>,
-            venue: &Arc<PartFills>,
-        ) -> Arc<TradingRoot> {
-            let (reads, hub) = (BTreeMap::new(), hub_over(FakeStream::new()));
-            sim_root_on(dir, nets, journal, venue.clone(), reads, hub, Clock::Wall).await
-        }
-
-        /// The same venue, book and disk under a new root.
-        async fn relaunched(self) -> Self {
-            drop(self.root);
-            let root = Self::launch(self.dir.path(), &self.nets, &self.journal, &self.venue).await;
-            Self { root, ..self }
-        }
-
-        /// The stop tripped by a row at 3.00 by 3.10, the market at 4.00 by
-        /// 4.10 before the venue has its close, which rests at 2.60.
-        async fn outrun(&self) -> Uuid {
-            self.row(300, 400, 0).await;
-            let close = the_close(&self.root, self.id).await;
-            assert_closes(&close, &OrderSource::Human, debit(260));
-            drained(&self.root, "SIM").await;
-            close.intent_id
-        }
-
-        /// The short leg's quote, `after` seconds on, the market with it.
-        async fn quote(&self, bid: i64, after: i64) {
-            self.row(bid, bid, after).await;
-            drained(&self.root, "SIM").await;
-        }
-
-        /// The short leg's quote, `after` seconds on, the sim's market gone on
-        /// to `market` before the venue has what the row trips.
-        async fn row(&self, bid: i64, market: i64, after: i64) {
-            let at = self.from + jiff::SignedDuration::from_secs(after);
-            let long = self.nets.0.lock().unwrap()[&*LONG];
-            composed(&self.nets, &LONG, Some(long.0), Some(long.1), at);
-            let row = composed(&self.nets, &SHORT, Some(bid), Some(bid + 10), at);
-            self.nets.quote(&SHORT, market, market + 10);
-            judge(self.root.exits(), row).await;
-        }
-
-        async fn until(&self, state: TrancheState) -> SpreadTranche {
-            settle(&format!("the tranche {state:?}"), || {
-                row(&self.root, self.id).state == state
-            })
-            .await;
-            row(&self.root, self.id)
-        }
-
-        fn sent(&self) -> usize {
-            exits_sent(&self.root, "SIM").len()
-        }
-
-        /// The combos still held, the short leg's.
-        fn held(&self) -> Decimal {
-            (self.root.read_model().book("SIM").iter())
-                .find(|row| row.symbol() == *SHORT)
-                .map_or(Decimal::ZERO, |row| -row.net)
-        }
-    }
-
-    fn debit(cents: i64) -> NetPrice {
-        NetPrice::Debit(Decimal::new(cents, 2))
-    }
-
-    fn combos(qty: i64, tranche: Tranche) -> Tranche {
-        Tranche {
-            qty: Decimal::new(qty, 0),
-            ..tranche
-        }
-    }
-
-    #[tokio::test]
-    async fn attack_full_journal() {
-        let w = Watched::new(crate::arms::Refuses::Nothing, vec![tranche(None, 240)]).await;
-        let mut heard = w.root.exits().subscribe();
-        let posts = w.gate.sent.lock().unwrap().len();
-        w.journal.drain().await;
-        w.row(300, 400, 0).await;
-        w.row(300, 400, 20).await;
-        eprintln!(
-            "posts {} {:?} {:?}",
-            w.gate.sent.lock().unwrap().len() - posts,
-            row(&w.root, w.id),
-            failures(&mut heard)
-        );
-        assert_eq!(w.gate.sent.lock().unwrap().len(), posts);
-        assert_eq!(row(&w.root, w.id).state, TrancheState::Supervised);
-    }
-
-    /// A close the market outran, one of its three combos filled: the first
-    /// row past the stop that its price no longer crosses cancels it, once, and
-    /// the next sends the two left at the natural then, never the other
-    /// tranche's; none while the venue's positions tell of a fill its orders do
-    /// not yet. A take's close rests until the stop is past.
-    #[tokio::test]
-    async fn a_spreads_close_the_market_outruns_is_cancelled_and_sent_at_the_price_now() {
-        use std::sync::atomic::Ordering;
-        // The long leg's bid; the short's that trips, the one the market goes on
-        // to and one past the stop; the nets asked, first and last.
-        for (case, long, [trips, market, past], [first, last]) in [
-            ("a stop", 50, [300, 400, 400], [260, 460]),
-            (
-                "a stop, the fill told late",
-                50,
-                [300, 400, 400],
-                [260, 460],
-            ),
-            ("a take", 10, [70, 150, 300], [70, 500]),
-        ] {
-            eprintln!("case: {case}");
-            let exits = vec![
-                combos(3, tranche(Some(60), 240)),
-                combos(2, tranche(None, 900)),
-            ];
-            let w = Watched::new(crate::arms::Refuses::Nothing, exits).await;
-            let late = case.ends_with("late");
-            w.venue.late.store(late, Ordering::SeqCst);
-            let exits = w.root.exits();
-            quote(exits, &w.nets, &LONG, long, long + 10).await;
-            w.row(trips, market, 0).await;
-            let close = the_close(&w.root, w.id).await;
-            assert_closes(&close, &OrderSource::Human, debit(first));
-            drained(&w.root, "SIM").await;
-            if market != past {
-                w.quote(market, 0).await;
-                assert_eq!((w.venue.cancels(), w.sent()), (0, 1), "not chased");
-            }
-
-            w.quote(past, 0).await;
-            let left = w.until(TrancheState::Supervised).await.qty;
-            assert_eq!(left, Decimal::new(if late { 3 } else { 2 }, 0));
-            if late {
-                settle("its positions tell first", || {
-                    let listed = w.root.read_model().venue_held().seated("SIM");
-                    (listed.iter().flatten()).any(|p| {
-                        p.instrument_id == *SHORT && p.side_quantity == Decimal::new(-4, 0)
-                    })
-                })
-                .await;
-                w.quote(past, 0).await;
-            }
-            assert_eq!((w.venue.cancels(), w.sent()), (1, 1));
-            w.venue.told.add_permits(1);
-            settle("one of three filled", || w.held() == Decimal::new(4, 0)).await;
-
-            w.quote(500, 1).await;
-            let again = the_close(&w.root, w.id).await;
-            assert_closes(&again, &OrderSource::Human, debit(last));
-            assert_eq!(again.kind.qty(), Decimal::TWO);
-            settle("closed whole", || {
-                let close = w.root.read_model().order("SIM", again.intent_id);
-                Closing::of(close.as_ref()) == Closing::Filled
-            })
-            .await;
-            assert_eq!(w.held(), Decimal::TWO, "the other tranche's");
-            let rows = exits.spread_tranches(w.id).unwrap();
-            assert_eq!(rows[1].state, TrancheState::Supervised, "{rows:?}");
-        }
-    }
-
-    /// How a resting close ended decides its tranche: expired, what it left is
-    /// supervised and sent again; cancelled by a person or by the venue, it is
-    /// suspended and nothing more goes; rejected, it is asked once more, and
-    /// the second fails it.
-    #[tokio::test]
-    async fn how_a_spreads_close_ended_decides_its_tranche() {
-        use TrancheState::{Failed, Supervised, Suspended};
-        // The combos asked, the venue's word, the tranche after; then, past the
-        // next row beyond the stop, the closes sent and the tranche.
-        for (case, qty, word, ended, sent, last) in [
-            (
-                "expired",
-                3,
-                Some("expired"),
-                (Supervised, 2),
-                2,
-                (Supervised, 1),
-            ),
-            (
-                "a person's cancel",
-                3,
-                None,
-                (Suspended, 3),
-                1,
-                (Suspended, 3),
-            ),
-            (
-                "the venue's",
-                3,
-                Some("canceled"),
-                (Suspended, 3),
-                1,
-                (Suspended, 3),
-            ),
-            (
-                "rejected",
-                1,
-                Some("rejected"),
-                (Supervised, 1),
-                2,
-                (Failed, 1),
-            ),
-        ] {
-            eprintln!("case: {case}");
-            let exits = vec![combos(qty, tranche(None, 240))];
-            let w = Watched::new(crate::arms::Refuses::Nothing, exits).await;
-            let mut heard = w.root.exits().subscribe();
-            let close = w.outrun().await;
-            *w.venue.ended.lock().unwrap() = word;
-            if word.is_none() {
-                (w.root
-                    .cancel_as(&OrderSource::Human, "SIM", close, "cancel")
-                    .await)
-                    .expect("the venue cancels it");
-            }
-            let after = w.until(ended.0).await;
-            assert_eq!(after.qty, Decimal::new(ended.1, 0));
-            let by = "was cancelled, not by Taji";
-            assert_eq!(
-                after.note.is_some_and(|n| n.ends_with(by)),
-                ended.0 == Suspended
-            );
-            assert_eq!(failures(&mut heard).len(), 1, "said once");
-
-            w.row(300, 400, 0).await;
-            assert_eq!(w.sent(), sent);
-            settle("the last of it", || {
-                let row = row(&w.root, w.id);
-                (row.state, row.qty) == (last.0, Decimal::new(last.1, 0))
-            })
-            .await;
-        }
-    }
-
-    /// A spread's close that never reached the venue leaves its tranche
-    /// supervised however often, said once, asked again as a level's is; one
-    /// the venue refuses does once, and the second fails it.
-    #[tokio::test]
-    async fn a_spreads_close_the_venue_never_had_is_asked_again_and_one_refused_twice_fails() {
-        let w = Watched::new(crate::arms::Refuses::Nothing, vec![tranche(None, 240)]).await;
-        let mut heard = w.root.exits().subscribe();
-        let asked = |w: &Watched| w.gate.sent.lock().unwrap().len() - 1;
-        for (after, asks) in [(0, 1), (0, 1), (2, 2), (3, 2), (9, 3)] {
-            *w.gate.next_place.lock().unwrap() = Some((
-                false,
-                BrokerageError::RateLimited {
-                    retry_after_ms: 9_000,
-                },
-            ));
-            w.quote(300, after).await;
-            assert_eq!(asked(&w), asks, "asks by {after} s");
-            assert_eq!(row(&w.root, w.id).state, TrancheState::Supervised);
-        }
-        let said = failures(&mut heard);
-        assert!(
-            matches!(&said[..], [one] if one.contains(" did not close: ") && one.ends_with("; still watching")),
-            "{said:?}"
-        );
-        for (after, state) in [(20, TrancheState::Supervised), (21, TrancheState::Failed)] {
-            *w.gate.next_place.lock().unwrap() =
-                Some((false, BrokerageError::OrderRejected("no".into())));
-            w.quote(300, after).await;
-            assert_eq!(row(&w.root, w.id).state, state);
-        }
-        assert_eq!(row(&w.root, w.id).note.as_deref(), Some("no"));
-        assert_eq!(asked(&w), 5);
-    }
-
-    /// No second close goes while the first may still fill: its answer lost,
-    /// until the venue's orders show it, which is then cancelled and sent
-    /// again, or reconcile loses it, which suspends the tranche.
-    #[tokio::test]
-    async fn a_spreads_close_whose_answer_was_lost_sends_no_other_until_the_venue_says() {
-        use stadium::event::NewEvent;
-        for taken in [true, false] {
-            eprintln!("case: the venue took it: {taken}");
-            let w = Watched::new(crate::arms::Refuses::Nothing, vec![tranche(None, 240)]).await;
-            let mut heard = w.root.exits().subscribe();
-            let passes = w.gate.passes.write().await;
-            let lost = BrokerageError::AckedUnconfirmed("timed out after the request left".into());
-            *w.gate.next_place.lock().unwrap() = Some((taken, lost));
-            let close = w.outrun().await;
-            let said = failures(&mut heard);
-            assert!(
-                matches!(&said[..], [one] if one.contains(&format!("its close {close} is not confirmed"))),
-                "{said:?}"
-            );
-            w.quote(400, 0).await;
-            assert_eq!(
-                (w.venue.cancels(), w.sent()),
-                (0, 1),
-                "not on file at the venue"
-            );
-            drop(passes);
-            if taken {
-                settle("adopted", || {
-                    (w.root.read_model().order("SIM", close))
-                        .is_some_and(|order| order.lifecycle.order_id().is_some())
-                })
-                .await;
-                w.quote(400, 0).await;
-                w.until(TrancheState::Supervised).await;
-                continue;
-            }
-            let lost = EventKind::OrderTerminated {
-                intent_id: close,
-                order_id: close.to_string(),
-                state: TerminalState::Unknown,
-                terminal_source: TerminalSource::ReconcilerLostIntent,
-                broker: "sim".into(),
-                why: None,
-            };
-            let lost = NewEvent::new("SIM", taji_types::clock::now(), lost);
-            (w.journal.append_money(&[lost]).await).expect("the journal takes it");
-            let note = w.until(TrancheState::Suspended).await.note.unwrap();
-            assert!(note.ends_with("was lost and may still fill"), "{note}");
-            w.quote(500, 0).await;
-            assert_eq!(w.sent(), 1, "nothing more");
-        }
-    }
-
-    /// The cancel of an outrun close: not taken by the venue, it is asked again
-    /// by a row 5 s on, said once; taken and not yet landed, neither another
-    /// cancel nor another close goes. A person's beside it, the close is theirs.
-    #[tokio::test]
-    async fn a_spreads_close_is_cancelled_until_the_venue_takes_it_and_no_more() {
-        use std::sync::atomic::Ordering;
-        for (theirs, after) in [
-            (false, TrancheState::Supervised),
-            (true, TrancheState::Suspended),
-        ] {
-            eprintln!("case: a person cancels too: {theirs}");
-            let refuses = crate::arms::Refuses::PendingCancel;
-            let w = Watched::new(refuses, vec![tranche(None, 240)]).await;
-            let close = w.outrun().await;
-            let mut heard = w.root.exits().subscribe();
-            w.gate.cancels_limited.store(true, Ordering::SeqCst);
-            for (after, asks) in [(1, 1), (5, 1), (6, 2)] {
-                w.quote(400, after).await;
-                assert_eq!(w.venue.cancels(), asks, "asks by {after} s");
-            }
-            let said = failures(&mut heard);
-            assert!(
-                matches!(&said[..], [one] if one.contains(" was not cancelled: ")),
-                "{said:?}"
-            );
-
-            w.gate.cancels_limited.store(false, Ordering::SeqCst);
-            let pending = w.quote(400, 20);
-            let person = async {
-                settle("the cancel is out", || w.venue.cancels() == 3).await;
-                for after in [30, 40] {
-                    w.quote(400, after).await;
-                }
-                assert_eq!((w.venue.cancels(), w.sent()), (3, 1));
-                assert_eq!(row(&w.root, w.id).state, TrancheState::Sent);
-                if theirs {
-                    let cancel = w
-                        .root
-                        .cancel_as(&OrderSource::Human, "SIM", close, "cancel");
-                    cancel.await.expect("cancelled");
-                }
-            };
-            let lands = async {
-                let asked = if theirs { 4 } else { 3 };
-                settle("every cancel is out", || w.venue.cancels() == asked).await;
-                w.gate.cancels_land.store(true, Ordering::SeqCst);
-            };
-            tokio::join!(pending, person, lands);
-            w.until(after).await;
-        }
-    }
-
-    /// A relaunch over a close still resting takes up its watch; one whose
-    /// cancel, Taji's own, landed while Taji was closed is supervised again;
-    /// and another keeps the combo it filled off its tranche.
-    #[tokio::test]
-    async fn a_relaunch_takes_up_the_watch_of_a_spreads_close() {
-        for landed in [false, true] {
-            eprintln!("case: its cancel landed while closed: {landed}");
-            let exits = vec![combos(3, tranche(None, 240)), combos(2, tranche(None, 900))];
-            let w = Watched::new(crate::arms::Refuses::Nothing, exits).await;
-            let close = w.outrun().await;
-            w.root.exits().quiesce();
-            if landed {
-                let handle = w.root.handle("SIM").expect("bound");
-                handle.cancel_and_resolve(close, OUTRUN).await.unwrap();
-            }
-            let w = w.relaunched().await;
-            if !landed {
-                assert_eq!(row(&w.root, w.id).state, TrancheState::Sent);
-                quote(w.root.exits(), &w.nets, &LONG, 50, 60).await;
-                w.quote(400, 0).await;
-            }
-            assert_eq!(w.until(TrancheState::Supervised).await.qty, Decimal::TWO);
-            assert_eq!((w.venue.cancels(), w.sent()), (1, 1));
-
-            let w = w.relaunched().await;
-            assert_eq!(row(&w.root, w.id).qty, Decimal::TWO);
-            quote(w.root.exits(), &w.nets, &LONG, 50, 60).await;
-            w.quote(200, 0).await;
-            w.quote(500, 0).await;
-            let again = the_close(&w.root, w.id).await;
-            assert_closes(&again, &OrderSource::Human, debit(460));
-            assert_eq!(again.kind.qty(), Decimal::TWO);
-        }
-    }
-
     /// A net past the stop while a close of a leg's position is out sends
     /// nothing: the tranche goes on the first net after it ends.
     #[tokio::test]
@@ -9864,93 +9070,44 @@ mod tests {
         .await;
     }
 
-    /// The sim, but a spread of several combos it reads back resting, or
-    /// cancelled, has one combo of each of its legs filled.
-    struct PartFills {
-        ops: Arc<dyn ExecutionOps>,
-        /// Each spread of several combos placed, by its venue id.
-        several: std::sync::Mutex<BTreeMap<String, Vec<intent::Leg>>>,
-        /// The venue's word for every spread still resting, once it ends them.
-        ended: std::sync::Mutex<Option<&'static str>>,
-        /// Set, that combo fills as the cancel lands: its positions count the
-        /// short leg's fill at once, its orders and the long leg's position on
-        /// the read after one that shows the cancel.
-        late: std::sync::atomic::AtomicBool,
-        /// Whether that read was served, and a permit to serve the next.
-        hid: std::sync::atomic::AtomicBool,
-        told: tokio::sync::Semaphore,
-        /// The cancels asked of it.
-        cancels: std::sync::atomic::AtomicUsize,
-    }
+    /// The sim, but a spread it reads back resting with no fill has one
+    /// combo of each of its legs filled, the rest still working.
+    struct PartFills(
+        Arc<dyn ExecutionOps>,
+        std::sync::Mutex<BTreeMap<String, Vec<intent::Leg>>>,
+    );
 
     impl PartFills {
-        fn over(ops: Arc<dyn ExecutionOps>) -> Arc<Self> {
-            Arc::new(Self {
-                ops,
-                several: std::sync::Mutex::default(),
-                ended: std::sync::Mutex::default(),
-                late: std::sync::atomic::AtomicBool::default(),
-                hid: std::sync::atomic::AtomicBool::default(),
-                told: tokio::sync::Semaphore::new(0),
-                cancels: std::sync::atomic::AtomicUsize::default(),
-            })
-        }
-
-        fn cancels(&self) -> usize {
-            self.cancels.load(std::sync::atomic::Ordering::SeqCst)
-        }
-
-        fn part(&self, mut snap: OrderSnapshot, listed: bool) -> OrderSnapshot {
-            let rests = snap.state == "confirmed";
-            let one = |leg: &intent::Leg| taji_brokerage::execution::Execution {
-                price: Decimal::ONE,
-                quantity: Decimal::from(leg.ratio),
-                timestamp: taji_types::clock::now().to_string(),
-                execution_id: Some(format!("{}-{}-part", snap.order_id, leg.instrument.id())),
-                fee: None,
-                fee_in_kind: None,
-                corrects: None,
-            };
-            let legs = self.several.lock().unwrap().get(&snap.order_id).cloned();
-            let late = self.late.load(std::sync::atomic::Ordering::SeqCst);
-            match (legs, &*snap.state) {
-                (Some(_), "confirmed") if late => {}
-                (Some(_), "canceled") if late && listed => {
-                    self.hid.store(true, std::sync::atomic::Ordering::SeqCst);
-                }
-                (Some(legs), "confirmed" | "canceled") => {
-                    snap.legs = (legs.iter())
-                        .map(|leg| taji_brokerage::execution::LegState {
-                            instrument_id: leg.instrument.id(),
-                            side: leg.side,
-                            executions: vec![one(leg)],
-                            role: None,
-                            order_id: None,
-                            state: None,
-                            tranche: None,
-                            price: None,
-                            filled: None,
-                            limit: None,
-                        })
-                        .collect();
-                    if rests {
-                        snap.state = "partially_filled".into();
-                    }
-                }
-                // Filled whole, the first combo's fill stays the one told of.
-                (Some(legs), "filled") => {
-                    for state in &mut snap.legs {
-                        let leg =
-                            (legs.iter()).find(|leg| leg.instrument.id() == state.instrument_id);
-                        let first = one(leg.expect("a leg of it"));
-                        state.executions[0].quantity -= first.quantity;
-                        state.executions.push(first);
-                    }
-                }
-                _ => {}
-            }
-            if let Some(word) = self.ended.lock().unwrap().filter(|_| rests) {
-                (snap.state, snap.cancelable) = (word.into(), false);
+        fn part(&self, mut snap: OrderSnapshot) -> OrderSnapshot {
+            let legs = self.1.lock().unwrap().get(&snap.order_id).cloned();
+            if let Some(legs) = legs.filter(|_| snap.state == "confirmed") {
+                snap.legs = (legs.iter())
+                    .map(|leg| taji_brokerage::execution::LegState {
+                        instrument_id: leg.instrument.id(),
+                        side: leg.side,
+                        executions: vec![taji_brokerage::execution::Execution {
+                            price: Decimal::ONE,
+                            quantity: Decimal::from(leg.ratio),
+                            timestamp: taji_types::clock::now().to_string(),
+                            execution_id: Some(format!(
+                                "{}-{}-part",
+                                snap.order_id,
+                                leg.instrument.id()
+                            )),
+                            fee: None,
+                            fee_in_kind: None,
+                            corrects: None,
+                        }],
+                        role: None,
+                        order_id: None,
+                        state: None,
+                        tranche: None,
+                        price: None,
+                        filled: None,
+                        limit: None,
+                    })
+                    .collect();
+                snap.state = "partially_filled".into();
             }
             snap
         }
@@ -9958,16 +9115,16 @@ mod tests {
 
     impl ExecutionOps for PartFills {
         fn broker_id(&self) -> &'static str {
-            self.ops.broker_id()
+            self.0.broker_id()
         }
         fn capabilities(&self) -> taji_brokerage::capabilities::CapabilityMatrix {
-            self.ops.capabilities()
+            self.0.capabilities()
         }
         fn protection(&self) -> taji_brokerage::capabilities::ProtectionMatrix {
-            self.ops.protection()
+            self.0.protection()
         }
         fn expected_ref(&self, intent: &OrderIntent) -> Option<String> {
-            self.ops.expected_ref(intent)
+            self.0.expected_ref(intent)
         }
         fn place_order(
             &self,
@@ -9975,14 +9132,11 @@ mod tests {
             intent: &OrderIntent,
         ) -> Pin<Box<dyn Future<Output = Result<OrderSnapshot, BrokerageError>> + Send + '_>>
         {
-            let placed = self.ops.place_order(token, intent);
+            let placed = self.0.place_order(token, intent);
             let legs = intent.kind.legs().to_vec();
-            let several = intent.kind.qty() > Decimal::ONE;
             Box::pin(async move {
                 let snap = placed.await?;
-                if several {
-                    (self.several.lock().unwrap()).insert(snap.order_id.clone(), legs);
-                }
+                (self.1.lock().unwrap()).insert(snap.order_id.clone(), legs);
                 Ok(snap)
             })
         }
@@ -9992,8 +9146,8 @@ mod tests {
             order_id: &str,
         ) -> Pin<Box<dyn Future<Output = Result<OrderSnapshot, BrokerageError>> + Send + '_>>
         {
-            let status = self.ops.order_status(token, order_id);
-            Box::pin(async move { status.await.map(|snap| self.part(snap, true)) })
+            let status = self.0.order_status(token, order_id);
+            Box::pin(async move { status.await.map(|snap| self.part(snap)) })
         }
         fn orders_since(
             &self,
@@ -10002,16 +9156,12 @@ mod tests {
             since: jiff::Timestamp,
         ) -> Pin<Box<dyn Future<Output = Result<Vec<OrderSnapshot>, BrokerageError>> + Send + '_>>
         {
-            let listed = self.ops.orders_since(token, account, since);
+            let listed = self.0.orders_since(token, account, since);
             Box::pin(async move {
-                if self.hid.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                    self.told.acquire().await.expect("open").forget();
-                    self.late.store(false, std::sync::atomic::Ordering::SeqCst);
-                }
                 Ok(listed
                     .await?
                     .into_iter()
-                    .map(|snap| self.part(snap, true))
+                    .map(|snap| self.part(snap))
                     .collect())
             })
         }
@@ -10030,44 +9180,14 @@ mod tests {
                     + '_,
             >,
         > {
-            let held = self.ops.positions(token, account);
-            let listed = (self.ops).orders_since(token, account, jiff::Timestamp::UNIX_EPOCH);
-            Box::pin(async move {
-                let mut held = held.await?;
-                let late = self.late.load(std::sync::atomic::Ordering::SeqCst);
-                // The sim holds what it filled whole.
-                let parts = (listed.await?.into_iter())
-                    .filter(|snap| snap.state != "filled")
-                    .flat_map(|snap| self.part(snap, false).legs)
-                    .filter(|leg| !late || leg.instrument_id == *SHORT);
-                for leg in parts {
-                    let filled: Decimal = leg.executions.iter().map(|e| e.quantity).sum();
-                    let signed = match leg.side {
-                        Side::Buy => filled,
-                        Side::Sell => -filled,
-                    };
-                    let id = &leg.instrument_id;
-                    match held.iter_mut().find(|p| p.instrument_id == *id) {
-                        Some(row) => row.side_quantity += signed,
-                        None => held.push(taji_brokerage::execution::InstrumentPosition {
-                            instrument_id: id.clone(),
-                            side_quantity: signed,
-                            avg_entry_price: None,
-                            current_price: None,
-                        }),
-                    }
-                }
-                held.retain(|p| !p.side_quantity.is_zero());
-                Ok(held)
-            })
+            self.0.positions(token, account)
         }
         fn cancel_order(
             &self,
             token: &str,
             order_id: &str,
         ) -> Pin<Box<dyn Future<Output = Result<(), BrokerageError>> + Send + '_>> {
-            (self.cancels).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.ops.cancel_order(token, order_id)
+            self.0.cancel_order(token, order_id)
         }
     }
 
@@ -10084,7 +9204,7 @@ mod tests {
             dir.path(),
             &nets,
             &journal(),
-            PartFills::over(sim),
+            Arc::new(PartFills(sim, std::sync::Mutex::default())),
             BTreeMap::new(),
             hub_over(FakeStream::new()),
             Clock::Wall,
@@ -12530,6 +11650,7 @@ mod tests {
             suspended,
             refused,
             unsent: None,
+            turned_away: 0,
         })
     }
 
@@ -13316,6 +12437,7 @@ mod tests {
             suspended: suspended.map(str::to_string),
             refused: false,
             unsent: None,
+            turned_away: 0,
         };
         // (why, held, price, print's second, watching) → (seen, first after)
         #[rustfmt::skip] // one row per case reads as the rule's table
