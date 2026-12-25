@@ -27,7 +27,7 @@ Order and money fixes since 0.5.5. The wire stays at 0.12.0 and the plugin contr
 - A trade is marked on the bar it was made in.
 - The card that asks you to approve a stop and target over shares you hold names the side they close on. It said Buy for ones that sell; what Taji sent was right.
 - An account with a spread of futures at work shows its other orders too. The window, the count on a close card and your agent showed none of them.
-- An Interactive Brokers account kept in another currency than dollars is no longer sized as if it were: a size or a stop as a percent of the account is refused and says why, no order is held back by its buying power, its balance shows in its own currency, and it joins neither the total equity nor the total cash. The wire's `money` and each account of `trading/book` gain an optional `currency` (additive).
+- An Interactive Brokers account kept in another currency than dollars is no longer sized as if it were: a size or a stop as a percent of the account is refused and says why, its balance shows in its own currency, and it joins neither the total equity nor the total cash. The wire's `money` and each account of `trading/book` gain an optional `currency` (additive).
 - Today's P&L counts the fees Interactive Brokers and Tradovate state on your fills, which it left out.
 - Trade history heads a trade's profit "P&L", where it said "Net" of a figure before fees, and shows its fees beside it.
 
@@ -51,6 +51,8 @@ Order and money fixes since 0.5.5. The wire stays at 0.12.0 and the plugin contr
 - An Interactive Brokers futures stop is sent without leave to trigger outside regular hours: do not count on one overnight.
 - Where Robinhood answers the close of an option or crypto stop Taji holds in words Taji does not know, the close can be sent a second time. Check Robinhood's orders where the window asks you to.
 - Schwab's, TradeStation's and Robinhood's fees are in neither Today's P&L nor a trade's Fees, and an Interactive Brokers commission charged in another currency than dollars is left out too.
+- An order that names no account weighs an Interactive Brokers account's buying power as if it were dollars, whatever currency it is kept in, when Taji picks where to send it.
+- A Tradovate contract priced in another currency than dollars has its P&L and its fees read as dollars.
 - A Databento futures contract that an earlier version stored keeps its old point value until it is read again: up to seven days for a root's list, sooner where the read says `refresh`.
 - An IBKR option chain on a future that an earlier version stored shows no multiplier until it is read again.
 - Volume delta, and CVD over it, asks for the last 24 hours of trades alone, whatever the data source. On a chart that reaches further back (most 1h, 4h and daily charts), older bars read 0 where Taji has no stored rows for them, where they should be empty, and the session those 24 hours begin in reads too low. Use it for the last 24 hours only.

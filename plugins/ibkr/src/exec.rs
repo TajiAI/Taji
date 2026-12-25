@@ -1429,10 +1429,12 @@ impl Book {
     /// `Decimal`: it never stands over one it stated. A fill's fee is in
     /// dollars, so one IB charged in another currency is not stated.
     fn commission(&mut self, c: &CommissionAndFeesReport) {
+        let currency = c.currency.trim();
+        let dollars = currency.is_empty() || currency.eq_ignore_ascii_case("USD");
         self.unpaid.remove(&c.execution_id);
         let fee = self.fees.entry(c.execution_id.clone()).or_default();
         *fee = Decimal::from_f64(c.commission_and_fees)
-            .filter(|_| matches!(c.currency.as_str(), "" | "USD"))
+            .filter(|_| dollars)
             .or(*fee);
     }
 
@@ -10598,7 +10600,7 @@ mod tests {
             ("no value", Some((f64::MAX, "")), None, 1, None),
             (
                 "in dollars",
-                Some((1.0, "USD")),
+                Some((1.0, " usd ")),
                 None,
                 1,
                 Some(Decimal::ONE),

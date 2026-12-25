@@ -241,7 +241,10 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
     let protective = entry.is_some_and(stops_itself) || entry.is_none();
     let opens = !spread && !reduces && !protective;
     let buying_power_pct = notional.filter(|_| !reduces && !protective).and_then(|n| {
-        let power = buying_power_of(&Money::deserialize(inputs.money).ok()?, class?)?;
+        let money = Money::deserialize(inputs.money)
+            .ok()
+            .filter(Money::in_dollars)?;
+        let power = buying_power_of(&money, class?)?;
         funds_pct(Decimal::ONE, n, Decimal::ONE, power)
     });
     let stops: Vec<Decimal> = kind.tranches().iter().map(|t| t.stop.price).collect();

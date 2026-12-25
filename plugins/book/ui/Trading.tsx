@@ -520,6 +520,7 @@ export default function Trading({ chart, place }: { chart: string | null; place:
       />
     );
 
+  const other = known ? inDollars(left.map((row) => row.id), book.data!.accounts) : "";
   // The money strip's notes; on the phone, where the book chip carries the money, they stand alone.
   const notes = (
     <>
@@ -533,7 +534,7 @@ export default function Trading({ chart, place }: { chart: string | null; place:
           {fresh.text}
         </span>
       )}
-      {known && left.length > 0 && left.length < shown.length && (
+      {known && left.length > 0 && (left.length < shown.length || other !== "") && (
         <span className="tp-ro-note" data-eid="trading.excluded">
           Excludes{" "}
           {left.map((row, i) => (
@@ -542,7 +543,7 @@ export default function Trading({ chart, place }: { chart: string | null; place:
               <AccountFace row={row} />
             </Fragment>
           ))}
-          : {left.length === 1 ? "it states" : "they state"} no balance{inDollars(left.map((row) => row.id), book.data!.accounts)}
+          : {left.length === 1 ? "it states" : "they state"} no balance{other}
         </span>
       )}
     </>

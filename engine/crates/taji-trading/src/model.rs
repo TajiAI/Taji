@@ -427,14 +427,11 @@ pub struct Funds {
     pub buying_power: Option<Decimal>,
 }
 
-/// `money`'s buying power for `class`, `None` where it is not in dollars:
+/// `money`'s buying power for `class`, in the currency the account is kept in:
 /// `options_buying_power` for an option, `non_marginable_buying_power` for
 /// crypto (a venue that does not margin it), else or where absent `buying_power`.
 #[must_use]
 pub fn buying_power_of(money: &Money, class: InstrumentClass) -> Option<Decimal> {
-    if !money.in_dollars() {
-        return None;
-    }
     let own = match class {
         InstrumentClass::Option => money.options_buying_power.as_ref(),
         InstrumentClass::Crypto => money.non_marginable_buying_power.as_ref(),
@@ -13165,7 +13162,7 @@ impl TradingModel {
                 .and_then(|m| m.currency.clone()),
             per_point: self.per_point(item),
             equity: dollars.and_then(|m| m.equity.parse().ok()),
-            buying_power: money
+            buying_power: dollars
                 .zip(item.class())
                 .and_then(|(money, class)| buying_power_of(money, class)),
         }
@@ -17201,9 +17198,6 @@ mod tests {
             buying_power_of(&money, InstrumentClass::Equity),
             Some(d(4000, 0))
         );
-        for class in [InstrumentClass::Equity, InstrumentClass::Option] {
-            assert_eq!(buying_power_of(&yen(), class), None, "{class:?} in yen");
-        }
     }
 
     /// The model's funds are its venue's last money and the symbol's point

@@ -18397,6 +18397,14 @@ fn a_route_skips_a_row_its_account_money_refuses() {
             equity_kind("Buy", "10", json!({ "Limit": "50" })),
             "buying_power",
         ),
+        // Weighed as its venue states it: €100 buys none of a $500 order either.
+        (
+            json!({ "currency": "EUR", "buying_power": "100", "equity": "0", "asof_utc": 0 }),
+            json!({ "buying_power": "10000", "equity": "0", "asof_utc": 0 }),
+            "equity/preview",
+            equity_kind("Buy", "10", json!({ "Limit": "50" })),
+            "buying_power",
+        ),
         (
             json!({ "equity": "100000", "shorting_enabled": false }),
             json!({ "equity": "1000" }),
@@ -19153,8 +19161,8 @@ async fn a_slow_instrument_read_neither_blocks_nor_skips() {
 }
 
 /// An option weighs `options_buying_power` and crypto
-/// `non_marginable_buying_power`, each falling back to `buying_power`. An
-/// account kept in yen has none the route can weigh against dollars.
+/// `non_marginable_buying_power`, each falling back to `buying_power`, in
+/// whatever currency the account is kept in.
 #[test]
 fn buying_power_is_read_per_class() {
     use rust_decimal::Decimal;
@@ -19163,8 +19171,6 @@ fn buying_power_is_read_per_class() {
         "alpaca": { "account": { "money": { "buying_power": "400", "equity": "0", "asof_utc": 0,
             "options_buying_power": "100", "non_marginable_buying_power": "200" } } },
         "plain": { "account": { "money": { "buying_power": "400", "equity": "0", "asof_utc": 0 } } },
-        "dollars": { "account": { "money": { "currency": "USD", "buying_power": "400",
-            "equity": "0", "asof_utc": 0 } } },
         "yen": { "account": { "money": { "currency": "JPY", "buying_power": "400",
             "options_buying_power": "100", "equity": "0", "asof_utc": 0 } } },
     }));
@@ -19174,9 +19180,8 @@ fn buying_power_is_read_per_class() {
     assert_eq!(power("alpaca", Crypto), Some(Decimal::new(200, 0)));
     assert_eq!(power("plain", Opt), Some(Decimal::new(400, 0)));
     assert_eq!(power("plain", Crypto), Some(Decimal::new(400, 0)));
-    assert_eq!(power("dollars", Equity), Some(Decimal::new(400, 0)));
-    assert_eq!(power("yen", Equity), None);
-    assert_eq!(power("yen", Opt), None);
+    assert_eq!(power("yen", Equity), Some(Decimal::new(400, 0)));
+    assert_eq!(power("yen", Opt), Some(Decimal::new(100, 0)));
     assert_eq!(power("absent", Opt), None);
 }
 

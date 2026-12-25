@@ -97,6 +97,9 @@ test("the sim, stating no balance, is named beside the totals that leave it out"
   const book = { ...BOOK, totals: { ...BOOK.totals, unstated: { ...unstated, cash: [ACCOUNT], equity: [ACCOUNT] } } };
   // One account alone states nothing to exclude it from.
   expect(shown({ ...ANSWERED, "trading/book?stage=paper": book })).not.toContain('data-eid="trading.excluded"');
+  // One kept in euros states a balance the dollar totals cannot show, so its dashes say why.
+  const euros = shown({ ...ANSWERED, "trading/book?stage=paper": { ...book, accounts: [{ id: ACCOUNT, buying_power: "2000", currency: "EUR" }] } });
+  expect(euros).toContain("it states no balance in dollars");
 });
 
 test("with ui and the account answered, a tab whose own reads pend shows no count, no 0 and no empty line", async () => {
