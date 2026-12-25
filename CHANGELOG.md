@@ -14,6 +14,8 @@ Fixes since 0.5.4. Orders, brackets and exits work as in 0.5.4; Known limits nam
 
 - A Databento future quoted in cents or in percent of par states what one point of its price is worth: corn's reads $50 a contract, where it read $5,000, and the 10-year note's $1,000, where it read $100,000. A contract whose definition gives no price scale states none.
 - A row of a table of bars, or of any data served by ticker alone, moves the chart when pressed: it did nothing.
+- CVD, volume delta and any indicator over a product's rows draw nothing on bars whose rows were not read, where they counted them as 0, and read every row of a long span, where they could stop at the first 10,000. While older rows load, the newest values and alerts keep moving, and a refused read is asked again.
+- An indicator waiting on a read says in the legend what it reads and how far back, with a quiet mark, where it showed an error; `meta.fault` names it `kind` `waiting`.
 
 ### Known limits
 
@@ -26,6 +28,7 @@ Fixes since 0.5.4. Orders, brackets and exits work as in 0.5.4; Known limits nam
 - A fill Interactive Brokers corrects while Taji runs can read as zero for up to a minute, and where it was the whole position Taji lets go of a stop it holds for you. Check the position's stop after a correction.
 - A Databento futures contract that an earlier version stored keeps its old point value until it is read again: up to seven days for a root's list, sooner where the read says `refresh`.
 - An IBKR option chain on a future that an earlier version stored shows no multiplier until it is read again.
+- CVD over a plugin's rows still reads 0 on sessions older than the plugin's source reaches, about a day for a live feed, so a 1h or daily chart shows it flat there.
 - A 4h bar built from 1h bars with an hour missing does not say so.
 
 ## [0.5.4] - 2026-12-24
