@@ -209,7 +209,7 @@ Two fields are filled without a page to hold them. `session_time_zone` is the co
 
 **Penalties are errors, never results.**
 
-- A ticketed call was not handled, so it is never resent automatically, with one exception: a sign-in retries once with its ticket when `p-time` is at most 60 s (`PENALTY_MAX_SECS`). The link verb blocks its caller, and the token lock stays held through the sleep.
+- A ticketed call was not handled, so it is never resent automatically, with one exception: a read's sign-in retries once with its ticket when `p-time` is at most 60 s (`PENALTY_MAX_SECS`). A write's waits none out, its call being shorter. A penalty not waited out holds every login until it ends, since one sent inside it lengthens it. The link verb blocks its caller, and the token lock stays held through the sleep.
 - A 429 or captcha holds every call for an hour, because any call inside the hour restarts it.
 - The hold is written to a file under the plugin home, so a restart honours it. The file is named `hold-<sha256(base, name)>.json`, so no filename carries the username.
 
@@ -218,7 +218,7 @@ Two fields are filled without a page to hold them. `session_time_zone` is the co
 - the user's 5,000 an hour, which every call spends;
 - the subnet's 5 failed logins and 15 renewals an hour, shared by every login in the process (`Subnet::shared`).
 
-A call over budget is refused `Budget` and never sent.
+A read over budget is refused `Budget` and never sent, its sign-in too. A write, and a sign-in it needs, goes over budget: only the venue's own hold stops it.
 
 **A write that may have reached the venue is never sent twice.**
 
@@ -243,7 +243,7 @@ A call over budget is refused `Budget` and never sent.
 
 - Neither `Order` nor `OrderVersion` carries `clOrdId`; only the `New` command on `command/list` does.
 - A bracket's legs are sent as `<intent>:tp` and `<intent>:sl`. That is how `Book::of` rebuilds a group after a restart, when the in-memory `groups` map is empty.
-- The venue can stop listing a filled entry while its exits work. A cancel then reaches each exit off the in-memory map.
+- The venue can stop listing a filled entry while its exits work. Its `New` command then still names it, so a cancel reaches each exit, after a restart too once a pass has read the lists.
 
 **A group's snapshot names each member's price, limit and tranche.** Every leg's `price` is its stop, else its limit (a market member has none), and a stop-limit member's `limit` is its limit. An exit's `tranche` is 0 for a bracket's own pair, and for a multibracket's exit the bracket index its link label is; the entry has none.
 
