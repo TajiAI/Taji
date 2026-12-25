@@ -9,12 +9,16 @@ import { Big } from "@taji/kit/ui/Big";
 import { addDays, dividendsOf, earningsOf, splitsOf, type Dividend, type Earning, type Split } from "@taji/kit/calendar/rows";
 import { ITEMS, rowsOf, titleOf, type Filing, type Trade } from "@taji/kit/filings/rows";
 import { figure } from "@taji/kit/financials/Chart";
+import type { Cls } from "@taji/kit/chart/instrument";
 import { ago, latestNews, storiesOf, type Story } from "@taji/kit/news/rows";
 import Article from "@taji/kit/ui/Article";
 import { symbolsWord, textOf } from "@taji/kit/state/item";
 import { useNow } from "@taji/kit/state/time";
 import { useRows, useRowsEach, type RowsBody, type Row, run } from "@taji/plugin";
+import { atOrBefore } from "./frame";
 import { useCamera, type Signal } from "./frames";
+import { sessionDate } from "./sessions";
+import { intradaySeconds } from "./sync";
 import Float from "@taji/kit/ui/Float";
 import Act from "@taji/kit/ui/Act";
 
@@ -66,18 +70,14 @@ function sessionOf(at: number): string {
 }
 
 /**
- * The intraday bar a story at `at` (ms) stands on: the bar it falls in; between bars (pre-market, overnight) the next one;
+ * The intraday bar a story or a trade at `t` stands on: the bar it falls in; between bars (pre-market, overnight) the next one;
  * after the last bar the last; before the first bar, the first if on its New York day, else none.
  */
-function newsBar(rows: Row[], timeframe: string | null, at: number): number | null {
-  const t = at / 1000;
-  const unit = /^(\d+)([mh])$/i.exec(timeframe ?? "");
-  const step = unit ? Number(unit[1]) * (unit[2]!.toLowerCase() === "h" ? 3600 : 60) : 60;
-  const i = rows.findLastIndex((row) => row.t <= t);
-  if (i >= 0 && t < rows[i]!.t + step) return i;
-  const next = rows.findIndex((row) => row.t > t);
-  if (next < 0) return rows.length - 1;
-  return i < 0 && NY_DATE.format(at) < NY_DATE.format(rows[0]!.t * 1000) ? null : next;
+function barAt(rows: Row[], timeframe: string | null, t: number): number | null {
+  const i = atOrBefore(rows, t);
+  if (i >= 0 && t < rows[i]!.t + (intradaySeconds(timeframe ?? "") ?? 60)) return i;
+  if (i < 0 && rows[0] && NY_DATE.format(t * 1000) < NY_DATE.format(rows[0].t * 1000)) return null;
+  return Math.min(i + 1, rows.length - 1);
 }
 
 /** Weekdays after `from` up to and including `to`. */
@@ -125,6 +125,12 @@ export function barOf(rows: Row[], timeframe: string | null, date: string, ahead
   return i < 0 ? null : i;
 }
 
+/** The bar a trade at `t` is marked on: the one it was made in, a D, W or M bar by its session's date, the last where that has none yet; null before the first bar. */
+export function tradeBar(rows: Row[], timeframe: string | null, cls: Cls, t: number): number | null {
+  const i = INTRADAY(timeframe) ? barAt(rows, timeframe, t) : barOf(rows, timeframe, sessionDate(t, cls));
+  return i === null ? null : Math.min(i, rows.length - 1);
+}
+
 /**
  * Earnings beat when the kernel's surprise is at or over zero, miss under it; not yet reported and dated after the last
  * bar (`last`) or today on, upcoming. Neutral where nothing served says which: a past quarter with no actual, or no surprise.
@@ -169,7 +175,7 @@ export function badgesOf(rows: Row[], timeframe: string | null, events: Event[],
   if (timeframe === "M") return [];
   const placed = events.flatMap((event, n) => {
     // An intraday news badge stands on the bar of its time, any other by its date.
-    let i = event.kind === "news" && INTRADAY(timeframe) ? newsBar(rows, timeframe, event.row.at) : barOf(rows, timeframe, event.date, ahead);
+    let i = event.kind === "news" && INTRADAY(timeframe) ? barAt(rows, timeframe, event.row.at / 1000) : barOf(rows, timeframe, event.date, ahead);
     // The news badge stands on the last bar at the latest.
     if (event.kind === "news" && i !== null) i = Math.min(i, rows.length - 1);
     return i === null ? [] : [{ ...event, key: `${event.kind}:${event.date}:${n}`, i, level: 0, dx: 0 }];

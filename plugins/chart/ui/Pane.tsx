@@ -61,7 +61,7 @@ import { glider, keptOnReread, releaseSpeed, sampled, type Sample } from "./kine
 import { COMPUTED, figureReads, fitOfValue, numberedDrawings, numberedProfile, profileSpan, valuesById, type DrawingsRead, type ProfileNodeRead } from "./figures";
 import { applyBar, bandIds, boxMethod, BRICKED, brickKey, byBinding, priceLike, styleWords, toMarks, toSeries, unblended, unitFormat, valueColour, volume, withValues, type BoxMethod, type HLine, type Indicator, type ValuesRead } from "./marks";
 import { axisTick, fmtPrice, groupText, grouped, legWords, orderTick, orderedItem, precision, spell, spreadOf, units, type KernelInstrument, specOf } from "@taji/kit/chart/instrument";
-import { asking, atOrAfter, carryOf, covers, echoOf, heldAt, indexOf, keyedIndex, keyedOf, rangePost, timeAt, type Keyed, type RangeAsk } from "./frame";
+import { asking, carryOf, covers, echoOf, heldAt, indexOf, keyedIndex, keyedOf, rangePost, timeAt, type Keyed, type RangeAsk } from "./frame";
 import { AUTO_REST_MS, autoStep, burst, detent, holdsOld, landOn, lives, rungRatio, seriesOf, sessionSwitch, warmRungs, type Switch } from "./autozoom";
 import AutoGate, { type Gate, GATE_HOLD_MS, haptic } from "./AutoGate";
 import { DEFAULT_SPACING, rangeFrame, TimeScale } from "./timescale";
@@ -102,7 +102,7 @@ import Ghost, { type GhostView } from "./Ghost";
 import { acked, deleteDrawing, moveDrawing, onAck, placeDrawing, relabelDrawing, restyleDrawing, seated, seqOf, stillOwed, type Pending } from "./drawact";
 import Orders, { type TagMark } from "./orders";
 import { barsOf, footBands, footLabels, holdsFoot, type Box, type FootBands } from "./layers";
-import Events from "./events";
+import Events, { tradeBar } from "./events";
 import { drawingOf, drawnOf, hideDrawings, setStrip, toolDone, toolOfObject, useStrip, useTool, ZOOM_OUT, type ToolId } from "./tool";
 import { pickAt, promptOf, usePicking } from "./pick";
 import { admits, defaultLevels, FIB_LEVELS, HUE_TOKENS, huesFor, LABELLED, notePoints, rangeReadout, screenAngle, tagsOf, TOOL_HUE, visibleOn, type DrawingTool, type Edge } from "./drawings";
@@ -3131,11 +3131,11 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     if (!alive || !symbol) return [];
     return (fills.data ?? [])
       .filter((fill) => spell(fill.instrument) === symbol)
-      .map((fill) => {
-        const i = Math.min(Math.max(atOrAfter(rowsNow, fill.at), 0), rowsNow.length - 1);
-        return { fill, i, row: rowsNow[i]! };
+      .flatMap((fill) => {
+        const i = tradeBar(rowsNow, timeframe, cls, fill.at);
+        return i === null ? [] : [{ fill, i, row: rowsNow[i]! }];
       });
-  }, [fills.data, symbol, rowsNow, alive]);
+  }, [fills.data, symbol, rowsNow, alive, timeframe, cls]);
 
   /**
    * With the cursor, a click on the price plot picks the drawing under it, or

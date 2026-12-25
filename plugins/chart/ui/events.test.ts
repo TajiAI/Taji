@@ -4,7 +4,8 @@ import { tableFromIPC } from "apache-arrow";
 import { earningsArrow, type Quarter } from "@taji/plugin/test";
 import { rowsBodyOf, type Row } from "@taji/plugin";
 import type { Earning } from "@taji/kit/calendar/rows";
-import { actionsBlocks, badgesOf, joinActions, barOf, colorOf, dateWords, eventsOf, nameOf, tipOf, toneOf, type Tone } from "./events";
+import type { Cls } from "@taji/kit/chart/instrument";
+import { actionsBlocks, badgesOf, joinActions, barOf, colorOf, dateWords, eventsOf, nameOf, tipOf, toneOf, tradeBar, type Tone } from "./events";
 
 const day = (date: string) => Date.parse(`${date}T00:00:00Z`) / 1000;
 const bar = (t: number): Row => ({ t, o: 1, h: 1, l: 1, c: 1, v: 1 });
@@ -258,4 +259,30 @@ test("an earnings badge and a flagged filing say in words what their colour says
   expect(nameOf(filing([]))).toStartWith("8-K, ");
   expect(nameOf(filing([]))).not.toContain("flagged");
   expect(tipOf(filing([]))).toStartWith("8-K: ");
+});
+
+test("a trade is marked on the bar it was made in, a daily one by its market's own session", () => {
+  const at = (iso: string) => Date.parse(iso) / 1000;
+  // 5m bars from 14:30 to 14:55 UTC, Thu 29 Jan '26 (09:30-09:55 New York), then the next morning's first two.
+  const five = [...Array.from({ length: 6 }, (_, k) => at("2026-01-29T14:30:00Z") + k * 300), at("2026-01-30T14:30:00Z"), at("2026-01-30T14:35:00Z")].map(bar);
+  // Thu 1 to Sun 4 Jan '26, as a market open at weekends has them.
+  const all = ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04"].map((date) => bar(day(date)));
+  const cases: [string, Row[], string, Cls, string, number | null][] = [
+    ["a second before the bar's end", five, "5m", "equity", "2026-01-29T14:34:59Z", 0],
+    ["its first second", five, "5m", "equity", "2026-01-29T14:35:00Z", 1],
+    ["the day's last bar, once the next morning's is there", five, "5m", "equity", "2026-01-29T14:59:49Z", 5],
+    ["before the open, on a chart of regular hours", five, "5m", "equity", "2026-01-30T13:00:00Z", 6],
+    ["before the bars that are read", five, "5m", "equity", "2026-01-28T15:00:00Z", null],
+    // DAILY[3] is Thu 8 Jan, [4] Fri 9, [5] Mon 12.
+    ["a day's bar, with the next one there", DAILY, "D", "equity", "2026-01-08T19:00:00Z", 3],
+    ["after the close, past midnight in UTC", DAILY, "D", "equity", "2026-01-09T00:30:00Z", 3],
+    ["overnight: the next session's", DAILY, "D", "equity", "2026-01-09T01:30:00Z", 4],
+    ["a future on Sunday evening: Monday's", DAILY, "D", "future", "2026-01-11T23:30:00Z", 5],
+    ["today, before its bar is there: the last", DAILY, "D", "equity", "2026-02-02T14:00:00Z", DAILY.length - 1],
+    ["before the first day's bar", DAILY, "D", "equity", "2026-01-02T19:00:00Z", null],
+    ["a crypto pair's day turns in UTC", all, "D", "crypto", "2026-01-03T01:00:00Z", 2],
+    ["a currency pair's at 17:00 in New York", all, "D", "forex", "2026-01-01T22:30:00Z", 1],
+    ["a week's bar", WEEKLY, "W", "equity", "2024-06-13T15:00:00Z", 1],
+  ];
+  for (const [name, rows, timeframe, cls, iso, i] of cases) expect({ name, i: tradeBar(rows, timeframe, cls, at(iso)) }).toEqual({ name, i });
 });
