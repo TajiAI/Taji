@@ -30,14 +30,14 @@ use taji_plugin::vendor::brokerage::intent::Instrument;
 use taji_plugin::vendor::brokerage::reference::details;
 use taji_plugin::vendor::brokerage::traits::{HistoricalData, LiveStream, Raw};
 use taji_plugin::vendor::brokerage::{
-    BrokerageError, DataProduct, InstrumentClass, OptionRight, QuoteTick, StreamStatus, Subject,
+    DataProduct, InstrumentClass, OptionRight, QuoteTick, Subject,
 };
 use taji_plugin::vendor::types::{Adjustment, OHLCV, Timeframe, bar_start, px};
 use taji_plugin::vendor::{
     ClassGrant, Day, Env, Facts, Hotlist, Pair, Plan, Pulled, Rows, SOCKETS, Seat, Seated, Source,
     Span, TickAsk, TickEvent, TickTx, Unit, VendorError, Words, chain, read, ticks,
 };
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::broadcast;
 
 pub(crate) const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (InstrumentClass::Equity, DataProduct::Bars, Span::History),
@@ -1571,24 +1571,28 @@ fn open_ticks(
         ask.product == DataProduct::Quotes,
     );
     let (_, stream) = schwab.seated(cx)?;
-    let status = || stream.stream_status_rx(&ask.asked);
     // The stream spells a Taji symbol itself (`crate::stream`).
     let receivers = services
         .into_iter()
-        .map(|service| Ok((status(), stream.subscribe(service, &ask.asked)?)))
-        .collect::<Result<Vec<_>, BrokerageError>>()
+        .map(|service| stream.subscribe(service, &ask.asked))
+        .collect::<Result<Vec<_>, _>>()
         .map_err(|e| VendorError::NoSource(e.to_string()))?;
     Ok(cx.spawn(async move {
         let mut sent = None;
-        let (rows, mut heard) = mpsc::unbounded_channel();
-        for (status, rx) in receivers {
+        let (rows, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        for mut rx in receivers {
             let rows = rows.clone();
             tokio::spawn(async move {
-                // The rows first: a break is said after those heard before it.
-                tokio::select! {
-                    biased;
-                    () = forward(rx, &rows) => {}
-                    () = forward_breaks(status, &rows) => {}
+                loop {
+                    match rx.recv().await {
+                        Ok(row) => {
+                            if rows.send(row).is_err() {
+                                return;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    }
                 }
             });
         }
@@ -1597,14 +1601,6 @@ fn open_ticks(
             match heard.recv().await {
                 Some(row) if row["status"] == "lapsed" => {
                     break row["message"].as_str().unwrap_or_default().to_string();
-                }
-                Some(row) if row["status"] == RECONNECTING => {
-                    // The next quote restates its trade: nothing held is a price now.
-                    sent = None;
-                    let shut = "reconnecting: the Schwab streamer dropped";
-                    if tx.send(TickEvent::Shut(shut.into())).is_err() {
-                        return;
-                    }
                 }
                 Some(row) => {
                     let now = ticks::now_ns();
@@ -1624,48 +1620,6 @@ fn open_ticks(
         };
         let _ = tx.send(TickEvent::Lapsed(why));
     }))
-}
-
-/// The `status` of the row [`forward_breaks`] says a dropped socket in.
-const RECONNECTING: &str = "reconnecting";
-
-/// `rx`'s rows onto `rows` until either closes.
-async fn forward(mut rx: broadcast::Receiver<Value>, rows: &mpsc::UnboundedSender<Value>) {
-    loop {
-        match rx.recv().await {
-            Ok(row) => {
-                if rows.send(row).is_err() {
-                    return;
-                }
-            }
-            Err(broadcast::error::RecvError::Lagged(_)) => {}
-            Err(broadcast::error::RecvError::Closed) => return,
-        }
-    }
-}
-
-/// A [`RECONNECTING`] row onto `rows` at each `status` of a dropped socket, until `rows`
-/// closes.
-async fn forward_breaks(
-    status: Option<broadcast::Receiver<StreamStatus>>,
-    rows: &mpsc::UnboundedSender<Value>,
-) {
-    let Some(mut status) = status else {
-        return std::future::pending().await;
-    };
-    loop {
-        match status.recv().await {
-            Ok(StreamStatus::Reconnecting) => {
-                // One more poll of the rows beside this: the socket's last may have come since.
-                tokio::task::yield_now().await;
-                if rows.send(json!({ "status": RECONNECTING })).is_err() {
-                    return;
-                }
-            }
-            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-            Err(broadcast::error::RecvError::Closed) => return std::future::pending().await,
-        }
-    }
 }
 
 /// A level-one row's events, its trade sent only when it is not `sent`'s.

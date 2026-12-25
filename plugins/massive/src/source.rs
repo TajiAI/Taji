@@ -26,10 +26,9 @@ use taji_plugin::vendor::brokerage::facts::Style;
 use taji_plugin::vendor::brokerage::queue::Spend;
 use taji_plugin::vendor::brokerage::read::OptionPrint;
 use taji_plugin::vendor::brokerage::reference::{self, FundamentalKind, knowable};
-use taji_plugin::vendor::brokerage::traits::{LiveStream as _, Raw};
+use taji_plugin::vendor::brokerage::traits::Raw;
 use taji_plugin::vendor::brokerage::{
-    BrokerageError, DataProduct, InstrumentClass, OptionRight, QuoteTick, StreamStatus, Subject,
-    TradeTick,
+    BrokerageError, DataProduct, InstrumentClass, OptionRight, QuoteTick, Subject, TradeTick,
 };
 use tokio::sync::broadcast;
 
@@ -845,12 +844,6 @@ impl Massive {
         lock(&self.seat).client = Some(Arc::new(client));
     }
 
-    /// Seat `stream` alone, no client. Tests only.
-    #[cfg(test)]
-    pub(crate) fn seat_stream(&self, stream: MassiveStream) {
-        lock(&self.seat).stream = Some(Arc::new(stream));
-    }
-
     /// The seated client.
     fn seated(&self) -> Result<Arc<MassiveClient>, VendorError> {
         lock(&self.seat)
@@ -1132,41 +1125,18 @@ fn open_ticks(
     let (item, class, symbol) = (ask.asked.clone(), ask.class, ask.asked.key());
     let delayed = delayed(cx, class);
     Ok(cx.spawn(async move {
-        let status = stream.stream_status_rx(&item);
         let end = match stream.subscribe_ticks(channel, &item) {
             Err(e) => Some(TickEvent::Lapsed(e.to_string())),
-            // The rows first: a break is said after those heard before it.
-            Ok(ticks) => tokio::select! {
-                biased;
-                (end, _) = relay_ticks(ticks, &tx, &symbol, class, channel, delayed) => end,
-                () = relay_breaks(status, &tx) => None,
-            },
+            Ok(ticks) => {
+                relay_ticks(ticks, &tx, &symbol, class, channel, delayed)
+                    .await
+                    .0
+            }
         };
         if let Some(end) = end {
             let _ = tx.send(end);
         }
     }))
-}
-
-/// A `Shut` onto `tx` at each `status` of a dropped socket, until no consumer listens.
-async fn relay_breaks(status: Option<broadcast::Receiver<StreamStatus>>, tx: &TickTx) {
-    let Some(mut status) = status else {
-        return std::future::pending().await;
-    };
-    loop {
-        match status.recv().await {
-            Ok(StreamStatus::Reconnecting) => {
-                // One more poll of the rows beside this: the socket's last may have come since.
-                tokio::task::yield_now().await;
-                let shut = TickEvent::Shut("reconnecting: the Massive socket dropped".into());
-                if tx.send(shut).is_err() {
-                    return;
-                }
-            }
-            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-            Err(broadcast::error::RecvError::Closed) => return std::future::pending().await,
-        }
-    }
 }
 
 /// `ticks` as `channel`'s events onto `tx`, until its last frame, which is answered; the

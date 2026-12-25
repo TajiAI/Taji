@@ -2,7 +2,7 @@
 //! process, opened by the first subscription and closed once no consumer is
 //! left, each symbol (Yahoo's spelling) one fan-out of its decoded frames.
 //! A drop, or a socket silent past its read deadline, redials with backoff and
-//! subscribes again whatever is still held, said to [`Stream::drops`].
+//! subscribes again whatever is still held.
 //! Rust, not yfinance's `WebSocket`: its `listen()` never returns, and the
 //! `python` thread serves one bounded call at a time.
 
@@ -136,7 +136,6 @@ struct Inner {
     url: String,
     held: Mutex<Held>,
     changed: Notify,
-    drops: broadcast::Sender<Down>,
     /// [`READ_DEADLINE`], but in tests.
     deadline: Duration,
     /// [`BASE_BACKOFF`], but in tests.
@@ -175,15 +174,9 @@ impl Stream {
             url: url.to_string(),
             held: Mutex::default(),
             changed: Notify::new(),
-            drops: broadcast::channel(DEPTH).0,
             deadline,
             backoff,
         }))
-    }
-
-    /// Each time the socket ends and is redialled, and why.
-    pub(crate) fn drops(&self) -> broadcast::Receiver<Down> {
-        self.0.drops.subscribe()
     }
 
     /// `symbol`'s frames (Yahoo's spelling), until the receiver drops. An
@@ -226,8 +219,7 @@ fn backoff(base: Duration, attempt: u32) -> Duration {
 }
 
 /// Why a connection ended.
-#[derive(Debug, Clone)]
-pub(crate) enum Down {
+enum Down {
     /// No data frame within the deadline: the tape may only be quiet.
     Silent(String),
     Failed(String),
@@ -238,15 +230,13 @@ async fn session(inner: Arc<Inner>) {
     let mut silent: u32 = 0;
     loop {
         let up = Instant::now();
-        let Err(down) = run(&inner, &mut silent).await else {
-            return;
-        };
-        let why = match &down {
-            Down::Silent(why) => {
+        let why = match run(&inner, &mut silent).await {
+            Ok(()) => return,
+            Err(Down::Silent(why)) => {
                 attempt = 0;
                 why
             }
-            Down::Failed(why) => {
+            Err(Down::Failed(why)) => {
                 attempt = if up.elapsed() >= STABLE_SESSION {
                     1
                 } else {
@@ -256,7 +246,6 @@ async fn session(inner: Arc<Inner>) {
             }
         };
         log::warn!("yahoo stream: {why}; reconnecting");
-        let _ = inner.drops.send(down);
         tokio::time::sleep(backoff(inner.backoff, attempt)).await;
         if held(&inner).is_none() {
             return;

@@ -3560,8 +3560,7 @@ impl Exits {
     /// `on`'s live price now, for an arm or a move of its level: the
     /// registry's last update when its stream is live and the update under
     /// [`FRESH_S`] old, else a probe stream's first update `on.judge` reads,
-    /// awaited up to [`PROBE_WAIT`], through a `Shut`: a feed that redials is
-    /// back within it. Outside every lock.
+    /// awaited up to [`PROBE_WAIT`]. Outside every lock.
     ///
     /// # Errors
     /// [`TradingError::NoSource`]: the hub's refusal, a lapse, or no live
@@ -3581,7 +3580,7 @@ impl Exits {
         }
         let mut probe = self.open_stream(&key)?;
         let no_source = |why: &str| TradingError::NoSource(format!("{}: {why}", on.symbol));
-        let (mut quoted, mut shut) = (None, None);
+        let mut quoted = None;
         let read = tokio::time::timeout(PROBE_WAIT, async {
             loop {
                 match probe.recv().await {
@@ -3593,8 +3592,9 @@ impl Exits {
                             quoted = Some(q.provider);
                         }
                     }
-                    Some(Update::Shut { reason, .. }) => shut = Some(reason),
-                    Some(Update::Lapsed { reason, .. }) => return Err(no_source(&reason)),
+                    Some(Update::Lapsed { reason, .. } | Update::Shut { reason, .. }) => {
+                        return Err(no_source(&reason));
+                    }
                     Some(Update::Refused(missing)) => {
                         return Err(no_source(crate::hub::reason(&missing.error)));
                     }
@@ -3605,9 +3605,6 @@ impl Exits {
         })
         .await;
         read.unwrap_or_else(|_| {
-            if let Some(reason) = shut {
-                return Err(no_source(&reason));
-            }
             Err(match quoted.filter(|_| on.judge == Judge::Tick) {
                 Some(provider) => {
                     TradingError::NoSource(unpriced_words(&on.symbol, Some(provider)))
@@ -13163,8 +13160,8 @@ mod tests {
 
     /// A stream whose source shuts for its hours is lapsed in the read, its
     /// feed kept: a price ask, a held activation and an arm on a shut source
-    /// are refused in its words unless a row comes within [`PROBE_WAIT`], and
-    /// the first live print through the level after it fires.
+    /// are refused at once in its words, and the first live print through
+    /// the level after it fires.
     #[tokio::test]
     async fn a_shut_stream_reads_lapsed_refuses_in_its_words_and_resumes() {
         let dir = tempfile::tempdir().unwrap();
@@ -13200,15 +13197,6 @@ mod tests {
             panic!("priced while shut");
         };
         assert_eq!(why, format!("index:$SPX: {said}"));
-        // One that is back meanwhile, as a feed that redialled is, prices it.
-        let on = spx_on(supervisor::Predicate::Le, Judge::Tick);
-        let back = async { spx.send(spx_print(5806, MINUTE, Some(false))).is_ok() };
-        let (priced, true) = tokio::join!(exits.current(&on), back) else {
-            panic!("the feed is gone");
-        };
-        assert_eq!(priced.unwrap(), (Decimal::new(5806, 0), MINUTE));
-        spx.send(crate::hub::TickEvent::Shut(said.into())).unwrap();
-        settle("shut", || exits.streams()[&key].state != StreamState::Live).await;
         let intent = spy_when_spx_below("SIM").compose().intent().clone();
         let Err(TradingError::NoSource(why)) = exits.activate(intent, Track::Ack).await else {
             panic!("held while shut");

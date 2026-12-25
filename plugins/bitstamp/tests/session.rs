@@ -293,35 +293,6 @@ async fn a_print_states_its_taker() {
     assert_eq!(print.ts_event, Some(ns(300)));
 }
 
-/// Prints whose socket dropped and was redialled say so between the two sessions': what
-/// printed meanwhile is unknown.
-#[tokio::test(flavor = "multi_thread")]
-async fn redialled_prints_say_they_broke() {
-    let socket = Socket::bind().await;
-    let bitstamp = Bitstamp::at(socket.url(), "http://127.0.0.1:9".into());
-    let (tx, mut ticks) = tick_channel(16);
-    let _task = bitstamp
-        .open_ticks(&cx(), &ask(DataProduct::Trades), tx)
-        .unwrap();
-    let mut heard = Vec::new();
-    for at in [300, 400] {
-        let (mut ws, channels) = socket.accept(1).await;
-        send(&mut ws, acked(&channels[0])).await;
-        send(&mut ws, live_trade(1, 40, 21, at)).await;
-        let last = format!("print {}", ns(at));
-        while heard.last() != Some(&last) {
-            let event = tokio::time::timeout(HANG, ticks.recv()).await.unwrap();
-            heard.push(match event {
-                Ok(TickEvent::Trade(print)) => format!("print {}", print.ts_event.unwrap()),
-                Ok(TickEvent::Shut(_)) => "shut".into(),
-                other => format!("{other:?}"),
-            });
-        }
-    }
-    let print = |at| format!("print {}", ns(at));
-    assert_eq!(heard, [print(300), "shut".into(), print(400)]);
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn an_order_book_the_vendor_does_not_know_is_refused() {
     let socket = Socket::bind().await;

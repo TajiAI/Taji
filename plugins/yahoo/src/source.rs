@@ -44,7 +44,6 @@ use tokio::sync::broadcast;
 use tokio::task::AbortHandle;
 
 use crate::provider;
-use crate::stream::Down;
 use crate::{Actions, Info, Interval, Page};
 
 pub(crate) const READS: &[(InstrumentClass, DataProduct, Span)] = &[
@@ -2235,69 +2234,11 @@ fn open_ticks(
     let spelled = spelled(&ask.asked)?;
     let (stream, symbol, class) = (source.stream.clone(), ask.asked.key(), ask.class);
     Ok(cx.spawn(async move {
-        if let Some(end) = relay(&stream, &spelled, &tx, &symbol, class).await {
+        let rx = stream.subscribe(&spelled);
+        if let Some(end) = relay_ticks(rx, &tx, &symbol, class).await.0 {
             let _ = tx.send(end);
         }
     }))
-}
-
-/// `spelled`'s prints and the socket's breaks onto `tx` as `symbol`'s, until the stream
-/// ends, which is answered, or no consumer listens.
-async fn relay(
-    stream: &crate::stream::Stream,
-    spelled: &str,
-    tx: &TickTx,
-    symbol: &str,
-    class: InstrumentClass,
-) -> Option<TickEvent> {
-    let drops = stream.drops();
-    let rx = stream.subscribe(spelled);
-    // The prints first: a break is said after those heard before it.
-    tokio::select! {
-        biased;
-        (end, _) = relay_ticks(rx, tx, symbol, class) => end,
-        () = relay_breaks(drops, tx, symbol, class) => None,
-    }
-}
-
-/// A `Shut` onto `tx` at each of `drops` that is `symbol`'s [`broke`], until no consumer
-/// listens.
-async fn relay_breaks(
-    mut drops: broadcast::Receiver<Down>,
-    tx: &TickTx,
-    symbol: &str,
-    class: InstrumentClass,
-) {
-    loop {
-        match drops.recv().await {
-            Ok(down) => {
-                let Some(why) = broke(&down, symbol, class, taji_plugin::clock::now()) else {
-                    continue;
-                };
-                // One more poll of the prints beside this: the socket's last may have come since.
-                tokio::task::yield_now().await;
-                if tx.send(TickEvent::Shut(why)).is_err() {
-                    return;
-                }
-            }
-            Err(broadcast::error::RecvError::Lagged(_)) => {}
-            Err(broadcast::error::RecvError::Closed) => return std::future::pending().await,
-        }
-    }
-}
-
-/// Why `down` is a break in `symbol`'s prints at `now`: a socket that failed always, one
-/// redialled for its silence only while `symbol` trades, a shut market being silent.
-fn broke(
-    down: &Down,
-    symbol: &str,
-    class: InstrumentClass,
-    now: jiff::Timestamp,
-) -> Option<String> {
-    match down {
-        Down::Silent(_) if !read::trade_live(symbol, class, now) => None,
-        Down::Silent(why) | Down::Failed(why) => Some(format!("reconnecting: {why}")),
-    }
 }
 
 async fn relay_ticks(
@@ -4350,84 +4291,6 @@ pub(crate) mod tests {
             ("EURUSD", "CURRENCY"),
         ] {
             assert_eq!(taji_symbol(yahoo, kind), None, "{yahoo}");
-        }
-    }
-
-    /// A feed that dropped and was redialled says so between the two sessions' prints: what
-    /// printed meanwhile is unknown.
-    #[tokio::test]
-    async fn a_redialled_feed_says_it_broke() {
-        use base64::Engine as _;
-        use futures_util::{SinkExt as _, StreamExt as _};
-        // Past this a wait is a hang, not a slow machine.
-        let hang = std::time::Duration::from_secs(60);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}", listener.local_addr().unwrap());
-        let (tx, mut rows) = taji_plugin::vendor::tick_channel(8);
-        let relayed = tokio::spawn(async move {
-            let stream = crate::stream::Stream::new(&url);
-            relay(&stream, "AAPL", &tx, "AAPL", InstrumentClass::Equity).await
-        });
-        let mut heard = Vec::new();
-        for price in [101, 102] {
-            let dialled = tokio::time::timeout(hang, listener.accept()).await;
-            let (tcp, _) = dialled.expect("the feed dials").unwrap();
-            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
-            ws.next().await.unwrap().unwrap();
-            // `id`, `price` and a `time` of 1 ms.
-            let mut pricing = b"\x0a\x04AAPL\x15".to_vec();
-            pricing.extend((price as f32).to_le_bytes());
-            pricing.extend([0x18, 2]);
-            let message = base64::engine::general_purpose::STANDARD.encode(pricing);
-            let frame = json!({"type": "pricing", "message": message}).to_string();
-            ws.send(tokio_tungstenite::tungstenite::Message::text(frame))
-                .await
-                .unwrap();
-            let last = format!("print {price}");
-            while heard.last() != Some(&last) {
-                let next = tokio::time::timeout(hang, rows.recv()).await;
-                heard.push(match next.expect("a frame") {
-                    Ok(TickEvent::Trade(print)) => format!("print {}", print.price),
-                    Ok(TickEvent::Shut(_)) => "shut".into(),
-                    other => format!("{other:?}"),
-                });
-            }
-        }
-        relayed.abort();
-        assert_eq!(heard, ["print 101", "shut", "print 102"]);
-    }
-
-    /// A socket that failed broke the prints at any hour; one redialled for its silence, only
-    /// while the item trades.
-    #[test]
-    fn silence_is_a_break_only_while_the_item_trades() {
-        let (failed, silent) = (
-            Down::Failed("closed".into()),
-            Down::Silent("no frame".into()),
-        );
-        for (case, down, at, said) in [
-            (
-                "failed at noon",
-                &failed,
-                "2026-12-16T17:00:00Z",
-                Some("reconnecting: closed"),
-            ),
-            (
-                "failed on a Sunday",
-                &failed,
-                "2026-12-20T17:00:00Z",
-                Some("reconnecting: closed"),
-            ),
-            (
-                "silent at noon",
-                &silent,
-                "2026-12-16T17:00:00Z",
-                Some("reconnecting: no frame"),
-            ),
-            ("silent on a Sunday", &silent, "2026-12-20T17:00:00Z", None),
-        ] {
-            let why = broke(down, "AAPL", InstrumentClass::Equity, at.parse().unwrap());
-            assert_eq!(why.as_deref(), said, "{case}");
         }
     }
 

@@ -432,12 +432,10 @@ enum ControlMsg {
 }
 
 /// What a tick subscription hears: a vendor envelope with the answering
-/// `feed` added, that the socket dropped and why, or the words it ended on for good.
+/// `feed` added, or the words the socket ended on for good.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TickFrame {
     Envelope(serde_json::Value),
-    /// The socket dropped and redials: what it would have carried meanwhile is lost.
-    Dropped(String),
     Ended(String),
     /// The venue refused this symbol past its plan's limit: terminal like
     /// `Ended`, and the ask's own doing.
@@ -932,22 +930,17 @@ impl LiveCore {
         let _ = tx.send(TickFrame::Envelope(env));
     }
 
-    /// `frame` to every tick consumer.
-    fn tell(&self, frame: &TickFrame) {
+    /// The session is over for good: every tick consumer hears why, and a
+    /// later subscribe is refused with the same words.
+    fn end(&self, why: String) {
         for tx in self
             .ticks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
         {
-            let _ = tx.send(frame.clone());
+            let _ = tx.send(TickFrame::Ended(why.clone()));
         }
-    }
-
-    /// The session is over for good: every tick consumer hears why, and a
-    /// later subscribe is refused with the same words.
-    fn end(&self, why: String) {
-        self.tell(&TickFrame::Ended(why.clone()));
         *self
             .ended
             .lock()
@@ -1040,7 +1033,6 @@ async fn ws_main_loop(
             }
             Err(SessionError::Transient(e)) => {
                 warn!("Alpaca live: WS session error: {e}");
-                core.tell(&TickFrame::Dropped(e));
                 // Reset aggregators across disconnect — the SIP trade stream
                 // has no replay, so any in-flight minute's partial state
                 // would emit a corrupt bar (missing trades from

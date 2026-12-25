@@ -2646,12 +2646,6 @@ async fn relay(
                     return None;
                 }
             }
-            Some(Ok(TickFrame::Dropped(why))) => {
-                let shut = TickEvent::Shut(format!("reconnecting: {why}"));
-                if tx.send(shut).is_err() {
-                    return None;
-                }
-            }
             Some(Ok(TickFrame::Ended(why))) => return Some(ended(why)),
             Some(Ok(TickFrame::Refused(why))) => {
                 return Some(TickEvent::Refused { status: 400, why });
@@ -3978,39 +3972,6 @@ pub(crate) mod tests {
         .await
         .unwrap();
         ws
-    }
-
-    /// A feed that dropped and was redialled says so between the two sessions' prints: what
-    /// printed meanwhile is unknown.
-    #[tokio::test]
-    async fn a_redialled_feed_says_it_broke() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let client = AlpacaClient::new(
-            crate::test_login(),
-            crate::PAPER_TRADING_URL,
-            Arc::default(),
-        )
-        .with_stream_url(&format!("ws://{}", listener.local_addr().unwrap()));
-        let ticks = client
-            .subscribe_ticks(Channel::Trades, &"equity:AAPL".parse().unwrap())
-            .await
-            .unwrap();
-        let (tx, mut rows) = taji_plugin::vendor::tick_channel(8);
-        let relayed = tokio::spawn(async move {
-            relay(frames(ticks), "AAPL", InstrumentClass::Equity, &tx).await
-        });
-        let hang = std::time::Duration::from_secs(60);
-        let mut heard = Vec::new();
-        for price in [101, 102] {
-            let _session = vendor_printing(&listener, price).await;
-            let last = format!("print {price}");
-            while heard.last() != Some(&last) {
-                let next = tokio::time::timeout(hang, rows.recv()).await;
-                heard.push(said(next.expect("a frame")));
-            }
-        }
-        relayed.abort();
-        assert_eq!(heard, ["print 101", "shut", "print 102"]);
     }
 
     /// Prints that overran the relay are counted to the consumer, never skipped unsaid.

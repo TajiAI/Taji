@@ -333,52 +333,6 @@ async fn a_lost_socket_reconnects_resubscribes_and_wakes_account_activity() {
     assert_eq!(row["LAST_PRICE"], 190.5);
 }
 
-/// A feed that dropped and was redialled says so between the two sessions' trades: what
-/// traded meanwhile is unknown. The new session's first quote states its trade again.
-#[tokio::test]
-async fn a_redialled_feed_says_it_broke() {
-    use taji_plugin::vendor::{Source as _, TickAsk, TickEvent, tick_channel};
-    let (server, mut conns) = streamer().await;
-    let client = client(&server);
-    let schwab = crate::source::Schwab::over(client.clone(), SchwabStream::of(client));
-    let ask = TickAsk {
-        class: InstrumentClass::Equity,
-        product: DataProduct::Quotes,
-        asked: it("equity:AAPL"),
-        from: None,
-        expiry: None,
-        right: None,
-        strike_min: None,
-        strike_max: None,
-        words: Default::default(),
-        session: taji_plugin::vendor::brokerage::EquitySession::Regular,
-    };
-    let cx = taji_plugin::Cx::new(crate::ID, taji_plugin::Post::new(|_| {}));
-    let (tx, mut rows) = tick_channel(8);
-    let _task = schwab.open_ticks(&cx, &ask, tx).expect("opened");
-    let mut heard = Vec::new();
-    for _ in 0..2 {
-        let mut conn = next(&mut conns).await;
-        conn.logged_in().await;
-        conn.request("LEVELONE_EQUITIES", "SUBS").await;
-        conn.send(&data(
-            "LEVELONE_EQUITIES",
-            &json!({"key": "AAPL", "1": 100, "2": 102, "3": 101, "9": 1, "35": 1_715_908_546_000_i64}),
-        ));
-        loop {
-            let row = tokio::time::timeout(HANG, rows.recv()).await;
-            heard.push(match row.expect("a frame") {
-                Ok(TickEvent::Trade(trade)) => format!("trade {}", trade.price),
-                Ok(TickEvent::Quote(_)) => break,
-                Ok(TickEvent::Shut(_)) => "shut".into(),
-                other => format!("{other:?}"),
-            });
-        }
-        conn.push.send(None).expect("closed");
-    }
-    assert_eq!(heard, ["trade 101", "shut", "trade 101"]);
-}
-
 /// A notice that ends the session (another login took it, code 12) is a
 /// reconnect, logged in and subscribed afresh, never silence; one at each
 /// connect is redialled further apart each time, never every second: two
