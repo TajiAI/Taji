@@ -5,7 +5,7 @@
 // does not reach the frame's process), once nothing in it is `data-pending` and a plugin's frame shows its body. With
 // `TAJI_CLOCK` set, as the kernel reads it (`docs_capture.sh` passes its own), the page's clock is the kernel's: `<instant>` fixes `Date` at
 // that instant with timers running, `<instant>@<unix seconds>` starts at the instant's moment now and flows.
-// A pane showing a fault (`.lg-fault`) or a stale layer is refused, naming each mark: no picture of a failure is taken.
+// A pane showing a fault (`.lg-fault`), an indicator still waiting on a read or a stale layer is refused, naming each mark: no picture of a failure is taken.
 // Both pages prefer reduced motion, so an animation (the orb) is one still frame and a recapture draws it the same.
 // `clean` shoots what a reader can use, at scale 2 in the window too: the page is sized so the pane less its head and range bar is
 // 1200 by 700, the shot cropped to that, and the controls in it hidden (`CHIPS`, `CONTROLS`); the marks, axes and delay marks stay.
@@ -29,12 +29,12 @@ const pinClock = async (clock: Clock, value: string) => {
   if (anchor === "" || Number.isNaN(Number(anchor))) throw new Error(`TAJI_CLOCK=${JSON.stringify(value)} is not <RFC 3339 instant>[@<unix seconds>]`);
   return clock.install({ time: new Date(Date.parse(instant!) + Date.now() - Number(anchor) * 1000) });
 };
-// A picture of a pane that says it is faulted or stale documents a failure: refuse it, naming each mark.
+// A picture of a pane that says it is faulted, waiting or stale documents a failure: refuse it, naming each mark.
 const refuseMarks = async (pane: Locator) => {
-  const marks = await pane.locator('.lg-fault, [data-eid="pane.legend.stale"]').evaluateAll((els) =>
+  const marks = await pane.locator('.lg-fault, .lg-wait, [data-eid="pane.legend.stale"]').evaluateAll((els) =>
     els.map((el) => (el.getAttribute("aria-label") ?? el.textContent ?? "") + (el.getAttribute("data-tip") ? `: ${el.getAttribute("data-tip")}` : "")),
   );
-  if (marks.length) throw new Error(`pane ${paneId} shows ${marks.length} fault or stale mark(s), no picture taken:\n${marks.join("\n")}`);
+  if (marks.length) throw new Error(`pane ${paneId} shows ${marks.length} fault, waiting or stale mark(s), no picture taken:\n${marks.join("\n")}`);
 };
 // A clean shot's controls: the legend's chips beyond each name, its fold and the series' menu, taken out so each row
 // closes up; the drawing tools and the axes' buttons, hidden in place. The bars' source stays: it says a replay is one.

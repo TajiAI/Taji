@@ -8,7 +8,7 @@ import { AtSign, Ellipsis } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
 import { act, fieldPatch, mention, setSymbol, Unserved, useDisplayTz, useNode, useProduct, useTicks, verb, type Patch, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
 import { asOfIn } from "@taji/kit/state/time";
-import { textOf } from "@taji/kit/state/item";
+import { namedItem, textOf } from "@taji/kit/state/item";
 import { storedTableNode, type StoredTable } from "@taji/kit/state/study";
 import KitTable, { type Columns, type Sort } from "@taji/kit/table/Table";
 import { Button } from "@taji/kit/liquikit/button";
@@ -117,7 +117,7 @@ function storedGrid(table: StoredTable, wanted: TableProps["columns"], asOf: (t:
   return { columns: columns.map(({ column }) => column), rows, at: table.computed_utc };
 }
 
-function productGrid(body: RowsBody, wanted: TableProps["columns"], asOf: (t: number) => string, clock: (t: number) => string): Grid {
+function productGrid(body: RowsBody, symbols: string | undefined, wanted: TableProps["columns"], asOf: (t: number) => string, clock: (t: number) => string): Grid {
   const names = Object.keys(body.rows[0] ?? {}).filter((name) => !STAMPS.has(name));
   const served = names.map((name) => ({ name, label: name, format: name.endsWith("_utc") ? ("date" as const) : null, fraction: false, how: body.model ?? null, tool: null, origin: null }));
   const columns = picked(served, wanted);
@@ -125,7 +125,7 @@ function productGrid(body: RowsBody, wanted: TableProps["columns"], asOf: (t: nu
   let at: number | null = null;
   const seen = new Map<string, number>();
   const rows = body.rows.map((row, i) => {
-    const symbol = typeof row.symbol === "string" ? row.symbol : null;
+    const symbol = namedItem(row.symbol, symbols) ?? (typeof row.symbol === "string" ? row.symbol : null);
     const ts = typeof row.ts_utc === "number" ? row.ts_utc : null;
     const known = typeof row.knowable_utc === "number" ? row.knowable_utc : null;
     if (known !== null) at = Math.max(at ?? known, known);
@@ -253,7 +253,7 @@ export default function StockTable({ deskId, chart, paneId, props: raw }: PanePr
   const [said, say] = useSaid();
   const wanted = props?.columns;
   const grid = useMemo(
-    () => (product ? (read.data ? productGrid(read.data, wanted, asOf, clock) : null) : table.data ? storedGrid(table.data, wanted, asOf, clock) : null),
+    () => (product ? (read.data ? productGrid(read.data, product.words?.symbols, wanted, asOf, clock) : null) : table.data ? storedGrid(table.data, wanted, asOf, clock) : null),
     [product, read.data, table.data, wanted, asOf, clock],
   );
 

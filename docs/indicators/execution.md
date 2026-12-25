@@ -291,8 +291,9 @@ A runaway allocation crosses the `4 MiB` cap and traps with a `memory` fault (`m
 | `budget` | a step or history ran out of fuel |
 | `memory` | linear memory reached `4 MiB`, or more instances run than the kernel allows (`too many indicator instances (<N>)`) |
 | `compile` | a stored version the kernel cannot compile for an instance; a version stored in AssemblyScript before Taji's indicators were Rust is held and answers `<name>@<N> is AssemblyScript, which Taji no longer runs: rewrite it in Rust (docs/indicators/sdk.md)` |
+| `waiting` | nothing stopped: rows it reads (a `data.product`, dividends, earnings) are not here yet |
 
-A fault carries the bar it hit, where there is one, and for a panic the line and column in your file. On a write, the fault is the report and nothing is stored. On a bound instance, a fault stops that indicator alone: its rows clear, the legend shows a red `!` with the message, and `GET /get/indicators` carries it as `meta.fault`, while sibling indicators keep their rows. A faulted instance stays inert until its key changes or a recompute runs; the next history starts fresh from `new`, for that symbol alone.
+A fault carries the bar it hit, where there is one, and for a panic the line and column in your file. On a write, the fault is the report and nothing is stored. On a bound instance, a fault stops that indicator alone: its rows clear, the legend shows a red `!` with the message, and `GET /get/indicators` carries it as `meta.fault`, while sibling indicators keep their rows. A faulted instance stays inert until its key changes or a recompute runs; the next history starts fresh from `new`, for that symbol alone. A `waiting` one shows a quiet `…` instead of the `!`, the message on its tip saying what it reads and why the last read refused, and computes by itself once a read answers. A read refused for good, over 2,000,000 rows, is a fault with no kind.
 
 ## What happens to an older version?
 

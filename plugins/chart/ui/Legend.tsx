@@ -19,7 +19,7 @@ import { mention, runsBefore, say, seatSaid, useDisplayTz, useNode, verb, Versio
 import { openView, sayLine, send } from "@taji/plugin/window";
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
-import { ChevronDown, ChevronRight, ChevronUp, EyeOff } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronUp, Ellipsis, EyeOff } from "lucide-react";
 import * as G from "@taji/kit/ui/glyphs";
 import Logo from "@taji/kit/ui/Logo";
 import DelayedChip from "@taji/kit/ui/DelayedChip";
@@ -292,11 +292,13 @@ export default function Legend({
           const layer = layers.find((one) => one.id === id);
           // A binding that stopped: its batch holds no rows, so the row names the fault in place of values; a layer's builder or stream, its last shapes kept.
           // A layer a link would ready says so, in place of its read's refusal.
-          const fault = meta?.fault ?? (layer?.need ? { message: layer.need } : layer?.error ? { message: layer.error } : undefined);
+          // A binding whose read is still out holds no rows either, but nothing stopped: a quiet mark, its tip what it waits on.
+          const waits = meta?.fault?.kind === "waiting" ? meta.fault.message : null;
+          const fault = waits ? undefined : meta?.fault ?? (layer?.need ? { message: layer.need } : layer?.error ? { message: layer.error } : undefined);
           const show = meta?.show;
           // Visibility unticks the chart's interval: the row greys, a crossed eye before its name, no values.
           const out = show?.interval === false;
-          const valued = !first.valueless && !fault && !out && show?.values !== false;
+          const valued = !first.valueless && !fault && !waits && !out && show?.values !== false;
           const { name, inputs } = titled(id, first);
           const defId = sources?.find((one) => one.id === id)?.definition.id;
           // The batch's own mark, not the catalog: a custom whose seated version did not compile is listed with no `indicator`, so the batch alone says whose it is.
@@ -318,11 +320,11 @@ export default function Legend({
                 className={off ? "r hid" : out ? "r out" : "r"}
                 data-name={name}
                 data-id={id}
-                data-state={fault ? "fault" : out ? "hidden" : "live"}
+                data-state={fault ? "fault" : out ? "hidden" : waits ? "waiting" : "live"}
                 data-versions-base={versionsBase ?? undefined}
                 data-fault={fault ? "true" : undefined}
                 data-layer-error={layer?.error ?? undefined}
-                data-tip={bricks ? "Indicators read time bars" : undefined} data-tip-side="bottom"
+                data-tip={bricks ? "Indicators read time bars" : (waits ?? undefined)} data-tip-side="bottom"
                 ref={paints((el, at, rest) => {
                   if (bricks || !valued) return;
                   const values = outputs.flatMap(({ indicator, n }) => cellAt(indicator, n, at, rest)?.text ?? []);
@@ -348,6 +350,11 @@ export default function Legend({
                       base={versionsBase}
                       custom={desk && meta?.yours ? { desk, path: versionsBase ?? `${chart}/indicators/${id}`, chip: { indicator: defId ?? meta.definition, chart, binding: id, fault }, table: indicatorTableProps({ name, item, timeframe }) } : null}
                     />
+                  )}
+                  {waits && (
+                    <span className="lg-wait" data-eid="pane.legend.waiting" role="img" aria-label={waits}>
+                      <Ellipsis size={14} strokeWidth={1.75} />
+                    </span>
                   )}
                   {out && (
                     <span className="lg-out" data-eid="pane.legend.interval_hidden" role="img" aria-label="Hidden on this interval">

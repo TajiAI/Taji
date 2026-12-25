@@ -233,7 +233,8 @@ fn read_on(
     let product = DataProduct::of_wire(name).ok_or_else(|| format!("no product {name}"))?;
     let words = query_words(words);
     let (from, rows) =
-        ProductRows::read_on(read, (symbol, product, &words), columns, held.newest(), 0)?;
+        ProductRows::read_on(read, (symbol, product, &words), columns, held.newest(), 0)
+            .map_err(|refused| refused.why)?;
     held.replace_from(from, &rows);
     Ok(())
 }
@@ -647,7 +648,7 @@ pub(crate) mod tests {
                 drop(open.wait_while(shut.lock().unwrap(), |shut| *shut).unwrap());
                 hub.reads.lock().unwrap().push((item.to_string(), from));
                 if let Some(why) = hub.refuse.lock().unwrap().get(&item.to_string()) {
-                    return Err(why.clone());
+                    return Err(why.clone().into());
                 }
                 let rows: Vec<_> = (hub.rows.lock().unwrap().get(&item.to_string()))
                     .into_iter()

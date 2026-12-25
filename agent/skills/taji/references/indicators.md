@@ -207,7 +207,7 @@ Passing the fixture is not the user's chart: bind it and read it back.
 
 - Fuel: 134,000,000 per live step, `new` or declaration (`ran past its budget (134,000,000 fuel on one bar)`), 25,000 a bar in a history (`ran past its budget (25,000 fuel a bar over <N> bars). Heavier per-bar work is a Python plugin with a layer`). The write refuses a source past either on the fixture.
 - Memory: 4 MiB per symbol's instance (`memory past 4 MiB`).
-- A `threw`, `budget`, `memory` or `compile` fault clears that indicator's rows alone (sibling indicators keep theirs), shows `!` in the legend and sets `meta.fault` `{kind, message, at, line, column}` (`line` and `column` in your file for a panic). The next history rebuilds it; fix the source.
+- A `threw`, `budget`, `memory` or `compile` fault clears that indicator's rows alone (sibling indicators keep theirs), shows `!` in the legend and sets `meta.fault` `{kind, message, at, line, column}` (`line` and `column` in your file for a panic). The next history rebuilds it; fix the source. `kind` `waiting` is no fault: a read it computes over is still out (`message` says which, and why the last refused); read again later, change nothing.
 
 ## Limits and versions
 

@@ -652,7 +652,7 @@ input.text-note{color:var(--ink);background:var(--ground);box-shadow:0 0 0 1px v
 .lg-fault-card[data-need] .lg-fault-msg{font-family:inherit;font-size:inherit;white-space:normal}
 .lg-fault-act.act{align-self:flex-start;margin-top:var(--sp-4)}
 .lg-fault-acts{display:flex;flex-wrap:wrap;gap:var(--sp-6);margin-top:var(--sp-4)}
-.lg-out{display:inline-flex;margin-right:var(--sp-4);color:var(--ink-3)}
+.lg-out,.lg-wait{display:inline-flex;margin-right:var(--sp-4);color:var(--ink-3)}
 .lg-in,.lg-key{display:flex;gap:var(--sp-4);padding-left:3px;color:var(--ink-2)}
 .lg-note{min-width:0;padding-left:3px;overflow:hidden;text-overflow:ellipsis;color:var(--ink-2)}
 /* A plugin layer's row: its plugin's badge, and its product's model one click away. */
