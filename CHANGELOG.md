@@ -30,9 +30,15 @@ Fixes since 0.5.4. Orders, brackets and exits work as in 0.5.4; Known limits nam
 - A cancel can fail to leave Taji: on a full disk, and at TradeStation where its order read fails just before. The order is still working at the venue: cancel it there. A price change at TradeStation can likewise be taken and read unresolved, with the old price shown.
 - An order filled past its own size stops later fills on that account from being booked, and the window says the account is not refreshed. Where a broker's order list ran older than the one before it, Taji would take a fill back and let go of a stop it holds; no broker is known to do so live.
 - A price feed that drops and reconnects (Alpaca and Coinbase among them) does not say so to a stop Taji holds: a price touched during the gap can be missed without a warning.
+- A stop Taji holds for you is switched off when its close could not be sent twice, though no venue refused it: a rate limit, a dropped connection or a trading halt. One crossed while an account reconnects is switched off too, as if Taji had been closed. The window says so each time: move the stop or close the position yourself.
+- A spread's stop is sent once, at the price it tripped at. Where that order rests unfilled, Taji neither moves it nor watches the spread again: work it yourself.
+- A rate limit can hold back a cancel: a few seconds at Schwab and Robinhood, and up to an hour at Tradovate after an outage there. Restart Taji, or cancel at the broker.
+- An Interactive Brokers futures stop is sent without leave to trigger outside regular hours: do not count on one overnight.
+- Where Robinhood answers the close of an option or crypto stop Taji holds in words Taji does not know, the close can be sent a second time. Check Robinhood's orders where the window asks you to.
 - A Databento futures contract that an earlier version stored keeps its old point value until it is read again: up to seven days for a root's list, sooner where the read says `refresh`.
 - An IBKR option chain on a future that an earlier version stored shows no multiplier until it is read again.
 - Volume delta, and CVD over it, asks for the last 24 hours of trades alone, whatever the data source. On a chart that reaches further back (most 1h, 4h and daily charts), older bars read 0 where Taji has no stored rows for them, where they should be empty, and the session those 24 hours begin in reads too low. Use it for the last 24 hours only.
+- An alert on an indicator over a product can miss a cross that lands in the same half second as older rows it was waiting for: it takes the new history as its starting point.
 - A 4h bar built from 1h bars with an hour missing does not say so.
 
 ## [0.5.4] - 2026-12-24

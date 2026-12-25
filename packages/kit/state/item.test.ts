@@ -14,7 +14,7 @@ test("the text of an item is what follows its first colon, and its query word", 
 
 test("a symbols word is split at its commas, a leg staying in the spread before it", () => {
   const spread = "spread:buy:1:SPY261023P00490000,sell:1:SPY261023P00495000";
-  expect(["equity:SPY", `equity:SPY,${spread},index:$SPX`, ""].map(itemsIn)).toEqual([["equity:SPY"], ["equity:SPY", spread, "index:$SPX"], []]);
+  expect(["equity:SPY", `equity:SPY,${spread},index:$SPX`, "", ` equity:SPY, ${spread} `].map(itemsIn)).toEqual([["equity:SPY"], ["equity:SPY", spread, "index:$SPX"], [], ["equity:SPY", spread]]);
 });
 
 test("a row's symbol names an item asked by its text, itself where it is one, and nothing where nobody asked it", () => {

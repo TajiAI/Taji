@@ -825,7 +825,7 @@ impl std::fmt::Display for Fault {
 /// Why a reader of the study `name` has nothing to read: the wait `fault` is,
 /// the reader's too, else that its source faulted.
 fn unsourced(name: &str, fault: &Fault) -> String {
-    if waiting(&fault.message) {
+    if fault.kind == Some("waiting") {
         return fault.message.clone();
     }
     format!("source: {name} faulted: {fault}")
@@ -3621,8 +3621,10 @@ impl ProductRows {
 
     /// Its rows from UTC second `from` on replaced by `new`, a read from
     /// `from` (`i64::MIN` a whole read, whose providers replace its own,
-    /// else join them); whether any row or provider changed.
+    /// else join them), all of them where it holds no second to keep any
+    /// before; whether any row or provider changed.
     pub(crate) fn replace_from(&mut self, from: i64, new: &Self) -> bool {
+        let from = self.newest().map_or(i64::MIN, |_| from);
         let mut providers = new.providers.clone();
         if from != i64::MIN {
             providers.extend(self.providers.iter().cloned());
@@ -3999,7 +4001,8 @@ pub fn read_product(
             .min();
         let rows = (answer.parts.iter())
             .filter_map(|part| part.rows.batch().cloned())
-            .collect();
+            .map(|batch| dated(product, &words, batch))
+            .collect::<Result<_, _>>()?;
         Ok((rows, next))
     })?;
     let batches = of_stat(batches, stat)?;
@@ -4107,6 +4110,27 @@ fn paged(
             }
         }
     }
+}
+
+/// `batch`, `product`'s answer under `words`, each print or quote on the second it was received in
+/// (`ts_init`), the one a span is cut and paged on, as its `ts_utc`. A tape's `ts_init` can repeat
+/// under later seconds, so its rows get none.
+fn dated(
+    product: DataProduct,
+    words: &std::collections::BTreeMap<String, String>,
+    batch: RecordBatch,
+) -> Result<RecordBatch, String> {
+    if !matches!(product, DataProduct::Trades | DataProduct::Quotes) || taped(words) {
+        return Ok(batch);
+    }
+    let seconds: arrow::array::Int64Array = (knowable_ns(&batch)?.into_iter())
+        .map(|ns| ns.map(|ns| ns.div_euclid(1_000_000_000)))
+        .collect();
+    let mut fields = batch.schema().fields().to_vec();
+    fields.push(Arc::new(Field::new("ts_utc", DataType::Int64, true)));
+    let mut columns = batch.columns().to_vec();
+    columns.push(Arc::new(seconds));
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).map_err(|e| e.to_string())
 }
 
 /// `batch`'s `ts_utc` in UTC seconds, a null `i64::MIN`; `None` where it has
@@ -4633,6 +4657,8 @@ impl Store {
                     let held = Arc::make_mut(held);
                     let mut moved = if read.reach.is_none() || held.newest().is_none() {
                         read.on.again = streamless.then(|| now + REREAD);
+                        // A read on still out was asked over other rows than these.
+                        read.moved |= read.on.out.take().is_some();
                         held.replace_from(i64::MIN, &rows)
                     } else {
                         read.moved |= rows.newest() > held.newest();
@@ -13615,6 +13641,84 @@ value: NumberColumn = d.number(p, "value");"#,
         assert_eq!(store.instances[&key].generation, generation);
     }
 
+    /// Rows with no `ts_utc` are answered whole by each read on, so a sum over them stands however
+    /// often they are read again; one asked before older bars loaded takes none of the rows since read back.
+    #[test]
+    fn heavy_rows_of_no_second_are_replaced_whole_by_each_read_on() {
+        crate::plugin::declare_product_words("toy-undated.prints", Vec::new());
+        let product = DataProduct::register(
+            "toy-undated.prints",
+            "Toy prints.",
+            &[],
+            Arc::new(Schema::new(vec![
+                Field::new("ts_init", DataType::Int64, false),
+                Field::new("value", DataType::Float64, false),
+            ])),
+        )
+        .expect("registers");
+        let data = TOY_VALUE.replace("toy-p5.levels", product.wire());
+        let body = "let mut sum = 0.0; for i in 0..ctx.rows(self.p) { sum += ctx.number_at(self.value, i); } out.set(a, sum);";
+        let (mut store, _, _) = scripted(&[("undated", 1, &reach(&data, body))]);
+        let (series, bars) = daily(8);
+        let rows: Vec<(i64, f64)> = (bars.iter().zip(1..))
+            .map(|(o, v)| (o.time + 1, f64::from(v)))
+            .collect();
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let gate = Arc::new(std::sync::Mutex::new(()));
+        let (log, shut, late) = (asked.clone(), gate.clone(), bars[4].time);
+        store.set_read_products(Arc::new(move |_, _, _, from| {
+            log.lock().unwrap().push(from);
+            if from == late {
+                drop(shut.lock().unwrap());
+            }
+            let since: Vec<Value> = (rows.iter().filter(|(at, _)| *at >= from))
+                .map(|(at, v)| json!({ "ts_init": at * 1_000_000_000, "value": v }))
+                .collect();
+            let since = Value::Array(since);
+            Ok(ProductAnswer {
+                batches: vec![product.batch(&since).expect("a batch")],
+                ..Default::default()
+            })
+        }));
+        let tick = ticked(&mut store);
+        let (mut engine, _) = engine(&bars[4..], &[]);
+        let custom = seat(&mut engine, "undated", json!({}));
+        let sums = |s: &Store| s.read(custom).expect("listed").columns[0].to_vec();
+        let answered = |s: &Store, reads: usize| {
+            asked.lock().unwrap().len() >= reads
+                && (s.products.values()).all(|r| r.on.out.is_none() && r.back.out.is_none())
+        };
+        let now = Instant::now();
+        until(&mut store, &series, &engine, now, "never read", |s| {
+            sums(s) == [5.0, 6.0, 7.0, 8.0]
+        });
+        for reads in [2, 3] {
+            tick();
+            until(&mut store, &series, &engine, now, "never read on", |s| {
+                answered(s, reads)
+            });
+            assert_eq!(sums(&store), [5.0, 6.0, 7.0, 8.0], "read {reads}");
+        }
+
+        let held = gate.lock().unwrap();
+        tick();
+        until(&mut store, &series, &engine, now, "never asked on", |_| {
+            asked.lock().unwrap().len() == 4
+        });
+        engine.set_data(bars.clone());
+        store.event(&series, &Event::Reload, &bars, false);
+        let whole = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+        until(&mut store, &series, &engine, now, "never read back", |s| {
+            sums(s) == whole
+        });
+        drop(held);
+        until(&mut store, &series, &engine, now, "never settled", |s| {
+            answered(s, 6)
+        });
+        assert_eq!(sums(&store), whole);
+        assert_eq!(asked.lock().unwrap()[4..], [bars[0].time; 2]);
+    }
+
     /// A script reading a product computes nothing while the product's first read is out: a
     /// count of its rows is no row, not 0 on every bar, until that read answers.
     #[test]
@@ -13649,6 +13753,11 @@ value: NumberColumn = d.number(p, "value");"#,
         let why = said(&store).expect("says what it waits on");
         assert_eq!(why, "reading toy-p5.levels back to 2024-01-01 19:00 ET");
         assert!(waiting(&why), "an alert on it waits");
+        let threw = Fault {
+            kind: Some("threw"),
+            ..Fault::from("reading past the end".to_string())
+        };
+        assert!(!waiting(&unsourced("boom", &threw)), "a throw is no wait");
         answer.send(()).unwrap();
         until(&mut store, &series, &engine, now, "never computed", |s| {
             counts(s).is_some_and(|c| c.len() == 8 && c.iter().sum::<f64>() == 1.0)
@@ -14068,6 +14177,26 @@ value: NumberColumn = d.number(p, "value");"#,
         let mut held = rows(&[(1, 1.0), (4, 4.0)]);
         assert!(held.replace_from(from, &on));
         assert_eq!((held.ts, held.data), (vec![1, 4, 5], vec![1.0, 4.0, 5.0]));
+    }
+
+    /// A print or a quote is of the second it was received in, so a read on starts at the newest
+    /// held; a tape's row, whose instant may repeat, and one of its own second are left as they are.
+    #[test]
+    fn a_trades_or_quotes_row_is_of_its_receive_second() {
+        let ns = arrow::array::Int64Array::from(vec![1_999_999_999, 2_000_000_000]);
+        let field = Field::new("ts_init", DataType::Int64, false);
+        let batch = RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![Arc::new(ns)]);
+        let batch = batch.expect("a batch");
+        let tape = [("tape".to_string(), "1s".to_string())].into();
+        for (product, words, want) in [
+            (DataProduct::Trades, Default::default(), Some(vec![1, 2])),
+            (DataProduct::Quotes, Default::default(), Some(vec![1, 2])),
+            (DataProduct::Quotes, tape, None),
+            (DataProduct::Statistics, Default::default(), None),
+        ] {
+            let got = dated(product, &words, batch.clone()).expect("a batch");
+            assert_eq!(ts_utc(&got), Ok(want), "{product:?} {words:?}");
+        }
     }
 
     /// A write refuses a snapshot product with the sentence, a word the
