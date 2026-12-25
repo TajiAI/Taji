@@ -661,11 +661,6 @@ fn refusal(answer: &serde_json::Value, error: &str) -> String {
     format!("{error}: {}", message.unwrap_or("<no Message>"))
 }
 
-/// Whether the venue refused `order`.
-pub(crate) fn is_rejected(order: &TsOrder) -> bool {
-    order.status.eq_ignore_ascii_case("REJ")
-}
-
 /// The orders a place of this adapter was already answered with: a read-back
 /// for another place adopts none of them.
 #[derive(Default)]
@@ -680,7 +675,8 @@ impl Placed {
     /// Whether a read-back may adopt `order`. A rejected one it may not: it may
     /// be an earlier attempt's, and the one hunted live.
     pub(crate) fn may_adopt(&self, order: &TsOrder) -> bool {
-        !is_rejected(order) && !(self.0.lock().expect("never poisoned")).contains(&order.order_id)
+        !order.status.eq_ignore_ascii_case("REJ")
+            && !(self.0.lock().expect("never poisoned")).contains(&order.order_id)
     }
 }
 
@@ -2286,11 +2282,11 @@ pub fn normalize_state_for_reconcile(order: &TsOrder) -> Result<String, TsError>
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotPurpose {
     /// "May I journal a `Filled` for an order I just placed?" -- `place_order`'s
-    /// resolution, a future's and a spread's attribute read-back, and
-    /// `order_status`. A partial fill is REFUSED here.
+    /// resolution, the attribute read-back, and `order_status`. A partial fill
+    /// is REFUSED here.
     PlacementOrTracking,
     /// "What does the venue believe exists?" -- `orders_since`, stadium's
-    /// reconcile view, and `TsEquityBroker`'s read-back. A partial fill is REPORTED here
+    /// reconcile view. A partial fill is REPORTED here
     /// ([`normalize_state_for_reconcile`]).
     ReconcileView,
 }
@@ -3139,18 +3135,6 @@ pub fn readback_direction(buy_or_sell: &str) -> Option<&'static str> {
     }
 }
 
-/// A placement's `TradeAction` as the direction [`readback_direction`] reads off
-/// a row, and the `OpenOrClose` an option's states.
-fn sent_action(action: &str) -> Option<(&'static str, Option<&'static str>)> {
-    Some(match action {
-        "BUYTOOPEN" => ("BUY", Some("Open")),
-        "BUYTOCLOSE" => ("BUY", Some("Close")),
-        "SELLTOOPEN" => ("SELL", Some("Open")),
-        "SELLTOCLOSE" => ("SELL", Some("Close")),
-        _ => (readback_direction(action)?, None),
-    })
-}
-
 /// Whether a status row's `LimitPrice` (or `StopPrice`) is the price a
 /// placement ASKED for.
 ///
@@ -3211,11 +3195,11 @@ pub fn price_matches(sent: Option<&str>, row: Option<&str>) -> bool {
 /// attempted, at the `LimitPrice` and `StopPrice` it asked for: the key is
 /// `(Symbol, direction, Quantity, LimitPrice, StopPrice)`.
 ///
-/// `buy_or_sell` is the request's `TradeAction` or the response's `BuyOrSell`
-/// ([`TsOrderLeg::buy_or_sell`]), measured to differ in case; an option's action
-/// also names the `OpenOrClose` a row that states one must carry. `limit_price`
-/// and `stop_price` are the REQUEST's, `None` where the order type sends none;
-/// `OrderType` is not compared.
+/// `buy_or_sell` is the RESPONSE-side casing (`"Buy"`/`"Sell"`,
+/// [`TsOrderLeg::buy_or_sell`]) -- NOT the REQUEST-side `"BUY"`/`"SELL"`
+/// [`trade_action`] produces; these two fields are measured to use different
+/// casing conventions. `limit_price` and `stop_price` are the REQUEST's,
+/// `None` where the order type sends none; `OrderType` is not compared.
 ///
 /// `floor` MUST come from [`readback_floor`], never from a raw `t_pre` -- see
 /// that function's doc for the two reasons.
@@ -3263,14 +3247,12 @@ pub fn matches_readback(
     {
         return Ok(false);
     }
-    let Some((sent_dir, sent_effect)) = sent_action(buy_or_sell) else {
+    let Some(sent_dir) = readback_direction(buy_or_sell) else {
         return Ok(false);
     };
     if !order.legs.iter().any(|leg| {
         leg.symbol == contract
             && readback_direction(&leg.buy_or_sell) == Some(sent_dir)
-            && (sent_effect.zip(leg.open_or_close.as_deref()))
-                .is_none_or(|(sent, row)| row.eq_ignore_ascii_case(sent))
             && leg.quantity_ordered == quantity
     }) {
         return Ok(false);

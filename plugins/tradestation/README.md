@@ -133,7 +133,7 @@ A group refuses per member inside a 200: a marketable bracket target rested entr
 
 **Constraints (D, OpenAPI, 2026-12-21):** a bracket, OTO or OCO sends `route` alone; any other constraint on one is refused before the send. `TimeActivationRules`: "The date portion is not used", so an `activate_at` on another UTC day than today's is refused: sent, tomorrow's 14:00Z would activate at today's. `MarketActivationRules.LogicOperator` is the "Relation with the previous activation rule", "Ignored for the first", so each rule carries the `join` of the one before it; how a list mixing `And` and `Or` groups is not stated.
 
-The OpenAPI document lists no 408 on an order call and nothing says how far such an order got, so a place answered 408, as a 429 or a 5xx, is looked for on the account and unconfirmed where it is not found.
+The OpenAPI document lists no 408 on an order call and nothing says how far such an order got, so a place answered 408 is unconfirmed, as a 429 or a 5xx is.
 
 Refused on SIM: `DAY` after 16:00 ET (2026-10-10: MNQZ26 `session closed`; `GTC` rests `WORKING`), `DYP` after 20:00, `OPG` after 09:29, `CLO` after 15:59, `AllOrNone` but `DAY` or on an odd lot, `BUYTOCOVER` with no short, exit OCO with no position, market or stop on a `+` duration.
 

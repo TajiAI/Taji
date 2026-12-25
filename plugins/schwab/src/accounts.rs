@@ -633,24 +633,22 @@ fn priced(member: &Value, tranche: Option<u32>) -> Rests {
 /// takes it as an end.
 const UNREAD: &str = "unread";
 
-/// [`snapshot`], or what `order`'s row still says of it under [`UNREAD`]: one odd
-/// row is that order's fault, never its listing's. `None` for a row naming no id.
+/// [`snapshot`], or `order`'s id alone under [`UNREAD`]: one odd row is that
+/// order's fault, never its listing's, and what it does say is not relied on.
+/// `None` for a row naming no id.
 fn told(order: &Value) -> Option<OrderSnapshot> {
     let id = order["orderId"].as_number()?.to_string();
-    snapshot(order).or_else(|| {
-        let mut row = order.clone();
-        row["status"] = UNREAD.into();
-        snapshot(&row).or_else(|| {
-            Some(OrderSnapshot {
-                native_id: Some(id.clone()),
-                order_id: id,
-                ref_id: None,
-                state: UNREAD.into(),
-                cancelable: order["cancelable"] == true,
-                legs: Vec::new(),
-                asked: None,
-                why: None,
-            })
+    let read = snapshot(order).filter(|snap| !snap.legs.is_empty());
+    read.or_else(|| {
+        Some(OrderSnapshot {
+            native_id: Some(id.clone()),
+            order_id: id,
+            ref_id: None,
+            state: UNREAD.into(),
+            cancelable: order["cancelable"] == true,
+            legs: Vec::new(),
+            asked: None,
+            why: None,
         })
     })
 }
@@ -679,7 +677,7 @@ pub fn view(order: &Value) -> Option<OrderSnapshot> {
             Some((
                 *role,
                 member["orderId"].as_number()?.to_string(),
-                told(member)?,
+                snapshot(member)?,
                 role_of(member),
                 priced(member, *tranche),
             ))
@@ -3521,9 +3519,10 @@ mod tests {
         );
     }
 
-    /// A row that does not say how its order stands is listed `unread`, its id and what it does say
-    /// kept, so it hides no other order and no pass takes it as an end; inside a group it keeps the
-    /// group open. A row naming no id fails the listing, which would otherwise read as whole.
+    /// A row that does not say how its order stands is listed `unread` by its id alone, so it hides
+    /// no other order and no pass takes it as an end or a fill as undone; inside a group it is left
+    /// out and holds nothing open. A row naming no id fails the listing, which would otherwise read
+    /// as whole.
     #[tokio::test]
     async fn an_odd_row_is_listed_unread_and_hides_no_other_order() {
         let odd = |field: &str, value: Value| {
@@ -3542,17 +3541,12 @@ mod tests {
         let mut exit = whole.clone();
         exit["orderId"] = json!(901);
         entry["childOrderStrategies"] = json!([exit]);
-        let one = Some(Decimal::ONE);
         for (case, row, read) in [
-            (
-                "canceled yet filled whole",
-                whole,
-                Some(("unread", vec![one])),
-            ),
+            ("canceled yet filled whole", whole, Some(("unread", vec![]))),
             (
                 "no status",
                 odd("status", Value::Null),
-                Some(("unread", vec![one])),
+                Some(("unread", vec![])),
             ),
             (
                 "no legs",
@@ -3560,9 +3554,14 @@ mod tests {
                 Some(("unread", vec![])),
             ),
             (
+                "an empty leg list",
+                odd("orderLegCollection", json!([])),
+                Some(("unread", vec![])),
+            ),
+            (
                 "an odd exit",
                 entry,
-                Some(("filled", vec![Some(Decimal::ZERO), one])),
+                Some(("filled", vec![Some(Decimal::ZERO)])),
             ),
             ("no id", odd("orderId", Value::Null), None),
         ] {
@@ -3591,9 +3590,6 @@ mod tests {
             assert!(!odd.cancelable, "{case}");
             let fills: Vec<_> = odd.legs.iter().map(|leg| leg.filled).collect();
             assert_eq!(fills, filled, "{case}");
-            if case == "an odd exit" {
-                assert_eq!(odd.legs[1].state.as_deref(), Some("unread"));
-            }
         }
     }
 }
