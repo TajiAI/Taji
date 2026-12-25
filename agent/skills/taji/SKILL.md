@@ -89,7 +89,7 @@ A desk is the unit of work: a directory holding `DESK.md` (goals, in the user's 
 An indicator the catalog lacks, or a Pine script ported (`references/pine.md`: mapping and order of work), is one Rust file, `use taji::*;`, compiled by `indicators/write` and `indicators/check`: `references/indicators.md` has the model, SDK, write/bind/check loop and examples.
 
 1. A built-in: `read read/catalog?kind=indicator&q=<words>` for its `id`, `indicator.defaults` and param `schema`, then `call {route: "verb/desk/<id>/chart/add_indicator", body: {definition: <id>, params}}`; `update_indicator {id, params}` replaces its params wholesale, `remove_indicator {id}` unbinds it.
-2. A `fault` in `get/indicators`' meta, or an invariant the write reported failed, is fixed in the source, never in the chart. A `fault` of `kind` `waiting` is rows still on their way: read again later.
+2. A `fault` in `get/indicators`' meta, or an invariant the write reported failed, is fixed in the source, never in the chart; `waiting`, read again.
 3. A desk's custom: `read/desk/<id>/catalog/indicator/<name>`, its `schema` and the `source` you read before editing it.
 
 ## Plugins you write
